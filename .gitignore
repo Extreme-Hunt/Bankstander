@@ -4,3 +4,6 @@ osrs_backups/
 *.tmp
 # Claude Code worktrees/settings
 .claude/
+
+# Rust build output
+target/
