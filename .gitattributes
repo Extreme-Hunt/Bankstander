@@ -1,0 +1,6 @@
+# Keep LF
+*.md text eol=lf
+# Never convert game files; swap lists are plain text, so still diff them
+*.dat -text
+entryswaps*.dat diff
+preferences2*.dat binary

@@ -1,0 +1,6 @@
+# Timestamped backups are disposable; git history covers current/
+osrs_backups/
+# Leftovers from an interrupted sort/install
+*.tmp
+# Claude Code worktrees/settings
+.claude/
