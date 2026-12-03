@@ -1,0 +1,283 @@
+//! Jagex accounts: finding each `users/<id>/` folder and naming it.
+
+use std::collections::HashMap;
+
+use crate::fs::Fs;
+use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
+
+/// The preferences2 key holding the account's name (e.g. "Test Main" in the test fixtures).
+pub const NAME_KEY: u16 = 0x0234;
+
+/// Every account folder on every place in `l` that holds at least one of the three
+/// files, sorted by place and then id. Folders the game hasn't made are never listed,
+/// so nothing built from this creates `users/<id>`. Unreadable roots are skipped.
+pub fn discover(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
+    let mut found = Vec::new();
+    for place in Place::ALL {
+        let Some(root) = l.users_root(place) else { continue };
+        let Ok(names) = fs.list_dir(root) else { continue };
+        for id in names.into_iter().filter(|n| is_account_id(n)) {
+            let dir = root.join(&id);
+            let has_file = FileKind::ALL.iter().any(|k| matches!(fs.info(&dir.join(k.file_name())), Ok(Some(_))));
+            if has_file {
+                found.push(AccountId { place, id });
+            }
+        }
+    }
+    sort_accounts(&mut found);
+    found
+}
+
+/// By place, then numerically by id; no repeats.
+fn sort_accounts(v: &mut Vec<AccountId>) {
+    v.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+    v.dedup();
+}
+
+/// Every account that has at least one working copy in the sync folder (in
+/// `current/<key>/`), whether or not its game folder is on this machine: the desktop
+/// pushes the phone accounts' copies to the PC client.
+pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
+    let has_copy = |a: &AccountId| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))));
+    let names = fs.list_dir(&l.current_dir()).unwrap_or_default();
+    let mut found: Vec<AccountId> = names.iter().filter_map(|n| AccountId::from_key(n)).filter(has_copy).collect();
+    sort_accounts(&mut found);
+    found
+}
+
+/// The account's name from its `preferences2.dat` bytes (key `0x0234`), trimmed, with
+/// the game's non-breaking spaces as plain spaces. `None` if missing or blank.
+pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
+    let s = osrs_formats::Prefs::read_str(prefs_bytes, NAME_KEY)?;
+    let s = s.replace('\u{a0}', " ");
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
+/// `src` (a preferences2.dat) with the account name (key `0x0234`) replaced by the one
+/// in `target_prefs`, byte for byte as stored there. Empty when the target has no file
+/// or no name. Fails if `src` can't be parsed, so a half-changed file is never produced.
+pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, osrs_formats::FormatError> {
+    let mut p = osrs_formats::Prefs::parse(src)?;
+    let name = target_prefs.and_then(|t| osrs_formats::Prefs::read_str(t, NAME_KEY)).unwrap_or_default();
+    p.set(NAME_KEY, osrs_formats::Value::Str(name));
+    p.to_bytes()
+}
+
+/// Each account's name, read from its game folder's preferences2.dat, or else from
+/// its `current/` copy.
+pub fn read_names(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<(AccountId, Option<String>)> {
+    let kind = FileKind::Preferences2;
+    accts
+        .iter()
+        .map(|a| {
+            let game = a.base(l).map(|b| b.join(kind.file_name()));
+            let copy = l.current_path(a, kind);
+            let n = game.iter().chain(std::iter::once(&copy)).find_map(|p| fs.read(p).ok().and_then(|b| account_name(&b)));
+            (a.clone(), n)
+        })
+        .collect()
+}
+
+/// What people see for each account, in the same order:
+/// - "Test Main · u0"; the same id elsewhere gets the same name ("Test Main · PC")
+/// - "… 5555 · u0" when no name is known
+/// - "Test Main 5555 · u0" when the same name belongs to different ids
+pub fn display_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
+    // One name per id: the first one found on any place.
+    let mut by_id: HashMap<&str, &str> = HashMap::new();
+    for (a, n) in accts {
+        if let Some(n) = n {
+            by_id.entry(a.id.as_str()).or_insert(n.as_str());
+        }
+    }
+    let mut ids_per_name: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, n) in &by_id {
+        ids_per_name.entry(n).or_default().push(id);
+    }
+    accts
+        .iter()
+        .map(|(a, _)| {
+            let place = a.place.label();
+            match by_id.get(a.id.as_str()) {
+                None => format!("… {} · {place}", a.short_id()),
+                Some(n) if ids_per_name[n].len() > 1 => format!("{n} {} · {place}", a.short_id()),
+                Some(n) => format!("{n} · {place}"),
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::fs::MemFs;
+    use chrono::{NaiveDate, NaiveDateTime};
+    use std::path::{Path, PathBuf};
+
+    pub const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
+    pub const PC_USERS: &str = "/pc/Jagex/Old School Runescape/users";
+    pub const B_ID: &str = "1234567890123456789";
+    const PREFS_U0: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
+    const PREFS_U10: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u10.dat");
+
+    #[test]
+    fn with_name_of_keeps_target_name_bytes() {
+        let out = with_name_of(PREFS_U0, Some(PREFS_U10)).unwrap();
+        assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some("Test Alt"));
+        let (mut a, mut b) = (osrs_formats::Prefs::parse(PREFS_U0).unwrap(), osrs_formats::Prefs::parse(&out).unwrap());
+        a.remove(NAME_KEY);
+        b.remove(NAME_KEY);
+        assert_eq!(a, b);
+        let back = with_name_of(PREFS_U10, Some(PREFS_U0)).unwrap();
+        assert_eq!(osrs_formats::Prefs::read_str(&back, NAME_KEY).as_deref(), Some("Test\u{a0}Main"));
+    }
+
+    #[test]
+    fn with_name_of_same_is_identity() {
+        for x in [PREFS_U0, PREFS_U10] {
+            assert_eq!(with_name_of(x, Some(x)).unwrap(), x.to_vec());
+        }
+    }
+
+    #[test]
+    fn with_name_of_no_target_is_empty_name() {
+        for t in [None, Some(&b"junk"[..])] {
+            let out = with_name_of(PREFS_U0, t).unwrap();
+            assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some(""));
+        }
+    }
+
+    pub fn now() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(10, 0, 0).unwrap()
+    }
+
+    pub fn layout() -> Layout {
+        let mut l = Layout::android_default();
+        l.pc_users = Some(PathBuf::from(PC_USERS));
+        l
+    }
+
+    /// u0: A (the old u0 id) and B; u10: C (the old u10 id); PC: A.
+    pub fn a() -> AccountId {
+        AccountId::fixture(Place::U0)
+    }
+    pub fn b() -> AccountId {
+        AccountId::new(Place::U0, B_ID)
+    }
+    pub fn c() -> AccountId {
+        AccountId::fixture(Place::U10)
+    }
+    pub fn pc_a() -> AccountId {
+        AccountId::fixture(Place::Pc)
+    }
+
+    pub fn norm(p: &Path) -> String {
+        p.to_string_lossy().replace('\\', "/")
+    }
+
+    pub fn game_file(l: &Layout, a: &AccountId, k: FileKind) -> String {
+        format!("{}/{}", norm(&a.base(l).unwrap()), k.file_name())
+    }
+
+    pub fn cur_file(l: &Layout, a: &AccountId, k: FileKind) -> String {
+        norm(&l.current_path(a, k))
+    }
+
+    /// Fake contents unique per tag, account and file. preferences2.dat is a real file
+    /// (the u0 fixture) whose account name is the tag and the account.
+    pub fn bytes(tag: &str, a: &AccountId, k: FileKind) -> Vec<u8> {
+        if k == FileKind::Preferences2 {
+            let mut p = osrs_formats::Prefs::parse(PREFS_U0).unwrap();
+            p.set(NAME_KEY, osrs_formats::Value::Str(format!("{tag}:{}", a.key())));
+            return p.to_bytes().unwrap();
+        }
+        format!("{tag}:{}:{}", a.key(), k.file_name()).into_bytes()
+    }
+
+    /// The four accounts' game files, plus folders that must not count.
+    pub fn seeded() -> (MemFs, Layout) {
+        let fs = MemFs::new();
+        let l = layout();
+        for acct in [a(), b(), c(), pc_a()] {
+            for k in FileKind::ALL {
+                fs.put(&game_file(&l, &acct, k), &bytes("game", &acct, k));
+            }
+        }
+        fs.mkdir(&format!("{}/555", norm(&l.u0_users)));
+        fs.put(&format!("{}/notanid/entryswaps.dat", norm(&l.u0_users)), b"x");
+        fs.put(&format!("{}/777/other.dat", norm(&l.u10_users)), b"x");
+        (fs, l)
+    }
+
+    pub fn seed_current(fs: &MemFs, l: &Layout, tag: &str) {
+        for acct in [a(), b(), c(), pc_a()] {
+            for k in FileKind::ALL {
+                fs.put(&cur_file(l, &acct, k), &bytes(tag, &acct, k));
+            }
+        }
+    }
+
+    #[test]
+    fn discover_finds_all_with_files() {
+        let (fs, l) = seeded();
+        // A folder with just one of the three files counts.
+        let d = AccountId::new(Place::U10, "42");
+        fs.put(&game_file(&l, &d, FileKind::Preferences2), b"p");
+        assert_eq!(discover(&fs, &l), vec![b(), a(), d, c(), pc_a()]);
+        // No PC client: only the phone's.
+        let mut phone = l.clone();
+        phone.pc_users = None;
+        assert!(!discover(&fs, &phone).iter().any(|x| x.place == Place::Pc));
+        // A missing users root is skipped, not an error.
+        assert!(discover(&MemFs::new(), &l).is_empty());
+    }
+
+    #[test]
+    fn account_name_from_prefs_fixture() {
+        assert_eq!(account_name(PREFS_U0).as_deref(), Some("Test Main"));
+        assert_eq!(account_name(PREFS_U10).as_deref(), Some("Test Alt"));
+        assert_eq!(account_name(b"garbage"), None);
+        let (fs, l) = seeded();
+        fs.put(&game_file(&l, &a(), FileKind::Preferences2), PREFS_U0);
+        fs.put(&game_file(&l, &b(), FileKind::Preferences2), b"junk");
+        fs.put(&game_file(&l, &c(), FileKind::Preferences2), b"junk");
+        fs.put(&cur_file(&l, &c(), FileKind::Preferences2), PREFS_U10);
+        let names = read_names(&fs, &l, &[a(), c(), b()]);
+        assert_eq!(names[0].1.as_deref(), Some("Test Main"));
+        assert_eq!(names[1].1.as_deref(), Some("Test Alt"), "falls back to the current/ copy");
+        assert_eq!(names[2].1, None);
+    }
+
+    #[test]
+    fn display_names_fallbacks_and_duplicates() {
+        let n = |s: &str| Some(s.to_string());
+        let other = AccountId::new(Place::U10, "999991111");
+        let accts = vec![
+            (a(), n("Test Main")),
+            (b(), None),
+            (c(), n("Test Alt")),
+            (pc_a(), None),
+            (other.clone(), n("Test Alt")),
+        ];
+        assert_eq!(
+            display_names(&accts),
+            vec!["Test Main · u0", "… 6789 · u0", "Test Alt 2222 · u10", "Test Main · PC", "Test Alt 1111 · u10"]
+        );
+    }
+
+    #[test]
+    fn accounts_with_copies_lists_folder_copies() {
+        let (fs, l) = seeded();
+        assert!(accounts_with_copies(&fs, &l).is_empty());
+        // An old flat copy is no account's copy.
+        fs.put(&format!("{SYNC}/current/entryswaps_u0.dat"), b"x");
+        assert!(accounts_with_copies(&fs, &l).is_empty());
+        seed_current(&fs, &l, "cur");
+        // Not counted: an empty key folder, a folder that isn't a key, a stray file.
+        fs.mkdir(&format!("{SYNC}/current/u10-42"));
+        fs.put(&format!("{SYNC}/current/notakey/entryswaps.dat"), b"x");
+        fs.put(&format!("{SYNC}/current/u0-1/other.dat"), b"x");
+        assert_eq!(accounts_with_copies(&fs, &l), vec![b(), a(), c(), pc_a()]);
+    }
+}

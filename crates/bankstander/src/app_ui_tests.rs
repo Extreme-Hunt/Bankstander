@@ -1,0 +1,656 @@
+//! The real screens driven headless with egui_kittest: synthetic input goes into the
+//! app's own event queue only. A scratch folder of the test fixtures is opened, so
+//! nothing in the repo is ever read or written.
+//!
+//! `screenshots` (ignored by default: needs a GPU adapter) renders PNGs for review:
+//! `cargo test -p bankstander screenshots -- --ignored`.
+
+use super::*;
+use crate::session::Session;
+use crate::ui::sync::folder_target;
+use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::Harness;
+use eframe::egui::{vec2, Event, PointerButton, Rect, TouchDeviceId, TouchId, TouchPhase};
+use osrs_sync::{AccountId, FileInfo, FileKind, Layout, MemFs, Place, StatusRow};
+
+/// The osrs-formats u0 test fixtures under the game's file names.
+pub(super) const FIXTURES: [(&str, &[u8]); 3] = [
+    ("entryswaps.dat", include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat")),
+    ("entryswapsalt.dat", include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat")),
+    ("preferences2.dat", include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat")),
+];
+
+/// The fixture called `name` in [`FIXTURES`].
+pub(super) fn fixture(name: &str) -> Vec<u8> {
+    FIXTURES.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("no fixture {name}")).1.to_vec()
+}
+
+/// A scratch copy of the main account, `.../bankstander/current/u0-<id>/`, holding the
+/// [`FIXTURES`].
+fn scratch_current(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join("bankstander-ui-tests").join(format!("{tag}-{}", std::process::id()));
+    let dir = root.join("bankstander").join("current").join(AccountId::fixture(Place::U0).key());
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, bytes) in FIXTURES {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    dir
+}
+
+fn open(ctx: &egui::Context, tag: &str) -> App {
+    let dir = scratch_current(tag);
+    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None);
+    let (target, layout) = folder_target(&dir, None).unwrap();
+    app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    app.session_changed();
+    app
+}
+
+type AppHarness = Harness<'static, Option<App>>;
+
+/// The app is made before its first frame (as `App::new` is), so the theme and fonts
+/// are in place when the first frame starts.
+fn with_app(builder: egui_kittest::HarnessBuilder<Option<App>>, tag: &str) -> AppHarness {
+    let draw = |ui: &mut egui::Ui, app: &mut Option<App>| {
+        if let Some(a) = app {
+            // The whole window, as eframe gives it (the harness's root has a margin).
+            let full = ui.ctx().content_rect();
+            let mut root = ui.new_child(egui::UiBuilder::new().max_rect(full));
+            root.set_clip_rect(full);
+            a.frame_ui(&mut root);
+        }
+    };
+    let mut h = builder.with_step_dt(0.1).build_ui_state(draw, None);
+    *h.state_mut() = Some(open(&h.ctx, tag));
+    h
+}
+
+fn harness(tag: &str, size: egui::Vec2) -> AppHarness {
+    with_app(Harness::builder().with_size(size), tag)
+}
+
+/// A node's rect in points (AccessKit bounds are in physical pixels).
+fn points(h: &AppHarness, r: Rect) -> Rect {
+    let ppp = h.ctx.pixels_per_point();
+    Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2())
+}
+
+/// Moves to `pos` and clicks `button` there.
+fn click(h: &AppHarness, pos: egui::Pos2, button: PointerButton) {
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
+    }
+}
+
+fn app(h: &AppHarness) -> &App {
+    h.state().as_ref().unwrap()
+}
+
+fn swaps(h: &AppHarness) -> osrs_formats::SwapFile {
+    app(h).ws.as_ref().unwrap().session.swaps().ok().unwrap().clone()
+}
+
+fn dirty(h: &AppHarness) -> Vec<FileKind> {
+    app(h).ws.as_ref().unwrap().session.dirty()
+}
+
+fn to_swaps(h: &mut AppHarness) {
+    h.run_steps(1);
+    let tab = points(h, h.get_by_label("Swaps").rect());
+    click(h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(h).screen, Screen::Swaps);
+}
+
+/// The rect of line `i`'s name and of its chip showing `text` (the first one below the name).
+fn line_rects(h: &AppHarness, i: usize) -> (Rect, Vec<Rect>) {
+    let f = swaps(h);
+    let l = &f.lines[i];
+    let name = points(h, h.get_all_by_label(&l.name).next().unwrap().rect());
+    let chips = l
+        .options
+        .iter()
+        .map(|o| {
+            let shown = o.strip_prefix('-').unwrap_or(o);
+            h.get_all_by_label(shown)
+                .map(|n| points(h, n.rect()))
+                .filter(|r| r.top() >= name.bottom() - 1.0)
+                .min_by(|a, b| a.top().total_cmp(&b.top()))
+                .unwrap()
+        })
+        .collect();
+    (name, chips)
+}
+
+fn first_line_with_options(h: &AppHarness, n: usize) -> usize {
+    swaps(h).lines.iter().position(|l| l.options.len() >= n && l.options.iter().all(|o| !o.starts_with('-'))).unwrap()
+}
+
+#[test]
+fn screen_tabs_switch_screens() {
+    let mut h = harness("tabs", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    assert!(h.query_by_label("Entry swaps").is_some());
+    h.get_by_label("Sync").click();
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Sync);
+}
+
+#[test]
+fn secondary_click_on_line_opens_menu_and_deletes_it() {
+    let mut h = harness("menu", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    let name = before.lines[0].name.clone();
+    h.get_all_by_label(&name).next().unwrap().click_secondary();
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    assert!(h.query_by_label(&format!("Edit {name}")).is_some());
+    assert!(h.query_by_label("Cancel").is_some());
+    h.get_by_label(&format!("Delete line {name}")).click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_none(), "menu closed");
+    assert_eq!(swaps(&h).lines.len(), before.lines.len() - 1);
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+#[test]
+fn long_press_on_chip_opens_menu_and_does_not_drag() {
+    let mut h = harness("long-press", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let i = first_line_with_options(&h, 2);
+    let (_, chips) = line_rects(&h, i);
+    let pos = chips[0].center();
+    let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(touch(TouchPhase::Start));
+    h.event(Event::PointerMoved(pos));
+    h.event(button(true));
+    h.run_steps(6); // 0.6 s held still: past our long-press, short of egui's 0.8 s click limit
+    assert!(h.query_by_label("Choose Option").is_some(), "held still: menu open");
+    h.event(touch(TouchPhase::End));
+    h.event(button(false));
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "releasing keeps it open");
+    assert!(dirty(&h).is_empty(), "no drag, no toggle");
+}
+
+#[test]
+fn quick_tap_on_chip_toggles_it() {
+    let mut h = harness("tap", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let i = first_line_with_options(&h, 2);
+    let before = swaps(&h).lines[i].options.clone();
+    let (_, chips) = line_rects(&h, i);
+    let pos = chips[1].center();
+    let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(touch(TouchPhase::Start));
+    h.event(Event::PointerMoved(pos));
+    h.event(button(true));
+    h.run_steps(1);
+    h.event(touch(TouchPhase::End));
+    h.event(button(false));
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_none(), "a tap opens no menu");
+    assert_eq!(swaps(&h).lines[i].options[1], format!("-{}", before[1]), "a tap deprioritises");
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+#[test]
+fn dragging_a_chip_reorders_options() {
+    let mut h = harness("drag", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let i = first_line_with_options(&h, 2);
+    let before = swaps(&h).lines[i].options.clone();
+    let (_, chips) = line_rects(&h, i);
+    let (from, to) = (chips[0].center(), chips[1].center());
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(2);
+    let after = &swaps(&h).lines[i].options;
+    assert_eq!(after[0], before[1]);
+    assert_eq!(after[1], before[0]);
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+#[test]
+fn hovering_left_click_chip_shows_tooltip() {
+    let mut h = harness("tooltip", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let (_, chips) = line_rects(&h, 0);
+    h.hover_at(chips[0].center());
+    h.run_steps(8);
+    assert!(h.query_by_label("Left-click").is_some(), "tooltip shown");
+    assert!(dirty(&h).is_empty());
+}
+
+#[test]
+fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
+    let mut h = harness("fonts-failed", vec2(1000.0, 720.0));
+    h.run_steps(1);
+    assert!(h.query_by_label("Refresh fonts").is_some(), "button on the Sync screen");
+    let before = h.ctx.fonts(|f| f.definitions().clone());
+    let e = "Building the fonts failed: download failed: archive.openrs2.org: timed out";
+    h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
+    h.run_steps(3);
+    assert!(h.query_by_label(e).is_some(), "error in Results");
+    assert!(h.query_by_label("The current fonts are kept.").is_some());
+    assert_eq!(app(&h).fonts.count(), 0);
+    assert_eq!(h.ctx.fonts(|f| f.definitions().clone()), before, "fonts not reinstalled");
+}
+
+/// Steps until the Sync screen is idle (a job runs on a real thread).
+fn wait_idle(h: &mut AppHarness) {
+    for _ in 0..100 {
+        h.run_steps(1);
+        if !app(h).sync.busy_for_test() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Sync screen still busy");
+}
+
+#[test]
+fn panicking_job_leaves_screen_idle_and_shows_failure() {
+    let mut h = harness("job-panic", vec2(1000.0, 720.0));
+    wait_idle(&mut h); // the start-up status read
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().sync.start_panicking_job_for_test(&ctx, "boom in a job");
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Stopped with an error: boom in a job").is_some(), "failure in Results");
+}
+
+#[test]
+fn vanished_job_leaves_screen_idle_and_shows_failure() {
+    let mut h = harness("job-vanished", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().sync.start_vanished_job_for_test();
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Stopped without a result.").is_some(), "failure in Results");
+}
+
+#[test]
+fn successful_font_refresh_installs_the_fonts() {
+    let mut h = harness("fonts-ok", vec2(1000.0, 720.0));
+    h.run_steps(1);
+    let ttf = include_bytes!("../assets/fonts/PixelifySans-Regular.ttf").to_vec();
+    let line = format!("Built RuneScape-Plain-12.ttf ({} KB)", ttf.len().div_ceil(1024));
+    h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Ok(vec![(osrs_fonts::Face::Plain12, ttf)]));
+    h.run_steps(3);
+    assert!(h.query_by_label(&line).is_some(), "{line} in Results");
+    assert_eq!(app(&h).fonts.count(), 1);
+    let fams = h.ctx.fonts(|f| f.definitions().families.clone());
+    assert_eq!(fams[&egui::FontFamily::Name("body".into())][0], "rs_plain12");
+}
+
+// ---- Game menus ------------------------------------------------------------------
+
+/// A small index: one item, one NPC.
+pub(super) fn sample_menus(cache_id: u32) -> osrs_menus::MenuIndex {
+    // Slots as in the live cache (2778): option 1 empty, Wear is option 2.
+    let cloak = osrs_menus::ItemMenus::from_ops(["", "Wear", "Monastery Teleport", "Farm Teleport", "Drop"], &["Kandarin Monastery", "Ardougne Farm"]);
+    let banker = vec!["Talk-to".into(), "Bank".into(), "Collect".into()];
+    osrs_menus::MenuIndex::from_parts(cache_id, Some(243), [("Ardougne cloak 3".into(), cloak)], [("Banker".into(), banker)])
+}
+
+fn caches_2778() -> Result<String, osrs_menus::MenuError> {
+    Ok(r#"[{"id": 2778, "game": "oldschool", "environment": "live", "builds": [{"major": 243}], "timestamp": "2026-12-01T10:15:04Z"}]"#.into())
+}
+
+/// The same, a little later: the job is still running for the next few frames.
+fn slow_caches_2778() -> Result<String, osrs_menus::MenuError> {
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    caches_2778()
+}
+
+/// Steps until the menus job is done (it runs on a real thread).
+fn wait_menus(h: &mut AppHarness) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if app(h).menus_rx.is_none() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("menus job still running");
+}
+
+/// Scrolls the screen (mouse wheel over its middle) until the first node labelled
+/// `label` is wholly on screen and below the top bar (which would take the click);
+/// its rect in points.
+fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
+    let mut screen = h.ctx.content_rect();
+    if let Some(bar) = egui::PanelState::load(&h.ctx, egui::Id::new("top")) {
+        screen.min.y = screen.min.y.max(bar.outer_rect.bottom());
+    }
+    let mut last = None;
+    for _ in 0..20 {
+        let r = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect());
+        // On screen and settled (wheel scrolling glides).
+        if screen.contains_rect(r) && last == Some(r) {
+            return r;
+        }
+        last = Some(r);
+        if screen.contains_rect(r) {
+            h.run_steps(2);
+            continue;
+        }
+        let dy = (screen.center().y - r.center().y).clamp(-400.0, 400.0);
+        h.hover_at(screen.center());
+        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: TouchPhase::Move, modifiers: Default::default() });
+        h.run_steps(3);
+    }
+    panic!("{label:?} can't be scrolled into view");
+}
+
+/// Clicks the button labelled `label` and runs a frame.
+fn press_label(h: &mut AppHarness, label: &str) {
+    let at = bring_into_view(h, label).center();
+    click(h, at, PointerButton::Primary);
+    h.run_steps(1);
+}
+
+const STATUS_2778: &str = "Game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
+
+#[test]
+fn refresh_menus_button_builds_saves_and_installs_the_menus() {
+    let mut h = harness("menus-ok", vec2(1000.0, 1400.0));
+    h.run_steps(1);
+    assert!(h.query_by_label("Game menus not built yet (options come from the swap file)").is_some());
+    h.state_mut().as_mut().unwrap().menus_source =
+        crate::menus::Source { caches_json: slow_caches_2778, build: |_| Ok(sample_menus(2778)) };
+    press_label(&mut h, "Refresh menus");
+    assert!(app(&h).menus_rx.is_some(), "the build runs in the background");
+    h.run_steps(1);
+    assert!(h.query_by_label("Building the game menus…").is_some(), "busy line");
+    assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled(), "one run at a time");
+    wait_menus(&mut h);
+    let line = "Built the game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
+    assert!(h.query_by_label(line).is_some(), "{line} in Results");
+    assert!(h.query_by_label(STATUS_2778).is_some(), "status");
+    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)));
+    let dir = crate::menus::menus_dir(&app(&h).cache_dir);
+    assert_eq!(osrs_menus::load_index(&dir), Some(sample_menus(2778)), "saved beside the fonts");
+}
+
+#[test]
+fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
+    let mut h = harness("menus-failed", vec2(1000.0, 1400.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
+    a.menus_source = crate::menus::Source {
+        caches_json: caches_2778,
+        build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: timed out".into())),
+    };
+    h.run_steps(1);
+    press_label(&mut h, "Refresh menus");
+    wait_menus(&mut h);
+    let e = "Building the menus failed: download failed: archive.openrs2.org: timed out";
+    assert!(h.query_by_label(e).is_some(), "error in Results");
+    assert!(h.query_by_label("The current menus are kept.").is_some());
+    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "menus unchanged");
+}
+
+#[test]
+fn menus_job_that_panics_or_vanishes_is_reported() {
+    let mut h = harness("menus-panic", vec2(1000.0, 1400.0));
+    h.state_mut().as_mut().unwrap().menus_source =
+        crate::menus::Source { caches_json: || panic!("boom in menus"), build: |_| unreachable!() };
+    h.run_steps(1);
+    press_label(&mut h, "Refresh menus");
+    wait_menus(&mut h);
+    assert!(h.query_by_label("Stopped with an error: boom in menus").is_some(), "failure in Results");
+    let (tx, rx) = std::sync::mpsc::channel::<crate::menus::MenusJob>();
+    drop(tx);
+    h.state_mut().as_mut().unwrap().menus_rx = Some(rx);
+    wait_menus(&mut h);
+    assert!(h.query_by_label("Stopped without a result.").is_some(), "failure in Results");
+    assert!(app(&h).menus.is_none());
+}
+
+#[test]
+fn start_up_check_is_quiet_when_the_menus_are_current() {
+    let mut h = harness("menus-current", vec2(1000.0, 1400.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
+    a.menus_source = crate::menus::Source { caches_json: slow_caches_2778, build: |_| unreachable!() };
+    a.refresh_menus(&ctx, false);
+    h.run_steps(1);
+    assert!(h.query_by_label("Checking for newer game menus…").is_some(), "busy line");
+    wait_menus(&mut h);
+    assert_eq!(app(&h).sync.log_len_for_test(), 0, "nothing in Results");
+    assert!(h.query_by_label(STATUS_2778).is_some());
+}
+
+fn offline() -> Result<String, osrs_menus::MenuError> {
+    Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into()))
+}
+
+/// Offline at start-up with menus saved: no red Results entry, a quiet status note.
+/// Without saved menus, or on "Refresh menus", the failure is still reported.
+#[test]
+fn offline_start_up_check_is_quiet_when_menus_exist() {
+    let mut h = harness("menus-offline", vec2(1000.0, 1400.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
+    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
+    a.refresh_menus(&ctx, false);
+    wait_menus(&mut h);
+    assert_eq!(app(&h).sync.log_len_for_test(), 0, "nothing in Results");
+    assert!(h.query_by_label("Couldn't check for newer menus").is_some(), "quiet note");
+    assert!(h.query_by_label(STATUS_2778).is_some(), "the menus are kept");
+
+    press_label(&mut h, "Refresh menus");
+    wait_menus(&mut h);
+    assert_eq!(app(&h).sync.log_len_for_test(), 1, "a failed Refresh is reported");
+
+    let mut h = harness("menus-offline-none", vec2(1000.0, 1400.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
+    a.refresh_menus(&ctx, false);
+    wait_menus(&mut h);
+    assert_eq!(app(&h).sync.log_len_for_test(), 1, "no menus at all: reported");
+}
+
+// ---- Screenshots -----------------------------------------------------------------
+
+fn out_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-02-bankstander")
+}
+
+fn save(h: &mut AppHarness, name: &str) {
+    let img = h.render().expect("wgpu render");
+    let path = out_dir().join(name);
+    img.save(&path).unwrap();
+    eprintln!("wrote {}", path.display());
+}
+
+/// Status rows and a finished Pull, so the Sync screen shows them.
+fn with_sync_content(app: &mut App) {
+    let fs = MemFs::new();
+    let l = Layout::android_default();
+    for p in [Place::U0, Place::U10] {
+        let a = AccountId::fixture(p);
+        let base = a.base(&l).unwrap().to_string_lossy().replace('\\', "/");
+        for k in FileKind::ALL {
+            fs.put(&format!("{base}/{}", k.file_name()), b"data");
+            fs.put(&l.current_path(&a, k).to_string_lossy(), b"old");
+        }
+    }
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap();
+    let report = osrs_sync::pull(&fs, &l, at).unwrap();
+    let status = FileKind::ALL
+        .iter()
+        .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Some(FileInfo { size: 1234, modified: None }), dir_found: true })
+        .collect();
+    app.sync.show_for_test(status, "Pull", "22:45:05", l.sync_dir.clone(), report);
+}
+
+fn shot_harness(tag: &str, size: egui::Vec2, ppp: f32) -> AppHarness {
+    let mut h = with_app(Harness::builder().with_size(size).with_pixels_per_point(ppp).wgpu(), tag);
+    let a = h.state_mut().as_mut().unwrap();
+    with_sync_content(a);
+    // The real item count, if this machine has the item list cached (read only).
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let items = PathBuf::from(local).join("bankstander").join("cache").join("items.json");
+        if let Ok(db) = osrs_items::load_cache(&items) {
+            a.db = db;
+        }
+    }
+    h
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn screenshots() {
+    let mut h = shot_harness("shot-wide", vec2(1000.0, 720.0), 1.0);
+    h.run_steps(2);
+    save(&mut h, "task-10b-sync.png");
+    h.state_mut().as_mut().unwrap().sync.scroll_to_results_for_test();
+    h.run_steps(3);
+    save(&mut h, "task-10b-sync-results.png");
+    to_swaps(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-10b-swaps.png");
+
+    let (name, chips) = line_rects(&h, 0);
+    h.hover_at(chips[0].center());
+    h.run_steps(8);
+    save(&mut h, "task-10b-tooltip.png");
+
+    click(&h, name.center(), PointerButton::Secondary);
+    h.run_steps(3);
+    save(&mut h, "task-10b-swaps-menu.png");
+
+    // Phone-ish: ~420 dp wide at 2x.
+    let mut h = shot_harness("shot-narrow", vec2(420.0, 900.0), 2.0);
+    h.run_steps(2);
+    save(&mut h, "task-10b-sync-narrow.png");
+    to_swaps(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-10b-swaps-narrow.png");
+    let (name, _) = line_rects(&h, 0);
+    click(&h, name.center(), PointerButton::Secondary);
+    h.run_steps(3);
+    save(&mut h, "task-10b-swaps-menu-narrow.png");
+}
+
+/// Installs the RuneScape fonts from `BANKSTANDER_FONTS` (a scratch dir outside the
+/// repo), building them there first if it has none.
+fn with_rs_fonts(h: &mut AppHarness) {
+    let dir = PathBuf::from(std::env::var_os("BANKSTANDER_FONTS").expect("set BANKSTANDER_FONTS to a scratch dir"));
+    if crate::fonts::load(&dir).count() < 4 {
+        crate::fonts::refresh(&dir, osrs_fonts::fetch_fonts).expect("building the fonts");
+    }
+    let rs = crate::fonts::load(&dir);
+    assert_eq!(rs.count(), 4);
+    theme::install_fonts(&h.ctx, &rs);
+    let ppp = h.ctx.pixels_per_point();
+    let a = h.state_mut().as_mut().unwrap();
+    a.fonts = rs;
+    a.fonts_ppp = ppp;
+}
+
+#[test]
+#[ignore = "renders with wgpu; needs BANKSTANDER_FONTS=<scratch dir> and downloads the fonts there if missing"]
+fn font_screenshots() {
+    let runs = [("fonts-wide", vec2(1000.0, 720.0), 1.0, ""), ("fonts-narrow", vec2(420.0, 900.0), 2.0, "-narrow")];
+    for (tag, size, ppp, suffix) in runs {
+        let mut h = shot_harness(tag, size, ppp);
+        with_rs_fonts(&mut h);
+        h.run_steps(2);
+        save(&mut h, &format!("task-10c-fonts-sync{suffix}.png"));
+        // A failed refresh in Results, below the Refresh buttons.
+        let e = "Building the fonts failed: download failed: archive.openrs2.org: timed out";
+        h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
+        h.run_steps(4);
+        save(&mut h, &format!("task-10c-fonts-results{suffix}.png"));
+        to_swaps(&mut h);
+        h.remove_cursor();
+        h.run_steps(2);
+        let (name, _) = line_rects(&h, 0);
+        click(&h, name.center(), PointerButton::Secondary);
+        h.run_steps(3);
+        save(&mut h, &format!("task-10c-fonts{suffix}.png"));
+    }
+}
+
+#[path = "app_bank_tests.rs"]
+mod bank_tests;
+
+#[path = "app_ground_tests.rs"]
+mod ground_tests;
+
+/// The Sync screen names the build: the version and the git commit it was built from
+/// (e.g. "v0.1.0 · 672e980"), so builds can be told apart on the phone.
+#[test]
+fn sync_shows_build_label() {
+    let mut h = harness("sync-build-label", vec2(412.0, 915.0));
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Sync);
+    let want = format!("v{} · ", env!("CARGO_PKG_VERSION"));
+    let text = crate::BUILD_LABEL;
+    assert!(h.query_by_label(text).is_some(), "{text:?} is shown");
+    let commit = text.strip_prefix(&want).unwrap_or_else(|| panic!("{text:?}"));
+    assert!(commit == "unknown" || (commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())), "{text:?}");
+}
+
+#[path = "app_layout_tests.rs"]
+mod layout_tests;
+
+#[path = "app_swaps_tests.rs"]
+mod swaps_tests;
+
+#[path = "app_accounts_tests.rs"]
+mod accounts_tests;
+
+/// A line's "Edit" button is on its own row below the option chips, left-aligned.
+#[test]
+fn edit_button_on_its_own_row() {
+    let mut h = harness("edit-own-row", vec2(412.0, 915.0));
+    to_swaps(&mut h);
+    let i = first_line_with_options(&h, 3);
+    let (name, chips) = line_rects(&h, i);
+    let chips_bottom = chips.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    let edit = h
+        .query_all_by_role_and_label(eframe::egui::accesskit::Role::Button, "Edit")
+        .map(|n| points(&h, n.rect()))
+        .filter(|r| r.top() >= name.bottom() - 1.0)
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap();
+    assert!(edit.top() >= chips_bottom - 0.5, "Edit {edit:?} is in the chips' row (chips end at {chips_bottom})");
+    assert!(edit.left() <= chips[0].left() + 1.0, "Edit {edit:?} is left-aligned with the chips");
+}
+
+#[test]
+fn manual_refresh_blocked_while_items_load() {
+    let ctx = egui::Context::default();
+    let dir = scratch_current("refresh-blocked");
+    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None);
+    // A load is running (nothing sent yet).
+    let (hold, rx) = std::sync::mpsc::channel();
+    app.db_rx = Some(rx);
+    assert!(app.items_busy());
+    app.load_db(&ctx, true);
+    // Still the first load's channel: no second download was started.
+    hold.send(Err("first".into())).unwrap();
+    assert_eq!(app.db_rx.as_ref().unwrap().try_recv().unwrap().unwrap_err(), "first");
+    // Once it is done, a load may start again.
+    app.db_rx = None;
+    assert!(!app.items_busy());
+}

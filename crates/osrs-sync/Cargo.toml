@@ -1,0 +1,11 @@
+[package]
+name = "osrs-sync"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+testing = []
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+osrs-formats = { path = "../osrs-formats" }

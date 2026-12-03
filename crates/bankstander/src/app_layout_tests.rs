@@ -1,0 +1,699 @@
+//! Every screen and dialog fits a phone's width, portrait and landscape: no interactive
+//! widget and no painted text reaches past the screen's left or right edge, and every
+//! dialog's buttons are on screen. Screens scroll, so text below the fold is fine.
+//!
+//! Driven headless with egui_kittest (synthetic input into the app's own queue only) on
+//! the u0 test fixtures, held in memory at the Android sync folder.
+
+use super::bank_tests::{bank_db, retype, tap, tap_on};
+use super::*;
+use eframe::egui::accesskit::Role;
+use eframe::egui::Shape;
+use egui_kittest::kittest::NodeT;
+use osrs_sync::{AccountId, Place, SaveTarget};
+
+/// Phone sizes in points: small portrait, the user's phone, and landscape.
+const SIZES: [(f32, f32); 3] = [(360.0, 800.0), (412.0, 915.0), (915.0, 412.0)];
+
+/// The u0 fixtures as the main account's copy at the Android sync folder, with one
+/// real edit so that Save lists a file.
+fn phone_workspace() -> Workspace {
+    let fs = MemFs::new();
+    let l = Layout::android_default();
+    let main = AccountId::fixture(Place::U0);
+    for k in FileKind::ALL {
+        fs.put(&l.current_path(&main, k).to_string_lossy(), &super::fixture(k.file_name()));
+    }
+    let target = SaveTarget::current(&l, &main);
+    let mut session = Session::load(&fs, &l, target);
+    session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
+    Workspace { session, layout: l }
+}
+
+/// The phone's Sync screen: both profiles' status (with dates) and a finished Pull.
+/// With `BANKSTANDER_FONTS` set, in the RuneScape fonts (as on the phone).
+fn phone_harness(tag: &str, (w, h): (f32, f32)) -> AppHarness {
+    let mut h = harness(tag, vec2(w, h));
+    phone_setup(&mut h);
+    h
+}
+
+fn phone_setup(h: &mut AppHarness) {
+    if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+        with_rs_fonts(h);
+    }
+    let a = h.state_mut().as_mut().unwrap();
+    with_sync_content(a);
+    a.ws = Some(phone_workspace());
+    a.session_changed();
+    a.db = bank_db();
+    a.sync.set_phone_for_test();
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_251_505);
+    // Four accounts, two per profile, with long names.
+    let four = super::accounts_tests::four();
+    let status = four
+        .iter()
+        .flat_map(|(account, _)| {
+            FileKind::ALL.iter().map(move |&kind| StatusRow {
+                account: account.clone(),
+                kind,
+                info: Some(FileInfo { size: 123_456, modified: Some(at) }),
+                dir_found: true,
+            })
+        })
+        .collect();
+    let names = four.iter().map(|(a, n)| (a.clone(), Some(n.to_string()))).collect();
+    let l = Layout::android_default();
+    // Result lines with long paths (one outside the sync folder, shown in full).
+    let long = "/data/user/10/com.jagex.oldscape.android/files/osrs_backups/u10/preferences2_u10_20261202_224505.dat";
+    let line = |subject| osrs_sync::ReportLine { ok: true, text: String::new(), subject: Some(subject) };
+    let report = osrs_sync::Report {
+        lines: vec![
+            line(osrs_sync::Subject::Backup(PathBuf::from(long))),
+            line(osrs_sync::Subject::Backup(l.sync_dir.join("osrs_backups/u0-5555555555555555555/entryswapsalt_20261202_224505.dat"))),
+        ],
+        failures: 0,
+    };
+    a.sync.show_for_test(status, "Push the Test Main · u0 copy to 4 accounts", "22:45:05", l.sync_dir, report);
+    a.sync.set_names_for_test(names);
+    h.run_steps(3);
+}
+
+fn interactive(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button | Role::CheckBox | Role::TextInput | Role::MultilineTextInput | Role::Tab | Role::ComboBox | Role::Link | Role::MenuItem
+    )
+}
+
+/// Everything in the last frame that reaches past the screen's left or right edge.
+fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
+    let screen = h.ctx.content_rect();
+    let (left, right) = (screen.left() - 0.5, screen.right() + 0.5);
+    let size = format!("{}x{}", screen.width(), screen.height());
+    let mut out = Vec::new();
+    // Widgets and labels, also those scrolled out of view: one too wide widens its panel.
+    for n in h.query_all_by(|n| interactive(n.role()) || n.role() == Role::Label) {
+        let Some(b) = n.accesskit_node().bounding_box() else { continue };
+        let r = points(h, Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));
+        if r.left() < left || r.right() > right {
+            let label = n.accesskit_node().label().unwrap_or_default();
+            out.push(format!("{size} {scene}: {:?} {label:?} at x {:.0}..{:.0}", n.accesskit_node().role(), r.left(), r.right()));
+        }
+    }
+    fn texts<'a>(s: &'a Shape, acc: &mut Vec<&'a eframe::egui::epaint::TextShape>) {
+        match s {
+            Shape::Text(t) => acc.push(t),
+            Shape::Vec(v) => v.iter().for_each(|s| texts(s, acc)),
+            _ => {}
+        }
+    }
+    for cs in &h.output().shapes {
+        let mut acc = Vec::new();
+        texts(&cs.shape, &mut acc);
+        for t in acc {
+            let r = t.visual_bounding_rect();
+            // Not drawn at all (e.g. scrolled away): not seen.
+            if !r.intersect(cs.clip_rect).is_positive() {
+                continue;
+            }
+            if r.left() < left || r.right() > right {
+                let text: String = t.galley.text().chars().take(48).collect();
+                out.push(format!("{size} {scene}: text {text:?} at x {:.0}..{:.0}", r.left(), r.right()));
+            }
+        }
+    }
+    out
+}
+
+/// The dialog's buttons are wholly on screen.
+fn buttons_on_screen(h: &AppHarness, scene: &str, labels: &[&str]) -> Vec<String> {
+    let screen = h.ctx.content_rect().expand(0.5);
+    let mut out = Vec::new();
+    for l in labels {
+        match h.query_all_by_role_and_label(Role::Button, l).last() {
+            None => out.push(format!("{scene}: no {l:?} button")),
+            Some(n) => {
+                let r = points(h, n.rect());
+                if !screen.contains_rect(r) {
+                    out.push(format!("{}x{} {scene}: {l:?} button at {r:?} is off screen", screen.width() - 1.0, screen.height() - 1.0));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Clicks at the centre of node rect `r` (pixels), in points: kittest's own `click`
+/// uses the pixel position, which misses at any scale but 1.
+fn press_at(h: &AppHarness, r: Rect, button: PointerButton) {
+    click(h, points(h, r).center(), button);
+}
+
+/// Opens a confirm with `open`, checks it, and cancels it.
+fn check_confirm(h: &mut AppHarness, scene: &str, open: &str, confirm: &str, out: &mut Vec<String>) {
+    let at = bring_into_view(h, open);
+    click(h, at.center(), PointerButton::Primary);
+    h.run_steps(4);
+    out.extend(overflows(h, scene));
+    out.extend(buttons_on_screen(h, scene, &[confirm, "Cancel"]));
+    if let Some(c) = h.query_all_by_role_and_label(Role::Button, "Cancel").last() {
+        press_at(h, c.rect(), PointerButton::Primary);
+    }
+    h.run_steps(3);
+}
+
+fn screen_tab(h: &mut AppHarness, label: &str, screen: Screen) {
+    press_at(h, h.get_all_by_label(label).next().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(h).screen, screen);
+}
+
+/// Opens the push dialog, picks the main u0 copy for every account and goes on to the
+/// confirm; `out` gets what overflows on the way.
+fn push_dialog_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    let push = bring_into_view(h, "Push…");
+    click(h, push.center(), PointerButton::Primary);
+    h.run_steps(4);
+    out.extend(overflows(h, "push dialog"));
+    out.extend(buttons_on_screen(h, "push dialog", &["Next", "Cancel"]));
+    let radio = h.query_all_by_role_and_label(Role::RadioButton, "Test Main · u0 copy").next().expect("source radio");
+    press_at(h, radio.rect(), PointerButton::Primary);
+    h.run_steps(2);
+    press_at(h, h.get_by_label("This account to all").rect(), PointerButton::Primary);
+    h.run_steps(2);
+    press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
+    h.run_steps(4);
+    assert!(h.query_by_label("Push the Test Main · u0 copy to 4 accounts?").is_some(), "on to the confirm");
+}
+
+fn sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    out.extend(overflows(h, "sync"));
+    check_confirm(h, "save confirm", "Save", "Save", out);
+    push_dialog_scenes(h, out);
+    out.extend(overflows(h, "push confirm"));
+    // The open session has unsaved changes in the pushed copy.
+    assert!(h.query_by_label("Unsaved changes in Test Main · u0 copy are not included.").is_some());
+    out.extend(buttons_on_screen(h, "push confirm", &["Save and push", "Push without them", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    let open = format!("Open {} 6543 · u10 game folder", super::accounts_tests::LONG);
+    check_confirm(h, "discard confirm", &open, "Discard and open", out);
+    delete_scene(h, out);
+}
+
+/// The delete confirm for the long-named u10 account, its folder listed from an
+/// in-memory copy of the phone, ticked; then cancelled.
+fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
+    let l = Layout::android_default();
+    let a = super::accounts_tests::alt_u10();
+    let fs = MemFs::new();
+    for k in FileKind::ALL {
+        fs.put(&a.base(&l).unwrap().join(k.file_name()).to_string_lossy(), b"x");
+    }
+    h.state_mut().as_mut().unwrap().sync.use_fs_for_test(std::sync::Arc::new(fs), l);
+    let label = format!("Delete {} 6543 · u10 game folder", super::accounts_tests::LONG);
+    let at = bring_into_view(h, &label);
+    click(h, at.center(), PointerButton::Primary);
+    wait_idle(h);
+    h.run_steps(3);
+    assert!(h.query_by_label("I understand this can't be undone").is_some(), "the delete confirm is open");
+    out.extend(overflows(h, "delete confirm"));
+    let tick = h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().unwrap();
+    press_at(h, tick.rect(), PointerButton::Primary);
+    h.run_steps(2);
+    out.extend(overflows(h, "delete confirm ticked"));
+    out.extend(buttons_on_screen(h, "delete confirm", &["Delete for good", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+}
+
+/// Every tappable thing on the Sync screen and in the push dialog is at least
+/// `min_touch()` tall.
+fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
+    let min = crate::ui::widgets::min_touch() - 0.5;
+    h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton))
+        .filter_map(|n| {
+            let r = points(h, n.rect());
+            let label = n.accesskit_node().label().unwrap_or_default();
+            (r.height() < min).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
+        })
+        .collect()
+}
+
+#[test]
+fn account_controls_are_touch_sized() {
+    let mut out = Vec::new();
+    for (i, size) in SIZES.into_iter().enumerate() {
+        let mut h = phone_harness(&format!("touch-accounts-{i}"), size);
+        let scene = |s: &str| format!("{s} at {size:?}");
+        out.extend(small_targets(&h, &scene("sync")));
+        let push = bring_into_view(&mut h, "Push…");
+        click(&h, push.center(), PointerButton::Primary);
+        h.run_steps(4);
+        out.extend(small_targets(&h, &scene("push dialog")));
+        press_at(&h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
+        h.run_steps(3);
+        push_dialog_scenes(&mut h, &mut Vec::new());
+        out.extend(small_targets(&h, &scene("push confirm")));
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// The game menus on the Sync screen: built, then a refresh running (its spinner and the
+/// disabled "Refresh menus") with a failed refresh's long error in Results. The menus
+/// stay in place for the later screens.
+fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    h.run_steps(2);
+    out.extend(overflows(h, "sync menus built"));
+    let a = h.state_mut().as_mut().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.menus_rx = Some(rx);
+    a.menus_forced = true;
+    let e = "Building the menus failed: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
+    let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
+    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept.")], failures: 1 };
+    a.sync.add_result("Refresh menus", report, false);
+    h.run_steps(2);
+    assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");
+    assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled());
+    assert!(h.query_by_label(e).is_some(), "the error is in Results");
+    out.extend(overflows(h, "sync menus refreshing"));
+    drop(tx);
+    h.state_mut().as_mut().unwrap().menus_rx = None;
+    h.run_steps(1);
+}
+
+fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    screen_tab(h, "Swaps", Screen::Swaps);
+    out.extend(overflows(h, "swaps"));
+    let name = swaps(h).lines[0].name.clone();
+    press_at(h, h.get_all_by_label(&name).next().unwrap().rect(), PointerButton::Secondary);
+    h.run_steps(3);
+    out.extend(overflows(h, "swaps menu"));
+    press_at(h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
+    h.run_steps(3);
+    let (_, chips) = line_rects(h, 0);
+    h.hover_at(chips[0].center());
+    h.run_steps(8);
+    out.extend(overflows(h, "swaps tooltip"));
+    h.remove_cursor();
+    // Edit mode on the 7-option Battlestaff line, with "custom..." open.
+    let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    super::swaps_tests::search(h, "Battlestaff");
+    super::swaps_tests::edit_line(h, i);
+    tap_on(h, "custom...", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    out.extend(overflows(h, "swaps edit mode"));
+    tap_on(h, "Done", PointerButton::Primary);
+    super::swaps_tests::search(h, "");
+    press_at(h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
+    h.run_steps(3);
+    out.extend(overflows(h, "swaps new swap"));
+    // The guided add with a name the menus know (`menus_scenes` installed them).
+    let name = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(h, name, "Ardougne cloak 3");
+    h.remove_cursor();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
+    out.extend(overflows(h, "swaps guided add"));
+    press_at(h, h.get_by_label("Close").rect(), PointerButton::Primary);
+    h.run_steps(3);
+}
+
+fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    screen_tab(h, "Bank", Screen::Bank);
+    out.extend(overflows(h, "bank"));
+    let tag = bank_tag(h, 5);
+    let at = points(h, h.get_all_by_label(&tag).next().unwrap().rect()).center();
+    tap(h, at, PointerButton::Secondary);
+    h.run_steps(3);
+    out.extend(overflows(h, "bank tag menu"));
+    press_at(h, h.get_by_label(&format!("Delete {tag}")).rect(), PointerButton::Primary);
+    h.run_steps(4);
+    out.extend(overflows(h, "bank delete confirm"));
+    out.extend(buttons_on_screen(h, "bank delete confirm", &["Delete", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    tap_on(h, "+ Add items", PointerButton::Primary);
+    h.run_steps(2);
+    let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(h, field, "ranarr");
+    h.remove_cursor();
+    h.run_steps(2);
+    out.extend(overflows(h, "bank picker"));
+    tap_on(h, "Done adding", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(2);
+    let first = bank(h).cell_center_for_test(tags0_cell(h).0, tags0_cell(h).1);
+    tap(h, first, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    out.extend(overflows(h, "bank swaps panel"));
+}
+
+fn bank(h: &AppHarness) -> &crate::ui::bank::BankView {
+    &app(h).bank
+}
+
+/// The trimmed name of tag `i`.
+fn bank_tag(h: &AppHarness, i: usize) -> String {
+    bank(h).state().unwrap().tags[i].name.trim_end().to_owned()
+}
+
+/// The cell of the open tag's first item.
+fn tags0_cell(h: &AppHarness) -> (i32, i32) {
+    let st = bank(h).state().unwrap();
+    let it = &st.open_tag().unwrap().items[0];
+    (it.col, it.row)
+}
+
+fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    screen_tab(h, "Ground items", Screen::Ground);
+    out.extend(overflows(h, "ground"));
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(h, field, "ranarr");
+    h.remove_cursor();
+    h.run_steps(2);
+    out.extend(overflows(h, "ground suggestions"));
+}
+
+#[test]
+fn every_screen_and_dialog_fits_the_phone_width() {
+    let mut out = Vec::new();
+    for size in SIZES {
+        let mut h = phone_harness(&format!("fit-{}x{}", size.0, size.1), size);
+        sync_scenes(&mut h, &mut out);
+        menus_scenes(&mut h, &mut out);
+        swaps_scenes(&mut h, &mut out);
+        bank_scenes(&mut h, &mut out);
+        ground_scenes(&mut h, &mut out);
+    }
+    assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}
+
+/// The 7-option Battlestaff deposit line, alone in the list (search) and in edit mode.
+fn battlestaff_in_edit_mode(h: &mut AppHarness) -> usize {
+    screen_tab(h, "Swaps", Screen::Swaps);
+    let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    super::swaps_tests::search(h, "Battlestaff");
+    super::swaps_tests::edit_line(h, i);
+    h.remove_cursor();
+    h.run_steps(2);
+    i
+}
+
+#[test]
+fn rows_fit_phone_width() {
+    let mut out = Vec::new();
+    for size in [SIZES[0], SIZES[1]] {
+        let mut h = phone_harness(&format!("swap-rows-{}x{}", size.0, size.1), size);
+        let i = battlestaff_in_edit_mode(&mut h);
+        let opts = swaps(&h).lines[i].options.clone();
+        for o in &opts {
+            assert!(h.query_by_label(&format!("Remove {o}")).is_some(), "{size:?}: row {o}");
+        }
+        out.extend(overflows(&h, "swaps edit rows"));
+    }
+    assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}
+
+fn wheel(h: &mut AppHarness, at: egui::Pos2, dy: f32) {
+    h.hover_at(at);
+    let delta = vec2(0.0, dy);
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, phase: egui::TouchPhase::Move, modifiers: Default::default() });
+    h.run_steps(4);
+}
+
+/// In the last frame: no option row or chip reaches under the action bar, and the list
+/// has at least half the screen's height; the same once scrolled to the end.
+fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
+    let ht = h.ctx.content_rect().height();
+    let bar = h.query_by_label("+ swap").or_else(|| h.query_by_label("Close")).expect("the action bar's button");
+    let bar_top = points(h, bar.rect()).top();
+    let list = app(h).swaps_view.list_rect_for_test();
+    assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
+    assert!(list.bottom() <= bar_top, "{scene}: list {list:?} vs bar top {bar_top}");
+    for end in ["top", "end"] {
+        let rows = app(h).swaps_view.rows_for_test();
+        assert!(!rows.is_empty(), "{scene} ({end}): rows are on screen");
+        for r in &rows {
+            assert!(r.bottom() <= bar_top, "{scene} ({end}): row {r:?} reaches under the action bar (top {bar_top})");
+        }
+        wheel(h, list.center(), -50_000.0);
+    }
+    wheel(h, list.center(), 50_000.0);
+    h.remove_cursor();
+    h.run_steps(2);
+}
+
+/// Landscape: the header scrolls away with the list, so the list gets the room, and
+/// the action bar sits below the list instead of over its rows: in view mode, edit
+/// mode (a 7-option line) and the guided add.
+#[test]
+fn landscape_list_has_room_and_bar_does_not_overlap() {
+    let mut h = phone_harness("swap-landscape", SIZES[2]);
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    list_clear_of_bar(&mut h, "view mode");
+    battlestaff_in_edit_mode(&mut h);
+    assert!(h.query_by_label("Remove Deposit-All").is_some());
+    list_clear_of_bar(&mut h, "edit mode");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
+    h.run_steps(3);
+    let name = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(&mut h, name, "Ardougne cloak 3");
+    h.remove_cursor();
+    h.run_steps(3);
+    assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
+    list_clear_of_bar(&mut h, "guided add");
+}
+
+#[test]
+fn save_confirm_names_the_folder_relative_to_the_sync_folder() {
+    // At the user's phone's scale.
+    let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-save-title");
+    phone_setup(&mut h);
+    press_at(&h, h.get_by_label("Save").rect(), PointerButton::Primary);
+    h.run_steps(4);
+    assert!(h.query_by_label("Save to Test Main · u0 copy?").is_some(), "the account's copy, by name");
+    assert!(h.query_by_label("preferences2.dat -> current/u0-5555555555555555555/preferences2.dat").is_some(), "the file list is kept");
+    assert!(buttons_on_screen(&h, "save confirm", &["Save", "Cancel"]).is_empty());
+}
+
+/// What a handled configuration change looks like to the app: a new window size
+/// (rotation, split screen) or scale (display size). Unsaved edits, the open screen and
+/// the open tag stay; nothing is reloaded.
+#[test]
+fn rotation_and_a_new_scale_keep_unsaved_edits() {
+    let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-config-change");
+    phone_setup(&mut h);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    let before = app(&h).ws.as_ref().unwrap().session.prefs().ok().unwrap().clone();
+    let open = bank_tag(&h, app(&h).bank.state().unwrap().open);
+    for (size, ppp) in [((915.0, 412.0), 2.625), ((412.0, 915.0), 3.0), ((915.0, 412.0), 2.0)] {
+        h.set_size(vec2(size.0, size.1));
+        h.set_pixels_per_point(ppp);
+        h.run_steps(3);
+        let a = app(&h);
+        assert_eq!(a.screen, Screen::Bank);
+        assert_eq!(dirty(&h), [FileKind::Preferences2], "unsaved edit kept at {size:?} x{ppp}");
+        assert_eq!(a.ws.as_ref().unwrap().session.prefs().ok().unwrap(), &before);
+        assert_eq!(bank_tag(&h, a.bank.state().unwrap().open), open);
+        assert!(overflows(&h, "bank after a config change").is_empty(), "{:?}", overflows(&h, "bank"));
+    }
+}
+
+// ---- Screenshots -----------------------------------------------------------------
+
+/// A phone at the user's scale (2.625 px per point), with the machine's cached item
+/// list and a temp copy of its icons when there are any.
+fn phone_shot(tag: &str, (w, h): (f32, f32)) -> AppHarness {
+    let mut h = with_app(Harness::builder().with_size(vec2(w, h)).with_pixels_per_point(2.625).wgpu(), tag);
+    phone_setup(&mut h);
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let items = PathBuf::from(local).join("bankstander").join("cache").join("items.json");
+        if let Ok(db) = osrs_items::load_cache(&items) {
+            h.state_mut().as_mut().unwrap().db = db;
+        }
+    }
+    super::bank_tests::with_icon_copy(&mut h, tag);
+    h
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn fit_screenshots() {
+    for (size, name) in [(SIZES[1], "narrow"), (SIZES[2], "landscape")] {
+        let mut h = phone_shot(&format!("fit-shot-{name}"), size);
+        h.remove_cursor();
+        h.run_steps(2);
+        save(&mut h, &format!("fix-layout-sync-{name}.png"));
+        press_at(&h, h.get_by_label("Save").rect(), PointerButton::Primary);
+        h.run_steps(4);
+        save(&mut h, &format!("fix-layout-save-confirm-{name}.png"));
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        push_dialog_scenes(&mut h, &mut Vec::new());
+        save(&mut h, &format!("fix-layout-push-confirm-{name}.png"));
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        h.run_steps(2);
+        save(&mut h, &format!("fix-layout-swaps-{name}.png"));
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        super::bank_tests::settle_icons(&mut h);
+        save(&mut h, &format!("fix-layout-bank-{name}.png"));
+        tap_on(&mut h, "+ Add items", PointerButton::Primary);
+        h.run_steps(2);
+        let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+        retype(&mut h, field, "ranarr");
+        h.remove_cursor();
+        super::bank_tests::settle_icons(&mut h);
+        save(&mut h, &format!("fix-layout-bank-picker-{name}.png"));
+        screen_tab(&mut h, "Ground items", Screen::Ground);
+        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        retype(&mut h, field, "ranarr");
+        h.remove_cursor();
+        h.run_steps(2);
+        save(&mut h, &format!("fix-layout-ground-{name}.png"));
+    }
+}
+
+/// Task 12h review PNGs at 412x915: the Sync screen with four accounts (long names),
+/// the push dialog, and its confirm.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn accounts_screenshots() {
+    let mut h = phone_shot("12h-shot", SIZES[1]);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-12h-sync-accounts.png");
+    press_at(&h, h.get_by_label("Push…").rect(), PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(4);
+    save(&mut h, "task-12h-push-dialog.png");
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    push_dialog_scenes(&mut h, &mut Vec::new());
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-12h-push-confirm.png");
+}
+
+/// Task 12c review PNGs: edit mode, the guided add and the bank swaps panel, on the
+/// user's phone in portrait and landscape.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn swap_editor_screenshots() {
+    for (size, name) in [(SIZES[1], "portrait"), (SIZES[2], "landscape")] {
+        let mut h = phone_shot(&format!("12c-shot-{name}"), size);
+        h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+        battlestaff_in_edit_mode(&mut h);
+        save(&mut h, &format!("task-12c-edit-mode-{name}.png"));
+        tap_on(&mut h, "Done", PointerButton::Primary);
+        super::swaps_tests::search(&mut h, "");
+        press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
+        h.run_steps(3);
+        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        retype(&mut h, field, "Ardougne cloak 3");
+        h.remove_cursor();
+        h.run_steps(3);
+        save(&mut h, &format!("task-12c-guided-add-{name}.png"));
+        press_at(&h, h.get_by_label("Close").rect(), PointerButton::Primary);
+        h.run_steps(2);
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        let (col, row) = tags0_cell(&h);
+        let cell = bank(&h).cell_center_for_test(col, row);
+        tap(&mut h, cell, PointerButton::Primary);
+        h.run_steps(2);
+        tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+        tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
+        h.run_steps(2);
+        let edit = h.get_all_by_label("Edit").map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        tap(&mut h, edit, PointerButton::Primary);
+        h.remove_cursor();
+        super::bank_tests::settle_icons(&mut h);
+        save(&mut h, &format!("task-12c-bank-panel-{name}.png"));
+    }
+}
+
+/// Task 12d review PNG at 412x915: the open tag is replaced by real herb items (ids from
+/// the cached Wiki item list, so sprite and name agree): seeds, clean herbs, grimy herbs.
+#[test]
+#[ignore = "renders with wgpu; needs the cached item list; run with --ignored to refresh the review PNGs"]
+fn herb_label_screenshots() {
+    let mut h = phone_shot("12d-shot", SIZES[1]);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    let names = [
+        "Ranarr seed", "Guam seed", "Torstol seed", "Ranarr weed", "Guam leaf", "Torstol", "Grimy ranarr weed", "Grimy guam leaf", "Grimy torstol",
+        "Dwarf weed", "Snapdragon", "Grimy dwarf weed",
+    ];
+    let a = h.state_mut().as_mut().unwrap();
+    let items = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| osrs_formats::TagItem { id: a.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 4) as i32, row: (i / 4) as i32 })
+        .collect();
+    a.bank.set_open_items_for_test(items);
+    h.remove_cursor();
+    super::bank_tests::settle_icons(&mut h);
+    save(&mut h, "task-12d-bank-herb-labels.png");
+}
+
+/// A long reason for a locked file, as the phone showed it: it wraps in the panel.
+#[test]
+fn sync_status_text_wraps_at_360() {
+    let mut h = phone_harness("fit-status-wrap", SIZES[0]);
+    let reason = "file truncated: expected 1234 bytes of bank tags but the file ends after 56, so it can't be read safely";
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.set_prefs_for_test(crate::session::Parsed::Locked(reason.into()));
+    h.run_steps(3);
+    let text = format!("not understood, can't be edited ({reason})");
+    assert!(h.query_by_label(&text).is_some(), "the status is shown");
+    let out = overflows(&h, "long status");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+fn dirty_now(h: &AppHarness) -> bool {
+    !app(h).ws.as_ref().unwrap().session.dirty().is_empty()
+}
+
+#[test]
+fn discard_needs_confirm() {
+    let mut h = phone_harness("discard-confirm", SIZES[1]);
+    assert!(dirty_now(&h));
+    let at = bring_into_view(&mut h, "Discard");
+    click(&h, at.center(), PointerButton::Primary);
+    h.run_steps(4);
+    assert!(h.query_by_label("Discard unsaved changes to Test Main · u0 copy?").is_some(), "asks first");
+    assert!(h.query_all_by_label("preferences2.dat").count() >= 2, "lists the changed file (also in the open-files row)");
+    assert!(dirty_now(&h), "nothing is reverted yet");
+    // Cancel keeps the edits.
+    press_at(&h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
+    h.run_steps(3);
+    assert!(dirty_now(&h));
+    // Discard reverts them.
+    let at = bring_into_view(&mut h, "Discard");
+    click(&h, at.center(), PointerButton::Primary);
+    h.run_steps(4);
+    let confirm = h.query_all_by_role_and_label(Role::Button, "Discard").last().unwrap().rect();
+    press_at(&h, confirm, PointerButton::Primary);
+    h.run_steps(4);
+    assert!(!dirty_now(&h));
+    let ws = app(&h).ws.as_ref().unwrap();
+    assert!(!ws.session.prefs().ok().unwrap().hidden_ground_items().contains(&"Layout test".to_string()), "the edit is gone");
+    assert!(h.query_by_label("No unsaved changes.").is_some());
+}
+
+#[test]
+fn discard_disabled_when_clean() {
+    let mut h = phone_harness("discard-clean", SIZES[1]);
+    assert!(!h.get_by_role_and_label(Role::Button, "Discard").accesskit_node().is_disabled(), "enabled with unsaved changes");
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.discard();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, "Discard").accesskit_node().is_disabled(), "disabled when clean");
+}

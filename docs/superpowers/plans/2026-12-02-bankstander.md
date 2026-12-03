@@ -12,7 +12,7 @@
 
 **Tech Stack:** Rust 1.94 (stable), eframe/egui (current release), `encoding_rs` (cp1252), `chrono`, `ureq` + `serde_json` (Wiki), `image`, `rfd` (Windows folder picker), `android-activity` via eframe's Android support.
 
-**Spec:** `docs/superpowers/specs/2026-12-02-bankstander-design.md`. Read it before any task. It holds the file formats, paths and safety rules this plan builds on.
+**Spec:** `docs/superpowers/specs/2026-12-02-bankstander-design.md` (theme addendum: `2026-12-02-bankstander-theme-design.md`). Read it before any task. It holds the file formats, paths and safety rules this plan builds on.
 
 ## Global Constraints
 
@@ -35,6 +35,8 @@
 - **Swap-line rules:**
   - Never prune lines with the same name and a different option set. Only exact duplicate lines may be removed.
   - "Same menu" means the same name and the same *set* of option strings, compared with any `-` prefix included.
+- **Look (Tasks 10b onward):** every screen uses `ui::widgets` and the `ui::theme` palette; no ad-hoc colours in screens. Theme addendum: `docs/superpowers/specs/2026-12-02-bankstander-theme-design.md`.
+- **Jagex font data is never bundled or committed** — not in the APK, the repo, or test fixtures. RuneScape fonts are built at run time from OpenRS2 (User-Agent `bankstander`); Pixelify Sans (OFL) and egui's default font are the fallback.
 
 ## Review Focus
 
@@ -43,6 +45,7 @@
 3. **One file missing or failing in the middle of a pull or push:** the other files still go through, and the report counts and names the failure. Tests: Task 5 `push_continues_after_missing_source` and `backup_failure_blocks_overwrite`.
 4. **A tag name typed with a character cp1252 can't encode** (an emoji, say), or with the existing NBSP/trailing space: the bad name is refused with a message, and existing names round-trip exactly. Tests: Task 2 `string_roundtrip_nbsp`; Task 3 `rename_rejects_unencodable`.
 5. **A swap file with CRLF endings, blank lines or no final newline** (hand-edited on Windows): it parses, and saves as LF with a final newline. Tests: Task 1 `parse_crlf_blank_lines_no_final_newline`.
+6. **No network, OpenRS2 down, or a changed cache format when refreshing fonts:** the app keeps the fonts it had (or the fallback), shows the error, and never writes a half-built font. Tests: Task 10c `failed_refresh_keeps_existing_fonts`, `parse_metrics_requires_257_bytes`, `build_ttf_parses_and_maps_cp1252`.
 
 ---
 
@@ -65,6 +68,7 @@ bankstander/                             repo root
 │   ├── src/rootfs.rs                  RootFs (su), sh_quote
 │   ├── src/backup.rs                  backup naming
 │   └── src/ops.rs                     status, pull, push, pull_pc, push_pc, save_profile, Report
+├── crates/osrs-fonts/                 OpenRS2 font groups → TTF (Task 10c)
 ├── crates/osrs-items/
 │   ├── src/lib.rs                     Item, ItemDb, cache, fetch, icon_url
 │   └── tests/fixtures/wiki_page.json  recorded Wiki response
@@ -77,7 +81,8 @@ bankstander/                             repo root
     ├── src/swaps_state.rs             SwapsState: grouping/filter/edit ops (pure, tested)
     ├── src/experimental.rs            flags for unverified tag features
     ├── src/icons.rs                   texture cache from osrs-items icons
-    └── src/ui/{sync.rs,swaps.rs,bank.rs,ground.rs,picker.rs,theme.rs}
+    └── src/ui/{sync.rs,swaps.rs,bank.rs,ground.rs,picker.rs,theme.rs,widgets.rs}
+    └── assets/fonts/                  PixelifySans-Regular.ttf + OFL.txt (fallback)
 docs/todo.md                           status + link to this plan
 ```
 
@@ -747,6 +752,168 @@ Expected:
 
 ---
 
+### Task 10b: Theme, shared components, fallback fonts, restyle Sync and Swaps
+
+**Spec:** `docs/superpowers/specs/2026-12-02-bankstander-theme-design.md`. Token reference: `docs/superpowers/specs/references/scim-design-tokens.md`.
+
+**Files:**
+- Modify: `crates/bankstander/src/ui/theme.rs`. Replace the palette and add the font setup.
+- Create: `crates/bankstander/src/ui/widgets.rs`
+- Create: `crates/bankstander/assets/fonts/PixelifySans-Regular.ttf` and `assets/fonts/OFL.txt`. Pixelify Sans, SIL OFL 1.1, from the google/fonts repository. Ship the licence text next to the font.
+- Modify: `src/ui/sync.rs`, `src/ui/swaps.rs`, `src/app.rs`. These move to the widgets, the header and the result lines.
+
+**Interfaces:**
+- Consumes: `Session`, the Sync screen (Task 9), the Swaps view (Task 10) and `text_input::field`.
+- Produces, in `ui::theme`:
+  - **Palette constants:**
+    - `BG = #181410`, `PANEL = #221c14`, `BAR = #2a221a`, `INSET = #0c0a06`
+    - `BORDER = #3e3428`, `HOVER_FILL = #3e3828`, `HOVER_EDGE = #6a5e4e`
+    - `TEXT = #d3c2a3`, `LABEL = #c3a777`, `MUTED = #9c8768`
+    - `GOLD = #cf8a3e`, `GOLD_INK = #e0a35c`, `SELECTED_FILL = #352c21`
+    - Keep the existing danger and success colours, re-tuned to the palette.
+  - `pub const RADIUS: u8 = 2;` and `pub const TOUCH: f32 = 44.0;`. `TOUCH` is the minimum tap size, applied on Android.
+  - `pub struct RsFonts { pub plain11: Option<Vec<u8>>, pub plain12: Option<Vec<u8>>, pub bold12: Option<Vec<u8>>, pub quill8: Option<Vec<u8>> }`, with `Default`. Task 10c fills it.
+  - `pub fn install_fonts(ctx: &egui::Context, rs: &RsFonts)`. It defines named families, each with this fallback chain:
+    - `"title"`: Quill 8 → Pixelify Sans → default proportional
+    - `"label"`: Bold 12 → Pixelify Sans → default proportional
+    - `"body"`: Plain 12 → default proportional
+    - `"small"`: Plain 11 → default proportional
+  - Text styles map as: `Heading` → `title`; `Name("label")` → `label`; `Body` and `Button` → `body`; `Small` → `small`.
+  - `pub fn apply(ctx)` keeps its signature and applies the palette and the shape.
+- Produces, in `ui::widgets`. Each function is a thin painter over egui and returns `Response` unless noted:
+  - `panel(ui, title: Option<&str>, add: impl FnOnce(&mut Ui))`: a PANEL fill with a 1px BORDER. The title uses the `label` style, upper case.
+  - `item_slot(ui, size: f32, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response`: an INSET square with a 1px BORDER. On hover it uses HOVER_FILL and HOVER_EDGE. When selected it uses SELECTED_FILL, a GOLD border and a soft glow. The label is small-caps.
+  - `chip(ui, text: &str, kind: ChipKind, selected: bool) -> Response`, where `pub enum ChipKind { Normal, LeftClick, Deprioritised }`.
+  - `button(ui, text)` and `primary_button(ui, text)`.
+  - `checkbox(ui, value: &mut bool, text: &str)`: a 16 px INSET box with a GOLD tick.
+  - `segmented<T: PartialEq + Copy>(ui, value: &mut T, options: &[(T, &str)]) -> bool`: returns true if the value changed. The active segment has a GOLD border, GOLD_INK text and SELECTED_FILL.
+  - `collapsible(ui, id_salt: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui))`: when open, the title and chevron are GOLD.
+  - `action_bar(ctx, id: &str, add: impl FnOnce(&mut Ui))`: a bottom panel in BAR.
+  - `confirm(ctx, title: &str, lines: &[String], confirm_label: &str) -> Option<bool>`: a modal.
+  - `pub fn min_touch() -> f32`: `TOUCH` on Android, 28.0 on desktop.
+  - `pub struct MenuEntry { pub verb: String, pub target: Option<String> }` and `pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize>`: opens the "Choose Option" menu on secondary click (desktop) or long-press (`resp.long_touched()` / held ≥ 500 ms on Android) at the pointer; returns the picked index the frame it is clicked; "Cancel" (always appended) and clicking outside close it. Style per reference screenshot `.superpowers/sdd/2026-12-02-bankstander/ref-screens/choose-option.jpg`: near-black fill, 1px dark-tan border, header "Choose Option" in tan (`label` style), verb in white, target in `GOLD_INK`.
+  - `pub fn tooltip(resp: Response, title: &str, body: &str) -> Response`: dark box, title in `GOLD_INK`, body in `TEXT` (`ref-screens/tooltip.jpg`); shown on hover (desktop) and on press-and-hold when the element has no menu (Android).
+  - `pub fn underline_tabs<T: PartialEq + Copy>(ui, value: &mut T, options: &[(T, &str)]) -> bool`: active tab in `GOLD_INK` with a 2px `GOLD` underline (`ref-screens/menu-tabs.jpg`); used for sub-tabs (Entry/Alt swaps).
+- Produces, in `ui::sync`:
+  - `fn rel_to(base: &Path, p: &Path) -> String`: `p` relative to `base` with `/` separators. If `p` is not under `base`, `p` is returned unchanged.
+  - Result lines read `<profile> <file> -> <relative target>`.
+
+- [ ] **Step 1: Write the failing tests** (the `#[cfg(test)]` blocks in `widgets.rs`, `theme.rs` and `sync.rs`)
+
+```rust
+#[test] fn apply_sets_palette() { /* after theme::apply(&ctx): ctx.style().visuals.panel_fill == PANEL, window_fill == PANEL, extreme_bg_color == INSET */ }
+#[test] fn install_fonts_without_rs_uses_fallbacks() { /* install_fonts(&ctx, &RsFonts::default()); ctx.fonts: families "title","label","body","small" all exist; "label" chain starts with "pixelify" */ }
+#[test] fn install_fonts_with_rs_puts_rs_first() { /* RsFonts{bold12: Some(<any valid TTF bytes, e.g. Pixelify itself>) ..}; "label" chain starts with "rs_bold12", then "pixelify" */ }
+#[test] fn segmented_click_changes_value() { /* headless egui frame: click the 2nd segment → value == options[1].0, returns true; clicking the active one → false */ }
+#[test] fn choose_option_secondary_click_opens_and_picks() { /* headless: secondary-click a button → menu open with entries + "Cancel"; click entry 1 → Some(1) and menu closed; click Cancel → None and closed */ }
+#[test] fn choose_option_long_press_opens_on_touch() { /* touch press held 600 ms without moving → menu open */ }
+#[test] fn underline_tabs_click_changes_value() { /* as segmented */ }
+#[test] fn slot_and_chip_meet_min_touch() { /* item_slot(size 10.0) and chip("x") responses have rect height >= min_touch() */ }
+#[test] fn rel_to_strips_sync_dir() { /* rel_to("/storage/emulated/0/Documents/bankstander", ".../bankstander/osrs_backups/u10/entryswaps_u10_20261202_224505.dat") == "osrs_backups/u10/entryswaps_u10_20261202_224505.dat"; a path outside → unchanged */ }
+#[test] fn pull_line_names_profile_and_target() { /* the pull report line for u10 entryswaps reads "u10 entryswaps.dat -> current/entryswaps_u10.dat" */ }
+```
+
+- [ ] **Step 2: Run them and confirm they fail.** `cargo test -p bankstander`
+- [ ] **Step 3: Implement the code.**
+  - Write `theme.rs` (palette, `install_fonts`, `apply`) and embed Pixelify with `include_bytes!`.
+  - Write `widgets.rs`.
+  - Call `install_fonts(ctx, &RsFonts::default())` at start-up. Task 10c swaps in the real fonts.
+- [ ] **Step 4: Run them and confirm they pass,** then run `cargo test --workspace` and `cargo clippy -p bankstander --all-targets`.
+- [ ] **Step 5: Restyle the app.**
+  - **Screen tabs:** use `segmented`.
+  - **Sync screen:** sections become `panel` and `collapsible`. Pull/Push buttons and Save become `button` and `primary_button`. Confirmations use `confirm`. Result lines use the new format and show backup paths with `rel_to(sync_dir)`.
+  - **Swaps view:** long-press / right-click on a line → `choose_option` with Edit, Add option, Toggle deprioritise (per chip), Delete line; sub-tabs → `underline_tabs`; chips get a `tooltip` ("Left-click" / "Deprioritised").
+  - **Swaps view:** options become `chip` (LeftClick for the first option, Deprioritised for `-` options). The sub-tabs become `segmented`. "+ swap" and "Sort A–Z" go in an `action_bar`.
+  - **Header:** the item counter stays on one line at 400 dp width, by shortening it to e.g. "16 265 items" or by moving it.
+- [ ] **Step 6: Check by hand on desktop.**
+  - Run the app and capture its window **without injecting input**: no mouse or keyboard driving.
+  - Save the screenshots to `.superpowers/sdd/2026-12-02-bankstander/task-10b-sync.png` and `task-10b-swaps.png` (plus one with the Choose Option menu open, opened by calling the menu state directly, not by injected input).
+  - Build the APK (README "Build (per shell)") for the user's phone check.
+- [ ] **Step 7: Commit:** `git commit -m "Add scim-style theme, shared widgets and fallback fonts"`
+
+---
+
+### Task 10c: RuneScape fonts from OpenRS2 (`osrs-fonts`)
+
+**Spec:** the theme addendum, "Fonts". Format reference with sources: `docs/superpowers/specs/references/osrs-font-research.md` §4. Where a value is quoted here, use it verbatim.
+
+**Files:**
+- Create: `crates/osrs-fonts/` with these modules:
+  - `src/lib.rs`
+  - `src/container.rs`
+  - `src/reftable.rs`
+  - `src/sprite.rs`
+  - `src/ttf.rs`: port of Scim.GG `scripts/assets/bitmapFont.ts`, MIT. Keep its copyright and licence header in the file.
+  - `src/fetch.rs`
+- Modify: the workspace `Cargo.toml`; `bankstander` (load at start-up and a "Refresh fonts" button on the Sync screen, next to "Refresh item list").
+
+**Interfaces:**
+- Consumes: `theme::RsFonts`, `theme::install_fonts` (Task 10b). Reuse the `ureq` agent settings used by `osrs-items`: timeouts and User-Agent `bankstander`.
+- Produces:
+  - `pub enum Face { Plain11, Plain12, Bold12, Quill8 }`, with:
+    - `fn name(self) -> &'static str`, giving `p11_full`, `p12_full`, `b12_full`, `q8_full`
+    - `fn file_stem(self) -> &'static str`, giving `RuneScape-Plain-11` etc.
+    - `const ALL: [Face; 4]`
+  - `pub fn djb2(name: &str) -> i32`, the Java-int form `h = c + ((h << 5) - h)`.
+  - `pub fn decode_container(b: &[u8]) -> Result<Vec<u8>, FontError>`:
+    - Layout: `type u8, clen i32`, then for types 1 and 2 `ulen i32`, then `clen` bytes.
+    - Type 0 is none, 1 is bzip2 and 2 is gzip.
+    - bzip2 data has no header: prepend `BZh1` before decoding.
+    - Check that the decoded length equals `ulen`.
+  - `pub fn find_group(reftable: &[u8], name_hash: i32) -> Result<Option<u32>, FontError>`:
+    - Header: protocol 5–7; a revision `i32` if protocol ≥ 6; flags; a count (u16, or a bigSmart for protocol 7).
+    - Then group-id deltas, then name hashes when `flags & 1` is set.
+    - Return an error for an unknown protocol.
+  - `pub struct Glyph { pub offset_x: i32, pub offset_y: i32, pub width: u32, pub height: u32, pub lit: Vec<bool> }`
+  - `pub fn decode_sprites(b: &[u8]) -> Result<Vec<Glyph>, FontError>`: footer-based sprite group (see research §4). Bit 0 of the per-frame flags means column-major. Index 0 is transparent.
+  - `pub struct Metrics { pub advances: [u8; 256], pub ascent: u8 }` and `pub fn parse_metrics(b: &[u8]) -> Result<Metrics, FontError>`: exactly 257 bytes.
+  - `pub fn build_ttf(face: Face, glyphs: &[Glyph], m: &Metrics) -> Result<Vec<u8>, FontError>`:
+    - Requires exactly 256 glyphs.
+    - cmap maps cp1252 code points (byte `b` → its Unicode character).
+    - Each lit pixel run becomes square on-curve contours.
+    - Glyph placement: `left = offset_x`, `top = ascent - offset_y`.
+  - `pub fn latest_cache_id(caches_json: &str) -> Result<u32, FontError>`: the newest entry by `timestamp` with `game == "oldschool"` and `environment == "live"`.
+  - `pub fn fetch_fonts() -> Result<Vec<(Face, Vec<u8>)>, FontError>`. It fetches:
+    - `https://archive.openrs2.org/caches.json`
+    - `.../caches/runescape/{id}/archives/255/groups/8.dat` and `.../13.dat`
+    - for each face, `.../archives/8/groups/{g}.dat` and `.../archives/13/groups/{g}.dat`
+    - Then it builds all four faces. If any face fails, the whole call returns `Err`.
+  - `pub fn save_fonts(dir: &Path, fonts: &[(Face, Vec<u8>)]) -> io::Result<()>`: atomic (temp file + rename), one `<file_stem>.ttf` per face.
+  - `pub fn load_fonts(dir: &Path) -> Vec<(Face, Vec<u8>)>`: faces whose file is missing or fails to parse are left out. The editor maps the result into `RsFonts`.
+
+**No Jagex data in the repo:** test fixtures are synthesised inside the tests, by encoding a tiny sprite group, metrics and containers in test helpers. Never commit downloaded groups or generated TTFs. The live test is `#[ignore]`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```rust
+#[test] fn djb2_known_values() { assert_eq!(djb2("p11_full"), -342013218); assert_eq!(djb2("p12_full"), -313384067);
+    assert_eq!(djb2("b12_full"), 1057075019); assert_eq!(djb2("q8_full"), -1097177625); }
+#[test] fn container_none_gzip_bzip2_roundtrip() { /* encode b"hello" as type 0, 2 (flate2), 1 (bzip2 with the "BZh1" header stripped) → decode == b"hello"; a wrong ulen → Err */ }
+#[test] fn find_group_by_name_protocol_6_and_7() { /* synthetic ref tables (flags 1, groups [3, 494, 495], hashes [1, djb2("p11_full"), djb2("p12_full")]) → Some(494) / Some(495); unknown hash → None; protocol 4 → Err */ }
+#[test] fn decode_sprites_row_and_column_major() { /* synthetic 2-frame group: frame 0 row-major 2x1 [1,0], frame 1 column-major 1x2 [0,1] with offsets (1,2),(0,3) → lit and offsets as encoded */ }
+#[test] fn parse_metrics_requires_257_bytes() { /* 257 bytes → advances[65] and ascent as given; 256 bytes → Err */ }
+#[test] fn build_ttf_parses_and_maps_cp1252() { /* 256 synthetic glyphs ('A' = 0x41 has a 2x2 block, advance 7) → ttf_parser::Face::parse ok; glyph_index('A') some; advance of 'A' == 7 * units-per-pixel; glyph_index('€') (cp1252 0x80) some; 255 glyphs → Err */ }
+#[test] fn latest_cache_id_picks_newest_oldschool_live() { /* JSON with an older oldschool/live, a newer runescape entry, a newest oldschool/beta → id of the oldschool/live one */ }
+#[test] fn failed_refresh_keeps_existing_fonts() { /* save_fonts(dir, good); simulate a failed fetch (Err) handled by the editor's refresh fn → files in dir are byte-identical to before */ }
+#[test] #[ignore] fn live_openrs2_builds_four_fonts() { /* fetch_fonts() → 4 faces, each parses with ttf_parser */ }
+```
+
+Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankstander`, next to the refresh function.
+
+- [ ] **Step 2: Run them and confirm they fail.** `cargo test -p osrs-fonts`
+- [ ] **Step 3: Implement the modules.** Port `bitmapFont.ts` closely: tables, checksums and `checkSumAdjustment`. Its glyph-to-TTF logic is MIT; keep the notice.
+- [ ] **Step 4: Run them and confirm they pass.** Then run `cargo test -p osrs-fonts -- --ignored` once, with network, and record the output in the report.
+- [ ] **Step 5: Wire the editor.**
+  - **Start-up:** `load_fonts(app_data/fonts)` → `RsFonts` → `install_fonts`.
+  - **Sync screen:** a "Refresh fonts" button runs `fetch_fonts` on the background job thread, then calls `save_fonts` and re-runs `install_fonts`.
+  - **Failure:** a failed refresh shows the error in Results and keeps the current fonts.
+  - **Crisp text:** set font sizes to whole multiples of each face's pixel height at the current `pixels_per_point`.
+  - On Android, `app_data` is the directory where the item-list cache already lives.
+- [ ] **Step 6: Check by hand on desktop.** Refresh the fonts with network access, restart, and capture a window screenshot without input injection to `task-10c-fonts.png`. Build the APK for the user's phone check.
+- [ ] **Step 7: Commit:** `git commit -m "Build RuneScape fonts from OpenRS2 at run time"`
+
+---
+
 ### Task 11: Bank editor (tags, grid, picker, bank swaps panel)
 
 **Files:**
@@ -820,6 +987,551 @@ Expected:
 - [ ] **Step 3: Implement the functions and the view.** The view is a searchable list with a delete button per row, and an add field with item-name suggestions. It's disabled when prefs are `Locked`.
 - [ ] **Step 4: Run the tests and confirm they pass.**
 - [ ] **Step 5: Commit**: `git commit -m "Add hidden ground items editor"`
+
+---
+
+### Task 12b: Menu options from the game cache (`osrs-menus`)
+
+**Spec:** theme addendum, "Addendum 2: swap editing redesign and full menu options".
+
+**Files:**
+- Create: `crates/osrs-menus/` with these modules:
+  - `src/lib.rs`: `MenuIndex`, save/load, the freshness check.
+  - `src/itemdef.rs`: item definition decode.
+  - `src/npcdef.rs`: NPC definition decode.
+  - `src/archive.rs`: split a multi-file JS5 group into files.
+- Reuse `osrs-fonts`'s container decode, reftable parsing and OpenRS2 fetch. Move them into a small shared module, or make `osrs-fonts` export them. Do not copy them.
+- Modify: `bankstander` (start-up check, "Refresh menus" button, fallback wiring).
+
+**Interfaces:**
+- **Consumes:** from `osrs-fonts` (Task 10c), `decode_container`, `latest_cache_id` and the HTTP agent settings (User-Agent `bankstander`, timeouts, body cap).
+- **Produces:**
+  - `pub struct MenuIndex { pub cache_id: u32, pub build: Option<u32>, items: BTreeMap<String, ItemMenus>, npcs: BTreeMap<String, Vec<String>> }`
+  - `pub struct ItemMenus { pub inventory: Vec<String>, pub worn: Vec<String>, pub ground: Vec<String> }`. Each list is in game order, with null and `"hidden"` entries removed and duplicate names merged.
+  - `fn item(&self, name: &str) -> Option<&ItemMenus>` and `fn npc(&self, name: &str) -> Option<&[String]>`. Both look names up case-insensitively, as the swap file does.
+  - `pub fn split_group(data: &[u8], file_count: usize) -> Result<Vec<Vec<u8>>, MenuError>`: the JS5 multi-file group trailer (chunk count byte at the end, then delta-encoded chunk sizes). Follow RuneLite `ArchiveFiles.loadContents` and cite it. File ids come from the reftable.
+  - `pub fn decode_item(id: u32, b: &[u8]) -> Result<ItemDef, MenuError>`: opcode loop per RuneLite `ItemLoader` (cite it). It must decode every opcode, so that unknown ones don't desync the stream. It keeps the name (op 2), ground options (30–34), inventory options (35–39) and the params map (op 249); worn options are params 451–458.
+  - `pub fn decode_npc(id: u32, b: &[u8]) -> Result<NpcDef, MenuError>`: per RuneLite `NpcLoader`. It keeps the name and options 30–34.
+  - An unknown opcode is an `Err` for that one definition. The entry is skipped and counted, and the whole build fails only if more than 1% of entries fail.
+  - `pub fn fetch_index() -> Result<MenuIndex, MenuError>`. It fetches:
+    - archive 255 group 2 (reftable for index 2)
+    - archive 2 group 10 (items) and group 9 (NPCs)
+    - then splits, decodes and builds the index
+  - Notes (OSRS data):
+    - Items with noted or placeholder templates have no own options; skip them.
+    - Inventory option 4 defaults to "Drop" when null, per the client.
+    - Bounds are as in Task 10c: container cap 16 MiB, and file counts are bounded by the reftable.
+  - `pub fn save_index(dir, &MenuIndex)` writes atomically (temp file + rename) in a compact format (bincode or serde_json). `pub fn load_index(dir) -> Option<MenuIndex>` returns `None` on a missing or corrupt file.
+  - `pub fn newer_build_available(saved: &MenuIndex, caches_json: &str) -> bool`.
+  - Editor-side:
+    - `fn options_for(index: Option<&MenuIndex>, swaps: &SwapFile, name: &str, kind: OptionsKind) -> Vec<String>`
+    - `enum OptionsKind { Any, BankWithdraw, BankDeposit }`
+    - It returns the spec's option sets: for an item, the inventory options followed by the worn options; for an NPC, its options; for bank lines, the fixed withdraw/deposit sets plus the item's inventory options (deposit only) plus custom `Withdraw-N` from the file.
+    - It always merges in the options already present in the swap file for that name, then de-duplicates.
+    - With no index, it gives the swap-file options plus the bank defaults.
+
+**No Jagex data in the repo:** tests synthesise item and NPC definitions and multi-file groups with test encoders. The live test is `#[ignore]` and asserts that `Ardougne cloak 3` offers `Monastery Teleport` and `Farm Teleport`, and that `Banker` offers `Talk-to`, `Bank` and `Collect`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `split_group_two_chunks`
+  - `decode_item_names_and_options` (inventory ops, op 4 default "Drop", params 451+ worn)
+  - `decode_item_skips_all_known_opcodes` (a definition using many opcodes, ending at 0)
+  - `decode_npc_options`
+  - `unknown_opcode_fails_that_entry_only`
+  - `index_lookup_case_insensitive`
+  - `save_load_roundtrip_and_corrupt_is_none`
+  - `newer_build_detected`
+  - `options_for_bank_withdraw_and_deposit`
+  - `options_for_falls_back_without_index`
+  - `#[ignore] live_index_has_cloak_and_banker`
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run the ignored live test once and record its output.
+- [ ] **Step 5: Wire the editor.**
+  - On start-up: load the index, then run the background freshness check through the job mechanism, with `catch_unwind` as in Task 10c.
+  - The "Refresh menus" button goes on the Sync screen.
+  - A failed refresh keeps the existing index and reports the error in Results.
+- [ ] **Step 6: Commit:** `git commit -m "Build item and NPC menu options from the OpenRS2 cache"`
+
+---
+
+### Task 12c: Swap editor redesign (option list, available options, guided add)
+
+**Spec:** theme addendum, Addendum 2.
+
+**Files:**
+- Modify: the swaps view (`ui/swaps.rs` and its `LineEditor`), and the bank swaps panel (`ui/bank/side.rs`).
+- Modify: `swaps_state.rs` only if a new pure operation is needed.
+
+**Interfaces:**
+- **Consumes:** `options_for` and `OptionsKind` (Task 12b); `swaps_state` (Task 10); widgets (Task 10b).
+- **Produces:** one shared option-list editor used by the swaps view and the bank swaps panel. The bank panel uses `OptionsKind::BankWithdraw` / `OptionsKind::BankDeposit`, keyed by the line's category.
+
+**Behaviour:**
+- **Edit mode rows:** one row per option: drag handle, name, deprioritise toggle, and a remove "x" inside the row. Rows are at least `min_touch()` tall. Drag to reorder.
+- **Available options:** chips for `options_for(...)` minus the options already used. Tap one to append it. A "custom..." chip opens free-text entry through `text_input::field`.
+- **"+ swap":** enter the name (with suggestions from ItemDb or the index), then the screen shows the full menu with the default order preselected. Confirm calls `add_short_line` with the chosen order.
+- **View mode stays as it is:** chips; tap to deprioritise, drag to reorder, hold for the menu.
+- **Session rule:** edits go through `apply_edit` (try on a copy, then `swaps_mut()` only when the result changed).
+- **Swap-line rules:** never prune different option sets; only exact duplicates are removed.
+- **Landscape (user feedback):** when the height is short, the header (Entry/Alt tabs, search, filter, hint) scrolls away with the list. The bottom action bar sits below the list and never covers rows, in view mode, edit mode and the guided add.
+
+- [ ] **Step 1: Write the failing harness tests (egui_kittest, never OS-level input):**
+  - `edit_row_remove_removes_that_option`
+  - `available_options_append`
+  - `add_swap_shows_full_menu_and_saves_order` (with a synthetic `MenuIndex` containing Ardougne cloak 3)
+  - `bank_panel_withdraw_offers_bank_set`
+  - `rows_fit_phone_width` (360 and 412 wide)
+  - `landscape_list_has_room_and_bar_does_not_overlap` (915x412: in edit mode on a 7-option line, every row rect is above the action bar's top, and the list's visible height is at least half the screen)
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Take `#[ignore]` screenshots of edit mode, guided add and the bank panel at 412x915 and 915x412.
+- [ ] **Step 5: Commit:** `git commit -m "Redesign swap editing around an option list with the item's full menu"`
+
+---
+
+### Task 12d: Herb labels on item slots (Item Identification style)
+
+**Spec:** theme addendum, "Addendum 3: herb labels".
+
+**Files:**
+- Create: `crates/bankstander/src/herb_labels.rs`, for the name table, classification and settings.
+- Modify: `ui/widgets.rs` (`item_slot` draws the label), and `ui/sync.rs` (the "Display" section).
+- Modify: the app's settings persistence. Reuse the fonts data dir and an atomic write.
+
+**Interfaces:**
+- `pub enum HerbKind { Seed, Clean, Grimy }`
+- `pub enum LabelLength { Short, Medium }`
+- `pub struct LabelSettings { pub seeds: bool, pub herbs: bool, pub grimy: bool, pub length: LabelLength }`
+  - `Default` is all on, with `Short`.
+  - `fn load(dir) -> LabelSettings` and `fn save(dir, &LabelSettings) -> io::Result<()>`
+- `pub fn classify(item_name: &str) -> Option<(HerbKind, usize)>`, where the `usize` is the herb's table index. It's case-insensitive.
+- `pub fn label(item_name: &str, s: &LabelSettings) -> Option<(&'static str, HerbKind)>` returns `None` when the kind is switched off.
+- `item_slot` gets the label from the app's current `LabelSettings`. Store it in egui memory/context data, or pass it in; avoid threading a new parameter through every call site if a context-stored value is cleaner.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `classify_seed_clean_grimy` covers "Ranarr seed", "Ranarr weed", "Grimy ranarr weed", "Guam leaf", "Dwarf weed seed", "Torstol" and "Grimy torstol".
+  - `classify_ignores_others` covers "Ranarr potion (unf)" → None (potions aren't in scope), "Bird nest" → None, and "Seed box" → None.
+  - `label_respects_switches_and_length` checks "R" for Short, "Ranarr" for Medium, and None when `herbs` is off.
+  - `settings_roundtrip_and_corrupt_is_default`.
+  - The harness test `bank_grid_shows_herb_label` uses a synthetic tag holding a Ranarr seed id and an ItemDb that names it. It asserts the label text is present, and absent after the switch is turned off.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.** Copy the short/medium strings from RuneLite's `ItemIdentification.java` source (fetch it), not from memory, and credit it as the spec says.
+- [ ] **Step 4: Run them and confirm they pass.** Take an `#[ignore]` screenshot of a bank tag with seeds, clean herbs and grimy herbs at 412x915. The layout test must still pass with the Display section added.
+- [ ] **Step 5: Commit:** `git commit -m "Label herbs, grimy herbs and herb seeds on item slots"`
+
+---
+
+### Task 12e: Object menus, bank options only on bank lines, sorted by default, build label
+
+**Spec:** theme addendum, "Addendum 4".
+
+**Files:**
+- Modify: `osrs-menus` (loc decoding, index format), and `swaps_state.rs` (`options_for`).
+- Modify: the swaps view, the action bar, and session load/save ordering.
+- Modify: `ui/sync.rs` (build label), and `build.rs` or an env var for the git hash.
+
+**Interfaces:**
+- `pub fn decode_object(id: u32, b: &[u8]) -> Result<ObjectDef, MenuError>`, following RuneLite `ObjectLoader` (cite it). It decodes every opcode and keeps the name and actions 30–34.
+- `MenuIndex::object(&self, name) -> Option<&[String]>`, with the format version bumped.
+- `options_for`: `Any` = item, NPC and object options. The bank sets go only to `BankWithdraw`/`BankDeposit`. The `BANK_DEFAULTS` fallback under `Any` is removed.
+- `pub fn sort_lines(f: &mut SwapFile)`: a stable, case-insensitive sort by trimmed name. It's applied at load (the result becomes the baseline) and before encoding on save.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `decode_object_actions`
+  - `index_object_lookup` (synthetic)
+  - `options_for_npc_has_no_bank_options`
+  - `options_for_unknown_name_has_no_bank_defaults`
+  - `options_for_object_from_index`
+  - `sort_is_stable_for_same_name`
+  - `load_sorted_is_not_dirty`
+  - `added_line_lands_sorted`
+  - `no_sort_button`
+  - `sync_shows_build_label`
+  - Extend the `#[ignore]` live test: "Bank booth" offers "Bank", and "Spirit tree" offers "Travel".
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Also run the live test once. The layout test must keep passing.
+- [ ] **Step 5: Commit:** `git commit -m "Add object menus, keep bank options to bank lines, sort swaps by default, show build"`
+
+---
+
+### Task 12f: Shop buy/sell menus and profile labels
+
+**Spec:** theme addendum, "Addendum 5".
+
+**Files:**
+- Modify: `osrs-formats` (the category check, tightened), and `swaps_state.rs` (`OptionsKind`, `options_for`, `default_menu`, `of_line`).
+- Modify: the swaps view (the filter tab and the guided add kind choice).
+- Modify: `osrs-formats` prefs (a string accessor for key `0x0234`).
+- Modify: `ui/sync.rs` and the Results/report labels (profile labels and the shared-profile note).
+
+**Interfaces:**
+- `OptionsKind` gains `ShopBuy` and `ShopSell`.
+- The `Category` filter gains `Shop`, which matches `Buy <n>` / `Sell <n>` / `Buy X` / `Sell X`.
+- `Withdraw`/`Deposit` match only real bank amounts (number, X, All, All-but-1), the same rule as `of_line`.
+- `pub fn profile_name(p: &Prefs) -> Option<String>` returns key `0x0234` as a string: trimmed, with empty giving `None`.
+- `pub fn profile_label(profile: &str, name: Option<&str>) -> String` gives "u0 · Name", or "u0" with no name.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `shop_line_kinds`: "Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value" is ShopBuy, and "Battlestaff,Sell 1,Value" is ShopSell.
+  - `bank_line_not_offered_shop_options`
+  - `shop_line_not_offered_bank_options`
+  - `item_line_offered_neither`
+  - `category_bank_booth_deposit_box_is_not_deposit`
+  - `shop_filter_tab_lists_shop_lines`
+  - `guided_add_buy_preselects_shop_menu`
+  - `profile_name_from_prefs`: the u0 fixture gives "Test Main", and a missing key gives None.
+  - `profile_label_fallback`
+  - `sync_shows_profile_labels_and_note`
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** The layout test must keep passing at all three sizes, with long names.
+- [ ] **Step 5: Commit:** `git commit -m "Add shop buy/sell swap kinds and label profiles with their account name"`
+
+---
+
+### Task 12g: Accounts in osrs-sync (discovery, names, pull/push per account)
+
+**Spec:** `docs/superpowers/specs/2026-12-03-bankstander-accounts-design.md` (approved).
+
+**Files:**
+- Modify: `crates/osrs-sync/src/{layout,fs,rootfs,ops,backup}.rs`, plus a new `accounts.rs`.
+- Modify: `osrs-formats` prefs (the string accessor for key `0x0234`).
+- Modify: the bankstander call sites, only enough to compile and keep today's screens working on the first discovered account per profile. The real UI comes in 12h.
+
+**Interfaces:**
+- `Layout` holds users roots instead of account dirs:
+  - `u0_users` = `/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users`
+  - `u10_users` = `/data/user/10/…/users`
+  - `pc_users` = `%LOCALAPPDATA%\Jagex\Old School Runescape\users`
+- `pub enum Place { U0, U10, Pc }`, which replaces `Profile` for game sides. `pub struct AccountId { pub place: Place, pub id: String }`.
+  - `fn key(&self) -> String` returns `"u0-5555555555555555555"`.
+  - `fn base(&self, l: &Layout) -> Option<PathBuf>`.
+- `Fs::list_dir(&self, p: &Path) -> io::Result<Vec<String>>` returns names only. Implement it for LocalFs, MemFs and RootFs. RootFs runs it via `su` with `ls -1A`, quoted with `sh_quote`. Names containing `/` or newlines are rejected, and anything that isn't a decimal id is skipped.
+- `pub fn discover(fs, l) -> Vec<AccountId>` returns the folders that hold at least one of the three files, sorted by place and then id.
+- `pub fn account_name(prefs_bytes: &[u8]) -> Option<String>` reads key `0x0234` (trimmed, non-empty). `pub fn display_names(accts: &[(AccountId, Option<String>)]) -> Vec<String>`:
+  - "Name · u0"
+  - "… 5555 · u0" when there's no name
+  - the last 4 digits are added when the same name belongs to different ids
+- Working copies:
+  - `current_dir_for(a) = sync_dir/current/<key>/`, with files named as in the game (`entryswaps.dat` …).
+  - `backup_dir_for(a) = sync_dir/osrs_backups/<key>/`.
+- `pull(fs, l, now) -> Report` pulls every discovered phone account (U0/U10) to its own current dir, with a backup of the old copy. `pull_pc` does the same for PC accounts.
+- `push(fs, l, from: &AccountId, to: &[AccountId], now) -> Result<Report, Refused>`:
+  - It's refused while the game runs.
+  - Each target must be in `discover()`; otherwise `Refused::UnknownAccount`, and nothing is written.
+  - `from == to` means "each to itself".
+  - Backups are written per target.
+  - The PC variants keep their existing guard (`NoPcClient`).
+- `save_profile`/`SaveTarget` take an `AccountId` (game) or a current dir.
+- Report lines name accounts by key; the UI maps keys to display names. `Subject::Copied` ends carry `AccountId`.
+
+- [ ] **Step 1: Write the failing tests** (MemFs with u0 accounts A=fixture id and B, u10 account C=fixture id, and PC A):
+  - `discover_finds_all_with_files` (an empty folder or a non-numeric name is skipped)
+  - `account_name_from_prefs_fixture` (u0 fixture → "Test Main")
+  - `display_names_fallbacks_and_duplicates`
+  - `pull_copies_every_account`
+  - `push_to_ticked_targets_only`
+  - `push_refuses_undiscovered_target`
+  - `push_refused_while_game_runs`
+  - `each_to_itself`
+  - `rootfs_list_dir_script_quotes_path`
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace`; the existing editor tests must still pass, with minimal call-site changes.
+- [ ] **Step 5: Commit:** `git commit -m "Discover Jagex accounts and sync per account"`
+
+---
+
+### Task 12h: Accounts in the editor (open, pull/push dialog, labels)
+
+**Spec:** the accounts design (approved).
+
+**Files:**
+- Modify: `ui/sync.rs`, `session.rs` (it opens an `AccountId` game folder or its current dir), `app.rs` (it discovers accounts and reads their names in a background job), and the report wording.
+
+**Behaviour:**
+- **Open for editing:** a list of every account, showing the game folder and the `current/` copy, with display names. The names are read from each account's `preferences2.dat` and cached until the next refresh.
+- **Pull:** one button that pulls all accounts.
+- **Push:** a dialog with:
+  - the source account (`current/` copy)
+  - target checkboxes for every discovered account (phone accounts; PC accounts on Windows)
+  - two presets: "Each to itself" and "This account to all"
+  - a confirm screen listing each target and file
+- **Labels:**
+  - The status table and Results lines use display names ("Test Main · u0: entryswaps.dat -> current/").
+  - A one-line muted note says the settings are per Jagex account.
+- **Layout:** everything fits 360 px. The layout test gets 4 accounts and long names at all three sizes.
+
+- [ ] **Step 1: Write the failing harness tests:**
+  - `open_list_shows_all_accounts_by_name`
+  - `push_dialog_targets_and_presets`
+  - `push_confirm_lists_targets`
+  - `results_use_display_names`
+  - `names_load_in_background_and_refresh`
+  - layout with 4 accounts
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Edit and sync any Jagex account from the editor"`
+
+---
+
+### Task 12i: Keep each account's own name when pushing preferences2.dat
+
+**Spec:** accounts design, "Addendum: keep each account's own name on push".
+
+**Files:**
+- Modify: `osrs-formats/src/prefs.rs` (a raw string set/get that keeps the exact bytes).
+- Modify: `osrs-sync/src/{accounts,ops}.rs` (`push`, `push_pc`).
+- Modify: `bankstander/src/ui/sync.rs` (remove the name note).
+
+**Interfaces:**
+- `pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, FormatError>` in osrs-sync accounts. It returns `src` with key `0x0234` set to the target's raw value, or to empty when the target has no file or no key.
+- It must round-trip: `with_name_of(x, Some(x)) == x`, byte for byte.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `with_name_of_keeps_target_name_bytes`, using the u0 and u10 fixtures. The result's name is "Test Alt" when the target is u10, and every other record equals the source.
+  - `with_name_of_same_is_identity`
+  - `with_name_of_no_target_is_empty_name`
+  - `push_to_other_account_keeps_target_name` (MemFs)
+  - `push_each_to_itself_unchanged`
+  - `unparseable_source_prefs_fails_that_file_only`
+  - `confirm_has_no_name_note`
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace` and build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Keep each account's own name when pushing preferences"`
+
+---
+
+### Task 12j: Sync text wraps, Discard button, Edit on its own row
+
+**Source:** user feedback on APK v17 (2026-12-03), from screenshots.
+- On the Sync screen, the open file's status text ("not understood, can't be edited (file tru…") and the per-account note run past the right edge. The whole panel gets wider than the screen.
+- "If I got changes I'd like a discard button too."
+- "The edit button on swaps... I'd prefer it comes on the next row instead of being appended to the list of option swaps."
+
+**Files:**
+- Modify: `ui/sync.rs` (status rows, note, Save row).
+- Modify: `session.rs` (`discard`).
+- Modify: `ui/swaps.rs` (line view).
+
+**Behaviour:**
+- **Text wraps:** every status, error and note text on the Sync screen wraps inside the panel. That covers the file status per file, the hints, the per-account note and the Results lines. The file-name column keeps its width, and the status wraps under it if needed. Nothing may widen the panel beyond the screen.
+- **Discard:**
+  - **Where it shows:** next to Save. It is enabled only when there are unsaved changes.
+  - **Confirming:** tapping it opens the confirm dialog "Discard unsaved changes to <label>?", which lists the changed files. The dialog has "Discard" and "Cancel".
+  - **What it does:** Discard resets every changed file of the open session to its baseline, which is what was loaded. Nothing is written to disk.
+  - **Afterwards:** the swaps, bank and ground views show the reverted data. Open edit modes and bank selection reset safely, the same way as after a reload.
+  - `Session::discard(&mut self)` re-parses from the baseline bytes. Afterwards, nothing is dirty.
+- **Edit on its own row:** in the swaps view and the bank swaps panel, a line's "Edit" button sits on its own row below the line's option chips, left-aligned. It is never wrapped in with the chips.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `sync_status_text_wraps_at_360` (a long error status, measured at 360x800: no widget extends past the screen)
+  - `discard_reverts_all_dirty_files_and_is_not_dirty`
+  - `discard_needs_confirm`
+  - `discard_disabled_when_clean`
+  - `edit_button_on_its_own_row` (the Edit rect's top is below every chip's bottom on that line)
+  - The layout test still passes at all 3 sizes.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Wrap Sync text, add Discard, put Edit on its own row"`
+
+---
+
+### Task 12k: preferences2 tail as sections; first ground item and first tag on a fresh account
+
+**Source:** the user's alt account (a fresh account on u0). Its `preferences2.dat` showed as "not understood (file truncated)". The user shared the file locally; it must not be committed.
+
+**What the file showed:**
+- **Records:** version 5, count 411. The records parse fine.
+- **Tail:** the tail is only `00 00`. Main accounts have `00 01 00 03`, then a u16 count, then that many NUL-terminated names.
+- **Reading:** the tail is `u16 section_count`, then that many sections of the form `u16 kind, u16 n, n × string`. Kind 3 is the hidden ground items. A fresh account has 0 sections.
+- **No tags:** the file has no bank-tag records (keys `0x057a`–`0x057f` and the layouts at `0x05a2`–`0x05b3` are absent).
+
+**Files:**
+- Modify: `osrs-formats/src/prefs.rs` (the tail model), the tag read/write in osrs-formats, and `bank_state.rs` if needed.
+
+**Interfaces:**
+- `Prefs` keeps the tail as `Vec<TailSection>`, where `TailSection { kind: u16, names: Vec<String> }`.
+- `hidden_ground_items()` / `hidden_ground_items_mut()` read the kind-3 section. The mut accessor creates the kind-3 section on first use, and a file that is never changed keeps the 0 sections it had.
+- Encoding round-trips byte for byte for both layouts.
+- An unknown section kind still parses with the same layout, and is kept and written back unchanged.
+- `read_tags` on a file without tag records returns 0 tags.
+- `write_tags` with 1 or more tags on such a file inserts the needed records with the same keys, types and layout as a real file. Copy the record shapes from the u0 fixture: name strings at `0x057a+i`, and the three arrays per tag at `0x05a2+3i..`. They are inserted in ascending key order if the parser keeps records sorted; otherwise they are appended in the same relative order as the fixture. Document what the fixture shows.
+
+- [ ] **Step 1: Write the failing tests** (synthetic bytes: build a fixture-like file with 2 records and tail `00 00`):
+  - `parses_zero_section_tail`
+  - `zero_section_roundtrip_exact`
+  - `existing_fixtures_still_roundtrip` (u0, u10)
+  - `first_hidden_ground_item_creates_section`
+  - `fresh_file_has_no_tags`
+  - `first_tag_on_fresh_file_roundtrips_and_reads_back`
+  - `unknown_tail_section_kept`
+  - Also check once, without committing it, against the user's alt-account file (kept outside the repo): it parses and round-trips exactly. State the result in the report.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace` and build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Read the preferences2 tail as sections; first ground item and tag on a fresh account"`
+
+---
+
+### Task 12l: Delete a game account folder
+
+**Spec:** the accounts design, Addendum "delete an account folder". The dialog text, the refusal cases and what is kept are binding.
+
+**Files:**
+- `osrs-sync/src/ops.rs`: `delete_account`.
+- `fs.rs`/`rootfs.rs`: `remove_dir_all`.
+- `ui/sync.rs`: "Delete…" per account, plus the confirm dialog with the tick.
+- `ui::widgets`: a danger button, if there isn't one.
+- `session.rs`/`app.rs`: close an open, clean session for that account.
+
+**Interfaces:**
+- `pub fn delete_account(fs, l, a: &AccountId) -> Result<Report, Refused>`.
+  - `Refused::GameRunning`, `UnknownAccount` and `BadPath` come from osrs-sync.
+  - The "unsaved changes" refusal is checked in the editor before calling.
+- `Fs::remove_dir_all(&self, p)`. RootFs runs `rm -rf -- '<p>'` via su. The path is checked first to be `<users root>/<decimal id>`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `delete_removes_only_that_folder` (keeps `current/<key>/` and the backups)
+  - `delete_refused_while_game_runs`
+  - `delete_refused_undiscovered`
+  - `delete_refused_bad_path`
+  - `rootfs_remove_script_quotes_path`
+  - Harness tests: `delete_needs_tick`, `delete_cancel_keeps_folder`, `delete_refused_with_unsaved_edits`, `delete_closes_clean_session_and_relists`
+  - The layout test still passes at all 3 sizes.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Delete a game account folder from the Sync screen"`
+
+---
+
+### Task 12m: Item sprites in hidden ground items and swaps; Delete on its own row
+
+**Source:** user feedback on build 34356a3 (2026-12-03), from screenshots of Ground items and Sync. The user asked: "In the hidden items and menu swaps could it show the items inventory sprite. As for the delete option, put it on a new row instead of appended at the end of the buttons."
+
+**Files:**
+- Modify: `ui/ground.rs` and `ui/swaps.rs`, including the bank swaps panel if it lists swap lines.
+- Modify: `ui/sync.rs`, the account rows.
+- Modify: `ui::widgets`, if a shared "row icon" helper is needed.
+
+**Behaviour:**
+- **Sprites:**
+  - **Where:** each hidden ground-item row and each swap line whose name is an item shows that item's inventory sprite, left of the name.
+  - **Lookup:** use `ItemDb::id_for_name` and `Icons::texture`, the same source as the bank grid.
+  - **Size:** about 32 px tall, the bank's item_slot scale, and never taller than the row's text height plus padding. Rows keep their current height or grow only slightly.
+  - **No sprite:** names that are not items (NPCs, objects, wildcard patterns with `*`, unknown names) show no sprite. An empty slot of the same width keeps the names aligned.
+  - **Loading:** while a sprite is loading, the empty slot shows.
+  - **Matching:** case-insensitive and trimmed, as the game matches ground-item names.
+  - **Nothing written:** never write anything to the files; this is display only.
+  - **Offline:** with no item DB or icons offline, the screens look as today plus the empty slot, with no errors.
+- **Delete row:**
+  - On the Sync screen, each account's "Delete…" button sits on its own row below "Game folder" and "Copy in current/", **left-aligned**, at every width, including landscape 915 px where it must not join the button row.
+  - It stays red and is spaced at least one row gap from the buttons above.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `ground_row_shows_item_sprite`: the harness with an ItemDb and a preloaded icon texture; the row's image is present for "Bucket" and absent for "Gold*".
+  - `swap_line_shows_item_sprite_not_for_npc`
+  - `rows_aligned_without_sprite`: the name's x position is equal with and without a sprite.
+  - `delete_on_own_row_left_aligned_all_sizes`: the Delete rect's top is below the bottom of both buttons, and its left equals "Game folder"'s left, at 360, 412 and 915.
+  - The layout test still passes at all 3 sizes.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Build the APK.
+- [ ] **Step 5: Commit:** `git commit -m "Show item sprites in ground items and swaps; Delete on its own row"`
+
+---
+
+### Task 12n: Stackable items show the full stack
+
+**Source:** user, 2026-12-03: "For seed sprites I want it to always show the maximum seeds."
+
+**What the wiki gives** (checked 2026-12-03 on the Bucket API `infobox_item`):
+- **Every image, in order:** `image` lists all of an item's stack images, smallest stack first.
+  - Ranarr seed: `File:Ranarr seed 1.png` … `File:Ranarr seed 5.png`.
+  - Coins: `Coins 1.png` … `Coins 10000.png`.
+- **Today:** `parse_page` keeps only the first image, which is the one-seed picture.
+
+**Files:**
+- Modify: `osrs-items/src/lib.rs`.
+- Modify: `bankstander/src/icons.rs`.
+- Modify: `bankstander/src/app.rs`, where the item cache is loaded.
+
+**Behaviour and interfaces:**
+- **Item:** `Item` gains `#[serde(default)] pub icons: Vec<String>`. It holds every image of the row, without the `File:` prefix, in wiki order. `icon_file` stays the first image, for compatibility.
+- **Picking the icon:** `pub fn display_icon(&self) -> &str`.
+  - **Stack pictures:** `icons` are stack pictures when there are 2 or more and every one matches `<same base> <positive integer>.<ext>` (base identical, ignoring case), e.g. `Coins 1.png` ... `Coins 10000.png`. Then it returns the one with the **largest number**, compared numerically. There is no name check.
+  - **Everything else:** mixed bases, a single image, or no numeric suffix: it returns `icon_file` (the first image), as before.
+  - The icon loader uses `display_icon()`.
+- **Old item cache (`items.json`):**
+  - **Stale:** a cache from before this change has no `icons` on any item. When none of the loaded items has non-empty `icons`, the cache counts as stale.
+  - **Refetch:** the app re-fetches the list once, the same way as a missing cache. If that fetch fails, it keeps using the old cache and shows no new error.
+- **Saved pictures:** the icon disk cache is keyed by the icon file name, not the item id. A changed picture is then fetched fresh, and the old `<id>.png` files are simply never read again.
+  - **File name:** a safe file name built from the wiki name, e.g. `Ranarr_seed_5.png`. Bytes outside `[A-Za-z0-9._-]` become `_` or are percent-encoded, and the name is never a path.
+  - **Textures in memory:** the in-memory map stays keyed by id within a run.
+- **Scope:** seeds, coins, runes, arrows and other stackables (including tree seeds without "seed" in the name, such as Acorn) all show their biggest stack.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `parse_page_keeps_all_images` (a synthetic Bucket JSON with 5 seed images)
+  - `stack_display_icon_is_biggest_stack`: Ranarr seed 1..5 gives 5; Coins 1..10000 gives `Coins 10000.png`; an unordered list gives the max; mixed bases give the first; one image gives it; Rune arrow 1, 2, 5 gives 5.
+  - `old_cache_without_icons_is_stale`
+  - `icon_cache_keyed_by_file`: the `load_or_fetch` fetch callback is called again when the icon file changes for the same id, and the cache file name is safe for `../x.png`.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace`.
+- [ ] **Step 5: Commit:** `git commit -m "Show stackable items as their biggest stack sprite"`
+
+---
+
+### Task 12o: RuneLite icons only; opened folders use game names
+
+**Source:** the user, 2026-12-03:
+- **Icons:** "Only use runelite icons." This came after a comparison. RuneLite's `https://static.runelite.net/cache/item/icon/<id>.png` gives 36×32 PNGs drawn as the game draws them, and they already show the big stack (coins 995 is a pile, Ranarr seed 5295 is 5 seeds). Stack-size ids such as 1004 return 404.
+
+**Decisions (the controller's calls):**
+- **No wiki pictures at all.**
+  - The wiki item list (`osrs-items` `fetch_all`, `items.json`) stays, because the files store names and names → ids still comes from it.
+  - Only the picture source changes, to RuneLite by id. There is no fallback: when RuneLite has no icon (404) or fails, the row shows the empty slot.
+- **Remove the 12n code that only served wiki picture picking:**
+  - `Item.icons`, `display_icon`, the stale-cache probe, and the background stale refresh with its `refresh_rx`.
+  - The icon cache keyed by wiki file name.
+  - Old caches that still contain an `icons` field must still load; serde ignores the unknown field.
+  - Keep the guard that stops "Refresh items" from starting while a load is in flight.
+- **Icon cache:**
+  - New icons go in a new folder, `<cache>/item-icons/<id>.png`, so the old wiki PNGs in `<cache>/icons/` are never read.
+  - The old `<cache>/icons/` folder is deleted once, in the background and best effort, with no error shown.
+  - A 404 counts as "no icon" for the rest of the run (no 30 s retries). Other failures keep the existing retry.
+  - Requests send User-Agent `bankstander`.
+- **Remove the flat name style for opened folders:**
+  - `SaveTarget::Folder.suffix` and `FileKind::copy_name`.
+  - The desktop's "name style" choice when opening a folder.
+  - An opened folder now always uses game names (`entryswaps.dat` …) and backs up into `osrs_backups/<folder name>/`, or as `folder_target` maps it today for `current/<key>/`.
+
+**Files:**
+- `osrs-items/src/lib.rs`: `icon_url` and `fetch_icon` by id, and remove the 12n picking.
+- `bankstander/src/icons.rs`
+- `bankstander/src/app.rs`
+- `osrs-sync/src/{ops,fs,rootfs,layout,lib}.rs`
+- `bankstander/src/ui/sync.rs`
+- `bankstander/src/session.rs`
+- The affected tests.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `icon_url_is_runelite_by_id` (995 → `https://static.runelite.net/cache/item/icon/995.png`)
+  - `icon_cache_path_is_item_icons_id`
+  - `not_found_icon_not_retried`
+  - `old_items_cache_with_icons_field_loads`
+  - `opened_folder_uses_game_names`
+  - A grep check: no `copy_name` is left in the code.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace` and build the signed APK.
+- [ ] **Step 5: Commit:** `git commit -m "Use RuneLite item icons; opened folders use game names"`
 
 ---
 

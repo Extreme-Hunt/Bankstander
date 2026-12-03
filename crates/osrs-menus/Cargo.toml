@@ -1,0 +1,13 @@
+[package]
+name = "osrs-menus"
+version = "0.1.0"
+edition = "2021"
+description = "Item, NPC and object right-click menu options, built at run time from the newest OpenRS2 cache."
+
+[dependencies]
+osrs-js5 = { path = "../osrs-js5" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+osrs-js5 = { path = "../osrs-js5", features = ["testutil"] }

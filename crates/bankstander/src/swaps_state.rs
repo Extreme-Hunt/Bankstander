@@ -1,0 +1,770 @@
+//! Editing operations for the swaps view. UI-independent so the bank-swaps editor can
+//! reuse them. Lines are only ever removed when they are exact duplicates of another
+//! line; same name with a different option set is a different menu and is kept.
+
+use osrs_formats::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
+use osrs_menus::{ItemMenus, MenuIndex, REMOVE, USE};
+
+/// A withdraw line's menu in the bank (spec addendum 2, "Bank swaps panel"), in the
+/// game's order. Its "Placeholder" and "Examine" ([`WITHDRAW_MORE`]) are offered but
+/// never preselected: the client's own lines don't name them.
+const WITHDRAW: [&str; 6] = ["Withdraw-1", "Withdraw-5", "Withdraw-10", "Withdraw-X", "Withdraw-All", "Withdraw-All-but-1"];
+const WITHDRAW_MORE: [&str; 2] = ["Placeholder", "Examine"];
+/// A deposit line's menu starts with these; the item's own options 1..4 follow.
+const DEPOSIT: [&str; 5] = ["Deposit-1", "Deposit-5", "Deposit-10", "Deposit-X", "Deposit-All"];
+/// In every menu, never in a line the client writes; offered, not preselected.
+const EXAMINE: &str = "Examine";
+
+/// A name as the menu index keys it (`osrs_menus`: trimmed, lower case).
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Sorts the lines A-Z by trimmed name, ASCII case-folded, byte-wise (otherwise as
+/// `LC_ALL=C sort -s -f -t, -k1,1`). Stable: lines of one name keep their order, which the client
+/// relies on (it falls back to any saved order for a name). Applied at load and save.
+pub fn sort_lines(f: &mut SwapFile) {
+    f.lines.sort_by_cached_key(sort_key);
+}
+
+fn sort_key(l: &SwapLine) -> Vec<u8> {
+    l.name.trim().to_ascii_uppercase().into_bytes()
+}
+
+/// A shop's stock menu and the inventory's menu while a shop is open (spec theme
+/// addendum 5), in the game's order. "Examine" is offered, not preselected.
+const SHOP_BUY: [&str; 5] = ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50"];
+const SHOP_SELL: [&str; 5] = ["Value", "Sell 1", "Sell 5", "Sell 10", "Sell 50"];
+
+/// An option only the bank's menus have: never offered off the bank.
+fn is_bank_option(o: &str) -> bool {
+    is_withdraw(o) || is_deposit(o) || o == WITHDRAW_MORE[0]
+}
+
+/// An option only a shop's menus have: never offered off the shop.
+fn is_shop_option(o: &str) -> bool {
+    is_shop_buy(o) || is_shop_sell(o)
+}
+
+/// Which menu a line's options come from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum OptionsKind {
+    /// The item's inventory menu, or the NPC's or object's menu.
+    #[default]
+    Any,
+    /// The item's menu when worn (equipment): "Remove" and its worn options.
+    Worn,
+    BankWithdraw,
+    BankDeposit,
+    /// A shop's stock menu: "Value", "Buy 1", ...
+    ShopBuy,
+    /// The inventory's menu while a shop is open: "Value", "Sell 1", ...
+    ShopSell,
+}
+
+fn bare(o: &str) -> &str {
+    o.strip_prefix('-').unwrap_or(o)
+}
+
+impl OptionsKind {
+    /// The menu a line of category `c` reorders (a shop line: the stock menu first).
+    pub fn of(c: Category) -> OptionsKind {
+        match c {
+            Category::BankWithdraw => OptionsKind::BankWithdraw,
+            Category::BankDeposit => OptionsKind::BankDeposit,
+            Category::Shop => OptionsKind::ShopBuy,
+            Category::Item | Category::NpcObject => OptionsKind::Any,
+        }
+    }
+
+    /// The menu line `l` reorders:
+    /// - a line naming a bank amount (`Withdraw-14`, `Deposit-All`) is a bank line, also
+    ///   when some options are deprioritised (which makes its category NPC/object);
+    /// - a line naming a shop amount (`Buy 50`, `Sell X`) is a shop line;
+    /// - a line naming "Remove", or (with `index`) only options of the item's worn menu
+    ///   and some not in its inventory menu, is a worn line;
+    /// - otherwise the item's, NPC's or object's own menu (`Any`).
+    pub fn of_line(l: &SwapLine, index: Option<&MenuIndex>) -> OptionsKind {
+        let opts = || l.options.iter().map(|o| bare(o));
+        if opts().any(is_withdraw) {
+            return OptionsKind::BankWithdraw;
+        }
+        if opts().any(is_deposit) {
+            return OptionsKind::BankDeposit;
+        }
+        if opts().any(is_shop_buy) {
+            return OptionsKind::ShopBuy;
+        }
+        if opts().any(is_shop_sell) {
+            return OptionsKind::ShopSell;
+        }
+        if opts().any(|o| o == REMOVE) {
+            return OptionsKind::Worn;
+        }
+        if let Some(m) = index.and_then(|ix| ix.item(&l.name)) {
+            let (worn, inv) = (m.worn_menu(), m.inventory_menu());
+            let in_worn = |o: &str| worn.iter().any(|w| w == o);
+            let in_inv = |o: &str| inv.iter().any(|w| w == o);
+            if !worn.is_empty() && opts().all(in_worn) && opts().any(|o| !in_inv(o)) {
+                return OptionsKind::Worn;
+            }
+        }
+        // Not a bank amount above (e.g. an object's "Deposit-box"): the line's own menu,
+        // whatever its category says.
+        OptionsKind::Any
+    }
+}
+
+/// Does line `l` name an item, so its inventory sprite is shown? Bank, shop and worn
+/// lines do; an NPC or object line (an option the NPC/object menus own, or a
+/// deprioritised one) does not, even if an item has the same name. Otherwise the game's
+/// menus decide when they know the name, and a name they don't know counts as an item
+/// (the caller still needs the item list to know it).
+pub fn names_item(l: &SwapLine, index: Option<&MenuIndex>) -> bool {
+    if OptionsKind::of_line(l, index) != OptionsKind::Any {
+        return true;
+    }
+    if l.category() == Category::NpcObject {
+        return false;
+    }
+    match index {
+        Some(ix) if ix.item(&l.name).is_none() => ix.npc(&l.name).is_none() && ix.object(&l.name).is_none(),
+        _ => true,
+    }
+}
+
+/// The deposit side's options of an item: options 1..4 (the drop slot and the
+/// client's "Use" are not shown in the bank).
+fn bank_side(m: &ItemMenus) -> Vec<String> {
+    m.bank_side_ops().into_iter().filter(|o| o != USE).collect()
+}
+
+/// The options of the NPC and of the object named `name`, the NPC's first, each once
+/// (spec addendum 4: a name both have gets both lists). `None` when neither is known.
+fn npc_object_menu(index: Option<&MenuIndex>, name: &str) -> Option<Vec<String>> {
+    let ix = index?;
+    let (npc, object) = (ix.npc(name), ix.object(name));
+    if npc.is_none() && object.is_none() {
+        return None;
+    }
+    let mut out: Vec<String> = Vec::new();
+    for o in npc.into_iter().chain(object).flatten() {
+        if !out.contains(o) {
+            out.push(o.clone());
+        }
+    }
+    Some(out)
+}
+
+/// The game's own menu `kind` for `name`, in the game's order, as "+ swap" preselects
+/// it: the inventory menu (options 1..3, "Use", options 4..5), or else the NPC's and
+/// object's options; "Remove" and the worn options; the bank's Withdraw-* or Deposit-*
+/// and the item's options 1..4; the shop's Value and Buy-* or Sell-* amounts. `None`
+/// when the game menus don't know it. Never
+/// "Examine", sub-options or the swap file's extras: those are offered by
+/// [`options_for`].
+pub fn default_menu(index: Option<&MenuIndex>, name: &str, kind: OptionsKind) -> Option<Vec<String>> {
+    let item = index.and_then(|ix| ix.item(name));
+    let owned = |v: &[&str]| v.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+    match kind {
+        OptionsKind::Any => item.map(ItemMenus::inventory_menu).or_else(|| npc_object_menu(index, name)),
+        OptionsKind::Worn => item.map(ItemMenus::worn_menu).filter(|w| !w.is_empty()),
+        OptionsKind::BankWithdraw => Some(owned(&WITHDRAW)),
+        OptionsKind::BankDeposit => Some([owned(&DEPOSIT), item.map(bank_side).unwrap_or_default()].concat()),
+        OptionsKind::ShopBuy => Some(owned(&SHOP_BUY)),
+        OptionsKind::ShopSell => Some(owned(&SHOP_SELL)),
+    }
+}
+
+/// Every option `name` has in the menu `kind`: its [`default_menu`], then "Examine"
+/// (and the bank's "Placeholder"), the item's sub-options (destinations under "Rub" and
+/// the like, which a line may name as main entries), any NPC or object options of the
+/// same name, then what the swap file already has for this menu. The bank's options
+/// (Withdraw-*, Deposit-*, Placeholder) belong to the bank kinds only, and the shop's
+/// (Buy n, Sell n) to the shop kinds only; a name the game menus don't know gets only
+/// the file's options. See the spec's "Bank swaps panel", "Where the options come
+/// from" and theme addenda 4 and 5.
+pub fn options_for(index: Option<&MenuIndex>, swaps: &SwapFile, name: &str, kind: OptionsKind) -> Vec<String> {
+    let item = index.and_then(|ix| ix.item(name));
+    let npc_object = npc_object_menu(index, name);
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |o: &str| {
+        if !out.iter().any(|x| x == o) {
+            out.push(o.to_owned());
+        }
+    };
+    default_menu(index, name, kind).unwrap_or_default().iter().for_each(|o| add(o));
+    let bank = matches!(kind, OptionsKind::BankWithdraw | OptionsKind::BankDeposit);
+    let shop = matches!(kind, OptionsKind::ShopBuy | OptionsKind::ShopSell);
+    match kind {
+        OptionsKind::Any | OptionsKind::Worn => {
+            let known = item.is_some() || (kind == OptionsKind::Any && npc_object.is_some());
+            if known {
+                add(EXAMINE);
+            }
+            item.map(ItemMenus::sub_op_list).unwrap_or_default().iter().for_each(|o| add(o));
+            if kind == OptionsKind::Any {
+                npc_object.unwrap_or_default().iter().for_each(|o| add(o));
+            }
+        }
+        OptionsKind::BankWithdraw => WITHDRAW_MORE.iter().for_each(|o| add(o)),
+        OptionsKind::BankDeposit | OptionsKind::ShopBuy | OptionsKind::ShopSell => add(EXAMINE),
+    }
+    // What the file already has for this menu (custom Withdraw-N among them).
+    let key = name_key(name);
+    let lines = swaps.lines.iter().filter(|l| name_key(&l.name) == key && OptionsKind::of_line(l, index) == kind);
+    for o in lines.flat_map(|l| &l.options) {
+        let o = bare(o);
+        if !o.trim().is_empty() && (bank || !is_bank_option(o)) && (shop || !is_shop_option(o)) {
+            add(o);
+        }
+    }
+    out
+}
+
+/// How many lines of `f` are for `name` (any case).
+pub fn lines_named(f: &SwapFile, name: &str) -> usize {
+    let key = name_key(name);
+    f.lines.iter().filter(|l| name_key(&l.name) == key).count()
+}
+
+/// Names for the "+ swap" name field that contain `q` (any case): the swap file's own
+/// names first (those starting with `q` before the rest), then item names. At most
+/// `limit`, and none once `q` is one of them.
+pub fn name_suggestions(f: &SwapFile, db: &osrs_items::ItemDb, q: &str, limit: usize) -> Vec<String> {
+    let q = name_key(q);
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |n: &str| {
+        if !out.iter().any(|o| name_key(o) == name_key(n)) {
+            out.push(n.trim().to_owned());
+        }
+    };
+    let names = || f.lines.iter().map(|l| (name_key(&l.name), l.name.as_str()));
+    names().filter(|(k, _)| k.starts_with(&q)).for_each(|(_, n)| add(n));
+    names().filter(|(k, _)| !k.starts_with(&q) && k.contains(&q)).for_each(|(_, n)| add(n));
+    db.search(&q, limit).into_iter().for_each(|it| add(&it.name));
+    if out.iter().any(|n| name_key(n) == q) {
+        return Vec::new();
+    }
+    out.truncate(limit);
+    out
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwapsState {
+    pub filter: String,
+    pub category: Option<Category>,
+}
+
+impl SwapsState {
+    /// Indices of the lines matching the name filter (case-insensitive substring) and
+    /// the category, in file order.
+    pub fn visible(&self, f: &SwapFile) -> Vec<usize> {
+        let needle = self.filter.trim().to_lowercase();
+        (0..f.lines.len())
+            .filter(|&i| {
+                let l = &f.lines[i];
+                (needle.is_empty() || l.name.to_lowercase().contains(&needle))
+                    && self.category.is_none_or(|c| l.category() == c)
+            })
+            .collect()
+    }
+}
+
+/// Moves option `from` so it ends up at position `to` (the others shift).
+pub fn move_option(f: &mut SwapFile, line: usize, from: usize, to: usize) {
+    let Some(l) = f.lines.get_mut(line) else { return };
+    if from >= l.options.len() || to >= l.options.len() || from == to {
+        return;
+    }
+    let o = l.options.remove(from);
+    l.options.insert(to, o);
+    drop_duplicate(f, line);
+}
+
+/// If `line` is now an exact copy of another line, drops the later of the two.
+fn drop_duplicate(f: &mut SwapFile, line: usize) {
+    if let Some(other) = (0..f.lines.len()).find(|&j| j != line && f.lines[j] == f.lines[line]) {
+        f.lines.remove(line.max(other));
+    }
+}
+
+/// Adds or removes the `-` (deprioritised) prefix. If the line becomes an exact copy
+/// of another line, the later of the two is dropped.
+pub fn toggle_dash(f: &mut SwapFile, line: usize, opt: usize) {
+    let Some(o) = f.lines.get_mut(line).and_then(|l| l.options.get_mut(opt)) else { return };
+    *o = match o.strip_prefix('-') {
+        Some(rest) => rest.to_owned(),
+        None => format!("-{o}"),
+    };
+    drop_duplicate(f, line);
+}
+
+/// Appends an option, ignoring blanks, commas and options the line already has (with or without a `-`).
+pub fn add_option(f: &mut SwapFile, line: usize, opt: String) {
+    let opt = opt.trim().to_owned();
+    if opt.is_empty() || opt.contains(',') {
+        return;
+    }
+    let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
+    if let Some(l) = f.lines.get_mut(line) {
+        if !l.options.iter().any(|o| bare(o) == bare(&opt)) {
+            l.options.push(opt);
+            drop_duplicate(f, line);
+        }
+    }
+}
+
+pub fn remove_option(f: &mut SwapFile, line: usize, opt: usize) {
+    if let Some(l) = f.lines.get_mut(line) {
+        if opt < l.options.len() {
+            l.options.remove(opt);
+            drop_duplicate(f, line);
+        }
+    }
+}
+
+pub fn delete_line(f: &mut SwapFile, line: usize) {
+    if line < f.lines.len() {
+        f.lines.remove(line);
+    }
+}
+
+/// Adds a line naming only some options (the game puts those first), replacing an
+/// existing line with the same menu in its place. A new line goes in its A-Z place
+/// ([`sort_lines`]), after the name's other lines. Blank or comma-containing input is
+/// ignored.
+pub fn add_short_line(f: &mut SwapFile, name: &str, options: Vec<String>) {
+    let name = name.trim();
+    let options: Vec<String> = options.into_iter().map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect();
+    if name.is_empty() || name.contains(',') || options.is_empty() || options.iter().any(|o| o.contains(',')) {
+        return;
+    }
+    let line = SwapLine { name: name.to_owned(), options };
+    if f.lines.iter().any(|l| l.same_menu(&line)) {
+        f.upsert(line);
+    } else {
+        let key = sort_key(&line);
+        let at = f.lines.partition_point(|l| sort_key(l) <= key);
+        f.lines.insert(at, line);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osrs_menus::ItemMenus;
+
+    fn file(s: &str) -> SwapFile {
+        SwapFile::parse(format!("1\n{s}").as_bytes()).unwrap()
+    }
+    fn csv(f: &SwapFile) -> String {
+        String::from_utf8(f.to_bytes().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn filter_by_name_and_category() {
+        let f = SwapFile::parse(include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat")).unwrap();
+        let st = SwapsState { filter: "grimy".into(), category: Some(Category::Item) };
+        let v = st.visible(&f);
+        assert!(!v.is_empty());
+        for i in &v {
+            let l = &f.lines[*i];
+            assert!(l.name.starts_with("Grimy"));
+            assert_eq!(l.options, ["Clean", "Use", "Drop"]);
+        }
+        let all = SwapsState { filter: "grimy".into(), category: None }.visible(&f);
+        assert!(all.len() > v.len(), "Deposit-All lines only show without the category");
+    }
+
+    #[test]
+    fn move_option_reorders() {
+        let mut f = file("Zaff,Trade,Talk-to\n");
+        move_option(&mut f, 0, 1, 0);
+        assert_eq!(csv(&f), "1\nZaff,Talk-to,Trade\n");
+        move_option(&mut f, 0, 0, 5); // out of range: ignored
+        assert_eq!(csv(&f), "1\nZaff,Talk-to,Trade\n");
+    }
+
+    #[test]
+    fn toggle_dash_flips_prefix() {
+        let mut f = file("Guard,-Attack\n");
+        toggle_dash(&mut f, 0, 0);
+        assert_eq!(csv(&f), "1\nGuard,Attack\n");
+        toggle_dash(&mut f, 0, 0);
+        assert_eq!(csv(&f), "1\nGuard,-Attack\n");
+    }
+
+    #[test]
+    fn toggle_dash_creating_exact_duplicate_dedupes() {
+        let mut f = file("X,a\nX,-a\n");
+        toggle_dash(&mut f, 1, 0);
+        assert_eq!(csv(&f), "1\nX,a\n");
+    }
+
+    #[test]
+    fn toggle_dash_keeps_other_menus_of_same_name() {
+        let mut f = file("X,a,b\nX,-a,b\nX,a\n");
+        toggle_dash(&mut f, 1, 0);
+        assert_eq!(csv(&f), "1\nX,a,b\nX,a\n");
+    }
+
+    #[test]
+    fn add_short_line_edits_existing_same_menu() {
+        let mut f = file("Avantoe,Deposit-All\n");
+        add_short_line(&mut f, "Avantoe", vec!["Deposit-All".into()]);
+        assert_eq!(f.lines.len(), 1);
+    }
+
+    #[test]
+    fn add_short_line_keeps_full_line() {
+        let mut f = file("Grimy torstol,Deposit-All,Deposit-5,Deposit-10,Deposit-X,Deposit-1\n");
+        add_short_line(&mut f, "Grimy torstol", vec!["Deposit-All".into()]);
+        assert_eq!(f.lines.len(), 2);
+    }
+
+    #[test]
+    fn add_remove_delete() {
+        let mut f = file("X,a\nY,b\n");
+        add_option(&mut f, 0, " c ".into());
+        add_option(&mut f, 0, "a".into()); // duplicate ignored
+        add_option(&mut f, 0, "".into());
+        assert_eq!(csv(&f), "1\nX,a,c\nY,b\n");
+        remove_option(&mut f, 0, 0);
+        assert_eq!(csv(&f), "1\nX,c\nY,b\n");
+        delete_line(&mut f, 0);
+        assert_eq!(csv(&f), "1\nY,b\n");
+    }
+
+    #[test]
+    fn add_option_ignores_dash_variant() {
+        let mut f = file("X,-Foo
+");
+        add_option(&mut f, 0, "Foo".into());
+        assert_eq!(csv(&f), "1
+X,-Foo
+");
+    }
+
+    #[test]
+    fn move_add_remove_creating_exact_duplicate_dedupe() {
+        let mut f = file("X,a,b
+X,b,a
+");
+        move_option(&mut f, 1, 0, 1);
+        assert_eq!(csv(&f), "1
+X,a,b
+");
+        let mut f = file("X,a
+X,a,b
+");
+        remove_option(&mut f, 1, 1);
+        assert_eq!(csv(&f), "1
+X,a
+");
+        let mut f = file("X,a,b
+X,a
+");
+        add_option(&mut f, 1, "b".into());
+        assert_eq!(csv(&f), "1
+X,a,b
+");
+    }
+
+    fn menus() -> MenuIndex {
+        // Slots as in the live cache (2778).
+        let cloak = ItemMenus::from_ops(["", "Wear", "Monastery Teleport", "Farm Teleport", "Drop"], &["Kandarin Monastery", "Ardougne Farm"]);
+        let mut glory = ItemMenus::from_ops(["", "Wear", "", "Rub", "Drop"], &["Edgeville", "Karamja"]);
+        glory.sub_ops[3] = vec!["Edgeville".into(), "Karamja".into(), "Draynor Village".into()];
+        let lobster = ItemMenus::from_ops(["Eat", "", "", "", "Drop"], &[]);
+        let banker = vec!["Talk-to".to_string(), "Bank".into(), "Collect".into()];
+        let items = [("Ardougne cloak 3".into(), cloak), ("Amulet of glory(4)".into(), glory), ("Lobster".into(), lobster)];
+        MenuIndex::from_parts(2778, Some(243), items, [("Banker".into(), banker)])
+    }
+
+    fn strs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn options_for_items_and_npcs_from_the_index() {
+        let ix = menus();
+        let f = file("ardougne cloak 3,-Farm Teleport,Wear,Rub
+Banker,Bank,Talk-to
+Ardougne cloak 3,Withdraw-1
+");
+        // The inventory menu, Examine, then what the file has that the index doesn't
+        // (any case, no `-`). The worn menu is a menu of its own.
+        let o = options_for(Some(&ix), &f, "Ardougne Cloak 3", OptionsKind::Any);
+        assert_eq!(strs(&o), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop", "Examine", "Rub"]);
+        let o = options_for(Some(&ix), &f, "Ardougne Cloak 3", OptionsKind::Worn);
+        assert_eq!(strs(&o), ["Remove", "Kandarin Monastery", "Ardougne Farm", "Examine"]);
+        let o = options_for(Some(&ix), &f, "Banker", OptionsKind::Any);
+        assert_eq!(strs(&o), ["Talk-to", "Bank", "Collect", "Examine"]);
+    }
+
+    #[test]
+    fn options_for_bank_withdraw_and_deposit() {
+        let ix = menus();
+        let f = file("Lobster,Withdraw-27,Withdraw-1
+Lobster,Deposit-All,Eat
+Lobster,Eat,Use
+Coal,Withdraw-3
+");
+        let w = ["Withdraw-1", "Withdraw-5", "Withdraw-10", "Withdraw-X", "Withdraw-All", "Withdraw-All-but-1", "Placeholder", "Examine"];
+        let o = options_for(Some(&ix), &f, "lobster", OptionsKind::BankWithdraw);
+        assert_eq!(strs(&o), [&w[..], &["Withdraw-27"]].concat(), "custom Withdraw-N of this item only");
+        let o = options_for(Some(&ix), &f, "Lobster", OptionsKind::BankDeposit);
+        assert_eq!(strs(&o), ["Deposit-1", "Deposit-5", "Deposit-10", "Deposit-X", "Deposit-All", "Eat", "Examine"]);
+        // Without the index: the fixed sets and the file.
+        let o = options_for(None, &f, "Lobster", OptionsKind::BankDeposit);
+        assert_eq!(strs(&o), ["Deposit-1", "Deposit-5", "Deposit-10", "Deposit-X", "Deposit-All", "Examine", "Eat"]);
+        assert_eq!(strs(&options_for(None, &f, "Coal", OptionsKind::BankWithdraw)), [&w[..], &["Withdraw-3"]].concat());
+    }
+
+    /// Without the index, or for a name it doesn't know: only what the file has for
+    /// this menu (the view adds "custom..."), never the bank's options.
+    #[test]
+    fn options_for_unknown_name_has_no_bank_defaults() {
+        let f = file("Ardougne cloak 3,Monastery Teleport,-Wear
+Ardougne cloak 3,Withdraw-1
+Mystery box,Open,Placeholder
+");
+        assert_eq!(strs(&options_for(None, &f, "Ardougne cloak 3", OptionsKind::Any)), ["Monastery Teleport", "Wear"]);
+        let ix = menus();
+        assert_eq!(strs(&options_for(Some(&ix), &f, "Mystery box", OptionsKind::Any)), ["Open"]);
+        assert_eq!(strs(&options_for(None, &f, "Mystery box", OptionsKind::Any)), ["Open"]);
+        assert!(options_for(None, &f, "Nobody", OptionsKind::Any).is_empty());
+        assert!(options_for(Some(&ix), &f, "Nobody", OptionsKind::Worn).is_empty());
+    }
+
+    /// The user's report: a banker was offered Withdraw-* and Deposit-* options.
+    #[test]
+    fn options_for_npc_has_no_bank_options() {
+        let f = file("Banker,Bank,Talk-to
+Banker,Withdraw-1
+Banker,Deposit-All
+");
+        let bank = |o: &String| o.starts_with("Withdraw-") || o.starts_with("Deposit-") || o == "Placeholder";
+        let ix = menus();
+        for index in [Some(&ix), None] {
+            let o = options_for(index, &f, "Banker", OptionsKind::Any);
+            assert!(!o.iter().any(bank), "{o:?}");
+            assert!(o.contains(&"Bank".to_string()) && o.contains(&"Talk-to".to_string()), "{o:?}");
+            let d = default_menu(index, "Banker", OptionsKind::Any).unwrap_or_default();
+            assert!(!d.iter().any(bank), "{d:?}");
+        }
+        assert_eq!(strs(&options_for(Some(&ix), &f, "Banker", OptionsKind::Any)), ["Talk-to", "Bank", "Collect", "Examine"]);
+    }
+
+    /// Objects ("Bank booth", "Spirit tree") get their actions like NPCs; a name both an
+    /// NPC and an object have gets both lists, the NPC's first.
+    #[test]
+    fn options_for_object_from_index() {
+        let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ix = menus().with_objects([
+            ("Bank booth".into(), strings(&["Use", "Bank", "Collect", "Deposit-box"])),
+            ("Spirit tree".into(), strings(&["Travel", "Talk-to"])),
+            ("Banker".into(), strings(&["Inspect", "Bank"])),
+        ]);
+        let f = file("Spirit tree,Talk-to,Travel\n");
+        let o = options_for(Some(&ix), &f, "bank booth", OptionsKind::Any);
+        assert_eq!(strs(&o), ["Use", "Bank", "Collect", "Deposit-box", "Examine"]);
+        assert_eq!(default_menu(Some(&ix), "Spirit tree", OptionsKind::Any).unwrap(), ["Travel", "Talk-to"]);
+        assert_eq!(strs(&options_for(Some(&ix), &f, "Spirit tree", OptionsKind::Any)), ["Travel", "Talk-to", "Examine"]);
+        assert_eq!(default_menu(Some(&ix), "Banker", OptionsKind::Any).unwrap(), ["Talk-to", "Bank", "Collect", "Inspect"]);
+        assert_eq!(default_menu(Some(&ix), "Bank booth", OptionsKind::Worn), None, "objects are not worn");
+        // "Deposit-box" is an object's action, not a bank deposit amount.
+        let l = SwapLine::from_csv("Bank booth,Deposit-box,Bank");
+        assert_eq!(OptionsKind::of_line(&l, Some(&ix)), OptionsKind::Any);
+    }
+
+    fn names(f: &SwapFile) -> Vec<String> {
+        f.lines.iter().map(|l| format!("{},{}", l.name, l.options.join(","))).collect()
+    }
+
+    /// A-Z by name, any case; lines of one name keep their order (the client falls back
+    /// to any saved order for a name, so which comes first matters).
+    #[test]
+    fn sort_is_stable_for_same_name() {
+        let mut f = file("b,1\nA,2\nLobster,Eat,Use\nlobster ,Withdraw-14\na,3\nB,4\nLobster,Withdraw-1\n");
+        sort_lines(&mut f);
+        assert_eq!(names(&f), ["A,2", "a,3", "b,1", "B,4", "Lobster,Eat,Use", "lobster ,Withdraw-14", "Lobster,Withdraw-1"]);
+        // As `LC_ALL=C sort -s -f -t, -k1,1`: the fixture is unchanged.
+        let b = include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat");
+        let mut f = SwapFile::parse(b).unwrap();
+        sort_lines(&mut f);
+        assert_eq!(f.to_bytes().unwrap(), b.to_vec());
+    }
+
+    #[test]
+    fn added_line_lands_sorted() {
+        let mut f = file("Apple,Eat\nBanker,Bank\nBanker,Talk-to,Bank\nZaff,Trade\n");
+        add_short_line(&mut f, "banker", vec!["Collect".into()]);
+        add_short_line(&mut f, "Mystery box", vec!["Open".into()]);
+        add_short_line(&mut f, "Aardvark", vec!["Pet".into()]);
+        assert_eq!(
+            names(&f),
+            ["Aardvark,Pet", "Apple,Eat", "Banker,Bank", "Banker,Talk-to,Bank", "banker,Collect", "Mystery box,Open", "Zaff,Trade"]
+        );
+        // Replacing a line with the same menu keeps its place.
+        add_short_line(&mut f, "Banker", vec!["Bank".into()]);
+        assert_eq!(f.lines.len(), 7);
+    }
+
+    #[test]
+    fn deposit_options_leave_out_what_the_bank_never_shows() {
+        // The drop slot (option 5) by slot, whatever its name ("Release" here).
+        let potion = ItemMenus::from_ops(["Drink", "", "Empty", "Check", "Release"], &[]);
+        let ix = MenuIndex::from_parts(1, None, [("Potion".into(), potion)], []);
+        let o = options_for(Some(&ix), &file("Potion,Deposit-All\n"), "Potion", OptionsKind::BankDeposit);
+        assert_eq!(strs(&o), ["Deposit-1", "Deposit-5", "Deposit-10", "Deposit-X", "Deposit-All", "Drink", "Empty", "Check", "Examine"]);
+        // The item's own menu keeps them, with the client's Use.
+        let o = options_for(Some(&ix), &file(""), "Potion", OptionsKind::Any);
+        assert_eq!(strs(&o), ["Drink", "Empty", "Use", "Check", "Release", "Examine"]);
+    }
+
+    #[test]
+    fn options_for_trims_names_like_the_index() {
+        let f = file("Lobster ,Deposit-All,Deposit-7\n");
+        let o = options_for(Some(&menus()), &f, " lobster", OptionsKind::BankDeposit);
+        assert!(o.contains(&"Deposit-7".to_string()), "{o:?}");
+        assert!(o.contains(&"Eat".to_string()), "{o:?}");
+    }
+
+    #[test]
+    fn name_suggestions_from_the_file_then_the_item_list() {
+        let item = |id, name: &str| osrs_items::Item { id, name: name.into(), variant: false };
+        let db = osrs_items::ItemDb::from_items(vec![item(1, "Ranarr seed"), item(2, "Ranarr weed"), item(3, "Grimy ranarr weed")]);
+        let f = file("ranarr weed,Clean\nBanker,Bank\nGrimy ranarr weed,Clean\n");
+        assert_eq!(name_suggestions(&f, &db, "ranarr", 6), ["ranarr weed", "Grimy ranarr weed", "Ranarr seed"]);
+        assert_eq!(name_suggestions(&f, &db, "ranarr", 2).len(), 2);
+        assert!(name_suggestions(&f, &db, "  ", 6).is_empty());
+        assert!(name_suggestions(&f, &db, "Banker", 6).is_empty(), "a whole name: nothing to suggest");
+    }
+
+    #[test]
+    fn options_kind_of_category() {
+        assert_eq!(OptionsKind::of(Category::BankWithdraw), OptionsKind::BankWithdraw);
+        assert_eq!(OptionsKind::of(Category::BankDeposit), OptionsKind::BankDeposit);
+        assert_eq!(OptionsKind::of(Category::NpcObject), OptionsKind::Any);
+        assert_eq!(OptionsKind::of(Category::Item), OptionsKind::Any);
+        let ix = menus();
+        let l = |s: &str| OptionsKind::of_line(&SwapLine::from_csv(s), Some(&ix));
+        assert_eq!(l("Coal,-Withdraw-1,Withdraw-All"), OptionsKind::BankWithdraw);
+        assert_eq!(l("Coal,-Deposit-All"), OptionsKind::BankDeposit);
+        assert_eq!(l("Coal,Deposit-All"), OptionsKind::BankDeposit);
+        assert_eq!(l("Guard,-Attack"), OptionsKind::Any);
+        // Worn lines: "Remove" (the user's `Farming cape(t),Teleport,Boost,Remove`), or
+        // only worn options the inventory menu doesn't have.
+        assert_eq!(l("Farming cape(t),Teleport,Boost,Remove"), OptionsKind::Worn);
+        assert_eq!(l("Ardougne cloak 3,Ardougne Farm,Kandarin Monastery"), OptionsKind::Worn);
+        assert_eq!(l("Ardougne cloak 3,Farm Teleport,Wear"), OptionsKind::Any);
+        assert_eq!(OptionsKind::of_line(&SwapLine::from_csv("Ardougne cloak 3,Ardougne Farm"), None), OptionsKind::Any, "no index");
+    }
+
+    /// What "+ swap" preselects: the game's menu only, in its order.
+    #[test]
+    fn default_menu_is_the_game_menu() {
+        let ix = menus();
+        let d = |name: &str, kind| default_menu(Some(&ix), name, kind);
+        // Use after option 3; option 4 (Farm Teleport) and the drop slot after it. The
+        // user's own line has this set: `Monastery Teleport,Wear,Use,Farm Teleport,Drop`.
+        assert_eq!(d("Ardougne cloak 3", OptionsKind::Any).unwrap(), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
+        assert_eq!(d("Lobster", OptionsKind::Any).unwrap(), ["Eat", "Use", "Drop"], "fewer than 3 options");
+        assert_eq!(d("Amulet of glory(4)", OptionsKind::Any).unwrap(), ["Wear", "Use", "Rub", "Drop"], "option 4 is not Drop");
+        assert_eq!(d("Ardougne cloak 3", OptionsKind::Worn).unwrap(), ["Remove", "Kandarin Monastery", "Ardougne Farm"]);
+        assert_eq!(d("Lobster", OptionsKind::Worn), None, "not worn");
+        assert_eq!(d("Banker", OptionsKind::Any).unwrap(), ["Talk-to", "Bank", "Collect"]);
+        assert_eq!(d("Mystery box", OptionsKind::Any), None);
+        assert_eq!(d("Lobster", OptionsKind::BankWithdraw).unwrap(), WITHDRAW, "no Placeholder or Examine");
+        assert_eq!(d("Lobster", OptionsKind::BankDeposit).unwrap(), ["Deposit-1", "Deposit-5", "Deposit-10", "Deposit-X", "Deposit-All", "Eat"]);
+        for kind in [OptionsKind::Any, OptionsKind::Worn] {
+            assert!(!d("Ardougne cloak 3", kind).unwrap().contains(&"Examine".to_string()));
+        }
+    }
+
+    /// Sub-options (destinations under "Rub") are offered in both item menus, never
+    /// preselected.
+    #[test]
+    fn sub_ops_are_offered_not_preselected() {
+        let ix = menus();
+        let f = file("");
+        for kind in [OptionsKind::Any, OptionsKind::Worn] {
+            let o = options_for(Some(&ix), &f, "Amulet of glory(4)", kind);
+            assert!(o.contains(&"Draynor Village".to_string()), "{kind:?}: {o:?}");
+            assert!(!default_menu(Some(&ix), "Amulet of glory(4)", kind).unwrap().contains(&"Draynor Village".to_string()));
+        }
+        let o = options_for(Some(&ix), &f, "Amulet of glory(4)", OptionsKind::Any);
+        assert_eq!(strs(&o), ["Wear", "Use", "Rub", "Drop", "Examine", "Edgeville", "Karamja", "Draynor Village"]);
+        assert!(!options_for(Some(&ix), &f, "Amulet of glory(4)", OptionsKind::BankDeposit).contains(&"Edgeville".to_string()));
+    }
+
+    const SHOP_FILE: &str = "Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value\nBattlestaff,Sell 1,Value\nBattlestaff,Withdraw-1,Withdraw-14\nBattlestaff,Deposit-All\nBattlestaff,Wield,Use\n";
+    fn shop_like(o: &String) -> bool {
+        o.starts_with("Buy ") || o.starts_with("Sell ") || o == "Value"
+    }
+    fn bank_like(o: &String) -> bool {
+        o.starts_with("Withdraw-") || o.starts_with("Deposit-") || o == "Placeholder"
+    }
+
+    #[test]
+    fn shop_line_kinds() {
+        let l = |s: &str| OptionsKind::of_line(&SwapLine::from_csv(s), None);
+        assert_eq!(l("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value"), OptionsKind::ShopBuy);
+        assert_eq!(l("Battlestaff,Sell 1,Value"), OptionsKind::ShopSell);
+        assert_eq!(l("Battlestaff,-Buy 1,Value"), OptionsKind::ShopBuy, "deprioritised");
+        assert_eq!(l("Battlestaff,Buy X"), OptionsKind::ShopBuy);
+        assert_eq!(l("Battlestaff,Value"), OptionsKind::Any);
+        assert_eq!(OptionsKind::of(Category::Shop), OptionsKind::ShopBuy);
+        let d = |kind| default_menu(None, "Battlestaff", kind).unwrap();
+        assert_eq!(d(OptionsKind::ShopBuy), ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50"]);
+        assert_eq!(d(OptionsKind::ShopSell), ["Value", "Sell 1", "Sell 5", "Sell 10", "Sell 50"]);
+    }
+
+    #[test]
+    fn shop_line_not_offered_bank_options() {
+        let f = file(SHOP_FILE);
+        for kind in [OptionsKind::ShopBuy, OptionsKind::ShopSell] {
+            let o = options_for(Some(&menus()), &f, "Battlestaff", kind);
+            assert!(!o.iter().any(bank_like), "{kind:?}: {o:?}");
+            assert!(o.contains(&"Examine".to_string()), "Examine offered: {o:?}");
+            assert!(!default_menu(None, "Battlestaff", kind).unwrap().contains(&"Examine".to_string()), "not preselected");
+        }
+        let o = options_for(None, &f, "Battlestaff", OptionsKind::ShopBuy);
+        assert_eq!(strs(&o), ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50", "Examine"]);
+        assert!(!o.iter().any(|x| x.starts_with("Sell ")), "the sell menu is another menu");
+    }
+
+    #[test]
+    fn bank_line_not_offered_shop_options() {
+        let f = file(SHOP_FILE);
+        for kind in [OptionsKind::BankWithdraw, OptionsKind::BankDeposit] {
+            let o = options_for(None, &f, "Battlestaff", kind);
+            assert!(!o.iter().any(shop_like), "{kind:?}: {o:?}");
+        }
+        // Custom-X amounts stay options of their own.
+        let o = options_for(None, &f, "Battlestaff", OptionsKind::BankWithdraw);
+        assert!(o.contains(&"Withdraw-14".to_string()) && o.contains(&"Withdraw-X".to_string()), "{o:?}");
+    }
+
+    #[test]
+    fn item_line_offered_neither() {
+        let f = file(SHOP_FILE);
+        for kind in [OptionsKind::Any, OptionsKind::Worn] {
+            let o = options_for(None, &f, "Battlestaff", kind);
+            assert!(!o.iter().any(|x| shop_like(x) || bank_like(x)), "{kind:?}: {o:?}");
+        }
+        assert_eq!(strs(&options_for(None, &f, "Battlestaff", OptionsKind::Any)), ["Wield", "Use"]);
+    }
+
+    #[test]
+    fn lines_named_counts_any_case() {
+        let f = file("Battlestaff,Use,Wield,Drop\nbattlestaff ,Withdraw-1\nEarth battlestaff,Wield\n");
+        assert_eq!(lines_named(&f, "BATTLESTAFF"), 2);
+        assert_eq!(lines_named(&f, "Nothing"), 0);
+    }
+}

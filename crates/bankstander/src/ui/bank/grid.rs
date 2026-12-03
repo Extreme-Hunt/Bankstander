@@ -1,0 +1,259 @@
+//! The tag strip, the grid, and dragging between them and the picker.
+
+use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use osrs_formats::MAX_TAGS;
+
+use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, Pending, PickFor, Side, Source, TagAction, GAP};
+
+/// Padding between the bank frame's edge and the cells.
+const FRAME: f32 = 5.0;
+use crate::app::count_label;
+use crate::bank_state::{placements, BankState, GRID_COLS};
+use crate::text_input;
+use crate::ui::picker::Items;
+use crate::ui::theme::{self, label_style};
+use crate::ui::widgets;
+
+impl BankView {
+    // ---- Tag strip ----------------------------------------------------------------
+
+    /// The tag strip; returns the tag to open, if one was tapped.
+    pub(super) fn strip(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<usize> {
+        let mut open = None;
+        let side = theme::TOUCH;
+        let dragged = match self.drag {
+            Some(Drag { src: Source::Tag(i), .. }) => Some(i),
+            _ => None,
+        };
+        let target = dragged.and_then(|_| self.tag_drop_index());
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let mut rects = Vec::with_capacity(st.tags.len());
+            for (i, t) in st.tags.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+                let name = t.name.trim_end();
+                resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
+                rects.push(rect);
+                let hovered = resp.hovered() || (target == Some(i) && dragged != Some(i));
+                widgets::paint_item_slot(ui, rect, hovered, None, i == st.open, |p, r| {
+                    if dragged != Some(i) {
+                        items.paint(ui.ctx(), p, r, t.icon);
+                    }
+                });
+                if let Some(k) = widgets::choose_option(&resp, || tag_menu(t, self.exp).into_iter().map(|(_, e)| e).collect()) {
+                    match tag_menu(t, self.exp)[k].0 {
+                        TagAction::Rename => {
+                            open = Some(i);
+                            self.renaming = Some((i, t.name.clone()));
+                        }
+                        TagAction::Icon => {
+                            self.side = Side::Picker(PickFor::Icon(i));
+                            self.picker.focus = true;
+                        }
+                        TagAction::Delete => self.pending = Some(Pending::DeleteTag(i)),
+                    }
+                }
+                let resp = widgets::tooltip(resp, name, &count_label(t.items.len(), "item"));
+                if resp.drag_started() && !widgets::menu_open(&resp) {
+                    self.drag = Some(Drag { src: Source::Tag(i), pos: resp.interact_pointer_pos() });
+                } else if widgets::tapped(&resp) {
+                    open = Some(i);
+                }
+            }
+            self.strip = rects;
+            if st.tags.len() < MAX_TAGS {
+                let label = if self.exp.add_tag { None } else { Some("exp") };
+                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
+                widgets::paint_item_slot(ui, rect, resp.hovered(), label, false, |p, r| {
+                    let font = egui::FontId::proportional(theme::TITLE_SIZE);
+                    p.text(r.center(), Align2::CENTER_CENTER, "+", font, theme::GOLD_INK);
+                });
+                let body = if self.exp.add_tag { "" } else { "Experimental: not yet checked in the game." };
+                if widgets::tooltip(resp, "New tag", body).clicked() {
+                    if self.exp.add_tag {
+                        self.open_new_tag_picker();
+                    } else {
+                        self.pending = Some(Pending::AddTag);
+                    }
+                }
+            }
+        });
+        open
+    }
+
+    /// The strip position the dragged tag would drop at.
+    pub(super) fn tag_drop_index(&self) -> Option<usize> {
+        let p = self.drag?.pos?;
+        let first = self.strip.first()?;
+        if p.x < first.left() - 24.0 || p.x > first.right() + 24.0 {
+            return None;
+        }
+        let i = self.strip.iter().position(|r| p.y < r.bottom() + 2.0).unwrap_or(self.strip.len() - 1);
+        Some(i)
+    }
+
+    // ---- Grid ---------------------------------------------------------------------
+
+    pub(super) fn grid(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
+        let mut op = None;
+        let Some(tag) = st.open_tag() else {
+            self.grid = None;
+            ui.label(RichText::new("No bank tags in this file. Tap + in the strip to add one.").color(theme::MUTED));
+            return None;
+        };
+        ui.horizontal(|ui| {
+            let name = egui::Label::new(RichText::new(tag.name.trim_end()).text_style(label_style()).color(theme::HEADING));
+            ui.add(name.wrap_mode(egui::TextWrapMode::Truncate));
+            ui.add(egui::Label::new(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED)).wrap_mode(egui::TextWrapMode::Extend));
+        });
+        if let Some(o) = self.rename_row(ui) {
+            op = Some(o);
+        }
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(e).color(theme::DANGER));
+        }
+        ui.add_space(4.0);
+
+        let cells = placements(&tag.items);
+        // Fills the width on a phone; on a wide window cells stop at a comfortable size.
+        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 60.0);
+        let cell = step - GAP;
+        let drop_cell = match self.drag {
+            Some(Drag { src: Source::Item(_) | Source::Picker(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
+            _ => None,
+        };
+        let dragged = match self.drag {
+            Some(Drag { src: Source::Item(i), .. }) => Some(i),
+            _ => None,
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Rows down to the last item plus a free one, at least enough to fill the view.
+            let fill = ((ui.available_height() - 2.0 * FRAME + GAP) / step).floor() as i32;
+            let rows = st.rows().max(fill).max(1);
+            let size = vec2(step * GRID_COLS as f32 - GAP, step * rows as f32 - GAP) + vec2(2.0 * FRAME, 2.0 * FRAME);
+            let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
+            // The bank frame: the cells sit in a bordered panel.
+            ui.painter().rect(outer, theme::RADIUS, theme::PANEL, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+            let area = outer.shrink(FRAME);
+            let grid = Grid { origin: area.min, step, cell, rows, clip: ui.clip_rect() };
+            for r in 0..rows {
+                for c in 0..GRID_COLS {
+                    let rect = grid.cell_rect(c, r);
+                    if ui.is_rect_visible(rect) && !cells.contains(&(c, r)) {
+                        widgets::paint_slot(ui.painter(), rect, drop_cell == Some((c, r)), false);
+                    }
+                }
+            }
+            for (idx, (&(c, r), it)) in cells.iter().zip(&tag.items).enumerate() {
+                let rect = grid.cell_rect(c, r);
+                // Hit areas meet, so the cells are as easy to hit as the grid allows.
+                let resp = ui.interact(rect.expand(GAP / 2.0), Id::new(("bank-item", st.open, idx)), Sense::click_and_drag());
+                let label = items.label(it.id);
+                resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
+                let hovered = resp.hovered() || drop_cell == Some((c, r));
+                widgets::paint_item_slot(ui, rect, hovered, None, self.selected == Some(idx), |p, inner| {
+                    if dragged != Some(idx) {
+                        items.paint(ui.ctx(), p, inner, it.id);
+                    }
+                });
+                if let Some(k) = widgets::choose_option(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
+                    match item_menu(&label)[k].0 {
+                        ItemAction::Swaps => self.open_swaps(idx, it.id),
+                        ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
+                        ItemAction::Remove => {
+                            op = Some(Op::RemoveItem(idx));
+                            self.selected = None; // indices after it shift
+                            if self.side == Side::Swaps(it.id) {
+                                self.side = Side::None;
+                            }
+                        }
+                    }
+                }
+                let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
+                let resp = widgets::tooltip(resp, &label, &body);
+                if resp.drag_started() && !widgets::menu_open(&resp) {
+                    self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
+                } else if widgets::tapped(&resp) {
+                    self.open_swaps(idx, it.id);
+                }
+            }
+            self.grid = Some(grid);
+        });
+        op
+    }
+
+    pub(super) fn open_swaps(&mut self, idx: usize, id: i32) {
+        self.selected = Some(idx);
+        if self.side != Side::Swaps(id) {
+            self.side = Side::Swaps(id);
+            self.lines.reset();
+            self.new_swap = false;
+        }
+    }
+
+    pub(super) fn rename_row(&mut self, ui: &mut Ui) -> Option<Op> {
+        let (i, text) = self.renaming.as_mut()?;
+        let i = *i;
+        let (mut save, mut cancel) = (false, false);
+        ui.horizontal_wrapped(|ui| {
+            text_input::field(ui, "bank-rename", "Tag name", text, "Tag name", 200.0);
+            save = ui.add_enabled(!text.trim().is_empty(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Rename")).clicked();
+            cancel = widgets::button(ui, "Cancel").clicked();
+        });
+        if cancel {
+            self.renaming = None;
+        }
+        if save {
+            // Closed by `commit` once the name is accepted.
+            let name = self.renaming.as_ref()?.1.clone();
+            return Some(Op::Rename(i, name));
+        }
+        None
+    }
+
+    /// Ends a drag once the pointer is up, dropping at the last position seen.
+    pub(super) fn finish_drag(&mut self, ctx: &egui::Context, st: &BankState) -> Option<Op> {
+        let d = self.drag.as_mut()?;
+        if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+            d.pos = Some(p);
+        }
+        if ctx.input(|i| i.pointer.any_down()) {
+            ctx.request_repaint();
+            return None;
+        }
+        let d = self.drag.take()?;
+        match d.src {
+            Source::Item(idx) => {
+                let (c, r) = self.grid?.cell_at(d.pos?)?;
+                Some(Op::Place(idx, c, r))
+            }
+            Source::Picker(id) => {
+                let cell = self.grid?.cell_at(d.pos?)?;
+                Some(Op::AddItem(id, Some(cell)))
+            }
+            Source::Tag(i) => {
+                self.drag = Some(d); // tag_drop_index reads it
+                let to = self.tag_drop_index();
+                self.drag = None;
+                to.filter(|&t| t != i && t < st.tags.len()).map(|t| Op::MoveTag(i, t))
+            }
+        }
+    }
+
+    /// The dragged icon follows the finger/pointer on top of everything.
+    pub(super) fn drag_overlay(&self, ctx: &egui::Context, items: &mut Items, st: &BankState) {
+        let Some(Drag { src, pos: Some(p) }) = self.drag else { return };
+        let id = match src {
+            Source::Item(i) => st.open_tag().and_then(|t| t.items.get(i)).map(|it| it.id),
+            Source::Tag(i) => st.tags.get(i).map(|t| t.icon),
+            Source::Picker(id) => Some(id),
+        };
+        let Some(id) = id else { return };
+        let size = self.grid.map_or(theme::TOUCH, |g| g.cell).max(36.0);
+        let rect = Rect::from_center_size(p, vec2(size, size));
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("bank-drag")));
+        widgets::paint_slot(&painter, rect, false, true);
+        items.paint(ctx, &painter, rect.shrink(3.0), id);
+    }
+}

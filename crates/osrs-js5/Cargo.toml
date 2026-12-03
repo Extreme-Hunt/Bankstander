@@ -1,0 +1,16 @@
+[package]
+name = "osrs-js5"
+version = "0.1.0"
+edition = "2021"
+description = "The JS5 cache pieces osrs-fonts and osrs-menus share: containers, reference tables, a byte reader and OpenRS2 downloads."
+
+[features]
+# Encoders for synthetic test inputs (containers, reference tables), for other crates' tests.
+testutil = []
+
+[dependencies]
+# Its default backend is libbz2-rs-sys (pure Rust), so it builds for Android without a C toolchain.
+bzip2 = "0.6"
+flate2 = "1"
+serde_json = "1"
+ureq = "2"

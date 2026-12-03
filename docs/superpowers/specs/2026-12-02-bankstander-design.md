@@ -112,12 +112,12 @@ tail:
 - **`0x0579` (int, between the order list and the names):** `1` on the phone and `0` on the PC. Meaning unknown; preserve it.
 - **`0x0234` (string, e.g. `"Test Main"`):** unknown, not a tag; preserve it.
 
-**Unverified, so the build must check in the game:**
-1. That `0x05a3`/`0x05a4` are column and row (not row and column, nor some other ordering).
-2. That the client accepts a tag in a slot that previously had no records. That means adding records and raising the record count.
-3. That removing a tag means removing its records and setting its order entry to `-1`, rather than some other marker.
+**Verified in the game** (each check was a save → open game → look loop with the user, on the phone):
+1. **Positions:** `0x05a3`/`0x05a4` are column and row. Confirmed at the Task 8 checkpoint (layouts written by the editor matched the game's col/row); not re-checked in Task 13.
+2. **Adding a tag:** the client accepts a tag in a slot that previously had no records (records added, record count raised). Checked 2026-12-03 on u10 with APK v14: a tag created in the editor appeared in the game and was still there after a game restart.
+3. **Deleting a tag:** removing its records and setting its order entry to `-1` is right. Checked 2026-12-03 on u10 with APK v14: the tag deleted in the editor was gone in the game, and all other tags were intact.
 
-Each check needs a save → open game → look → screenshot loop with the user. Until a check passes, the matching feature (adding/deleting tags, writing positions) stays behind a clear "experimental" label, or is disabled.
+**Unverified:** none of the tag writes. With all three checks passed, the `Experimental` flags are all `true`: adding a tag no longer asks for an experimental confirmation or shows the badge, and deleting is confirmed only because it is destructive. A future feature that writes a new kind of record starts behind a clear "experimental" label until it has been checked the same way.
 
 ### Item data
 

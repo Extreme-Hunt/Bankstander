@@ -1,0 +1,191 @@
+//! The side (wide) or bottom (narrow) panel: the item picker and the bank swaps panel.
+
+use eframe::egui::{self, RichText, Ui};
+use osrs_formats::{Category, SwapLine};
+use osrs_sync::FileKind;
+
+use super::{BankView, Drag, Op, PickFor, Side, Source};
+use crate::bank_state::BankState;
+use crate::session::{Parsed, Session};
+use crate::swaps_state as st;
+use crate::text_input;
+use crate::ui::picker::{Items, Picked};
+use crate::ui::swaps::{apply_edit, Edit};
+use crate::ui::theme::{self, label_style};
+use crate::ui::widgets::{self, ChipKind};
+
+/// A swap line shown in the bank swaps panel: a withdraw or deposit menu (also when
+/// its options are deprioritised, which makes `category()` say NPC/object).
+fn is_bank_line(l: &SwapLine) -> bool {
+    matches!(l.category(), Category::BankWithdraw | Category::BankDeposit)
+        || l.options.iter().any(|o| is_bank_option(o.trim_start_matches('-')))
+}
+
+fn is_bank_option(o: &str) -> bool {
+    o.starts_with("Withdraw-") || o.starts_with("Deposit-")
+}
+
+impl BankView {
+    // ---- Side panel: picker and bank swaps -------------------------------------------
+
+    pub(super) fn side_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> Option<Op> {
+        match self.side {
+            Side::None => None,
+            Side::Picker(f) => self.picker_ui(ui, items, st, f),
+            Side::Swaps(id) => {
+                self.swaps_ui(ui, session, items, id);
+                None
+            }
+        }
+    }
+
+    /// The panel's title line with a Close button; true if Close was clicked.
+    pub(super) fn head(&mut self, ui: &mut Ui, title: &str, target: Option<&str>) -> bool {
+        let mut close = false;
+        // Close first (from the right), so a long name is cut off before it, not pushed out.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                close = widgets::button(ui, "Close").clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(title).text_style(label_style()).color(theme::LABEL)).wrap_mode(egui::TextWrapMode::Extend));
+                    if let Some(t) = target {
+                        ui.add(egui::Label::new(RichText::new(t).text_style(label_style()).color(theme::GOLD_INK)).wrap_mode(egui::TextWrapMode::Truncate));
+                    }
+                });
+            });
+        });
+        if close {
+            self.side = Side::None;
+        }
+        close
+    }
+
+    pub(super) fn picker_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, f: PickFor) -> Option<Op> {
+        let icon_of = match f {
+            PickFor::Icon(i) => st.tags.get(i).map(|t| t.name.trim_end().to_owned()),
+            _ => None,
+        };
+        let closed = match f {
+            PickFor::Items => self.head(ui, "Add to", st.open_tag().map(|t| t.name.trim_end())),
+            PickFor::Icon(_) => self.head(ui, "Icon for", icon_of.as_deref()),
+            PickFor::NewTag => self.head(ui, "New tag", None),
+        };
+        if closed {
+            return None;
+        }
+        if f == PickFor::NewTag {
+            if !self.exp.add_tag {
+                widgets::badge(ui, "experimental");
+            }
+            let w = ui.available_width();
+            text_input::field(ui, "bank-new-tag", "Tag name", &mut self.new_tag_name, "Tag name", w);
+            ui.label(RichText::new("Then tap an item for the tag's icon.").small().color(theme::MUTED));
+        }
+        match self.picker.ui(ui, items, f == PickFor::Items)? {
+            Picked::DragStarted(id) => {
+                let pos = ui.ctx().input(|i| i.pointer.latest_pos());
+                self.drag = Some(Drag { src: Source::Picker(id), pos });
+                None
+            }
+            Picked::Tapped(id) => match f {
+                PickFor::Items => Some(Op::AddItem(id, None)),
+                PickFor::Icon(i) => {
+                    self.side = Side::None;
+                    Some(Op::SetIcon(i, id))
+                }
+                PickFor::NewTag if self.new_tag_name.trim().is_empty() => {
+                    self.error = Some("Type a name for the new tag first.".into());
+                    None
+                }
+                // The panel closes in `commit` once the tag is added.
+                PickFor::NewTag => Some(Op::AddTag(self.new_tag_name.clone(), id)),
+            },
+        }
+    }
+
+    pub(super) fn swaps_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, id: i32) {
+        let name = items.name(id).map(str::to_owned);
+        let label = items.label(id);
+        if self.head(ui, "Bank swaps", Some(&label)) {
+            return;
+        }
+        let Some(name) = name else {
+            ui.label(RichText::new("No swap data: this item isn't in the item list, so its name is unknown.").color(theme::MUTED));
+            return;
+        };
+        let file = FileKind::EntrySwaps.file_name();
+        let f = match session.swaps() {
+            Parsed::Ok(f) => f,
+            Parsed::Locked(r) => {
+                ui.label(RichText::new(format!("{file}: not understood ({r}). Tags can still be edited.")).color(theme::DANGER));
+                return;
+            }
+            Parsed::Missing => {
+                ui.label(RichText::new(format!("{file} is missing, so there are no swaps to edit.")).color(theme::MUTED));
+                return;
+            }
+        };
+        let rows: Vec<usize> = f.indices_for(&name).into_iter().filter(|&i| is_bank_line(&f.lines[i])).collect();
+        let mut edit = None;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let hint = if rows.is_empty() {
+                format!("No bank swaps for {name} yet.")
+            } else {
+                "The first option is the left-click. Drag to reorder, tap to deprioritise; hold or right-click for more.".to_owned()
+            };
+            ui.label(RichText::new(hint).small().color(theme::MUTED));
+            ui.separator();
+            if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
+                edit = Some(e);
+            }
+            let label = if self.new_swap { "Cancel" } else { "+ bank swap" };
+            if widgets::button(ui, label).clicked() {
+                self.new_swap = !self.new_swap;
+                self.swap_text.clear();
+            }
+            if self.new_swap {
+                ui.label(RichText::new("Tap the option that should come first:").small().color(theme::MUTED));
+                ui.horizontal_wrapped(|ui| {
+                    let kinds = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
+                    let options = kinds.into_iter().flat_map(|k| st::options_for(items.menus, f, &name, k));
+                    for o in options.filter(|o| is_bank_option(o)) {
+                        if widgets::chip(ui, &o, ChipKind::Normal, false).clicked() {
+                            edit = Some(Edit::AddLine { name: name.clone(), options: vec![o] });
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    text_input::field(ui, "bank-swap-text", "Option", &mut self.swap_text, "Other option", 160.0);
+                    let ok = !self.swap_text.trim().is_empty() && !self.swap_text.contains(',');
+                    if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
+                        edit = Some(Edit::AddLine { name: name.clone(), options: vec![self.swap_text.trim().to_owned()] });
+                    }
+                });
+            }
+        });
+        self.lines.overlay(ui, f);
+        if let Some(e) = edit {
+            if matches!(e, Edit::AddLine { .. }) {
+                self.new_swap = false;
+                self.swap_text.clear();
+            }
+            if apply_edit(session, false, &e) {
+                self.lines.reset();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    pub(super) fn bank_lines_include_deprioritised_ones() {
+        let l = |s: &str| SwapLine::from_csv(s);
+        assert!(is_bank_line(&l("Ranarr seed,Withdraw-All")));
+        assert!(is_bank_line(&l("Ranarr seed,-Withdraw-1,Withdraw-All")));
+        assert!(is_bank_line(&l("Avantoe,Deposit-All")));
+        assert!(!is_bank_line(&l("Ranarr seed,Plant,Use")));
+    }
+}

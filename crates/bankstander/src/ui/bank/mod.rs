@@ -1,0 +1,586 @@
+//! The bank editor: a vertical tag strip beside an 8-column grid of the open tag,
+//! the item picker, and the bank swaps panel of the tapped item.
+//!
+//! `BankState` is view state derived from the session's prefs (see [`BankView::reload`]).
+//! Drawing works out at most one [`Op`]; it is tried on copies and only written through
+//! `Session::prefs_mut` (which marks the file changed) when it really changes the file.
+
+use eframe::egui::{self, vec2, Frame, Id, Margin, Pos2, Rect, RichText, Ui};
+use osrs_formats::BankTag;
+use osrs_sync::FileKind;
+
+use crate::app::count_label;
+use crate::bank_state::{BankState, GRID_COLS};
+use crate::experimental::Experimental;
+use crate::session::{Parsed, Session};
+use crate::ui::picker::{Items, Picker};
+use crate::ui::swaps::LineEditor;
+use crate::ui::theme;
+use crate::ui::widgets::{self, MenuEntry};
+
+mod grid;
+mod side;
+
+/// From this width the picker and swaps panel sit beside the grid, not below it.
+const WIDE: f32 = 720.0;
+/// Space between grid cells.
+const GAP: f32 = 3.0;
+const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
+
+/// The bank tags of `s`'s prefs, or why there are none.
+pub fn state_of(s: &Session) -> Result<BankState, String> {
+    let name = FileKind::Preferences2.file_name();
+    match s.prefs() {
+        Parsed::Ok(p) => BankState::from_prefs(p).map_err(|e| format!("reading tags from {name}: {e}")),
+        Parsed::Locked(r) => Err(format!("{name} is not understood, so its tags can't be shown ({r}). Pull and push still copy it.")),
+        Parsed::Missing => Err(format!("{name} is missing.")),
+    }
+}
+
+/// One change to the tags.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    MoveTag(usize, usize),
+    AddTag(String, i32),
+    DeleteTag(usize),
+    Rename(usize, String),
+    SetIcon(usize, i32),
+    Place(usize, i32, i32),
+    /// Into the open tag, at a cell or (`None`) the first free one.
+    AddItem(i32, Option<(i32, i32)>),
+    RemoveItem(usize),
+}
+
+impl Op {
+    fn apply(self, s: &mut BankState) -> Result<(), String> {
+        match self {
+            Op::MoveTag(from, to) => s.move_tag(from, to),
+            Op::AddTag(name, icon) => return s.add_tag(name, icon),
+            Op::DeleteTag(i) => s.delete_tag(i),
+            Op::Rename(i, name) => s.rename(i, name),
+            Op::SetIcon(i, id) => s.set_icon(i, id),
+            Op::Place(i, c, r) => s.place(i, c, r),
+            Op::AddItem(id, at) => {
+                let (c, r) = at.unwrap_or_else(|| s.first_free_cell());
+                return s.add_item(id, c, r);
+            }
+            Op::RemoveItem(i) => s.remove_item(i),
+        }
+        Ok(())
+    }
+}
+
+/// What the picker is picking for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickFor {
+    Items,
+    Icon(usize),
+    NewTag,
+}
+
+/// The panel beside (wide) or below (narrow) the grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    None,
+    Picker(PickFor),
+    /// The bank swaps of this item id.
+    Swaps(i32),
+}
+
+/// An experimental (or destructive) action waiting for confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    AddTag,
+    DeleteTag(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// Item index in the open tag.
+    Item(usize),
+    Tag(usize),
+    /// A picker result's item id.
+    Picker(i32),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Drag {
+    src: Source,
+    /// Last pointer position seen: a touch release can come without one.
+    pos: Option<Pos2>,
+}
+
+/// Where the grid was drawn last frame.
+#[derive(Debug, Clone, Copy)]
+struct Grid {
+    origin: Pos2,
+    step: f32,
+    cell: f32,
+    rows: i32,
+    /// The visible part (the grid scrolls).
+    clip: Rect,
+}
+
+impl Grid {
+    fn cell_rect(&self, c: i32, r: i32) -> Rect {
+        Rect::from_min_size(self.origin + vec2(c as f32 * self.step, r as f32 * self.step), vec2(self.cell, self.cell))
+    }
+
+    fn cell_at(&self, p: Pos2) -> Option<(i32, i32)> {
+        if !self.clip.contains(p) {
+            return None;
+        }
+        let c = ((p.x - self.origin.x) / self.step).floor() as i32;
+        let r = ((p.y - self.origin.y) / self.step).floor() as i32;
+        ((0..GRID_COLS).contains(&c) && (0..self.rows).contains(&r)).then_some((c, r))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagAction {
+    Rename,
+    Icon,
+    Delete,
+}
+
+fn tag_menu(t: &BankTag, exp: Experimental) -> Vec<(TagAction, MenuEntry)> {
+    let name = t.name.trim_end();
+    let delete = if exp.delete_tag { name.to_owned() } else { format!("{name} (experimental)") };
+    vec![
+        (TagAction::Rename, MenuEntry::new("Rename", Some(name))),
+        (TagAction::Icon, MenuEntry::new("Change icon", Some(name))),
+        (TagAction::Delete, MenuEntry::new("Delete", Some(&delete))),
+    ]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemAction {
+    Swaps,
+    Icon,
+    Remove,
+}
+
+fn item_menu(name: &str) -> Vec<(ItemAction, MenuEntry)> {
+    vec![
+        (ItemAction::Swaps, MenuEntry::new("Bank swaps", Some(name))),
+        (ItemAction::Icon, MenuEntry::new("Use as tag icon", Some(name))),
+        (ItemAction::Remove, MenuEntry::new("Remove", Some(name))),
+    ]
+}
+
+pub struct BankView {
+    state: Result<BankState, String>,
+    side: Side,
+    picker: Picker,
+    lines: LineEditor,
+    /// The "+ bank swap" chooser is open.
+    new_swap: bool,
+    swap_text: String,
+    drag: Option<Drag>,
+    grid: Option<Grid>,
+    /// Where each tag of the strip was drawn last frame.
+    strip: Vec<Rect>,
+    /// The item (index in the open tag) shown gold in the grid. By index, since a
+    /// tag can hold the same id more than once (the farming tag has 7409 three times).
+    selected: Option<usize>,
+    renaming: Option<(usize, String)>,
+    new_tag_name: String,
+    pending: Option<Pending>,
+    error: Option<String>,
+    exp: Experimental,
+}
+
+impl Default for BankView {
+    fn default() -> BankView {
+        BankView {
+            state: Err(NO_SESSION.into()),
+            side: Side::None,
+            picker: Picker::default(),
+            lines: LineEditor::new(Id::new("bank-swap-lines")),
+            new_swap: false,
+            swap_text: String::new(),
+            drag: None,
+            grid: None,
+            strip: Vec::new(),
+            selected: None,
+            renaming: None,
+            new_tag_name: String::new(),
+            pending: None,
+            error: None,
+            exp: Experimental::current(),
+        }
+    }
+}
+
+impl BankView {
+    /// Re-derives the tags after a session was opened, saved or reloaded. The open tag
+    /// (by position) and the picker stay where they were; the selection and the bank
+    /// swaps panel (both of an item that may not be there any more) are closed.
+    pub fn reload(&mut self, session: Option<&Session>) {
+        let open = self.state.as_ref().map_or(0, |s| s.open);
+        self.state = match session {
+            Some(s) => state_of(s).map(|mut st| {
+                st.open = open.min(st.tags.len().saturating_sub(1));
+                st
+            }),
+            None => Err(NO_SESSION.into()),
+        };
+        self.drag = None;
+        self.pending = None;
+        self.renaming = None;
+        self.error = None;
+        self.selected = None;
+        self.new_swap = false;
+        self.lines.reset();
+        if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
+            self.side = Side::None;
+        }
+    }
+
+    pub fn state(&self) -> Result<&BankState, &str> {
+        self.state.as_ref().map_err(String::as_str)
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, items: &mut Items) {
+        let Some(session) = session else { return note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
+        let st = match std::mem::replace(&mut self.state, Err(String::new())) {
+            Ok(s) => s,
+            Err(e) => {
+                note(ui, RichText::new(&e).color(theme::DANGER));
+                self.state = Err(e);
+                return;
+            }
+        };
+        let (op, open) = self.draw(ui, session, items, &st);
+        self.state = Ok(st);
+        if let (Some(i), Ok(s)) = (open, self.state.as_mut()) {
+            if s.open != i {
+                s.open = i;
+                self.selected = None;
+                // Keep a rename just asked for from this tag's menu.
+                if self.renaming.as_ref().is_some_and(|(r, _)| *r != i) {
+                    self.renaming = None;
+                }
+                if matches!(self.side, Side::Swaps(_)) {
+                    self.side = Side::None;
+                }
+            }
+        }
+        if let Some(op) = op {
+            self.commit(session, op);
+        }
+    }
+
+    /// Applies `op` to a copy of the tags and writes them to a copy of the prefs; only
+    /// if both work and the file really changes is it written to the session.
+    fn commit(&mut self, session: &mut Session, op: Op) {
+        let Ok(cur) = &self.state else { return };
+        let mut next = cur.clone();
+        let added = matches!(op, Op::AddItem(..));
+        // The rename row and the new tag's panel stay open (text kept) if the name is refused.
+        let renamed = matches!(op, Op::Rename(..));
+        let new_tag = matches!(op, Op::AddTag(..));
+        if matches!(op, Op::DeleteTag(_) | Op::MoveTag(..)) {
+            // Tag positions move: forget what was kept by position.
+            self.renaming = None;
+            if matches!(self.side, Side::Picker(PickFor::Icon(_))) {
+                self.side = Side::None;
+            }
+        }
+        if matches!(op, Op::DeleteTag(_)) {
+            self.selected = None;
+            if matches!(self.side, Side::Swaps(_)) {
+                self.side = Side::None;
+            }
+        }
+        if let Err(e) = op.apply(&mut next) {
+            self.error = Some(e);
+            return;
+        }
+        let Some(p) = session.prefs().ok() else { return };
+        let mut trial = p.clone();
+        if let Err(e) = next.apply(&mut trial) {
+            self.error = Some(format!("Not changed: {e}"));
+            return;
+        }
+        if &trial != p {
+            if let Some(m) = session.prefs_mut() {
+                *m = trial.clone();
+            }
+        }
+        // Read back, so a new tag knows the slot it was written to.
+        let open = next.open;
+        self.state = BankState::from_prefs(&trial)
+            .map(|mut s| {
+                s.open = open.min(s.tags.len().saturating_sub(1));
+                s
+            })
+            .map_err(|e| e.to_string());
+        self.error = None;
+        if renamed {
+            self.renaming = None;
+        }
+        if new_tag {
+            self.new_tag_name.clear();
+            if self.side == Side::Picker(PickFor::NewTag) {
+                self.side = Side::None;
+            }
+        }
+        if added {
+            // The new item is appended: show it gold.
+            self.selected = self.state.as_ref().ok().and_then(|s| s.open_tag()).and_then(|t| t.items.len().checked_sub(1));
+        }
+    }
+
+    /// Draws everything; returns the edit and the tag to open, if any.
+    fn draw(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
+        let mut op = None;
+        let mut open = None;
+        if let Some(o) = self.confirm_pending(ui.ctx(), st) {
+            op = Some(o);
+        }
+        let can_add = st.open_tag().is_some();
+        widgets::action_bar(ui, "bank-actions", |ui| {
+            let adding = self.side == Side::Picker(PickFor::Items);
+            let label = if adding { "Done adding" } else { "+ Add items" };
+            let w = ui.available_width();
+            if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, label, w)).clicked() {
+                self.side = if adding { Side::None } else { Side::Picker(PickFor::Items) };
+                self.picker.focus = true;
+            }
+        });
+        if self.side != Side::None {
+            let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(10));
+            let wide = ui.available_width() >= WIDE;
+            let panel = if wide {
+                egui::Panel::right("bank-side").exact_size(340.0)
+            } else {
+                egui::Panel::bottom("bank-side").exact_size((ui.available_height() * 0.45).max(200.0))
+            };
+            panel.frame(frame).resizable(false).show(ui, |ui| {
+                if let Some(o) = self.side_ui(ui, session, items, st) {
+                    op = Some(o);
+                }
+            });
+        }
+        egui::Panel::left("bank-tags")
+            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(6)))
+            .resizable(false)
+            .exact_size(theme::TOUCH + 12.0)
+            .show(ui, |ui| {
+                open = self.strip(ui, items, st);
+            });
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(8))).show(ui, |ui| {
+            if let Some(o) = self.grid(ui, items, st) {
+                op = Some(o);
+            }
+        });
+        if let Some(o) = self.finish_drag(ui.ctx(), st) {
+            op = Some(o);
+        }
+        self.drag_overlay(ui.ctx(), items, st);
+        (op, open)
+    }
+
+    /// The experimental / delete confirmation, while one is pending.
+    fn confirm_pending(&mut self, ctx: &egui::Context, st: &BankState) -> Option<Op> {
+        let p = self.pending?;
+        let (title, mut lines, label) = match p {
+            Pending::AddTag => (
+                "Add a bank tag (experimental)".to_owned(),
+                vec![
+                    "Adding tags hasn't been checked in the game yet: the new tag is written to a slot that had no records before.".to_owned(),
+                    "Next: type its name and pick its icon.".to_owned(),
+                ],
+                "Continue",
+            ),
+            Pending::DeleteTag(i) => {
+                let t = st.tags.get(i)?;
+                let mut title = format!("Delete {}?", t.name.trim_end());
+                if !self.exp.delete_tag {
+                    title.push_str(" (experimental)");
+                }
+                let mut lines = vec![format!("The tag and its list of {} go; the items stay in the bank.", count_label(t.items.len(), "item"))];
+                if !self.exp.delete_tag {
+                    lines.push("Deleting tags hasn't been checked in the game yet: its records are removed and its order entry is set to -1.".to_owned());
+                }
+                (title, lines, "Delete")
+            }
+        };
+        lines.push("Saving backs up the file first; if the game rejects the change, restore the backup.".to_owned());
+        match widgets::confirm(ctx, &title, &lines, label)? {
+            false => {
+                self.pending = None;
+                None
+            }
+            true => {
+                self.pending = None;
+                match p {
+                    Pending::AddTag => {
+                        self.open_new_tag_picker();
+                        None
+                    }
+                    Pending::DeleteTag(i) => Some(Op::DeleteTag(i)),
+                }
+            }
+        }
+    }
+
+    fn open_new_tag_picker(&mut self) {
+        self.side = Side::Picker(PickFor::NewTag);
+        self.new_tag_name.clear();
+        self.picker.focus = true;
+    }
+
+    // ---- Test hooks -----------------------------------------------------------------
+
+    /// The centre of grid cell (`c`, `r`) as drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn cell_center_for_test(&self, c: i32, r: i32) -> Pos2 {
+        self.grid.expect("grid drawn").cell_rect(c, r).center()
+    }
+
+    /// The open tag's items, replaced (a synthetic tag for screenshots).
+    #[cfg(test)]
+    pub(crate) fn set_open_items_for_test(&mut self, items: Vec<osrs_formats::TagItem>) {
+        let st = self.state.as_mut().expect("tags");
+        st.tags[st.open].items = items;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_for_test(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn swaps_open_for_test(&self) -> Option<i32> {
+        match self.side {
+            Side::Swaps(id) => Some(id),
+            _ => None,
+        }
+    }
+}
+
+/// A message in place of the editor.
+fn note(ui: &mut Ui, text: RichText) {
+    Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.label(text);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osrs_sync::{AccountId, Layout, MemFs, Place, SaveTarget};
+
+    const PREFS: &[u8] = include_bytes!("../../../../osrs-formats/tests/fixtures/prefs_u0.dat");
+
+    fn session() -> Session {
+        let fs = MemFs::new();
+        let l = Layout::android_default();
+        let base = AccountId::fixture(Place::U0).base(&l).unwrap().to_string_lossy().replace('\\', "/");
+        fs.put(&format!("{base}/{}", FileKind::Preferences2.file_name()), PREFS);
+        Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)))
+    }
+
+    #[test]
+    fn edits_that_fail_or_change_nothing_leave_the_file_unmarked() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.commit(&mut s, Op::Place(0, 0, 2)); // item 0 is already there
+        assert!(s.dirty().is_empty() && v.error.is_none());
+        v.commit(&mut s, Op::Rename(0, "farm \u{1f331}".into()));
+        assert!(s.dirty().is_empty(), "unencodable name");
+        assert!(v.error.as_deref().unwrap().contains("Windows-1252"), "{:?}", v.error);
+        assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
+        v.commit(&mut s, Op::AddItem(7409, None));
+        assert!(s.dirty().is_empty(), "duplicate id");
+        assert!(v.error.as_deref().unwrap().contains("already"));
+        v.commit(&mut s, Op::Rename(0, "farming  ".into()));
+        assert_eq!(s.dirty(), [FileKind::Preferences2]);
+        assert!(v.error.is_none());
+        assert_eq!(v.state().unwrap().tags[0].name, "farming  ");
+    }
+
+    #[test]
+    fn a_new_tag_learns_its_slot_and_the_added_item_is_selected() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.commit(&mut s, Op::AddTag("herbs".into(), 257));
+        let st = v.state().unwrap();
+        assert_eq!((st.open, st.tags[6].slot), (6, Some(6)), "read back from the written prefs");
+        v.commit(&mut s, Op::AddItem(257, None));
+        assert_eq!(v.selected, Some(0));
+        v.commit(&mut s, Op::DeleteTag(6));
+        assert_eq!(v.state().unwrap().tags.len(), 6);
+        assert_eq!(v.selected, None);
+    }
+
+    #[test]
+    fn a_refused_name_keeps_the_rename_row_and_the_new_tag_panel() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.renaming = Some((1, "x \u{1f331}".into()));
+        v.commit(&mut s, Op::Rename(1, "x \u{1f331}".into()));
+        assert_eq!(v.renaming, Some((1, "x \u{1f331}".into())), "row kept with its text");
+        v.commit(&mut s, Op::Rename(1, "x".into()));
+        assert_eq!(v.renaming, None, "closed once accepted");
+        v.side = Side::Picker(PickFor::NewTag);
+        v.new_tag_name = "y \u{1f331}".into();
+        v.commit(&mut s, Op::AddTag("y \u{1f331}".into(), 257));
+        assert_eq!((v.side, v.new_tag_name.as_str()), (Side::Picker(PickFor::NewTag), "y \u{1f331}"));
+        assert!(v.error.is_some());
+        v.commit(&mut s, Op::AddTag("y".into(), 257));
+        assert_eq!((v.side, v.new_tag_name.as_str()), (Side::None, ""));
+    }
+
+    #[test]
+    fn reload_clears_the_selection_and_the_swaps_panel() {
+        let s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.selected = Some(3);
+        v.side = Side::Swaps(7409);
+        v.reload(Some(&s));
+        assert_eq!((v.selected, v.side), (None, Side::None));
+        v.side = Side::Picker(PickFor::Items);
+        v.reload(Some(&s));
+        assert_eq!(v.side, Side::Picker(PickFor::Items), "the picker stays");
+    }
+
+    #[test]
+    fn locked_prefs_show_the_reason() {
+        let mut s = session();
+        s.set_prefs_for_test(Parsed::Locked("unknown file version \"6\"".into()));
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        assert!(v.state().unwrap_err().contains("version"));
+        v.commit(&mut s, Op::RemoveItem(0));
+        assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn delete_is_labelled_experimental_until_verified() {
+        let t = BankTag { slot: Some(0), name: "farming ".into(), icon: 1, items: vec![] };
+        let exp = Experimental { delete_tag: false, ..Experimental::current() };
+        let menu = tag_menu(&t, exp);
+        assert_eq!(menu[0].1.label(), "Rename farming");
+        assert_eq!(menu[2].1.label(), "Delete farming (experimental)");
+        let verified = Experimental { delete_tag: true, ..exp };
+        assert_eq!(tag_menu(&t, verified)[2].1.label(), "Delete farming");
+        assert!(Experimental::current().delete_tag, "verified in game (Task 13)");
+    }
+
+    #[test]
+    fn grid_maps_points_to_cells() {
+        let g = Grid { origin: Pos2::new(10.0, 20.0), step: 40.0, cell: 37.0, rows: 3, clip: Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0)) };
+        assert_eq!(g.cell_at(Pos2::new(11.0, 21.0)), Some((0, 0)));
+        assert_eq!(g.cell_at(Pos2::new(10.0 + 7.5 * 40.0, 20.0 + 2.5 * 40.0)), Some((7, 2)));
+        assert_eq!(g.cell_at(Pos2::new(10.0 + 8.5 * 40.0, 21.0)), None, "past the last column");
+        assert_eq!(g.cell_at(Pos2::new(11.0, 20.0 + 3.5 * 40.0)), None, "past the last row");
+        assert_eq!(g.cell_rect(1, 2).min, Pos2::new(50.0, 100.0));
+    }
+}

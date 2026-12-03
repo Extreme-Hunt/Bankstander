@@ -1,0 +1,495 @@
+//! The app: the Sync screen (pull, push, open, save), the swaps view, the bank
+//! editor and the hidden ground items editor.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
+
+use eframe::egui;
+use osrs_items::ItemDb;
+use osrs_menus::MenuIndex;
+
+use crate::herb_labels::{self, LabelSettings};
+use crate::icons::Icons;
+use crate::menus::{self, MenusJob, Refreshed};
+use crate::text_input;
+use crate::ui::bank::BankView;
+use crate::ui::ground::GroundView;
+use crate::ui::insets;
+use crate::ui::picker::Items;
+use crate::ui::swaps::SwapsView;
+use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, SyncScreen, Workspace};
+use crate::ui::{theme, widgets};
+
+/// Storage key of the desktop sync folder.
+const SYNC_DIR_KEY: &str = "sync_dir";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Sync,
+    Swaps,
+    Bank,
+    Ground,
+}
+
+impl Screen {
+    const ALL: [(Screen, &'static str); 4] =
+        [(Screen::Sync, "Sync"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
+}
+
+/// "16 265 items": thousands grouped, joined by no-break spaces so it never wraps.
+pub fn count_label(n: usize, noun: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push('\u{a0}');
+        }
+        out.push(c);
+    }
+    let s = if n == 1 { "" } else { "s" };
+    format!("{out}\u{a0}{noun}{s}")
+}
+
+/// Loads the cached item list at once, or downloads it and caches it when there is
+/// none. A failed download is never cached.
+fn load_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
+    let path = cache_dir.join("items.json");
+    match osrs_items::load_cache(&path) {
+        Ok(db) if !db.is_empty() => return Ok(db),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("item cache unreadable, downloading again: {e}"),
+    }
+    download_item_db(cache_dir)
+}
+
+/// Downloads the item list and caches it; nothing is cached if the download fails.
+fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
+    let db = ItemDb::from_items(osrs_items::fetch_all()?);
+    if let Err(e) = osrs_items::save_cache(&db, &cache_dir.join("items.json")) {
+        log::warn!("saving item cache: {e}");
+    }
+    Ok(db)
+}
+
+/// The text of a caught panic.
+pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".into())
+}
+
+/// Runs `f` on a new thread; its result arrives on the returned channel and
+/// triggers a repaint. If `f` panics, `on_panic(message)` is sent instead, so the
+/// caller always gets an answer.
+pub(crate) fn spawn<T: Send + 'static>(
+    ctx: &egui::Context,
+    f: impl FnOnce() -> T + Send + 'static,
+    on_panic: impl FnOnce(String) -> T + Send + 'static,
+) -> Receiver<T> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .unwrap_or_else(|p| on_panic(panic_message(p.as_ref())));
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+pub struct App {
+    cache_dir: PathBuf,
+    screen: Screen,
+    sync: SyncScreen,
+    swaps_view: SwapsView,
+    bank: BankView,
+    ground: GroundView,
+    ws: Option<Workspace>,
+    db: ItemDb,
+    db_rx: Option<Receiver<Result<ItemDb, String>>>,
+    db_error: Option<String>,
+    icons: Icons,
+    /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
+    safe_area: [f32; 4],
+    /// When to read the insets again (after start, rotation or resize).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    insets_watch: insets::Watch,
+    /// The installed RuneScape fonts (any may be missing).
+    fonts: theme::RsFonts,
+    /// The `pixels_per_point` the text sizes were picked for (see `theme::crisp_size`).
+    fonts_ppp: f32,
+    /// The herb labels on item slots (saved beside the fonts).
+    labels: LabelSettings,
+    /// The game's item and NPC menus, if built (swap editing falls back without them).
+    menus: Option<Arc<MenuIndex>>,
+    /// The start-up check or a "Refresh menus" run, while it runs.
+    menus_rx: Option<Receiver<MenusJob>>,
+    /// Whether that run is "Refresh menus" (else the start-up check).
+    menus_forced: bool,
+    /// The last start-up check couldn't reach the server (the saved menus are in use).
+    menus_unchecked: bool,
+    /// Where those runs download from (OpenRS2; tests swap in their own).
+    menus_source: menus::Source,
+}
+
+impl App {
+    /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
+    pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
+        let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(PathBuf::from);
+        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir);
+        app.load_db(&cc.egui_ctx, false);
+        app.refresh_menus(&cc.egui_ctx, false);
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = start_dir {
+            app.sync.open_folder(&cc.egui_ctx, &None, &dir);
+        }
+        #[cfg(target_os = "android")]
+        let _ = start_dir;
+        if !app.sync.busy() {
+            app.sync.refresh_accounts(&cc.egui_ctx);
+        }
+        app
+    }
+
+    /// Applies the theme and fonts and builds an idle app (nothing loading yet).
+    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>) -> App {
+        theme::apply(ctx);
+        let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
+        let fonts = crate::fonts::load(&fonts_dir);
+        theme::install_fonts(ctx, &fonts);
+        App {
+            icons: Icons::new(&cache_dir),
+            sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir),
+            screen: Screen::Sync,
+            swaps_view: SwapsView::default(),
+            bank: BankView::default(),
+            ground: GroundView::default(),
+            ws: None,
+            db: ItemDb::default(),
+            db_rx: None,
+            db_error: None,
+            safe_area: [0.0; 4],
+            insets_watch: insets::Watch::default(),
+            menus: osrs_menus::load_index(&menus::menus_dir(&cache_dir)).map(Arc::new),
+            menus_rx: None,
+            menus_forced: false,
+            menus_unchecked: false,
+            menus_source: menus::Source::OPENRS2,
+            fonts,
+            fonts_ppp: ctx.pixels_per_point(),
+            labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
+            cache_dir,
+        }
+    }
+
+    /// Checks for a newer cache and rebuilds the menus if there is one (start-up), or
+    /// with `forced` always rebuilds them ("Refresh menus"). The menus in use stay until
+    /// a new index is built and saved.
+    fn refresh_menus(&mut self, ctx: &egui::Context, forced: bool) {
+        let dir = menus::menus_dir(&self.cache_dir);
+        let saved = self.menus.clone();
+        let src = self.menus_source;
+        self.menus_forced = forced;
+        self.menus_rx = Some(spawn(
+            ctx,
+            move || MenusJob { forced, result: menus::refresh(&dir, saved.as_deref(), forced, src.caches_json, src.build) },
+            move |m| MenusJob { forced, result: Err(menus::Failed::other(format!("Stopped with an error: {m}"))) },
+        ));
+    }
+
+    fn poll_menus(&mut self) {
+        let job = match self.menus_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(job)) => job,
+            Some(Err(TryRecvError::Disconnected)) => {
+                MenusJob { forced: self.menus_forced, result: Err(menus::Failed::other("Stopped without a result.".into())) }
+            }
+            _ => return,
+        };
+        self.menus_rx = None;
+        self.menus_unchecked = menus::unchecked(&job, self.menus.is_some());
+        if let Some((title, report)) = menus::report(&job, self.menus.is_some()) {
+            self.sync.add_result(title, report, job.forced);
+        }
+        if let Ok(Refreshed::Built(ix)) = job.result {
+            self.menus = Some(Arc::new(ix));
+        }
+    }
+
+    /// Loads the item list (cache first), or with `force` downloads it again.
+    /// Does nothing while a load runs (a second one could write `items.json` too).
+    fn load_db(&mut self, ctx: &egui::Context, force: bool) {
+        if self.items_busy() {
+            return;
+        }
+        self.db_error = None;
+        let dir = self.cache_dir.clone();
+        self.db_rx = Some(spawn(
+            ctx,
+            move || if force { download_item_db(&dir) } else { load_item_db(&dir) },
+            |m| Err(format!("loading stopped with an error: {m}")),
+        ));
+    }
+
+    /// Is the item list loading?
+    fn items_busy(&self) -> bool {
+        self.db_rx.is_some()
+    }
+
+    /// Re-reads the tags after a session was opened, saved or reloaded.
+    fn session_changed(&mut self) {
+        self.bank.reload(self.ws.as_ref().map(|w| &w.session));
+        self.swaps_view.reset();
+    }
+
+    fn poll(&mut self) {
+        self.poll_menus();
+        let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(r)) => Some(r),
+            Some(Err(TryRecvError::Disconnected)) => Some(Err("loading stopped without a result".to_string())),
+            _ => None,
+        };
+        if let Some(r) = r {
+            self.db_rx = None;
+            match r {
+                Ok(db) => self.db = db,
+                Err(e) => self.db_error = Some(e),
+            }
+        }
+    }
+
+    fn screen_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let mut screen = self.screen;
+            if widgets::segmented(ui, &mut screen, &Screen::ALL) {
+                self.screen = screen;
+            }
+            if let Some(w) = &self.ws {
+                let n = w.session.dirty().len();
+                if n > 0 {
+                    let text = egui::RichText::new(format!("{n}\u{a0}unsaved")).color(theme::GOLD_INK);
+                    ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
+                }
+            }
+        });
+    }
+
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.frame_ui(ui);
+    }
+
+    /// Remembers the desktop sync folder (eframe persistence).
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(d) = &self.sync.sync_dir {
+            storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
+        }
+        let _ = storage;
+    }
+}
+
+impl App {
+    /// One frame of the whole app (no `eframe::Frame` needed, so tests can drive it).
+    fn frame_ui(&mut self, ui: &mut egui::Ui) {
+        self.poll();
+        // Crisp RuneScape text depends on the scale: re-pick the sizes when it changes.
+        let ppp = ui.ctx().pixels_per_point();
+        if ppp != self.fonts_ppp {
+            self.fonts_ppp = ppp;
+            theme::size_text(ui.ctx(), &self.fonts);
+            ui.ctx().request_repaint();
+        }
+        text_input::poll(ui.ctx());
+        let full = ui.max_rect();
+        #[cfg(target_os = "android")]
+        self.refresh_safe_area(ui.ctx(), full.size());
+        ui.painter().rect_filled(full, 0.0, theme::BG);
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(insets::shrink(full, self.safe_area)));
+        self.layout(&mut inner);
+    }
+
+    /// Re-reads the system insets: every frame until they have settled after start,
+    /// rotation or resize, and about once a second otherwise (a 180 degree flip keeps
+    /// the size; see [`insets::Watch`]).
+    #[cfg(target_os = "android")]
+    fn refresh_safe_area(&mut self, ctx: &egui::Context, size: egui::Vec2) {
+        let ppp = ctx.pixels_per_point();
+        let now = ctx.input(|i| i.time);
+        if !self.insets_watch.due(size, ppp, now) {
+            return;
+        }
+        // Keep frames coming only while new insets may still arrive after a change.
+        if self.insets_watch.settling(now) {
+            ctx.request_repaint_after_secs(0.1);
+        }
+        if let Some(px) = crate::android::insets_px() {
+            self.insets_watch.got(now);
+            let pts = insets::to_points(px, ppp);
+            if pts != self.safe_area {
+                self.safe_area = pts;
+                log::info!("insets px {px:?} -> points {pts:?} (screen {size:?})");
+            }
+        }
+    }
+
+    fn layout(&mut self, ui: &mut egui::Ui) {
+        herb_labels::install(ui.ctx(), self.labels);
+        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
+        let frame = egui::Frame::new().fill(theme::BG).inner_margin(8.0);
+        egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
+        match self.screen {
+            Screen::Sync => {
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                    let items = ItemsInfo {
+                        count: self.db.len(),
+                        busy: self.items_busy(),
+                        error: self.db_error.as_deref(),
+                        fonts: self.fonts.count(),
+                        labels: self.labels,
+                        menus: MenusInfo {
+                            busy: self.menus_rx.is_some().then_some(if self.menus_forced {
+                                "Building the game menus…"
+                            } else {
+                                "Checking for newer game menus…"
+                            }),
+                            status: menus::status(self.menus.as_deref()),
+                            unchecked: self.menus_unchecked,
+                        },
+                    };
+                    let out = self.sync.ui(ui, &mut self.ws, items);
+                    if let Some(rs) = out.fonts {
+                        theme::install_fonts(ui.ctx(), &rs);
+                        self.fonts = rs;
+                        self.fonts_ppp = ui.ctx().pixels_per_point();
+                    }
+                    if let Some(s) = out.labels {
+                        self.labels = s;
+                        if let Err(e) = herb_labels::save(&crate::fonts::fonts_dir(&self.cache_dir), &s) {
+                            log::warn!("saving the display settings failed: {e}");
+                        }
+                    }
+                    if out.opened {
+                        self.session_changed();
+                    }
+                    if out.refresh_items && !self.items_busy() {
+                        let ctx = ui.ctx().clone();
+                        self.load_db(&ctx, true);
+                    }
+                    if out.refresh_menus && self.menus_rx.is_none() {
+                        let ctx = ui.ctx().clone();
+                        self.refresh_menus(&ctx, true);
+                    }
+                });
+            }
+            Screen::Bank => {
+                let items_busy = self.items_busy();
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+                    let mut items =
+                        Items {
+                            db: &self.db,
+                            icons: &mut self.icons,
+                            loading: items_busy,
+                            error: self.db_error.as_deref(),
+                            menus: self.menus.as_deref(),
+                        };
+                    self.bank.ui(ui, self.ws.as_mut().map(|w| &mut w.session), &mut items);
+                });
+            }
+            Screen::Swaps => {
+                // No margin: the view's action bar spans the full width.
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| match &mut self.ws {
+                    Some(w) => self.swaps_view.ui(ui, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons),
+                    None => {
+                        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+                            ui.label(egui::RichText::new("Open a folder on the Sync screen first.").color(theme::MUTED));
+                        });
+                    }
+                });
+            }
+            Screen::Ground => {
+                // No margin: the view's action bar spans the full width.
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+                    self.ground.ui(ui, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "app_ui_tests.rs"]
+mod ui_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{Parsed, Session};
+    use crate::ui::bank::state_of;
+    use osrs_sync::{AccountId, FileKind, Layout, MemFs, Place, SaveTarget};
+
+    #[test]
+    fn old_items_cache_loads_without_download() {
+        let dir = std::env::temp_dir().join(format!("bankstander-old-items-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("items.json");
+        let old = r#"[{"id":5295,"name":"Ranarr seed","icon_file":"Ranarr seed 1.png","icons":["Ranarr seed 5.png"],"variant":false}]"#;
+        std::fs::write(&path, old).unwrap();
+        // A list saved by an older build is used as it is, never downloaded again.
+        let db = load_item_db(&dir).unwrap();
+        assert_eq!(db.get(5295).unwrap().name, "Ranarr seed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The u0 fixtures as the main account's copy, `current/u0-<id>/`.
+    fn fixture_copy() -> Workspace {
+        let fs = MemFs::new();
+        let layout = Layout::android_default();
+        let main = AccountId::fixture(Place::U0);
+        let fixtures: [(FileKind, &[u8]); 3] = [
+            (FileKind::EntrySwaps, include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat")),
+            (FileKind::EntrySwapsAlt, include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat")),
+            (FileKind::Preferences2, include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat")),
+        ];
+        for (k, bytes) in fixtures {
+            fs.put(&layout.current_path(&main, k).to_string_lossy(), bytes);
+        }
+        let target = SaveTarget::current(&layout, &main);
+        Workspace { session: Session::load(&fs, &layout, target), layout }
+    }
+
+    #[test]
+    fn reads_u0_copy_from_current_folder() {
+        let ws = fixture_copy();
+        assert!(ws.session.dirty().is_empty(), "{:?}", ws.session.dirty());
+        let tags = state_of(&ws.session).unwrap().tags;
+        assert_eq!(tags.len(), 6);
+        assert_eq!(tags[0].name, "farming ");
+        assert_eq!(tags[0].items.len(), 46);
+    }
+
+    #[test]
+    fn locked_or_missing_prefs_explain_themselves() {
+        let mut ws = fixture_copy();
+        ws.session.set_prefs_for_test(Parsed::Locked("unknown file version \"6\"".into()));
+        let e = state_of(&ws.session).unwrap_err();
+        assert!(e.contains("preferences2.dat") && e.contains("version"), "{e}");
+        ws.session.set_prefs_for_test(Parsed::Missing);
+        assert!(state_of(&ws.session).unwrap_err().contains("missing"));
+    }
+
+    #[test]
+    fn count_label_groups_thousands_without_breaks() {
+        assert_eq!(count_label(16265, "item"), "16\u{a0}265\u{a0}items");
+        assert_eq!(count_label(1234567, "item"), "1\u{a0}234\u{a0}567\u{a0}items");
+        assert_eq!(count_label(1, "item"), "1\u{a0}item");
+        assert_eq!(count_label(0, "item"), "0\u{a0}items");
+        assert!(!count_label(16265, "item").contains(' '), "no breakable spaces");
+    }
+}

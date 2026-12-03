@@ -1,0 +1,363 @@
+{
+ "bucketQuery": "bucket('infobox_item').select('page_name','item_id','item_name','image').limit(5000).offset(0).run()",
+ "bucket": [
+  {
+   "item_id": [
+    "10828"
+   ],
+   "image": [
+    "File:Helm of Neitiznot.png"
+   ],
+   "item_name": "Helm of Neitiznot",
+   "page_name": "Helm of Neitiznot"
+  },
+  {
+   "item_id": [
+    "837"
+   ],
+   "image": [
+    "File:Crossbow.png"
+   ],
+   "item_name": "Crossbow",
+   "page_name": "Crossbow"
+  },
+  {
+   "item_id": [
+    "995"
+   ],
+   "image": [
+    "File:Coins 1.png",
+    "File:Coins 2.png",
+    "File:Coins 3.png",
+    "File:Coins 4.png",
+    "File:Coins 5.png",
+    "File:Coins 25.png",
+    "File:Coins 100.png",
+    "File:Coins 250.png",
+    "File:Coins 1000.png",
+    "File:Coins 10000.png"
+   ],
+   "item_name": "Coins",
+   "page_name": "Coins"
+  },
+  {
+   "item_id": [
+    "2349"
+   ],
+   "image": [
+    "File:Bronze bar.png"
+   ],
+   "item_name": "Bronze bar",
+   "page_name": "Bronze bar"
+  },
+  {
+   "item_id": [
+    "20449"
+   ],
+   "image": [
+    "File:Bronze defender (broken).png"
+   ],
+   "item_name": "Bronze defender (broken)",
+   "page_name": "Bronze defender"
+  },
+  {
+   "item_id": [
+    "24136"
+   ],
+   "image": [
+    "File:Bronze defender.png"
+   ],
+   "item_name": "Bronze defender (l)",
+   "page_name": "Bronze defender"
+  },
+  {
+   "item_id": [
+    "8844"
+   ],
+   "image": [
+    "File:Bronze defender.png"
+   ],
+   "item_name": "Bronze defender",
+   "page_name": "Bronze defender"
+  },
+  {
+   "item_id": [
+    "1173"
+   ],
+   "image": [
+    "File:Bronze sq shield.png"
+   ],
+   "item_name": "Bronze sq shield",
+   "page_name": "Bronze sq shield"
+  },
+  {
+   "item_id": [
+    "1155"
+   ],
+   "image": [
+    "File:Bronze full helm.png"
+   ],
+   "item_name": "Bronze full helm",
+   "page_name": "Bronze full helm"
+  },
+  {
+   "item_id": [
+    "9174"
+   ],
+   "image": [
+    "File:Bronze crossbow.png"
+   ],
+   "item_name": "Bronze crossbow",
+   "page_name": "Bronze crossbow"
+  },
+  {
+   "item_id": [
+    "879"
+   ],
+   "image": [
+    "File:Opal bolts 1.png",
+    "File:Opal bolts 2.png",
+    "File:Opal bolts 3.png",
+    "File:Opal bolts 4.png",
+    "File:Opal bolts 5.png"
+   ],
+   "item_name": "Opal bolts",
+   "page_name": "Opal bolts"
+  },
+  {
+   "item_id": [
+    "881"
+   ],
+   "image": [
+    "File:Barbed bolts 1.png",
+    "File:Barbed bolts 2.png",
+    "File:Barbed bolts 3.png",
+    "File:Barbed bolts 4.png",
+    "File:Barbed bolts 5.png"
+   ],
+   "item_name": "Barbed bolts",
+   "page_name": "Barbed bolts"
+  },
+  {
+   "item_id": [
+    "9236"
+   ],
+   "image": [
+    "File:Opal bolts (e) 1.png",
+    "File:Opal bolts (e) 2.png",
+    "File:Opal bolts (e) 3.png",
+    "File:Opal bolts (e) 4.png",
+    "File:Opal bolts (e) 5.png"
+   ],
+   "item_name": "Opal bolts (e)",
+   "page_name": "Opal bolts (e)"
+  },
+  {
+   "item_id": [
+    "4119"
+   ],
+   "image": [
+    "File:Bronze boots.png"
+   ],
+   "item_name": "Bronze boots",
+   "page_name": "Bronze boots"
+  },
+  {
+   "item_id": [
+    "1117"
+   ],
+   "image": [
+    "File:Bronze platebody.png"
+   ],
+   "item_name": "Bronze platebody",
+   "page_name": "Bronze platebody"
+  },
+  {
+   "item_id": [
+    "1087"
+   ],
+   "image": [
+    "File:Bronze plateskirt.png"
+   ],
+   "item_name": "Bronze plateskirt",
+   "page_name": "Bronze plateskirt"
+  },
+  {
+   "item_id": [
+    "1189"
+   ],
+   "image": [
+    "File:Bronze kiteshield.png"
+   ],
+   "item_name": "Bronze kiteshield",
+   "page_name": "Bronze kiteshield"
+  },
+  {
+   "item_id": [
+    "800"
+   ],
+   "image": [
+    "File:Bronze thrownaxe.png"
+   ],
+   "item_name": "Bronze thrownaxe",
+   "page_name": "Bronze thrownaxe"
+  },
+  {
+   "item_id": [
+    "26948",
+    "26950"
+   ],
+   "image": [
+    "File:Pharaoh's sceptre (1).png"
+   ],
+   "item_name": "Pharaoh's sceptre",
+   "page_name": "Pharaoh's sceptre"
+  },
+  {
+   "item_id": [
+    "7409"
+   ],
+   "image": [
+    "File:Magic secateurs.png"
+   ],
+   "item_name": "Magic secateurs",
+   "page_name": "Magic secateurs"
+  },
+  {
+   "page_name": "RuneScape:Templates"
+  },
+  {
+   "item_id": [
+    "3569",
+    "3571",
+    "3576",
+    "12585",
+    "19895",
+    "19897",
+    "19903"
+   ],
+   "image": [
+    "File:Puzzle box troll.png"
+   ],
+   "item_name": "Puzzle box (hard)",
+   "page_name": "Puzzle box"
+  },
+  {
+   "item_id": [
+    "2795",
+    "2798",
+    "2800",
+    "12579",
+    "12588",
+    "19891",
+    "19911",
+    "23171"
+   ],
+   "image": [
+    "File:Puzzle box castle.png"
+   ],
+   "item_name": "Puzzle box (hard)",
+   "page_name": "Puzzle box"
+  },
+  {
+   "item_id": [
+    "N/A"
+   ],
+   "image": [
+    "File:Clue scroll (hard).png"
+   ],
+   "item_name": "Clue scroll (hard)",
+   "page_name": "Clue scroll (hard)"
+  },
+  {
+   "item_id": [
+    "N/A"
+   ],
+   "image": [
+    "File:Clue scroll (easy).png"
+   ],
+   "item_name": "Clue scroll (easy)",
+   "page_name": "Clue scroll (easy)"
+  },
+  {
+   "item_id": [
+    "hist22722"
+   ],
+   "image": [
+    "File:Chair (Hans).png"
+   ],
+   "item_name": "Chair",
+   "page_name": "Chair (Hans)"
+  },
+  {
+   "item_id": [
+    "hist9662"
+   ],
+   "image": [
+    "File:Shortcut key.png"
+   ],
+   "item_name": "Shortcut key",
+   "page_name": "Shortcut key"
+  },
+  {
+   "item_id": [
+    "N/A"
+   ],
+   "image": [
+    "File:Clue scroll (medium).png"
+   ],
+   "item_name": "Clue scroll (medium)",
+   "page_name": "Clue scroll (medium)"
+  },
+  {
+   "item_id": [
+    "hist11848"
+   ],
+   "image": [
+    "File:Cooked turkey.png"
+   ],
+   "item_name": "Cooked turkey",
+   "page_name": "Cooked turkey"
+  },
+  {
+   "item_id": [
+    "hist11918"
+   ],
+   "image": [
+    "File:Birthday present.png"
+   ],
+   "item_name": "Birthday present",
+   "page_name": "Birthday present"
+  },
+  {
+   "item_id": [
+    "hist11916"
+   ],
+   "image": [
+    "File:Slice of birthday cake (2018).png"
+   ],
+   "item_name": "Slice of birthday cake",
+   "page_name": "Slice of birthday cake"
+  },
+  {
+   "item_id": [
+    "hist11916"
+   ],
+   "image": [
+    "File:Slice of birthday cake (2024).png"
+   ],
+   "item_name": "Slice of birthday cake",
+   "page_name": "Slice of birthday cake"
+  },
+  {
+   "item_id": [
+    "22997"
+   ],
+   "image": [
+    "File:Bottomless compost bucket (full).png"
+   ],
+   "item_name": "Bottomless compost bucket",
+   "page_name": "Bottomless compost bucket"
+  }
+ ]
+}

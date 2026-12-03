@@ -1,0 +1,123 @@
+//! For Android targets, compiles `java/**/AndroidUi.java` into `$OUT_DIR/dex/classes.dex`,
+//! which the app loads at run time with `InMemoryDexClassLoader` (cargo-apk packages no
+//! Java code). Needs `JAVA_HOME` pointing at a JDK and `ANDROID_HOME` at the SDK.
+//! Desktop builds skip all of this; a Windows (GNU) build links the exe's icon in.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The exe's icon.
+const ICON: &str = "assets/icon/bankstander.ico";
+const JAVA_SRC: &str = "java/dev/bankstander/app/AndroidUi.java";
+
+fn main() {
+    println!("cargo:rerun-if-changed={JAVA_SRC}");
+    println!("cargo:rerun-if-env-changed=JAVA_HOME");
+    println!("cargo:rerun-if-env-changed=ANDROID_HOME");
+    git_commit();
+    windows_icon();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("android") {
+        return;
+    }
+    let java_home = PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME must point at a JDK"));
+    let sdk = PathBuf::from(std::env::var_os("ANDROID_HOME").expect("ANDROID_HOME must point at the Android SDK"));
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let android_jar = newest(&sdk.join("platforms")).join("android.jar");
+    let d8_jar = newest(&sdk.join("build-tools")).join("lib").join("d8.jar");
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+
+    let classes = out.join("classes");
+    let dex = out.join("dex");
+    for d in [&classes, &dex] {
+        let _ = std::fs::remove_dir_all(d);
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    run(Command::new(java_home.join("bin").join(format!("javac{exe}")))
+        .args(["-source", "8", "-target", "8", "-Xlint:-options", "-encoding", "UTF-8"])
+        .arg("-bootclasspath")
+        .arg(&android_jar)
+        .arg("-d")
+        .arg(&classes)
+        .arg(JAVA_SRC));
+
+    let mut class_files = Vec::new();
+    collect_classes(&classes, &mut class_files);
+    run(Command::new(java_home.join("bin").join(format!("java{exe}")))
+        .arg("-cp")
+        .arg(&d8_jar)
+        .arg("com.android.tools.r8.D8")
+        .args(["--release", "--min-api", "26", "--lib"])
+        .arg(&android_jar)
+        .arg("--output")
+        .arg(&dex)
+        .args(&class_files));
+    assert!(dex.join("classes.dex").is_file(), "d8 produced no classes.dex");
+}
+
+/// Links [`ICON`] into the Windows exe as its icon resource, with the `windres` that comes
+/// with the GNU toolchain's GCC. Other targets have no such resource.
+fn windows_icon() {
+    let target = |k: &str| std::env::var(k).unwrap_or_default();
+    if target("CARGO_CFG_TARGET_OS") != "windows" || target("CARGO_CFG_TARGET_ENV") != "gnu" {
+        return;
+    }
+    println!("cargo:rerun-if-changed={ICON}");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let (rc, obj) = (out.join("icon.rc"), out.join("icon.o"));
+    let ico = std::env::current_dir().unwrap().join(ICON).to_string_lossy().replace('\\', "/");
+    std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).unwrap();
+    run(Command::new("windres").args(["-O", "coff", "-i"]).arg(&rc).arg("-o").arg(&obj));
+    println!("cargo:rustc-link-arg-bins={}", obj.display());
+}
+
+/// Sets `BANKSTANDER_GIT` to the short commit the app is built from ("unknown" without
+/// git or a repository), for the build label on the Sync screen. Runs on the host for
+/// every target, Android included. Rebuilds when HEAD moves: `HEAD` itself (a branch
+/// switch) and the branch's ref (a commit), loose or packed; in a worktree these live
+/// in its own and the shared git dir, which `git rev-parse --git-path` resolves.
+fn git_commit() {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").args(args).output().ok()?;
+        let s = String::from_utf8(out.stdout).ok()?.trim().to_owned();
+        (out.status.success() && !s.is_empty()).then_some(s)
+    };
+    let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=BANKSTANDER_GIT={commit}");
+    let mut watch = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    watch.extend(git(&["symbolic-ref", "-q", "HEAD"]));
+    for name in watch {
+        if let Some(p) = git(&["rev-parse", "--path-format=absolute", "--git-path", &name]) {
+            // A path that doesn't exist would make cargo rerun this script every build.
+            if Path::new(&p).exists() {
+                println!("cargo:rerun-if-changed={p}");
+            }
+        }
+    }
+}
+
+/// The lexically newest entry of `dir` (e.g. `android-34`, `34.0.0`).
+fn newest(dir: &Path) -> PathBuf {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", dir.display()))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .collect();
+    entries.sort();
+    entries.pop().unwrap_or_else(|| panic!("{} is empty", dir.display()))
+}
+
+fn collect_classes(dir: &Path, out: &mut Vec<PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_classes(&p, out);
+        } else if p.extension().is_some_and(|x| x == "class") {
+            out.push(p);
+        }
+    }
+}
+
+fn run(cmd: &mut Command) {
+    let status = cmd.status().unwrap_or_else(|e| panic!("running {cmd:?}: {e}"));
+    assert!(status.success(), "{cmd:?} failed: {status}");
+}

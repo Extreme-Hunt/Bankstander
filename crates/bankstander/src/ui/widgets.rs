@@ -1,0 +1,1384 @@
+//! Shared styled components (Scim.GG recipes, see `ui::theme`) used by every screen.
+//! Each is a thin painter over egui.
+
+use std::sync::Arc;
+
+use eframe::egui::text::LayoutJob;
+use eframe::egui::{
+    self, pos2, vec2, Color32, FontId, Frame, Galley, Id, Margin, Painter, Popup, PopupAnchor, PopupCloseBehavior, Pos2, Rect, Response,
+    Sense, SetOpenCommand, Shadow,
+    Shape, Stroke, StrokeKind, TextFormat, TextStyle, Ui, WidgetInfo, WidgetType,
+};
+
+use crate::icons::Icons;
+use crate::ui::theme::{self, label_style};
+use osrs_items::ItemDb;
+
+/// The smallest tappable size: [`theme::TOUCH`] on Android, 28 on desktop.
+pub fn min_touch() -> f32 {
+    if cfg!(target_os = "android") {
+        theme::TOUCH
+    } else {
+        28.0
+    }
+}
+
+/// The font of `style`; the default proportional font if `install_fonts` hasn't run.
+fn font(ui: &Ui, style: TextStyle) -> FontId {
+    ui.style().text_styles.get(&style).cloned().unwrap_or_else(|| FontId::proportional(theme::BODY_SIZE))
+}
+
+fn edge(c: Color32) -> Stroke {
+    Stroke::new(1.0, c)
+}
+
+/// One line of text, coloured when painted (`painter.galley(pos, g, colour)`).
+fn galley(ui: &Ui, text: &str, font: FontId, letter_spacing: f32) -> Arc<Galley> {
+    let format = TextFormat { font_id: font, color: Color32::PLACEHOLDER, extra_letter_spacing: letter_spacing, ..Default::default() };
+    ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
+}
+
+/// Text wrapped to `width` (a word longer than that is broken), coloured when painted.
+fn wrapped_galley(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> {
+    let format = TextFormat { font_id: font, color: Color32::PLACEHOLDER, ..Default::default() };
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = width.max(1.0);
+    ui.painter().layout_job(job)
+}
+
+/// The widest a popup (menu, tooltip) gets: the screen less a small gap on each side.
+fn popup_max_width(ctx: &egui::Context) -> f32 {
+    (ctx.content_rect().width() - 16.0).max(80.0)
+}
+
+/// Text with the hard `1px 1px 0 #000` shadow under it.
+fn shadowed(painter: &Painter, pos: Pos2, g: Arc<Galley>, color: Color32) {
+    painter.galley_with_override_text_color(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
+    painter.galley(pos, g, color);
+}
+
+fn centred(rect: Rect, g: &Galley) -> Pos2 {
+    rect.center() - g.size() / 2.0
+}
+
+/// An upper-case `label`-style heading.
+fn caps_title(ui: &mut Ui, text: &str, color: Color32) {
+    let g = galley(ui, &text.to_uppercase(), font(ui, label_style()), 0.5);
+    let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+    shadowed(ui.painter(), rect.min, g, color);
+}
+
+/// A framed section: PANEL fill, 1px BORDER, optional upper-case title.
+pub fn panel(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui)) -> Response {
+    Frame::new()
+        .fill(theme::PANEL)
+        .stroke(edge(theme::BORDER))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(t) = title {
+                caps_title(ui, t, theme::LABEL);
+                ui.add_space(2.0);
+            }
+            add(ui);
+        })
+        .response
+}
+
+/// Paints a slot square: inset, hover, or selected (gold border with a soft glow).
+pub fn paint_slot(painter: &Painter, rect: Rect, hovered: bool, selected: bool) {
+    let (fill, border) = if selected {
+        (theme::SELECTED_FILL, theme::GOLD)
+    } else if hovered {
+        (theme::HOVER_FILL, theme::HOVER_EDGE)
+    } else {
+        (theme::INSET, theme::BORDER)
+    };
+    if selected {
+        painter.add(Shadow { offset: [0, 0], blur: 10, spread: 1, color: theme::GLOW }.as_shape(rect, 0));
+    }
+    painter.rect(rect, 0.0, fill, edge(border), StrokeKind::Inside);
+}
+
+/// An item slot: an inset square (at least [`min_touch`]) with an optional small-caps
+/// label at the top; `paint` draws the content into the rest.
+pub fn item_slot(ui: &mut Ui, size: f32, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response {
+    let side = size.max(min_touch());
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label.unwrap_or("")));
+    paint_item_slot(ui, rect, resp.hovered(), label, selected, paint);
+    resp
+}
+
+/// Paints an [`item_slot`] into `rect` (for slots placed by the caller, such as the
+/// cells of a grid whose hit areas touch, so each may be under [`min_touch`]).
+pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    paint_slot(&painter, rect, hovered, selected);
+    let mut inner = rect.shrink(3.0);
+    if let Some(l) = label {
+        let ink = if selected { theme::GOLD_INK } else { theme::LABEL };
+        let g = galley(ui, &l.to_uppercase(), font(ui, TextStyle::Small), 1.0);
+        let pos = pos2(rect.center().x - g.size().x / 2.0, rect.top() + 3.0);
+        inner.min.y = pos.y + g.size().y + 2.0;
+        painter.galley(pos, g, ink);
+    }
+    paint(&painter, inner);
+}
+
+/// The side of the inventory sprite shown left of a name in a list row.
+pub const ROW_ICON: f32 = 32.0;
+/// The gap between a row's sprite slot and its name.
+pub const ROW_ICON_GAP: f32 = 6.0;
+
+/// Item sprites for list rows (hidden ground items, swap lines): the same icons as the
+/// bank grid, looked up by name. Display only.
+pub struct RowIcons<'a> {
+    pub db: &'a ItemDb,
+    pub icons: &'a mut Icons,
+}
+
+impl RowIcons<'_> {
+    /// Paints the sprite of the item `name` (ignoring case and surrounding spaces) into
+    /// the [`ROW_ICON`] square `rect`, if the name is `wanted`, is an item, and its icon
+    /// has loaded; otherwise the square stays empty. Never blocks.
+    pub fn paint(&mut self, ui: &mut Ui, rect: Rect, name: &str, wanted: bool) {
+        if !wanted || name.contains('*') || !ui.is_rect_visible(rect) {
+            return;
+        }
+        let Some(id) = self.db.id_for_name_folded(name) else { return };
+        let Some(tex) = self.icons.texture(ui.ctx(), self.db, id) else { return };
+        let size = tex.size_vec2();
+        let fit = (rect.width() / size.x).min(rect.height() / size.y);
+        let scale = if fit >= 1.0 { fit.floor() } else { fit };
+        let r = Rect::from_center_size(rect.center(), size * scale);
+        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        let resp = ui.interact(rect, Id::new(("row-icon", name, rect.min.y.to_bits())), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{} sprite", name.trim())));
+    }
+
+    /// A [`ROW_ICON`] square in the layout, with the sprite in it (see [`RowIcons::paint`]).
+    pub fn slot(&mut self, ui: &mut Ui, name: &str, wanted: bool) -> Rect {
+        let (rect, _) = ui.allocate_exact_size(vec2(ROW_ICON, ROW_ICON), Sense::hover());
+        self.paint(ui, rect, name, wanted);
+        rect
+    }
+}
+
+/// A small upper-case badge (gold ink, gold edge), e.g. "experimental".
+pub fn badge(ui: &mut Ui, text: &str) -> Response {
+    let g = galley(ui, &text.to_uppercase(), font(ui, TextStyle::Small), 1.0);
+    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(10.0, 4.0), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    let p = ui.painter();
+    p.rect(rect, theme::RADIUS, theme::SELECTED_FILL, edge(theme::GOLD), StrokeKind::Inside);
+    p.galley(centred(rect, &g), g, theme::GOLD_INK);
+    resp
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChipKind {
+    Normal,
+    /// The option a left-click picks: gold ink and a gold bar.
+    LeftClick,
+    /// A `-` option: muted ink, dashed edge.
+    Deprioritised,
+}
+
+/// A swap option (click and drag).
+pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
+    let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
+    let pad = vec2(12.0, 6.0);
+    let bar = if kind == ChipKind::LeftClick { 4.0 } else { 0.0 };
+    let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, text));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let hovered = resp.hovered();
+    let (fill, border, ink) = match kind {
+        _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
+        _ if hovered => (theme::HOVER_FILL, theme::HOVER_EDGE, theme::TEXT),
+        ChipKind::LeftClick => (theme::BG, theme::BORDER, theme::GOLD_INK),
+        ChipKind::Deprioritised => (theme::INSET, theme::HOVER_EDGE, theme::MUTED),
+        ChipKind::Normal => (theme::BG, theme::BORDER, theme::LABEL),
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS, fill);
+    if kind == ChipKind::Deprioritised && !selected && !hovered {
+        let r = rect.shrink(0.5);
+        let ring = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+        p.extend(Shape::dashed_line(&ring, edge(border), 3.0, 3.0));
+    } else {
+        p.rect_stroke(rect, theme::RADIUS, edge(border), StrokeKind::Inside);
+    }
+    if bar > 0.0 {
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(3.0, rect.height() - 2.0)), 0.0, theme::GOLD);
+    }
+    let pos = pos2(rect.left() + bar + pad.x, rect.center().y - g.size().y / 2.0);
+    p.galley(pos, g, ink);
+    resp
+}
+
+/// The parts of an [`option_row`] the user can act on.
+pub struct OptionRow {
+    pub rect: Rect,
+    /// Drag to reorder.
+    pub handle: Response,
+    /// Deprioritise / restore.
+    pub dash: Response,
+    pub remove: Response,
+}
+
+/// One swap option in edit mode, as a full-width framed row: a drag handle, the name,
+/// a deprioritise toggle and a remove "x", all inside the row so it is clear which
+/// option they act on. `kind` styles it as a chip would be; `target`: a dragged row
+/// would drop here; `lifted`: this row is the one being dragged. At least
+/// [`min_touch`] tall, each control a touch target.
+pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
+    let t = min_touch();
+    let format = TextFormat { font_id: font(ui, TextStyle::Body), color: Color32::PLACEHOLDER, ..Default::default() };
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    // Capped on a wide screen, so the controls stay close to the name.
+    let w = ui.available_width().min(560.0);
+    job.wrap.max_width = (w - 3.0 * t - 12.0).max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = ui.painter().layout_job(job);
+    let (rect, row) = ui.allocate_exact_size(vec2(w, t.max(g.size().y + 12.0)), Sense::hover());
+    row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
+    let handle_r = Rect::from_min_size(rect.min, vec2(t, rect.height()));
+    let remove_r = Rect::from_min_max(pos2(rect.right() - t, rect.top()), rect.max);
+    let dash_r = remove_r.translate(vec2(-t, 0.0));
+    let handle = ui.interact(handle_r, id.with("handle"), Sense::drag());
+    let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
+    let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
+    let restore = kind == ChipKind::Deprioritised;
+    handle.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Move {text}")));
+    let dash_label = if restore { format!("Restore {text}") } else { format!("Deprioritise {text}") };
+    dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, restore, &dash_label));
+    remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove {text}")));
+    if !ui.is_rect_visible(rect) {
+        return OptionRow { rect, handle, dash, remove };
+    }
+    use theme::*;
+    let (fill, border) = match kind {
+        _ if target => (SELECTED_FILL, GOLD),
+        _ if lifted => (INSET, BORDER),
+        ChipKind::Deprioritised => (INSET, HOVER_EDGE),
+        _ => (BG, BORDER),
+    };
+    let p = ui.painter();
+    p.rect(rect, RADIUS, fill, edge(border), StrokeKind::Inside);
+    if kind == ChipKind::LeftClick && !lifted {
+        p.rect_filled(Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(3.0, rect.height() - 2.0)), 0.0, GOLD);
+    }
+    for r in [&dash, &remove] {
+        if r.hovered() {
+            p.rect_filled(r.rect.shrink(1.0), 0.0, HOVER_FILL);
+        }
+    }
+    let inner = rect.y_range().shrink(6.0);
+    p.vline(dash_r.left(), inner, edge(BORDER));
+    p.vline(remove_r.left(), inner, edge(BORDER));
+    // Handle: three bars.
+    let c = handle_r.center();
+    let ink = if handle.hovered() || handle.dragged() { LABEL } else { MUTED };
+    for dy in [-5.0, 0.0, 5.0] {
+        p.hline((c.x - 7.0)..=(c.x + 7.0), c.y + dy, Stroke::new(2.0, ink));
+    }
+    // Deprioritise: an arrow down to a bar, gold while the option is deprioritised.
+    let c = dash_r.center();
+    let ink = if restore { GOLD_INK } else { MUTED };
+    if restore {
+        p.rect(dash_r.shrink(5.0), RADIUS, SELECTED_FILL, edge(GOLD), StrokeKind::Inside);
+    }
+    let s = Stroke::new(2.0, ink);
+    p.line_segment([c + vec2(0.0, -7.0), c + vec2(0.0, 4.0)], s);
+    p.line_segment([c + vec2(-4.5, -0.5), c + vec2(0.0, 4.0)], s);
+    p.line_segment([c + vec2(4.5, -0.5), c + vec2(0.0, 4.0)], s);
+    p.hline((c.x - 6.0)..=(c.x + 6.0), c.y + 7.5, s);
+    // Remove: an x.
+    let c = remove_r.center();
+    let s = Stroke::new(2.0, DANGER);
+    p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
+    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
+    let ink = match kind {
+        _ if lifted => MUTED,
+        ChipKind::LeftClick => GOLD_INK,
+        ChipKind::Deprioritised => MUTED,
+        ChipKind::Normal => TEXT,
+    };
+    p.galley(pos2(handle_r.right() + 2.0, rect.center().y - g.size().y / 2.0), g, ink);
+    OptionRow { rect, handle, dash, remove }
+}
+
+/// The size of a button showing `g`.
+fn button_size(g: &Galley, min_width: f32) -> egui::Vec2 {
+    let pad = vec2(16.0, 6.0);
+    vec2((g.size().x + pad.x * 2.0).max(min_width), (g.size().y + pad.y * 2.0).max(min_touch()))
+}
+
+/// The height of a wrapped row of buttons labelled `labels` in `width`.
+fn button_row_height(ui: &Ui, labels: &[&str], width: f32) -> f32 {
+    let gap = ui.spacing().item_spacing;
+    let (mut x, mut rows, mut h) = (0.0, 1.0, 0.0f32);
+    for l in labels {
+        let s = button_size(&galley(ui, l, font(ui, label_style()), 0.0), 0.0);
+        if x > 0.0 && x + s.x > width {
+            rows += 1.0;
+            x = 0.0;
+        }
+        x += s.x + gap.x;
+        h = h.max(s.y);
+    }
+    rows * h + (rows - 1.0) * gap.y
+}
+
+/// How a button looks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    Plain,
+    /// The one main action of a view.
+    Primary,
+    /// Destroys something for good: red.
+    Danger,
+}
+
+/// Plain, primary and danger buttons; `min_width` widens it (text stays centred). `name`
+/// is what assistive tech (and the UI tests) read; usually `text`.
+fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -> Response {
+    let g = galley(ui, text, font(ui, label_style()), 0.0);
+    let (rect, resp) = ui.allocate_exact_size(button_size(&g, min_width), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let pressed = resp.is_pointer_button_down_on();
+    let hovered = resp.hovered();
+    use theme::*;
+    let primary = look == Look::Primary;
+    let (fill, border, ink) = match (ui.is_enabled(), look) {
+        (false, _) => (BAR, BORDER, MUTED),
+        (true, Look::Danger) if pressed => (INSET, DANGER, DANGER),
+        (true, Look::Danger) if hovered => (DANGER_HOVER, DANGER, HEADING),
+        (true, Look::Danger) => (DANGER_FILL, DANGER, HEADING),
+        (true, _) if pressed => (INSET, HOVER_EDGE, if primary { HEADING } else { GOLD_INK }),
+        (true, Look::Primary) if hovered => (PRIMARY_HOVER, LABEL, HEADING),
+        (true, Look::Primary) => (PRIMARY_FILL, PRIMARY_EDGE, HEADING),
+        (true, Look::Plain) if hovered => (HOVER_FILL, HOVER_EDGE, GOLD_INK),
+        (true, Look::Plain) => (BG, BORDER, LABEL),
+    };
+    let p = ui.painter();
+    p.rect(rect, RADIUS, fill, edge(border), StrokeKind::Inside);
+    if primary && ui.is_enabled() && !pressed {
+        p.hline(rect.x_range().shrink(1.0), rect.top() + 0.5, edge(PRIMARY_TOP));
+    }
+    let pos = centred(rect, &g);
+    if primary {
+        p.galley(pos, g, ink);
+    } else {
+        shadowed(p, pos, g, ink);
+    }
+    resp
+}
+
+pub fn button(ui: &mut Ui, text: &str) -> Response {
+    any_button(ui, text, text, Look::Plain, 0.0)
+}
+
+/// The one main action of a view.
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    any_button(ui, text, text, Look::Primary, 0.0)
+}
+
+/// A primary button as wide as `width` (the action bar's main action).
+pub fn primary_button_wide(ui: &mut Ui, text: &str, width: f32) -> Response {
+    any_button(ui, text, text, Look::Primary, width)
+}
+
+/// A button whose accessible name says more than its short `text`, e.g. "Game" read
+/// as "Open Test Main · u0 game folder" in a list of accounts.
+pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
+    any_button(ui, text, name, Look::Plain, 0.0)
+}
+
+/// A red button for an action that destroys something for good.
+pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
+    any_button(ui, text, text, Look::Danger, 0.0)
+}
+
+/// [`danger_button`] with a fuller accessible name, as [`button_named`].
+pub fn danger_button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
+    any_button(ui, text, name, Look::Danger, 0.0)
+}
+
+/// A 16 px inset mark (a box or, for `radio`, a circle) and a label that wraps to the
+/// room left; the whole row is the tap target. Paints the mark's state with `mark`.
+fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
+    let gap = 8.0;
+    let g = wrapped_galley(ui, text, font(ui, label_style()), ui.available_width() - 16.0 - gap);
+    let size = vec2(16.0 + gap + g.size().x, g.size().y.max(min_touch()));
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(kind, ui.is_enabled(), on, text));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let hovered = resp.hovered();
+    let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(16.0, 16.0));
+    mark(ui.painter(), b, hovered);
+    let ink = if hovered { theme::TEXT } else { theme::LABEL };
+    shadowed(ui.painter(), pos2(b.right() + gap, rect.center().y - g.size().y / 2.0), g, ink);
+    resp
+}
+
+fn mark_border(on: bool, hovered: bool) -> Color32 {
+    if on {
+        theme::GOLD
+    } else if hovered {
+        theme::HOVER_EDGE
+    } else {
+        theme::BORDER
+    }
+}
+
+/// A 16 px inset box with a gold tick, and a label (wrapped if long).
+pub fn checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
+    let on = *value;
+    let mut resp = tick_row(ui, on, text, WidgetType::Checkbox, |p, b, hovered| {
+        p.rect(b, theme::RADIUS, theme::INSET, edge(mark_border(on, hovered)), StrokeKind::Inside);
+        if on {
+            let tick = [b.min + vec2(3.5, 8.0), b.min + vec2(6.5, 11.0), b.min + vec2(12.5, 4.5)];
+            p.add(Shape::line(tick.to_vec(), Stroke::new(2.0, theme::GOLD)));
+        }
+    });
+    if resp.clicked() {
+        *value = !on;
+        resp.mark_changed();
+    }
+    resp
+}
+
+/// One choice of several: a 16 px inset circle, gold-filled when `selected`, and a
+/// label (wrapped if long). Clicked means "choose this one".
+pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    tick_row(ui, selected, text, WidgetType::RadioButton, |p, b, hovered| {
+        p.circle(b.center(), 7.5, theme::INSET, edge(mark_border(selected, hovered)));
+        if selected {
+            p.circle_filled(b.center(), 4.0, theme::GOLD);
+        }
+    })
+}
+
+fn segment_id(base: Id, i: usize) -> Id {
+    base.with(("segment", i))
+}
+
+/// Splits segments of widths `widths` into rows no wider than `room` (a segment wider
+/// than `room` gets a row of its own); returns the index ranges of the rows.
+fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
+    let mut rows = Vec::new();
+    let (mut start, mut w) = (0, 0.0);
+    for (i, &sw) in widths.iter().enumerate() {
+        if i > start && w + sw > room {
+            rows.push(start..i);
+            (start, w) = (i, 0.0);
+        }
+        w += sw;
+    }
+    rows.push(start..widths.len());
+    rows
+}
+
+/// A row of joined segments; the active one has a gold border, gold ink and the
+/// selected fill. Returns true if the value changed. On a narrow screen the padding
+/// shrinks first; if they still don't fit they wrap onto more rows, each stretched to
+/// the same width.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let base = ui.next_auto_id();
+    let f = font(ui, TextStyle::Button);
+    let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
+    let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
+    let n = options.len().max(1) as f32;
+    let room = ui.available_width();
+    let pad = ((room - text_w) / (2.0 * n)).clamp(4.0, 14.0);
+    let h = min_touch().max(32.0);
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
+    let rows = segment_rows(&widths, room);
+    let row_w = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f32>();
+    let total = rows.iter().map(row_w).fold(0.0, f32::max);
+    let (rect, _) = ui.allocate_exact_size(vec2(total, h * rows.len() as f32), Sense::hover());
+    ui.painter().rect(rect, theme::RADIUS, theme::BG, edge(theme::BORDER), StrokeKind::Inside);
+    let mut cells = Vec::with_capacity(options.len());
+    for (k, r) in rows.iter().enumerate() {
+        let extra = (total - row_w(r)) / r.len().max(1) as f32;
+        let top = rect.top() + k as f32 * h;
+        if k > 0 {
+            ui.painter().hline(rect.x_range(), top, edge(theme::BORDER));
+        }
+        let mut x = rect.left();
+        for i in r.clone() {
+            cells.push(Rect::from_min_size(pos2(x, top), vec2(widths[i] + extra, h)));
+            x += widths[i] + extra;
+        }
+    }
+    let mut changed = false;
+    for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
+        let resp = ui.interact(r, segment_id(base, i), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
+        if resp.clicked() && *value != *v {
+            *value = *v;
+            changed = true;
+        }
+        let (fill, border, ink) = if *value == *v {
+            (theme::SELECTED_FILL, Some(theme::GOLD), theme::GOLD_INK)
+        } else if resp.hovered() {
+            (theme::HOVER_FILL, Some(theme::HOVER_EDGE), theme::TEXT)
+        } else {
+            (Color32::TRANSPARENT, None, theme::LABEL)
+        };
+        let p = ui.painter();
+        p.rect_filled(r, 0.0, fill);
+        if let Some(b) = border {
+            p.rect_stroke(r, 0.0, edge(b), StrokeKind::Inside);
+        }
+        p.galley(centred(r, &g), g, ink);
+    }
+    changed
+}
+
+/// Tabs with the active one in gold ink over a 2px gold underline (sub-tabs).
+pub fn underline_tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let base = ui.next_auto_id();
+    let f = font(ui, label_style());
+    let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
+    let h = min_touch().max(36.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, edge(theme::BORDER));
+    let mut changed = false;
+    let mut x = rect.left();
+    for (i, ((v, _), g)) in options.iter().zip(galleys).enumerate() {
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 32.0, h));
+        x = r.right();
+        let resp = ui.interact(r, segment_id(base, i), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
+        if resp.clicked() && *value != *v {
+            *value = *v;
+            changed = true;
+        }
+        let active = *value == *v;
+        let ink = if active {
+            theme::GOLD_INK
+        } else if resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::LABEL
+        };
+        let p = ui.painter();
+        if active {
+            let line = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 2.0), pos2(r.right() - 6.0, r.bottom()));
+            p.rect_filled(line, 0.0, theme::GOLD);
+        }
+        shadowed(p, centred(r, &g), g, ink);
+    }
+    changed
+}
+
+/// A full-width header that opens and closes `add`; when open the title and
+/// chevron are gold.
+pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui)) -> Response {
+    let id = ui.make_persistent_id(id_salt);
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
+    let h = min_touch().max(36.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, title));
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    let hovered = resp.hovered();
+    let (chevron, ink) = match (open, hovered) {
+        (true, _) => (theme::GOLD, theme::GOLD),
+        (false, true) => (theme::LABEL, theme::GOLD_INK),
+        (false, false) => (theme::MUTED, theme::LABEL),
+    };
+    let g = galley(ui, &title.to_uppercase(), font(ui, label_style()), 0.5);
+    let p = ui.painter();
+    if hovered {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+    }
+    let line = if open || hovered { theme::HOVER_EDGE } else { theme::BORDER };
+    p.hline(rect.x_range(), rect.bottom() - 0.5, edge(line));
+    let c = pos2(rect.left() + 12.0, rect.center().y);
+    let pts = if open {
+        vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)]
+    } else {
+        vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)]
+    };
+    p.add(Shape::line(pts, Stroke::new(2.0, chevron)));
+    shadowed(p, pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+    if open {
+        ui.add_space(6.0);
+        add(ui);
+        ui.add_space(4.0);
+    }
+    resp
+}
+
+/// A bottom bar in BAR colour (inside `ui`, so it respects the safe area).
+pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    egui::Panel::bottom(Id::new(id))
+        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(12, 8)))
+        .resizable(false)
+        .show(ui, |ui| {
+            ui.horizontal(add);
+        });
+}
+
+/// Space kept clear around a dialog, and its inner margin.
+const DIALOG_GAP: f32 = 12.0;
+const DIALOG_MARGIN: i8 = 16;
+
+/// The widest a [`confirm`] dialog's content gets on a screen `screen_w` wide: the
+/// screen minus a gap on both sides and the frame's margins, at most 528.
+pub fn dialog_width(screen_w: f32) -> f32 {
+    (screen_w - 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32)).clamp(0.0, 528.0)
+}
+
+/// A modal with `lines`, a primary `confirm_label` button and Cancel. `Some(true)`
+/// when confirmed, `Some(false)` when cancelled or dismissed, `None` while open.
+///
+/// It fits the screen: the title and lines wrap, and when the lines are taller than
+/// the room left they scroll while the title and buttons stay in view.
+pub fn confirm(ctx: &egui::Context, title: &str, lines: &[String], confirm_label: &str) -> Option<bool> {
+    confirm_choice(ctx, title, lines, &[confirm_label]).map(|c| c == Some(0))
+}
+
+/// [`confirm`] with several actions: `actions[0]` is the primary button, the rest
+/// plain buttons before Cancel. `Some(Some(i))` when `actions[i]` is pressed,
+/// `Some(None)` when cancelled or dismissed, `None` while open.
+pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
+    dialog_choice(ctx, "widgets-confirm", title, actions, true, false, |ui| {
+        for l in lines {
+            ui.label(egui::RichText::new(l).color(theme::TEXT));
+        }
+    })
+}
+
+/// A modal with a title, `body` (scrolled when taller than the screen allows), a
+/// primary `confirm_label` button (greyed unless `can_confirm`) and Cancel; as
+/// [`confirm`]. `id` tells dialogs apart.
+pub fn dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    confirm_label: &str,
+    can_confirm: bool,
+    body: impl FnOnce(&mut Ui),
+) -> Option<bool> {
+    dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, body).map(|c| c == Some(0))
+}
+
+/// [`dialog`] for an action that destroys something for good: `danger_label` is a red
+/// button, and Cancel is the default (the primary button, focused when the dialog
+/// opens, so Enter cancels).
+pub fn danger_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    danger_label: &str,
+    can_confirm: bool,
+    body: impl FnOnce(&mut Ui),
+) -> Option<bool> {
+    dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, body).map(|c| c == Some(0))
+}
+
+/// [`dialog`] with several actions, as [`confirm_choice`]; `can_confirm` greys them all.
+/// With `danger`, `actions[0]` is red and Cancel is the default (see [`danger_dialog`]).
+fn dialog_choice(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    actions: &[&str],
+    can_confirm: bool,
+    danger: bool,
+    body: impl FnOnce(&mut Ui),
+) -> Option<Option<usize>> {
+    let mut choice = None;
+    let frame = Frame::new()
+        .fill(theme::PANEL)
+        .stroke(edge(theme::BORDER))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(Margin::same(DIALOG_MARGIN))
+        .shadow(ctx.global_style().visuals.window_shadow);
+    let screen = ctx.content_rect();
+    let modal = egui::Modal::new(Id::new(id)).backdrop_color(theme::BACKDROP).frame(frame).show(ctx, |ui| {
+        let width = dialog_width(screen.width());
+        ui.set_max_width(width);
+        let g = wrapped_galley(ui, title, font(ui, label_style()), width);
+        let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+        shadowed(ui.painter(), r.min, g.clone(), theme::HEADING);
+        ui.add_space(6.0);
+        // What the body may use: the screen less the gaps, margins, title and buttons.
+        let labels: Vec<&str> = actions.iter().copied().chain(["Cancel"]).collect();
+        let buttons = button_row_height(ui, &labels, width);
+        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + g.size().y + 6.0 + 10.0 + buttons;
+        let max_h = (screen.height() - chrome).max(48.0);
+        // The modal's own Ui is only as big as last frame's dialog: give the body all the
+        // height it may use, so a tall dialog has its size at once instead of growing
+        // over several frames (with its buttons moving under the finger).
+        let room = Rect::from_min_size(ui.cursor().min, vec2(width, max_h));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+                ui.set_max_width(width);
+                body(ui);
+            });
+        });
+        ui.add_space(10.0);
+        ui.horizontal_wrapped(|ui| {
+            for (i, a) in actions.iter().enumerate() {
+                let add = |ui: &mut Ui| match (i, danger) {
+                    (0, true) => danger_button(ui, a),
+                    (0, false) => primary_button(ui, a),
+                    _ => button(ui, a),
+                };
+                if ui.add_enabled(can_confirm, add).clicked() {
+                    choice = Some(Some(i));
+                }
+            }
+            let cancel = if danger { primary_button(ui, "Cancel") } else { button(ui, "Cancel") };
+            if danger {
+                // Focus Cancel on the dialog's first pass (it wasn't shown the pass before).
+                let key = Id::new(id).with("cancel-focus");
+                let pass = ui.ctx().cumulative_pass_nr();
+                let last: Option<u64> = ui.data(|d| d.get_temp(key));
+                if last.is_none_or(|p| p + 1 < pass) {
+                    cancel.request_focus();
+                }
+                ui.data_mut(|d| d.insert_temp(key, pass));
+            }
+            if cancel.clicked() {
+                choice = Some(None);
+            }
+        });
+    });
+    if modal.should_close() && choice.is_none() {
+        choice = Some(None);
+    }
+    choice
+}
+
+/// One Choose Option line: a white verb and a gold target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuEntry {
+    pub verb: String,
+    pub target: Option<String>,
+}
+
+impl MenuEntry {
+    pub fn new(verb: &str, target: Option<&str>) -> MenuEntry {
+        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned) }
+    }
+
+    /// "Verb target", as read out.
+    pub fn label(&self) -> String {
+        match &self.target {
+            Some(t) => format!("{} {t}", self.verb),
+            None => self.verb.clone(),
+        }
+    }
+}
+
+/// The near-black box of menus and tooltips.
+fn dark_box() -> Frame {
+    Frame::new()
+        .fill(theme::MENU_FILL)
+        .stroke(edge(theme::BORDER))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(Margin::same(4))
+        .shadow(Shadow { offset: [0, 4], blur: 8, spread: 0, color: Color32::from_black_alpha(140) })
+}
+
+fn menu_row_id(popup: Id, i: usize) -> Id {
+    popup.with(("row", i))
+}
+
+/// Where the menu of `popup` opens (stored when it is opened).
+fn menu_pos_id(popup: Id) -> Id {
+    popup.with("at")
+}
+
+/// Set while the press that opened `resp`'s menu by holding is still down or is
+/// being released, so that release is not also a click.
+fn hold_id(resp: &Response) -> Id {
+    resp.id.with("held")
+}
+
+/// Is a touch on `resp` being held still for at least [`theme::LONG_PRESS`]? Asks
+/// for a repaint while it might become one, so it fires without other input.
+fn held_still(resp: &Response) -> bool {
+    if !resp.is_pointer_button_down_on() {
+        return false;
+    }
+    let slop = resp.ctx.options(|o| o.input_options.max_click_dist);
+    let (touch, held, still) = resp.ctx.input(|i| {
+        let p = &i.pointer;
+        let held = p.press_start_time().map_or(0.0, |t| i.time - t);
+        let still = match (p.press_origin(), p.latest_pos()) {
+            (Some(a), Some(b)) => a.distance(b) <= slop,
+            _ => false,
+        };
+        (i.any_touches(), held, still)
+    });
+    if !touch || !still {
+        return false;
+    }
+    if held < theme::LONG_PRESS {
+        resp.ctx.request_repaint_after_secs((theme::LONG_PRESS - held) as f32);
+        return false;
+    }
+    true
+}
+
+/// Is `resp`'s [`choose_option`] menu open? (A hold that opened it may turn into a
+/// drag later; callers ignore that drag.)
+pub fn menu_open(resp: &Response) -> bool {
+    Popup::is_id_open(&resp.ctx, Popup::default_response_id(resp))
+}
+
+/// Was `resp` tapped/clicked, not counting the release of a hold that opened its
+/// menu? Use it for the primary action of anything that has a [`choose_option`].
+pub fn tapped(resp: &Response) -> bool {
+    resp.clicked() && !resp.ctx.data(|d| d.get_temp::<bool>(hold_id(resp))).unwrap_or(false)
+}
+
+/// The "Choose Option" menu of `resp`: opens at the pointer on a secondary click
+/// (desktop) or when a touch is held still for [`theme::LONG_PRESS`]; releasing
+/// that hold is not a click (see [`tapped`]). Returns the picked entry's index on
+/// the frame it is clicked. "Cancel" is appended; it, a click on `resp` and a click
+/// anywhere else close the menu. `entries` is only called while the menu is open.
+pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    let ctx = &resp.ctx;
+    let popup = Popup::default_response_id(resp);
+    let hold = hold_id(resp);
+    let (down, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_pressed(), i.pointer.any_released()));
+    // A new press starts over, in case no frame ran between the hold's release and it.
+    let holding = !pressed && ctx.data(|d| d.get_temp::<bool>(hold)).unwrap_or(false);
+    let mut open_at = None;
+    let mut started = false;
+    let mut cmd = None;
+    if !holding && held_still(resp) {
+        ctx.data_mut(|d| d.insert_temp(hold, true));
+        started = true;
+        open_at = ctx.input(|i| i.pointer.press_origin());
+        cmd = Some(SetOpenCommand::Bool(true));
+    } else if resp.secondary_clicked() {
+        // Also egui's own long-touch, which comes later than ours: keep the spot.
+        if !holding {
+            open_at = resp.interact_pointer_pos();
+        }
+        cmd = Some(SetOpenCommand::Bool(true));
+    } else if resp.clicked() && !holding {
+        cmd = Some(SetOpenCommand::Bool(false));
+    }
+    if let Some(at) = open_at {
+        ctx.data_mut(|d| d.insert_temp(menu_pos_id(popup), at));
+    }
+    // The release of the hold must not close the menu it opened.
+    let close = if holding && released { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClick };
+    if holding && released {
+        ctx.request_repaint(); // so the next pass clears the flag
+    } else if !(holding || started) || !down {
+        ctx.data_mut(|d| d.remove::<bool>(hold));
+    }
+    let at = ctx.data(|d| d.get_temp(menu_pos_id(popup))).unwrap_or(resp.rect.center());
+    let mut picked = None;
+    Popup::menu(resp).open_memory(cmd).close_behavior(close).anchor(PopupAnchor::Position(at)).frame(dark_box()).show(|ui| {
+        let mut rows = entries();
+        let n = rows.len();
+        rows.push(MenuEntry::new("Cancel", None));
+        let f = font(ui, label_style());
+        let pad = 8.0;
+        // A long entry wraps rather than running off the screen (4 = the box's margin).
+        let text_max = popup_max_width(ctx) - 2.0 * (pad + 4.0);
+        let galleys: Vec<_> = rows
+            .iter()
+            .map(|e| {
+                let mut job = LayoutJob::default();
+                let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
+                job.append(&e.verb, 0.0, fmt(theme::MENU_VERB));
+                if let Some(t) = &e.target {
+                    job.append(t, 6.0, fmt(theme::GOLD_INK));
+                }
+                job.wrap.max_width = text_max;
+                ui.painter().layout_job(job)
+            })
+            .collect();
+        let head = galley(ui, "Choose Option", f.clone(), 0.0);
+        let width = galleys.iter().map(|g| g.size().x).fold(head.size().x, f32::max) + pad * 2.0;
+        let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + 10.0), Sense::hover());
+        hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Choose Option"));
+        shadowed(ui.painter(), pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
+        ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, edge(theme::BORDER));
+        for (i, g) in galleys.into_iter().enumerate() {
+            let h = min_touch().max(30.0).max(g.size().y + 8.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+            let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
+            row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
+            if row.hovered() {
+                ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
+            }
+            let pos = pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
+            ui.painter().galley_with_override_text_color(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
+            ui.painter().galley(pos, g, theme::TEXT);
+            if row.clicked() && i < n {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// A tooltip for `resp`: a dark box with a gold title and the body below. Shown on
+/// hover with a mouse, and on press-and-hold on touch unless the hold opened a
+/// menu (call [`choose_option`] for `resp` first). On touch `resp` must sense clicks.
+pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
+    let ctx = resp.ctx.clone();
+    let show = |t: egui::Tooltip| {
+        let mut t = t;
+        // egui gives a widget's tooltip the popup id of its menu; showing (or hiding)
+        // the tooltip under that id would close a Choose Option menu just opened.
+        t.popup = t.popup.id(resp.id.with("tooltip")).frame(dark_box());
+        t.show(|ui| {
+            // Wraps within the screen (and stays compact on a wide one).
+            let max = popup_max_width(ui.ctx()).min(360.0) - 16.0;
+            let g = wrapped_galley(ui, title, font(ui, label_style()), max);
+            let (r, t) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());
+            t.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+            shadowed(ui.painter(), r.min + vec2(4.0, 1.0), g, theme::GOLD_INK);
+            if !body.is_empty() {
+                let g = wrapped_galley(ui, body, font(ui, TextStyle::Body), max);
+                let (r, _) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());
+                ui.painter().galley(r.min + vec2(4.0, 0.0), g, theme::TEXT);
+            }
+        });
+    };
+    if !ctx.input(|i| i.has_touch_screen()) {
+        if !menu_open(&resp) {
+            show(egui::Tooltip::for_enabled(&resp));
+        }
+        return resp;
+    }
+    let key = resp.id.with("held-tooltip");
+    let menu_open = Popup::is_id_open(&ctx, Popup::default_response_id(&resp));
+    if held_still(&resp) && !menu_open {
+        ctx.data_mut(|d| d.insert_temp(key, true));
+    }
+    if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
+        if ctx.input(|i| i.pointer.any_down()) {
+            show(egui::Tooltip::for_widget(&resp));
+        } else {
+            ctx.data_mut(|d| d.remove::<bool>(key));
+        }
+    }
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    use eframe::egui::{vec2, Event, PointerButton, Pos2, RawInput, TouchDeviceId, TouchId, TouchPhase};
+
+    /// A headless egui with the theme applied and a clock.
+    struct Harness {
+        ctx: egui::Context,
+        t: f64,
+        size: egui::Vec2,
+        /// The shapes of the last frame.
+        shapes: Vec<egui::epaint::ClippedShape>,
+    }
+
+    impl Harness {
+        fn new() -> Harness {
+            Harness::sized(vec2(400.0, 800.0))
+        }
+
+        fn sized(size: egui::Vec2) -> Harness {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            theme::install_fonts(&ctx, &theme::RsFonts::default());
+            Harness { ctx, t: 0.0, size, shapes: Vec::new() }
+        }
+
+        fn run(&mut self, events: Vec<Event>, dt: f64, mut f: impl FnMut(&mut Ui)) {
+            self.t += dt;
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+                time: Some(self.t),
+                events,
+                ..Default::default()
+            };
+            self.shapes = self.ctx.run_ui(raw, |ui| f(ui)).shapes;
+        }
+
+        /// The texts of the last frame that reach past the screen's left or right edge.
+        fn texts_off_screen(&self) -> Vec<String> {
+            let mut out = Vec::new();
+            for cs in &self.shapes {
+                if let Shape::Text(t) = &cs.shape {
+                    let r = t.visual_bounding_rect();
+                    if r.left() < -0.5 || r.right() > self.size.x + 0.5 {
+                        out.push(format!("{:?} at x {:.0}..{:.0}", t.galley.text(), r.left(), r.right()));
+                    }
+                }
+            }
+            out
+        }
+
+        fn rect(&self, id: egui::Id) -> Rect {
+            self.ctx.read_response(id).unwrap_or_else(|| panic!("no widget {id:?}")).rect
+        }
+
+        /// Moves to `pos` and clicks `button` there, a frame per step; `f` draws each frame.
+        fn click(&mut self, pos: Pos2, button: PointerButton, mut f: impl FnMut(&mut Ui)) {
+            let b = |pressed| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+            self.run(vec![Event::PointerMoved(pos)], 0.05, &mut f);
+            self.run(vec![b(true)], 0.05, &mut f);
+            self.run(vec![b(false)], 0.05, &mut f);
+        }
+    }
+
+    fn tabs_test(draw: fn(&mut Ui, &mut u8, &[(u8, &str)]) -> bool) {
+        let opts = [(1u8, "One"), (2, "Two"), (3, "Three")];
+        let mut h = Harness::new();
+        let value = Cell::new(1u8);
+        let changes = RefCell::new(Vec::new());
+        let base = Cell::new(egui::Id::NULL);
+        let frame = |ui: &mut Ui| {
+            base.set(ui.next_auto_id());
+            let mut v = value.get();
+            changes.borrow_mut().push(draw(ui, &mut v, &opts));
+            value.set(v);
+        };
+        h.run(vec![], 0.1, frame);
+        let first = h.rect(segment_id(base.get(), 0)).center();
+        let second = h.rect(segment_id(base.get(), 1)).center();
+        changes.borrow_mut().clear();
+        h.click(second, PointerButton::Primary, frame);
+        assert_eq!(*changes.borrow(), [false, false, true]);
+        assert_eq!(value.get(), 2);
+        changes.borrow_mut().clear();
+        h.click(second, PointerButton::Primary, frame);
+        assert_eq!(*changes.borrow(), [false, false, false], "clicking the active one changes nothing");
+        h.click(first, PointerButton::Primary, frame);
+        assert_eq!(value.get(), 1);
+    }
+
+    #[test]
+    fn segmented_click_changes_value() {
+        tabs_test(segmented);
+    }
+
+    #[test]
+    fn underline_tabs_click_changes_value() {
+        tabs_test(underline_tabs);
+    }
+
+    fn entries() -> Vec<MenuEntry> {
+        vec![
+            MenuEntry { verb: "Remove".into(), target: Some("Rune pouch".into()) },
+            MenuEntry { verb: "Examine".into(), target: Some("Rune pouch".into()) },
+        ]
+    }
+
+    /// Draws a button with a Choose Option menu; records its id and what was picked.
+    fn menu_frame<'a>(id: &'a mut egui::Id, picked: &'a mut Vec<Option<usize>>) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            ui.add_space(40.0);
+            let r = ui.button("Rune pouch");
+            *id = r.id;
+            picked.push(choose_option(&r, entries));
+        }
+    }
+
+    fn is_open(h: &Harness, id: egui::Id) -> bool {
+        egui::Popup::is_id_open(&h.ctx, id.with("popup"))
+    }
+
+    #[test]
+    fn choose_option_secondary_click_opens_and_picks() {
+        let mut h = Harness::new();
+        let (mut id, mut picked) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        let button = h.rect(id).center();
+        h.click(button, PointerButton::Secondary, menu_frame(&mut id, &mut picked));
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        assert!(is_open(&h, id), "secondary click opens the menu");
+        let popup = id.with("popup");
+        for i in 0..3 {
+            assert!(h.ctx.read_response(menu_row_id(popup, i)).is_some(), "row {i} (2 entries + Cancel)");
+        }
+        let row1 = h.rect(menu_row_id(popup, 1)).center();
+        picked.clear();
+        h.click(row1, PointerButton::Primary, menu_frame(&mut id, &mut picked));
+        assert_eq!(picked, [None, None, Some(1)]);
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        assert!(!is_open(&h, id), "picking closes the menu");
+
+        h.click(button, PointerButton::Secondary, menu_frame(&mut id, &mut picked));
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        assert!(is_open(&h, id));
+        let cancel = h.rect(menu_row_id(popup, 2)).center();
+        picked.clear();
+        h.click(cancel, PointerButton::Primary, menu_frame(&mut id, &mut picked));
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        assert!(picked.iter().all(Option::is_none), "Cancel picks nothing: {picked:?}");
+        assert!(!is_open(&h, id), "Cancel closes the menu");
+    }
+
+    #[test]
+    fn choose_option_long_press_opens_on_touch() {
+        let mut h = Harness::new();
+        let (mut id, mut picked) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        let pos = h.rect(id).center();
+        let touch = |phase| Event::Touch {
+            device_id: TouchDeviceId(1),
+            id: TouchId(1),
+            phase,
+            pos,
+            force: None,
+        };
+        let press = Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        h.run(vec![touch(TouchPhase::Start), Event::PointerMoved(pos), press], 0.05, menu_frame(&mut id, &mut picked));
+        for _ in 0..6 {
+            h.run(vec![], 0.1, menu_frame(&mut id, &mut picked));
+        }
+        assert!(is_open(&h, id), "held 600 ms without moving opens the menu");
+        assert!(picked.iter().all(Option::is_none));
+    }
+
+    /// What the two-button frame saw on one pass.
+    #[derive(Default, Clone, Copy, Debug, PartialEq)]
+    struct Seen {
+        tapped: bool,
+        other_clicked: bool,
+    }
+
+    /// A button with a Choose Option menu above a plain "Other" button.
+    fn pair_frame<'a>(ids: &'a mut (egui::Id, egui::Id), seen: &'a mut Vec<Seen>) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            ui.add_space(40.0);
+            let r = ui.button("Rune pouch");
+            choose_option(&r, entries);
+            let tapped = tapped(&r);
+            ui.add_space(200.0);
+            let o = ui.button("Other");
+            *ids = (r.id, o.id);
+            seen.push(Seen { tapped, other_clicked: o.clicked() });
+        }
+    }
+
+    fn touch_at(pos: Pos2, phase: TouchPhase) -> Event {
+        Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None }
+    }
+
+    fn button_at(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() }
+    }
+
+    /// Touches `pos`, holds it for `secs` (frames of 0.1 s) and lets go.
+    fn touch_hold(h: &mut Harness, pos: Pos2, secs: f64, mut f: impl FnMut(&mut Ui)) {
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), button_at(pos, true)], 0.05, &mut f);
+        for _ in 0..(secs / 0.1).round() as usize {
+            h.run(vec![], 0.1, &mut f);
+        }
+        h.run(vec![touch_at(pos, TouchPhase::End), button_at(pos, false), Event::PointerGone], 0.05, &mut f);
+        h.run(vec![], 0.1, &mut f);
+    }
+
+    #[test]
+    fn releasing_a_hold_keeps_its_menu_open_and_is_not_a_tap() {
+        let mut h = Harness::new();
+        let (mut ids, mut seen) = ((egui::Id::NULL, egui::Id::NULL), Vec::new());
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        let pos = h.rect(ids.0).center();
+        seen.clear();
+        // 0.6 s: past our long-press, still short of egui's 0.8 s click limit.
+        touch_hold(&mut h, pos, 0.6, pair_frame(&mut ids, &mut seen));
+        assert!(is_open(&h, ids.0), "the hold's release leaves its menu open");
+        assert!(seen.iter().all(|s| !s.tapped), "{seen:?}");
+    }
+
+    #[test]
+    fn quick_touch_tap_is_a_tap_and_opens_no_menu() {
+        let mut h = Harness::new();
+        let (mut ids, mut seen) = ((egui::Id::NULL, egui::Id::NULL), Vec::new());
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        let pos = h.rect(ids.0).center();
+        seen.clear();
+        touch_hold(&mut h, pos, 0.1, pair_frame(&mut ids, &mut seen));
+        assert_eq!(seen.iter().filter(|s| s.tapped).count(), 1, "{seen:?}");
+        assert!(!is_open(&h, ids.0));
+        // A second tap after a hold is a tap again.
+        touch_hold(&mut h, pos, 0.6, pair_frame(&mut ids, &mut seen));
+        h.click(h.rect(menu_row_id(ids.0.with("popup"), 2)).center(), PointerButton::Primary, pair_frame(&mut ids, &mut seen));
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen)); // the closed menu leaves the hit test
+        assert!(!is_open(&h, ids.0), "Cancel closed it");
+        seen.clear();
+        touch_hold(&mut h, pos, 0.1, pair_frame(&mut ids, &mut seen));
+        assert_eq!(seen.iter().filter(|s| s.tapped).count(), 1, "{seen:?}");
+    }
+
+    #[test]
+    fn slow_desktop_click_on_a_button_still_clicks() {
+        let mut h = Harness::new();
+        let (mut ids, mut seen) = ((egui::Id::NULL, egui::Id::NULL), Vec::new());
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        let pos = h.rect(ids.1).center();
+        seen.clear();
+        h.run(vec![Event::PointerMoved(pos), button_at(pos, true)], 0.05, pair_frame(&mut ids, &mut seen));
+        for _ in 0..7 {
+            h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        }
+        h.run(vec![button_at(pos, false)], 0.05, pair_frame(&mut ids, &mut seen));
+        assert_eq!(seen.iter().filter(|s| s.other_clicked).count(), 1, "a 0.7 s mouse click is a click: {seen:?}");
+    }
+
+    /// A click outside closes the menu, and egui still delivers it to the widget
+    /// under the pointer (the menu does not swallow it).
+    #[test]
+    fn outside_click_closes_menu_and_reaches_the_widget_below() {
+        let mut h = Harness::new();
+        let (mut ids, mut seen) = ((egui::Id::NULL, egui::Id::NULL), Vec::new());
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        let (menu_btn, other) = (h.rect(ids.0).center(), h.rect(ids.1).center());
+        h.click(menu_btn, PointerButton::Secondary, pair_frame(&mut ids, &mut seen));
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        assert!(is_open(&h, ids.0));
+        let menu = h.ctx.read_response(ids.0.with("popup")).unwrap().rect;
+        assert!(!menu.contains(other), "the other button is outside the menu");
+        seen.clear();
+        h.click(other, PointerButton::Primary, pair_frame(&mut ids, &mut seen));
+        h.run(vec![], 0.1, pair_frame(&mut ids, &mut seen));
+        assert!(!is_open(&h, ids.0), "an outside click closes the menu");
+        assert_eq!(seen.iter().filter(|s| s.other_clicked).count(), 1, "{seen:?}");
+    }
+
+    #[test]
+    fn slot_and_chip_meet_min_touch() {
+        let mut h = Harness::new();
+        let mut heights = Vec::new();
+        h.run(vec![], 0.1, |ui| {
+            heights.push(item_slot(ui, 10.0, None, false, |_, _| {}).rect.height());
+            heights.push(chip(ui, "x", ChipKind::Normal, false).rect.height());
+            heights.push(chip(ui, "x", ChipKind::Deprioritised, true).rect.height());
+        });
+        assert!(heights.iter().all(|&h| h >= min_touch()), "{heights:?} < {}", min_touch());
+    }
+
+    const LONG: &str = "Deprioritise every option of this very long swap name that runs on and on";
+
+    #[test]
+    fn segmented_wraps_its_segments_when_too_wide() {
+        let opts = [(0u8, "All"), (1, "Withdraw-All-but-1"), (2, "Deposit-Inventory"), (3, "NPC/object"), (4, "Item")];
+        let mut h = Harness::new();
+        let base = Cell::new(egui::Id::NULL);
+        let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(240.0, 600.0));
+        let frame = |ui: &mut Ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                base.set(ui.next_auto_id());
+                let mut v = 1u8;
+                segmented(ui, &mut v, &opts);
+            });
+        };
+        h.run(vec![], 0.1, frame);
+        h.run(vec![], 0.1, frame);
+        for i in 0..opts.len() {
+            let r = h.rect(segment_id(base.get(), i));
+            assert!(r.left() >= area.left() - 0.5 && r.right() <= area.right() + 0.5, "segment {i} at {r:?}, room {area:?}");
+            assert!(r.height() >= min_touch());
+        }
+        assert!(h.rect(segment_id(base.get(), 4)).top() > h.rect(segment_id(base.get(), 0)).top(), "wrapped onto a second row");
+        assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());
+    }
+
+    #[test]
+    fn menu_with_long_entries_fits_a_narrow_screen() {
+        let mut h = Harness::sized(vec2(320.0, 640.0));
+        let id = Cell::new(egui::Id::NULL);
+        let mut frame = |ui: &mut Ui| {
+            ui.add_space(40.0);
+            let r = ui.button("Rune pouch");
+            id.set(r.id);
+            choose_option(&r, || vec![MenuEntry::new("Deprioritise", Some(LONG)), MenuEntry::new("Examine", Some("Rune pouch"))]);
+        };
+        h.run(vec![], 0.1, &mut frame);
+        let at = h.rect(id.get()).center();
+        h.click(at, PointerButton::Secondary, &mut frame);
+        h.run(vec![], 0.1, &mut frame);
+        h.run(vec![], 0.1, &mut frame);
+        let screen = Rect::from_min_size(Pos2::ZERO, h.size).expand(0.5);
+        let popup = id.get().with("popup");
+        assert!(is_open(&h, id.get()));
+        for i in 0..3 {
+            let r = h.rect(menu_row_id(popup, i));
+            assert!(screen.contains_rect(r), "row {i} at {r:?}");
+            assert!(r.height() >= min_touch());
+        }
+        assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());
+    }
+
+    #[test]
+    fn tooltip_with_a_long_body_fits_a_narrow_screen() {
+        let mut h = Harness::sized(vec2(320.0, 640.0));
+        let id = Cell::new(egui::Id::NULL);
+        let mut frame = |ui: &mut Ui| {
+            ui.add_space(40.0);
+            let r = ui.button("Rune pouch");
+            id.set(r.id);
+            tooltip(r, "Rune pouch", LONG);
+        };
+        h.run(vec![], 0.1, &mut frame);
+        let at = h.rect(id.get()).center();
+        h.run(vec![Event::PointerMoved(at)], 0.1, &mut frame);
+        for _ in 0..8 {
+            h.run(vec![], 0.1, &mut frame);
+        }
+        assert!(h.shapes.iter().any(|cs| matches!(&cs.shape, Shape::Text(t) if t.galley.text().contains("very long"))), "tooltip shown");
+        assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());
+    }
+
+    #[test]
+    fn confirm_with_a_long_title_fits_and_keeps_its_buttons_on_screen() {
+        let mut h = Harness::sized(vec2(320.0, 400.0));
+        let lines: Vec<String> = (0..40).map(|i| format!("current/file_{i}.dat -> u10 file_{i}.dat")).collect();
+        let title = "Save to /storage/emulated/0/Documents/bankstander/a/very/deep/folder/current/u0-5555555555555555555/?";
+        for _ in 0..4 {
+            h.run(vec![], 0.1, |ui| {
+                confirm(ui.ctx(), title, &lines, "Save");
+            });
+        }
+        assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());
+        let screen = Rect::from_min_size(Pos2::ZERO, h.size).expand(0.5);
+        let mut buttons = 0;
+        for cs in &h.shapes {
+            if let Shape::Text(t) = &cs.shape {
+                if ["Save", "Cancel"].contains(&t.galley.text()) {
+                    buttons += 1;
+                    assert!(screen.contains_rect(t.visual_bounding_rect()), "{:?} at {:?}", t.galley.text(), t.visual_bounding_rect());
+                }
+            }
+        }
+        assert!(buttons >= 2, "both buttons drawn");
+    }
+}

@@ -8,6 +8,8 @@ use encoding_rs::WINDOWS_1252;
 pub enum Category {
     BankWithdraw,
     BankDeposit,
+    /// A shop's Buy menu, or the inventory's Sell menu while a shop is open.
+    Shop,
     NpcObject,
     Item,
 }
@@ -61,20 +63,59 @@ impl SwapLine {
         sorted(self) == sorted(other)
     }
 
-    /// NPC/object markers win over bank prefixes, so a line like
-    /// `Tool Leprechaun,Exchange,Talk-to,Deposit-all` is an NPC line.
+    /// NPC/object markers win over bank and shop options, so a line like
+    /// `Tool Leprechaun,Exchange,Talk-to,Deposit-all` is an NPC line. Bank and shop
+    /// lines are recognised by a real amount ([`is_withdraw`], [`is_deposit`],
+    /// [`is_shop_buy`], [`is_shop_sell`]): an object's `Deposit-box` is not one.
     pub fn category(&self) -> Category {
-        let o = &self.options;
-        if o.iter().any(|x| x.starts_with('-') || NPC_OBJECT_OPTIONS.contains(&x.as_str())) {
+        let o = || self.options.iter().map(String::as_str);
+        if o().any(|x| x.starts_with('-') || NPC_OBJECT_OPTIONS.contains(&x)) {
             Category::NpcObject
-        } else if o.iter().any(|x| x.starts_with("Withdraw-")) {
+        } else if o().any(is_withdraw) {
             Category::BankWithdraw
-        } else if o.iter().any(|x| x.starts_with("Deposit-")) {
+        } else if o().any(is_deposit) {
             Category::BankDeposit
+        } else if o().any(|x| is_shop_buy(x) || is_shop_sell(x)) {
+            Category::Shop
         } else {
             Category::Item
         }
     }
+}
+
+/// A bank amount after "Withdraw-" / "Deposit-": 1, 5, 10, X, All, All-but-1 or a
+/// custom number.
+fn bank_amount(rest: &str) -> bool {
+    matches!(rest, "X" | "All" | "All-but-1") || number(rest)
+}
+
+/// A shop amount after "Buy " / "Sell ": a number or X.
+fn shop_amount(rest: &str) -> bool {
+    rest == "X" || number(rest)
+}
+
+fn number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// `Withdraw-<amount>`, e.g. `Withdraw-1`, `Withdraw-14`, `Withdraw-All-but-1`.
+pub fn is_withdraw(o: &str) -> bool {
+    o.strip_prefix("Withdraw-").is_some_and(bank_amount)
+}
+
+/// `Deposit-<amount>`, e.g. `Deposit-All`, `Deposit-14` (not an object's `Deposit-box`).
+pub fn is_deposit(o: &str) -> bool {
+    o.strip_prefix("Deposit-").is_some_and(bank_amount)
+}
+
+/// A shop's stock option: `Buy <n>` or `Buy X` (a space, not a hyphen).
+pub fn is_shop_buy(o: &str) -> bool {
+    o.strip_prefix("Buy ").is_some_and(shop_amount)
+}
+
+/// The inventory's option while a shop is open: `Sell <n>` or `Sell X`.
+pub fn is_shop_sell(o: &str) -> bool {
+    o.strip_prefix("Sell ").is_some_and(shop_amount)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,13 +152,6 @@ impl SwapFile {
             return Err(FormatError::Unencodable { text });
         }
         Ok(bytes.into_owned())
-    }
-
-    /// Stable sort on the name only, ASCII case-folded, byte-wise; matches
-    /// `LC_ALL=C sort -s -f -t, -k1,1`.
-    pub fn sort_az(&mut self) {
-        let key = |l: &SwapLine| l.name.bytes().map(|c| c.to_ascii_uppercase()).collect::<Vec<u8>>();
-        self.lines.sort_by(|a, b| key(a).cmp(&key(b)));
     }
 
     /// Replace the first line with the same menu (dropping later copies), or append.
@@ -162,16 +196,6 @@ mod tests {
     #[test] fn rejects_unknown_header() {
         assert!(matches!(SwapFile::parse(b"2\nA,x\n"), Err(FormatError::UnknownVersion { .. })));
     }
-    #[test] fn sort_matches_osrs_sync_sh() {
-        let mut f = SwapFile::parse(b"1\nb,1\nA,2\na,3\nB,4\n").unwrap();
-        f.sort_az();
-        assert_eq!(f.to_bytes().unwrap(), b"1\nA,2\na,3\nb,1\nB,4\n".to_vec());
-    }
-    #[test] fn sorted_fixture_is_unchanged_by_sort() {
-        let b = include_bytes!("../tests/fixtures/swaps_u0.dat");
-        let mut f = SwapFile::parse(b).unwrap(); f.sort_az();
-        assert_eq!(f.to_bytes().unwrap(), b.to_vec());
-    }
     #[test] fn same_menu_is_name_plus_option_set_with_dash() {
         let l = |s: &str| SwapLine::from_csv(s);
         assert!(l("X,a,b").same_menu(&l("X,b,a")));
@@ -195,6 +219,21 @@ mod tests {
         assert_eq!(SwapLine::from_csv("Banker,Bank,Talk-to,Collect").category(), Category::NpcObject);
         assert_eq!(SwapLine::from_csv("Battlestaff,Use,Wield,Drop").category(), Category::Item);
         assert_eq!(SwapLine::from_csv("Tool Leprechaun,Exchange,Talk-to,Deposit-all").category(), Category::NpcObject);
+    }
+    /// 12e Minor M1: an object's "Deposit-box" is not a bank amount.
+    #[test] fn category_bank_booth_deposit_box_is_not_deposit() {
+        assert_eq!(SwapLine::from_csv("Bank booth,Deposit-box").category(), Category::Item);
+        assert_eq!(SwapLine::from_csv("Chest,Withdraw-items").category(), Category::Item);
+        assert_eq!(SwapLine::from_csv("Coal,Deposit-14").category(), Category::BankDeposit, "custom-X amount");
+        assert_eq!(SwapLine::from_csv("Coal,Withdraw-All-but-1").category(), Category::BankWithdraw);
+    }
+    #[test] fn category_shop() {
+        assert_eq!(SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value").category(), Category::Shop);
+        assert_eq!(SwapLine::from_csv("Battlestaff,Sell 1,Value").category(), Category::Shop);
+        assert_eq!(SwapLine::from_csv("Battlestaff,Buy X").category(), Category::Shop);
+        assert_eq!(SwapLine::from_csv("Battlestaff,Value").category(), Category::Item, "Value alone is not a shop line");
+        assert_eq!(SwapLine::from_csv("Battlestaff,Buy-1").category(), Category::Item, "shop options use a space");
+        assert_eq!(SwapLine::from_csv("Battlestaff,Buy lots").category(), Category::Item);
     }
     #[test] fn cp1252_roundtrip() {
         let b = b"1\nCaf\xe9,Use\n";

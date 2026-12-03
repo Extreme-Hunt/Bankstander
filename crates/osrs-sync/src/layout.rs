@@ -1,0 +1,260 @@
+use std::path::{Path, PathBuf};
+
+/// Where a game client keeps its `users/` folder: a phone profile or the PC client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Place {
+    U0,
+    U10,
+    Pc,
+}
+
+impl Place {
+    pub const ALL: [Place; 3] = [Place::U0, Place::U10, Place::Pc];
+
+    /// Lower-case tag used in keys and folder names: `u0`, `u10`, `pc`.
+    pub fn tag(&self) -> &'static str {
+        match self {
+            Place::U0 => "u0",
+            Place::U10 => "u10",
+            Place::Pc => "pc",
+        }
+    }
+
+    /// How people read it: `u0`, `u10`, `PC`.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Place::Pc => "PC",
+            p => p.tag(),
+        }
+    }
+
+    pub fn is_phone(&self) -> bool {
+        matches!(self, Place::U0 | Place::U10)
+    }
+
+    fn from_tag(t: &str) -> Option<Place> {
+        Place::ALL.into_iter().find(|p| p.tag() == t)
+    }
+}
+
+/// Test fixture accounts, one per place (the PC entry is the u0 account on the PC
+/// client).
+pub const FIXTURE_IDS: [(Place, &str); 3] = [
+    (Place::U0, "5555555555555555555"),
+    (Place::U10, "12222222222222222222"),
+    (Place::Pc, "5555555555555555555"),
+];
+
+/// Whether `s` is a plain decimal account id (the name of a `users/<id>` folder).
+pub fn is_account_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// One Jagex account's folder on one place: `users/<id>/` on u0, u10 or the PC.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AccountId {
+    pub place: Place,
+    pub id: String,
+}
+
+impl AccountId {
+    pub fn new(place: Place, id: &str) -> AccountId {
+        AccountId { place, id: id.to_string() }
+    }
+
+    /// The test fixture account of `place` (see [`FIXTURE_IDS`]).
+    pub fn fixture(place: Place) -> AccountId {
+        let id = FIXTURE_IDS.iter().find(|(p, _)| *p == place).map(|(_, id)| *id).unwrap_or_default();
+        AccountId::new(place, id)
+    }
+
+    /// `u0-5555555555555555555`: names its `current/` and backup folders.
+    pub fn key(&self) -> String {
+        format!("{}-{}", self.place.tag(), self.id)
+    }
+
+    /// The inverse of `key`; `None` unless it is `<place>-<decimal id>`.
+    pub fn from_key(key: &str) -> Option<AccountId> {
+        let (tag, id) = key.split_once('-')?;
+        let place = Place::from_tag(tag)?;
+        is_account_id(id).then(|| AccountId::new(place, id))
+    }
+
+    /// The game's folder for this account; `None` when the layout has no such place
+    /// (the PC on a machine without the PC client).
+    pub fn base(&self, l: &Layout) -> Option<PathBuf> {
+        Some(l.users_root(self.place)?.join(&self.id))
+    }
+
+    /// The last 4 digits of the id, e.g. `5555`.
+    pub fn short_id(&self) -> &str {
+        &self.id[self.id.len().saturating_sub(4)..]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FileKind {
+    EntrySwaps,
+    EntrySwapsAlt,
+    Preferences2,
+}
+
+impl FileKind {
+    pub const ALL: [FileKind; 3] = [
+        FileKind::EntrySwaps,
+        FileKind::EntrySwapsAlt,
+        FileKind::Preferences2,
+    ];
+
+    pub fn file_name(&self) -> &'static str {
+        match self {
+            FileKind::EntrySwaps => "entryswaps.dat",
+            FileKind::EntrySwapsAlt => "entryswapsalt.dat",
+            FileKind::Preferences2 => "preferences2.dat",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Layout {
+    pub sync_dir: PathBuf,
+    /// The `users/` folders that hold one folder per account.
+    pub u0_users: PathBuf,
+    pub u10_users: PathBuf,
+    pub pc_users: Option<PathBuf>,
+}
+
+const SYNC_DIR_ANDROID: &str = "/storage/emulated/0/Documents/bankstander";
+const U0_USERS: &str = "/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users";
+const U10_USERS: &str = "/data/user/10/com.jagex.oldscape.android/files/Old School Runescape/users";
+
+
+impl Layout {
+    pub fn android_default() -> Layout {
+        Layout {
+            sync_dir: PathBuf::from(SYNC_DIR_ANDROID),
+            u0_users: PathBuf::from(U0_USERS),
+            u10_users: PathBuf::from(U10_USERS),
+            pc_users: None,
+        }
+    }
+
+    pub fn windows_default(sync_dir: PathBuf) -> Layout {
+        let pc_users = std::env::var_os("LOCALAPPDATA")
+            .map(|l| PathBuf::from(l).join("Jagex").join("Old School Runescape").join("users"));
+        Layout {
+            sync_dir,
+            u0_users: PathBuf::from(U0_USERS),
+            u10_users: PathBuf::from(U10_USERS),
+            pc_users,
+        }
+    }
+
+    pub fn users_root(&self, p: Place) -> Option<&Path> {
+        match p {
+            Place::U0 => Some(&self.u0_users),
+            Place::U10 => Some(&self.u10_users),
+            Place::Pc => self.pc_users.as_deref(),
+        }
+    }
+
+    /// `current/`.
+    pub fn current_dir(&self) -> PathBuf {
+        self.sync_dir.join("current")
+    }
+
+    /// The folder holding `a`'s working copies, with game names: `current/<key>/`.
+    pub fn current_copies(&self, a: &AccountId) -> PathBuf {
+        self.current_dir().join(a.key())
+    }
+
+    /// `a`'s working copy of `kind`: `current/<key>/<file name>`.
+    pub fn current_path(&self, a: &AccountId, kind: FileKind) -> PathBuf {
+        self.current_copies(a).join(kind.file_name())
+    }
+
+    /// Where `a`'s backups go: `osrs_backups/<key>/`.
+    pub fn backup_dir_for(&self, a: &AccountId) -> PathBuf {
+        self.sync_dir.join("osrs_backups").join(a.key())
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm(p: &Path) -> String {
+        p.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn android_paths() {
+        let l = Layout::android_default();
+        let c = AccountId::fixture(Place::U10);
+        assert_eq!(
+            norm(&c.base(&l).unwrap()),
+            "/data/user/10/com.jagex.oldscape.android/files/Old School Runescape/users/12222222222222222222"
+        );
+        assert_eq!(norm(&l.current_dir()), "/storage/emulated/0/Documents/bankstander/current");
+        assert!(AccountId::fixture(Place::Pc).base(&l).is_none());
+        assert_eq!(l.users_root(Place::U0), Some(l.u0_users.as_path()));
+    }
+
+    const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
+
+    #[test]
+    fn layout_has_no_flat_names() {
+        let l = Layout::android_default();
+        for (place, key) in [(Place::U0, "u0-5555555555555555555"), (Place::U10, "u10-12222222222222222222")] {
+            let a = AccountId::fixture(place);
+            assert_eq!(l.current_copies(&a), l.current_dir().join(key));
+            assert_eq!(norm(&l.current_path(&a, FileKind::EntrySwapsAlt)), format!("{SYNC}/current/{key}/entryswapsalt.dat"));
+            assert_eq!(norm(&l.backup_dir_for(&a)), format!("{SYNC}/osrs_backups/{key}"));
+        }
+    }
+
+    #[test]
+    fn other_accounts_map_to_folders() {
+        let mut l = Layout::android_default();
+        l.pc_users = Some(PathBuf::from("/pc/users"));
+        let others = [
+            // A second account on u0, and each fixture id on the other profile.
+            AccountId::new(Place::U0, "1234567890123456789"),
+            AccountId::new(Place::U0, "12222222222222222222"),
+            AccountId::new(Place::U10, "5555555555555555555"),
+            // Every PC account, the one sharing the u0 id included.
+            AccountId::fixture(Place::Pc),
+            AccountId::new(Place::Pc, "42"),
+        ];
+        for a in others {
+            let key = a.key();
+            assert_eq!(l.current_copies(&a), l.current_dir().join(&key), "{key}");
+            assert_eq!(norm(&l.current_path(&a, FileKind::Preferences2)), format!("{SYNC}/current/{key}/preferences2.dat"));
+            assert_eq!(norm(&l.backup_dir_for(&a)), format!("{SYNC}/osrs_backups/{key}"));
+        }
+    }
+
+    #[test]
+    fn keys_round_trip() {
+        let a = AccountId::new(Place::U0, "5555555555555555555");
+        assert_eq!(a.key(), "u0-5555555555555555555");
+        assert_eq!(AccountId::from_key(&a.key()), Some(a.clone()));
+        assert_eq!(a.short_id(), "5555");
+        assert_eq!(AccountId::from_key("pc-12"), Some(AccountId::new(Place::Pc, "12")));
+        for bad in ["u0", "u1-12", "u0-", "u0-12a", "u0-1/2", "u0--1"] {
+            assert_eq!(AccountId::from_key(bad), None, "{bad}");
+        }
+        assert_eq!(AccountId::new(Place::U0, "12").short_id(), "12");
+    }
+
+    #[test]
+    fn windows_pc_users_follows_localappdata() {
+        let l = Layout::windows_default(PathBuf::from("/s"));
+        match std::env::var_os("LOCALAPPDATA") {
+            Some(_) => assert!(norm(l.pc_users.as_ref().unwrap()).ends_with("/Jagex/Old School Runescape/users")),
+            None => assert!(l.pc_users.is_none()),
+        }
+        assert_eq!(norm(&l.u0_users), norm(&Layout::android_default().u0_users));
+    }
+}

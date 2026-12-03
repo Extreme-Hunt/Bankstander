@@ -6,8 +6,8 @@ pub mod prefs;
 pub mod swaps;
 pub mod tags;
 
-pub use prefs::{Prefs, Record, Value};
-pub use swaps::{Category, SwapFile, SwapLine};
+pub use prefs::{Prefs, Record, TailSection, Value, HIDDEN_GROUND_ITEMS};
+pub use swaps::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
 pub use tags::{read_tags, write_tags, BankTag, TagItem, MAX_TAGS};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

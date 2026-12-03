@@ -1,0 +1,360 @@
+//! The bank editor's view of the tags: what is shown and edited, derived from
+//! `preferences2.dat` and written back with [`BankState::apply`]. Pure; no UI.
+
+use osrs_formats::{read_tags, write_tags, BankTag, FormatError, Prefs, TagItem, MAX_TAGS};
+
+/// Columns of the bank grid.
+pub const GRID_COLS: i32 = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct BankState {
+    /// In display order.
+    pub tags: Vec<BankTag>,
+    /// Index of the open tag (0 when there are none).
+    pub open: usize,
+}
+
+impl BankState {
+    /// The tags of `p`, with the first one open.
+    pub fn from_prefs(p: &Prefs) -> Result<BankState, FormatError> {
+        Ok(BankState { tags: read_tags(p)?, open: 0 })
+    }
+
+    /// Writes the tags into `p`; on error `p` is unchanged (see `write_tags`).
+    pub fn apply(&self, p: &mut Prefs) -> Result<(), FormatError> {
+        write_tags(p, &self.tags)
+    }
+
+    /// The open tag, if there is one.
+    pub fn open_tag(&self) -> Option<&BankTag> {
+        self.tags.get(self.open)
+    }
+
+    fn open_items(&mut self) -> Option<&mut Vec<TagItem>> {
+        self.tags.get_mut(self.open).map(|t| &mut t.items)
+    }
+
+    /// Moves tag `from` to position `to` (the others shift); the open tag stays open.
+    pub fn move_tag(&mut self, from: usize, to: usize) {
+        let n = self.tags.len();
+        if from >= n || to >= n || from == to {
+            return;
+        }
+        let open = self.open;
+        let t = self.tags.remove(from);
+        self.tags.insert(to, t);
+        self.open = if open == from {
+            to
+        } else if from < open && open <= to {
+            open - 1
+        } else if to <= open && open < from {
+            open + 1
+        } else {
+            open
+        };
+    }
+
+    /// Appends an empty tag and opens it; fails when there are already [`MAX_TAGS`].
+    pub fn add_tag(&mut self, name: String, icon: i32) -> Result<(), String> {
+        if self.tags.len() >= MAX_TAGS {
+            return Err(format!("There can be at most {MAX_TAGS} bank tags."));
+        }
+        self.tags.push(BankTag { slot: None, name, icon, items: Vec::new() });
+        self.open = self.tags.len() - 1;
+        Ok(())
+    }
+
+    pub fn delete_tag(&mut self, idx: usize) {
+        if idx >= self.tags.len() {
+            return;
+        }
+        self.tags.remove(idx);
+        if self.open > idx || self.open >= self.tags.len() {
+            self.open = self.open.saturating_sub(1);
+        }
+    }
+
+    /// Renames tag `idx`; the name is kept exactly (trailing spaces included).
+    pub fn rename(&mut self, idx: usize, name: String) {
+        if let Some(t) = self.tags.get_mut(idx) {
+            t.name = name;
+        }
+    }
+
+    pub fn set_icon(&mut self, idx: usize, id: i32) {
+        if let Some(t) = self.tags.get_mut(idx) {
+            t.icon = id;
+        }
+    }
+
+    /// Moves item `item_idx` of the open tag to (`col`, `row`); an item already in
+    /// that cell takes the moved item's old cell.
+    pub fn place(&mut self, item_idx: usize, col: i32, row: i32) {
+        let Some(items) = self.open_items() else { return };
+        if item_idx >= items.len() || !(0..GRID_COLS).contains(&col) || row < 0 {
+            return;
+        }
+        let cells = placements(items);
+        let from = cells[item_idx];
+        if from == (col, row) {
+            return;
+        }
+        if let Some(other) = cells.iter().position(|&c| c == (col, row)) {
+            items[other].col = from.0;
+            items[other].row = from.1;
+        }
+        items[item_idx].col = col;
+        items[item_idx].row = row;
+    }
+
+    /// Adds item `id` to the open tag at (`col`, `row`); an item already in that cell
+    /// moves to the first free cell. Fails if the tag already has `id`.
+    pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), String> {
+        let free = self.first_free_cell();
+        let Some(items) = self.open_items() else { return Err("No tag is open.".into()) };
+        if items.iter().any(|i| i.id == id) {
+            return Err(format!("Item {id} is already in this tag."));
+        }
+        if !(0..GRID_COLS).contains(&col) || row < 0 {
+            return Err(format!("Cell ({col}, {row}) is outside the grid."));
+        }
+        let cells = placements(items);
+        if let Some(other) = cells.iter().position(|&c| c == (col, row)) {
+            items[other].col = free.0;
+            items[other].row = free.1;
+        }
+        items.push(TagItem { id, col, row });
+        Ok(())
+    }
+
+    pub fn remove_item(&mut self, item_idx: usize) {
+        if let Some(items) = self.open_items() {
+            if item_idx < items.len() {
+                items.remove(item_idx);
+            }
+        }
+    }
+
+    /// The first free cell of the open tag, row by row.
+    pub fn first_free_cell(&self) -> (i32, i32) {
+        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+        (0..)
+            .map(|n| (n % GRID_COLS, n / GRID_COLS))
+            .find(|c| !cells.contains(c))
+            .expect("a grid has a free cell")
+    }
+
+    /// Rows of the open tag's grid: down to the last used row, plus one free row.
+    pub fn rows(&self) -> i32 {
+        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+        cells.iter().map(|c| c.1).max().unwrap_or(-1) + 2
+    }
+}
+
+/// Grid cell of each item, in item order. Items keep their stored cell when it is
+/// inside the grid and not already taken; any others fill the first free cells.
+pub fn placements(items: &[TagItem]) -> Vec<(i32, i32)> {
+    let mut taken = std::collections::HashSet::new();
+    let mut out: Vec<Option<(i32, i32)>> = vec![None; items.len()];
+    for (i, it) in items.iter().enumerate() {
+        let cell = (it.col, it.row);
+        if (0..GRID_COLS).contains(&it.col) && it.row >= 0 && taken.insert(cell) {
+            out[i] = Some(cell);
+        }
+    }
+    let mut next = 0;
+    for slot in out.iter_mut().filter(|s| s.is_none()) {
+        while taken.contains(&(next % GRID_COLS, next / GRID_COLS)) {
+            next += 1;
+        }
+        let cell = (next % GRID_COLS, next / GRID_COLS);
+        taken.insert(cell);
+        *slot = Some(cell);
+    }
+    out.into_iter().map(|c| c.expect("every item placed")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osrs_formats::Value;
+
+    const U0: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
+
+    fn u0() -> Prefs {
+        Prefs::parse(U0).unwrap()
+    }
+
+    fn ti(id: i32, col: i32, row: i32) -> TagItem {
+        TagItem { id, col, row }
+    }
+
+    fn one_tag(items: Vec<TagItem>) -> BankState {
+        BankState { tags: vec![BankTag { slot: Some(0), name: "t".into(), icon: 1, items }], open: 0 }
+    }
+
+    #[test]
+    fn place_swaps_occupied_cell() {
+        let mut s = one_tag(vec![ti(1, 0, 0), ti(2, 1, 0)]);
+        s.place(0, 1, 0);
+        assert_eq!(s.tags[0].items, vec![ti(1, 1, 0), ti(2, 0, 0)]);
+    }
+
+    #[test]
+    fn place_into_empty_cell_moves() {
+        let mut s = one_tag(vec![ti(1, 0, 0)]);
+        s.place(0, 3, 2);
+        assert_eq!(s.tags[0].items, vec![ti(1, 3, 2)]);
+    }
+
+    #[test]
+    fn add_item_rejects_duplicate_id() {
+        let mut s = BankState::from_prefs(&u0()).unwrap();
+        assert_eq!(s.tags[0].name, "farming ");
+        let before = s.clone();
+        assert!(s.add_item(7409, 7, 9).is_err());
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn add_tag_stops_at_twenty() {
+        let mut s = BankState { tags: Vec::new(), open: 0 };
+        for i in 0..MAX_TAGS {
+            s.add_tag(format!("t{i}"), 995).unwrap();
+        }
+        assert!(s.add_tag("one more".into(), 995).is_err());
+        assert_eq!(s.tags.len(), MAX_TAGS);
+    }
+
+    #[test]
+    fn apply_roundtrip_unchanged_is_identical() {
+        let mut p = u0();
+        BankState::from_prefs(&p).unwrap().apply(&mut p).unwrap();
+        assert_eq!(p.to_bytes().unwrap(), U0.to_vec());
+    }
+
+    #[test]
+    fn move_tag_then_apply_changes_only_order() {
+        let mut p = u0();
+        let orig = p.clone();
+        let mut s = BankState::from_prefs(&p).unwrap();
+        s.move_tag(0, 2); // farming ends up third
+        let names: Vec<&str> = s.tags.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names[..3], ["bird house", "fishing", "farming "]);
+        s.apply(&mut p).unwrap();
+        assert_eq!(p.get(0x0565), Some(&Value::Int(1)));
+        assert_eq!(p.get(0x0566), Some(&Value::Int(2)));
+        assert_eq!(p.get(0x0567), Some(&Value::Int(0)));
+        for r in &orig.records {
+            if !(0x0565..=0x0578).contains(&r.key) {
+                assert_eq!(p.get(r.key), Some(&r.value), "key {:#06x}", r.key);
+            }
+        }
+        assert_eq!(p.records.len(), orig.records.len());
+        assert_eq!(p.tail, orig.tail);
+    }
+
+    #[test]
+    fn move_tag_keeps_the_open_tag_open() {
+        let mut s = BankState::from_prefs(&u0()).unwrap();
+        s.open = 1; // bird house
+        s.move_tag(1, 4);
+        assert_eq!(s.tags[s.open].name, "bird house");
+        s.move_tag(0, 5); // farming moves past it
+        assert_eq!(s.tags[s.open].name, "bird house");
+    }
+
+    #[test]
+    fn delete_tag_keeps_open_in_range() {
+        let mut s = BankState::from_prefs(&u0()).unwrap();
+        s.open = 5;
+        s.delete_tag(5);
+        assert_eq!(s.tags.len(), 5);
+        assert_eq!(s.open, 4);
+        s.delete_tag(99); // out of range: nothing
+        assert_eq!(s.tags.len(), 5);
+    }
+
+    #[test]
+    fn add_item_takes_the_cell_and_moves_an_occupant_to_the_first_free_one() {
+        let mut s = one_tag(vec![ti(1, 0, 0), ti(2, 2, 0)]);
+        s.add_item(3, 5, 1).unwrap();
+        assert_eq!(s.tags[0].items[2], ti(3, 5, 1));
+        s.add_item(4, 0, 0).unwrap();
+        assert_eq!(s.tags[0].items[0], ti(1, 1, 0), "occupant moved to the first free cell");
+        assert_eq!(s.tags[0].items[3], ti(4, 0, 0));
+    }
+
+    #[test]
+    fn first_free_cell_skips_taken_cells() {
+        let s = one_tag(vec![ti(1, 0, 0), ti(2, 1, 0), ti(3, 3, 0)]);
+        assert_eq!(s.first_free_cell(), (2, 0));
+        let full: Vec<TagItem> = (0..8).map(|c| ti(c + 10, c, 0)).collect();
+        assert_eq!(one_tag(full).first_free_cell(), (0, 1));
+    }
+
+    #[test]
+    fn remove_rename_and_icon() {
+        let mut s = one_tag(vec![ti(1, 0, 0), ti(2, 1, 0)]);
+        s.remove_item(0);
+        assert_eq!(s.tags[0].items, vec![ti(2, 1, 0)]);
+        s.remove_item(5); // out of range: nothing
+        s.rename(0, "herbs ".into());
+        s.set_icon(0, 257);
+        assert_eq!((s.tags[0].name.as_str(), s.tags[0].icon), ("herbs ", 257));
+    }
+
+    #[test]
+    fn grid_rows_leave_a_free_row() {
+        assert_eq!(one_tag(vec![]).rows(), 1);
+        assert_eq!(one_tag(vec![ti(1, 0, 0)]).rows(), 2);
+        assert_eq!(one_tag(vec![ti(1, 4, 3), ti(2, 0, 0)]).rows(), 5);
+    }
+
+    #[test]
+    fn placements_keep_valid_cells_and_fill_conflicts() {
+        let items = [ti(1, 0, 0), ti(2, 0, 0), ti(3, 9, 0), ti(4, 2, 1), ti(5, 1, -1)];
+        assert_eq!(placements(&items), vec![(0, 0), (1, 0), (2, 0), (2, 1), (3, 0)]);
+    }
+
+    #[test]
+    fn real_tags_have_no_conflicting_cells() {
+        for t in BankState::from_prefs(&u0()).unwrap().tags {
+            let stored: Vec<(i32, i32)> = t.items.iter().map(|i| (i.col, i.row)).collect();
+            assert_eq!(placements(&t.items), stored, "tag {:?}", t.name);
+        }
+    }
+
+    #[test]
+    fn added_tag_gets_a_slot_after_apply_and_reload() {
+        let mut p = u0();
+        let mut s = BankState::from_prefs(&p).unwrap();
+        s.add_tag("herbs".into(), 257).unwrap();
+        assert_eq!(s.open, 6, "the new tag opens");
+        s.add_item(257, 0, 0).unwrap();
+        s.apply(&mut p).unwrap();
+        let back = BankState::from_prefs(&p).unwrap();
+        assert_eq!(back.tags[6].slot, Some(6));
+        assert_eq!(back.tags[6].items, vec![ti(257, 0, 0)]);
+    }
+
+    /// What an empty new tag writes (parked for the Task 13 game check): five new
+    /// records for slot 6, with empty arrays, and order entry 6 set to the slot.
+    #[test]
+    fn empty_tag_bytes() {
+        let mut p = u0();
+        let mut s = BankState::from_prefs(&p).unwrap();
+        s.add_tag("herbs".into(), 5341).unwrap();
+        s.apply(&mut p).unwrap();
+        let after = p.to_bytes().unwrap();
+        assert_eq!(after.len(), U0.len() + 9 + 7 + 3 * 6, "five new records");
+        assert_eq!(u16::from_be_bytes([after[1], after[2]]), u16::from_be_bytes([U0[1], U0[2]]) + 5, "record count");
+        let has = |b: &[u8]| after.windows(b.len()).any(|w| w == b);
+        assert!(has(&[0x05, 0x6b, 0x00, 0x00, 0x00, 0x00, 0x06]), "order entry 6 -> slot 6");
+        assert!(has(&[0x05, 0x80, 0x02, b'h', b'e', b'r', b'b', b's', 0x00]), "name");
+        assert!(has(&[0x05, 0x94, 0x00, 0x00, 0x00, 0x14, 0xdd]), "icon 5341");
+        assert!(has(&[0x05, 0xb4, 0x05, 0x00, 0x00, 0x01]), "ids: n=0, subtype 1");
+        assert!(has(&[0x05, 0xb5, 0x05, 0x00, 0x00, 0x00, 0x05, 0xb6, 0x05, 0x00, 0x00, 0x00]), "columns, rows: n=0, subtype 0");
+        assert!(U0.windows(7).any(|w| w == [0x05, 0x6b, 0x00, 0xff, 0xff, 0xff, 0xff]), "was -1");
+    }
+}

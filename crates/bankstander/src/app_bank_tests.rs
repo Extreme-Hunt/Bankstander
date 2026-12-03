@@ -1,0 +1,646 @@
+//! The bank editor driven headless (egui_kittest; synthetic input into the app's own
+//! queue only), on scratch copies of the test fixtures.
+//!
+//! `bank_hand_check` is the Task 11 hand check: move an item, add Ranarr seed to the
+//! farming tag, set its bank swap to Withdraw-All, save, and compare the files.
+
+use super::*;
+use eframe::egui::accesskit::Role;
+use osrs_formats::{BankTag, Prefs, SwapFile, Value};
+use osrs_items::Item;
+
+const RANARR_SEED: i32 = 5295;
+const MAGIC_SECATEURS: i32 = 7409;
+
+/// A small item list instead of the Wiki's (no network in tests).
+pub(super) fn bank_db() -> ItemDb {
+    let item = |id: i32, name: &str| Item { id, name: name.into(), variant: false };
+    ItemDb::from_items(vec![
+        item(RANARR_SEED, "Ranarr seed"),
+        item(257, "Ranarr weed"),
+        item(MAGIC_SECATEURS, "Magic secateurs"),
+        item(5341, "Rake"),
+        item(952, "Spade"),
+    ])
+}
+
+fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
+    let mut h = harness(tag, size);
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    h
+}
+
+fn to_bank(h: &mut AppHarness) {
+    h.run_steps(1);
+    let tab = points(h, h.get_by_label("Bank").rect());
+    click(h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(h).screen, Screen::Bank);
+}
+
+fn bank(h: &AppHarness) -> &crate::ui::bank::BankView {
+    &app(h).bank
+}
+
+fn tags(h: &AppHarness) -> Vec<BankTag> {
+    bank(h).state().unwrap().tags.clone()
+}
+
+/// The centre (points) of the widget labelled `label`; the last one if several.
+pub(super) fn centre_of(h: &AppHarness, label: &str) -> egui::Pos2 {
+    let r = h.get_all_by_label(label).last().unwrap_or_else(|| panic!("no {label:?}")).rect();
+    points(h, r).center()
+}
+
+/// Hovers `pos` until tooltips have settled (as a real pointer would), then clicks.
+pub(super) fn tap(h: &mut AppHarness, pos: egui::Pos2, button: PointerButton) {
+    h.hover_at(pos);
+    h.run_steps(8);
+    click(h, pos, button);
+}
+
+/// [`tap`] on the widget labelled `label`.
+/// Waits for the layout to settle first (a new modal moves after its first frames).
+pub(super) fn tap_on(h: &mut AppHarness, label: &str, button: PointerButton) {
+    h.run_steps(3);
+    let pos = centre_of(h, label);
+    tap(h, pos, button);
+}
+
+/// The centre of tag `name` in the strip (the header repeats the open tag's name).
+fn tag_centre(h: &AppHarness, name: &str) -> egui::Pos2 {
+    points(h, h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no tag {name:?}")).rect()).center()
+}
+
+fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(2);
+}
+
+fn type_into_search(h: &mut AppHarness, text: &str) {
+    let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
+    tap(h, field, PointerButton::Primary);
+    h.run_steps(1);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+/// Steps until the Sync screen is idle (a job runs on a real thread).
+pub(super) fn wait_sync_idle(h: &mut AppHarness) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if !app(h).sync.busy_for_test() {
+            h.run_steps(2);
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("Sync screen still busy");
+}
+
+pub(super) fn scratch_dir(h: &AppHarness) -> PathBuf {
+    match &app(h).ws.as_ref().unwrap().session.source {
+        osrs_sync::SaveTarget::Folder { dir, .. } => dir.clone(),
+        t => panic!("unexpected target {t:?}"),
+    }
+}
+
+/// Painted texts of the last frame that read exactly `text`, as (pos, colour).
+fn painted(h: &AppHarness, text: &str) -> Vec<egui::Color32> {
+    fn walk(s: &egui::Shape, text: &str, out: &mut Vec<egui::Color32>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                out.push(t.galley.job.sections.first().map_or(egui::Color32::PLACEHOLDER, |s| s.format.color))
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, text, &mut out);
+    }
+    out
+}
+
+#[test]
+fn bank_grid_shows_herb_label() {
+    let mut h = bank_harness("bank-herb-label", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    // The first item of the open tag stands in for a Ranarr seed (the list names it so).
+    let id = tags(&h)[0].items[0].id;
+    let item = |id: i32, name: &str| Item { id, name: name.into(), variant: false };
+    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![item(id, "Ranarr seed")]);
+    h.run_steps(3);
+    assert!(!painted(&h, "R").is_empty(), "label shown");
+    let (white, black) = (egui::Color32::WHITE, egui::Color32::BLACK);
+    let shapes = painted(&h, "R");
+    assert!(shapes.iter().all(|c| *c == white || *c == black), "only ink and shadow: {shapes:?}");
+    assert!(shapes.contains(&white), "seeds are white");
+    assert!(shapes.contains(&black), "the 1 px shadow is painted in the dark colour");
+    assert_eq!(shapes.iter().filter(|c| **c == black).count(), shapes.iter().filter(|c| **c == white).count(), "one shadow per label");
+    h.state_mut().as_mut().unwrap().labels.seeds = false;
+    h.run_steps(3);
+    assert!(painted(&h, "R").is_empty(), "label gone with the switch off");
+    h.state_mut().as_mut().unwrap().labels.seeds = true;
+    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![item(id, "Grimy ranarr weed")]);
+    h.run_steps(3);
+    let shapes = painted(&h, "R");
+    assert!(shapes.contains(&theme::GRIMY), "grimy is green");
+    assert!(shapes.iter().all(|c| *c == theme::GRIMY || *c == black), "no white ink on grimy: {shapes:?}");
+}
+
+#[test]
+fn display_switches_save_and_apply() {
+    let mut h = bank_harness("bank-display", vec2(1000.0, 1800.0));
+    wait_sync_idle(&mut h);
+    h.run_steps(2);
+    tap_on(&mut h, "Herb seeds", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!app(&h).labels.seeds);
+    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
+    assert!(!crate::herb_labels::load(&dir).seeds, "saved");
+    tap_on(&mut h, "Medium", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(crate::herb_labels::load(&dir).length, crate::herb_labels::LabelLength::Medium);
+}
+
+#[test]
+fn bank_hand_check() {
+    let mut h = bank_harness("bank-hand-check", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h); // the start-up status read
+    to_bank(&mut h);
+    let before = tags(&h);
+    assert_eq!(before[0].name, "farming ");
+    assert_eq!(bank(&h).state().unwrap().open, 0, "farming is open");
+
+    // 1. Move Magic secateurs into the free row.
+    // (The tag has 7409 three times; this is the first, at column 0, row 2.)
+    let idx = before[0].items.iter().position(|i| i.id == MAGIC_SECATEURS).unwrap();
+    assert_eq!((before[0].items[idx].col, before[0].items[idx].row), (0, 2));
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    drag(&mut h, from, to);
+    assert_eq!((tags(&h)[0].items[idx].col, tags(&h)[0].items[idx].row), target, "moved");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+
+    // 2. Add Ranarr seed through the picker (tap a result: first free cell).
+    let free = bank(&h).state().unwrap().first_free_cell();
+    h.get_by_label("+ Add items").click();
+    h.run_steps(2);
+    type_into_search(&mut h, "ranarr");
+    assert!(h.query_by_label("Ranarr weed").is_some(), "both results shown");
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    let farming = &tags(&h)[0];
+    let added = farming.items.last().unwrap();
+    assert_eq!((added.id, added.col, added.row), (RANARR_SEED, free.0, free.1));
+    assert_eq!(farming.items.len(), before[0].items.len() + 1);
+
+    // 3. Tap it in the grid: its bank swaps panel opens.
+    h.get_by_label("Done adding").click();
+    h.run_steps(2);
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(RANARR_SEED));
+    assert!(h.query_by_label("No bank swaps for Ranarr seed yet.").is_some());
+
+    // 4. "+ bank swap", Withdraw-All first.
+    tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
+    h.run_steps(2);
+    let f = swaps(&h);
+    let added = f.lines.iter().position(|l| l.name == "Ranarr seed" && l.options == ["Withdraw-All"]).expect("the new line");
+    let mut sorted = f.clone();
+    crate::swaps_state::sort_lines(&mut sorted);
+    assert_eq!(f, sorted, "the new line lands in its A-Z place");
+    assert!(h.query_by_label("Withdraw-All").is_some(), "the new line is shown in the panel");
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps, FileKind::Preferences2]);
+
+    // 5. Save (Sync screen, confirm).
+    let tab = centre_of(&h, "Sync");
+    tap(&mut h, tab, PointerButton::Primary);
+    h.run_steps(2);
+    let save = centre_of(&h, "Save");
+    tap(&mut h, save, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Each file is backed up before it is replaced.").is_some(), "confirm lists the files");
+    let confirm = h.get_all_by_label("Save").map(|n| points(&h, n.rect()).center()).find(|p| *p != save).unwrap();
+    tap(&mut h, confirm, PointerButton::Primary);
+    wait_sync_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "saved and reloaded");
+
+    // The files on disk (the scratch copy).
+    let dir = scratch_dir(&h);
+    let swaps_before = SwapFile::parse(&fixture("entryswaps.dat")).unwrap();
+    let swaps_after = SwapFile::parse(&std::fs::read(dir.join("entryswaps.dat")).unwrap()).unwrap();
+    assert_eq!(swaps_after.lines[added], osrs_formats::SwapLine::from_csv("Ranarr seed,Withdraw-All"), "written in its A-Z place");
+    let mut rest = swaps_after.clone();
+    rest.lines.remove(added);
+    assert_eq!(rest.lines, swaps_before.lines, "existing lines untouched (the fixture is sorted)");
+
+    let p0 = Prefs::parse(&fixture("preferences2.dat")).unwrap();
+    let p1 = Prefs::parse(&std::fs::read(dir.join("preferences2.dat")).unwrap()).unwrap();
+    assert_eq!((p1.version, &p1.tail), (p0.version, &p0.tail));
+    let keys = |p: &Prefs| p.records.iter().map(|r| r.key).collect::<Vec<_>>();
+    assert_eq!(keys(&p1), keys(&p0), "same records, same order");
+    let slot = before[0].slot.unwrap() as u16;
+    let farming_arrays = [0x05a2 + 3 * slot, 0x05a3 + 3 * slot, 0x05a4 + 3 * slot];
+    let mut changed = Vec::new();
+    for (a, b) in p0.records.iter().zip(&p1.records) {
+        if a.value != b.value {
+            changed.push(a.key);
+            let (Value::IntArray { subtype: s0, values: v0 }, Value::IntArray { subtype: s1, values: v1 }) = (&a.value, &b.value) else {
+                panic!("record {:#06x} changed and is not an int array", a.key);
+            };
+            assert_eq!(s0, s1, "subtype kept");
+            let diff: Vec<String> =
+                v0.iter().zip(v1).enumerate().filter(|(_, (x, y))| x != y).map(|(i, (x, y))| format!("[{i}] {x}->{y}")).collect();
+            eprintln!("record {:#06x}: {} -> {} values; changed {diff:?}; appended {:?}", a.key, v0.len(), v1.len(), &v1[v0.len().min(v1.len())..]);
+        }
+    }
+    assert_eq!(changed, farming_arrays, "only the farming tag's id/column/row arrays changed");
+    let after = osrs_formats::read_tags(&p1).unwrap();
+    let it = &after[0].items[idx];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
+    let it = after[0].items.last().unwrap();
+    assert_eq!((it.id, it.col, it.row), (RANARR_SEED, free.0, free.1));
+    for (a, b) in before.iter().zip(&after).skip(1) {
+        assert_eq!(a, b, "other tags unchanged");
+    }
+}
+
+#[test]
+fn drawing_the_bank_marks_nothing_changed() {
+    let mut h = bank_harness("bank-draw", vec2(420.0, 900.0));
+    to_bank(&mut h);
+    h.get_by_label("+ Add items").click();
+    h.run_steps(3);
+    let fishing = tag_centre(&h, "fishing");
+    tap(&mut h, fishing, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(bank(&h).state().unwrap().open, 2, "tapping a tag opens it");
+    assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+}
+
+/// Android: the touch release can come with no pointer position; the drop uses the
+/// last position seen.
+#[test]
+fn touch_drag_drops_where_the_finger_was_last_seen() {
+    let mut h = bank_harness("bank-touch-drag", vec2(420.0, 900.0));
+    to_bank(&mut h);
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    let touch = |phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
+    let button = |pressed, pos| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(touch(TouchPhase::Start, from));
+    h.event(Event::PointerMoved(from));
+    h.event(button(true, from));
+    h.run_steps(1);
+    for p in [from + vec2(10.0, 0.0), (from + to.to_vec2()) / 2.0, to] {
+        h.event(touch(TouchPhase::Move, p));
+        h.event(Event::PointerMoved(p));
+        h.run_steps(1);
+    }
+    h.event(touch(TouchPhase::End, to));
+    h.event(button(false, to));
+    h.event(Event::PointerGone);
+    h.run_steps(2);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
+    assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
+}
+
+#[test]
+fn dragging_a_tag_reorders_the_strip() {
+    let mut h = bank_harness("bank-tag-drag", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let (from, to) = (tag_centre(&h, "farming"), tag_centre(&h, "fishing"));
+    drag(&mut h, from, to);
+    let names: Vec<String> = tags(&h).iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names[..3], ["bird house", "fishing", "farming "]);
+    assert_eq!(tags(&h)[bank(&h).state().unwrap().open].name, "farming ", "the moved tag stays open");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+}
+
+#[test]
+fn item_menu_removes_the_item() {
+    let mut h = bank_harness("bank-item-menu", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let n = tags(&h)[0].items.len();
+    let cell = bank(&h).cell_center_for_test(0, 2); // the first of three Magic secateurs
+    tap(&mut h, cell, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some());
+    assert!(h.query_by_label("Bank swaps Magic secateurs").is_some());
+    h.get_by_label("Remove Magic secateurs").click();
+    h.run_steps(2);
+    let items = &tags(&h)[0].items;
+    assert_eq!(items.len(), n - 1);
+    assert_eq!(items.iter().filter(|i| i.id == MAGIC_SECATEURS).count(), 2, "only the one in that cell");
+    assert!(items.iter().all(|i| (i.col, i.row) != (0, 2)));
+}
+
+#[test]
+fn long_press_on_a_tag_opens_its_menu_and_does_not_reorder() {
+    let mut h = bank_harness("bank-tag-hold", vec2(420.0, 900.0));
+    to_bank(&mut h);
+    let pos = tag_centre(&h, "farming");
+    let touch = |phase| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(touch(TouchPhase::Start));
+    h.event(Event::PointerMoved(pos));
+    h.event(button(true));
+    h.run_steps(10); // 1 s: past egui's own drag-by-holding time too
+    h.event(touch(TouchPhase::End));
+    h.event(button(false));
+    h.run_steps(2);
+    assert!(h.query_by_label("Rename farming").is_some(), "menu open");
+    assert!(h.query_by_label("Delete farming").is_some());
+    assert!(dirty(&h).is_empty());
+}
+
+#[test]
+fn adding_a_tag_goes_straight_to_name_and_icon() {
+    let mut h = bank_harness("bank-add-tag", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    tap_on(&mut h, "New tag", PointerButton::Primary);
+    h.run_steps(2);
+    // Verified in game (Task 13): no experimental confirmation, no badge.
+    assert!(h.query_by_label("Add a bank tag (experimental)").is_none(), "no confirmation");
+    assert!(h.query_by_label("experimental").is_none(), "no badge");
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    assert_eq!(fields.len(), 2, "tag name and search");
+    tap(&mut h, fields[0], PointerButton::Primary);
+    h.event(Event::Text("herbs".into()));
+    h.run_steps(1);
+    tap(&mut h, fields[1], PointerButton::Primary);
+    h.event(Event::Text("rake".into()));
+    h.run_steps(2);
+    tap_on(&mut h, "Rake", PointerButton::Primary);
+    h.run_steps(2);
+    let t = tags(&h);
+    assert_eq!(t.len(), 7);
+    assert_eq!((t[6].name.as_str(), t[6].icon, t[6].items.len(), t[6].slot), ("herbs", 5341, 0, Some(6)));
+    assert_eq!(bank(&h).state().unwrap().open, 6);
+}
+
+#[test]
+fn deleting_a_tag_asks_first() {
+    let mut h = bank_harness("bank-delete-tag", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let thieving = tag_centre(&h, "Thieving");
+    tap(&mut h, thieving, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Delete Thieving").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Delete Thieving?").is_some(), "still confirmed: it is destructive");
+    tap_on(&mut h, "Delete", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tags(&h).len(), 5);
+    assert!(tags(&h).iter().all(|t| t.name != "Thieving"));
+}
+
+/// The session's prefs, as edited so far (not saved).
+pub(super) fn session_prefs(h: &AppHarness) -> Prefs {
+    match app(h).ws.as_ref().unwrap().session.prefs() {
+        crate::session::Parsed::Ok(p) => p.clone(),
+        _ => panic!("prefs not parsed"),
+    }
+}
+
+/// Taps the text field at `pos`, selects all of it and types `text` (desktop path of
+/// `text_input::field`: an egui TextEdit).
+pub(super) fn retype(h: &mut AppHarness, pos: egui::Pos2, text: &str) {
+    tap(h, pos, PointerButton::Primary);
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(Event::Text(text.into()));
+    h.run_steps(2);
+}
+
+#[test]
+fn renaming_a_tag_that_is_not_open() {
+    let mut h = bank_harness("bank-rename-closed", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let before = tags(&h);
+    let i = before.iter().position(|t| t.name == "Thieving").unwrap();
+    assert_ne!(bank(&h).state().unwrap().open, i, "not the open tag");
+    let p0 = session_prefs(&h);
+    let thieving = tag_centre(&h, "Thieving");
+    tap(&mut h, thieving, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Rename Thieving").click();
+    h.run_steps(2);
+    assert_eq!(bank(&h).state().unwrap().open, i, "opened");
+    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(&mut h, field, "Pickpocket");
+    tap_on(&mut h, "Rename", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_role(Role::TextInput).is_none(), "rename row closed");
+    assert_eq!(tags(&h)[i].name, "Pickpocket");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    let p1 = session_prefs(&h);
+    let keys = |p: &Prefs| p.records.iter().map(|r| r.key).collect::<Vec<_>>();
+    assert_eq!(keys(&p1), keys(&p0), "same records, same order");
+    let changed: Vec<u16> = p0.records.iter().zip(&p1.records).filter(|(a, b)| a.value != b.value).map(|(a, _)| a.key).collect();
+    let name_key = 0x057a + before[i].slot.unwrap() as u16;
+    assert_eq!(changed, [name_key], "only Thieving's name record");
+    assert_eq!(p1.records.iter().find(|r| r.key == name_key).unwrap().value, Value::Str("Pickpocket".into()));
+}
+
+#[test]
+fn a_refused_new_tag_name_keeps_the_panel_and_the_text() {
+    let mut h = bank_harness("bank-new-tag-refused", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    tap_on(&mut h, "New tag", PointerButton::Primary);
+    h.run_steps(2);
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    tap(&mut h, fields[0], PointerButton::Primary);
+    h.event(Event::Text("herbs \u{1f33f}".into())); // not in Windows-1252
+    h.run_steps(1);
+    tap(&mut h, fields[1], PointerButton::Primary);
+    h.event(Event::Text("rake".into()));
+    h.run_steps(2);
+    tap_on(&mut h, "Rake", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tags(&h).len(), 6, "not added");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label_contains("Windows-1252").is_some(), "the reason is shown");
+    assert_eq!(h.get_all_by_label("New tag").count(), 2, "panel still open (strip button and panel title)");
+    assert_eq!(h.get_all_by_role(Role::TextInput).count(), 2, "name and search fields");
+    assert_eq!(h.get_all_by_role(Role::TextInput).next().unwrap().value().as_deref(), Some("herbs \u{1f33f}"), "text kept");
+}
+
+#[test]
+fn reload_forgets_the_selected_item_and_its_swaps_panel() {
+    let mut h = bank_harness("bank-reload", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let cell = bank(&h).cell_center_for_test(0, 2);
+    tap(&mut h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS));
+    h.state_mut().as_mut().unwrap().session_changed(); // as after opening a file or a Pull
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), None);
+    assert_eq!(bank(&h).selected_for_test(), None);
+}
+
+/// An item the item list doesn't know: placeholder box, and "no swap data".
+#[test]
+fn unknown_item_has_no_swap_data() {
+    let mut h = harness("bank-unknown", vec2(1000.0, 720.0)); // empty item list
+    to_bank(&mut h);
+    let label = format!("Item {MAGIC_SECATEURS}");
+    tap_on(&mut h, &label, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("No swap data: this item isn't in the item list, so its name is unknown.").is_some());
+    h.get_by_label("+ Add items").click();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("item list isn't loaded").is_some() || h.query_by_label_contains("still loading").is_some());
+}
+
+#[test]
+fn locked_entryswaps_keeps_tags_editable() {
+    let dir = scratch_current("bank-locked-swaps");
+    std::fs::write(dir.join("entryswaps.dat"), b"9\nnot a swap file\n").unwrap();
+    let mut h = Harness::builder().with_size(vec2(1000.0, 720.0)).with_step_dt(0.1).build_ui_state(
+        |ui: &mut egui::Ui, app: &mut Option<App>| {
+            if let Some(a) = app {
+                let full = ui.ctx().content_rect();
+                let mut root = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                a.frame_ui(&mut root);
+            }
+        },
+        None,
+    );
+    let mut a = App::styled(&h.ctx, dir.parent().unwrap().join("cache"), None);
+    let (target, layout) = folder_target(&dir, None).unwrap();
+    a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    a.session_changed();
+    a.db = bank_db();
+    *h.state_mut() = Some(a);
+    to_bank(&mut h);
+    let from = bank(&h).cell_center_for_test(0, 2);
+    tap(&mut h, from, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("entryswaps.dat: not understood").is_some());
+    let free = bank(&h).state().unwrap().first_free_cell();
+    let to = bank(&h).cell_center_for_test(free.0, free.1);
+    drag(&mut h, from, to);
+    assert_eq!(dirty(&h), [FileKind::Preferences2], "tags still editable");
+}
+
+// ---- Screenshots -----------------------------------------------------------------
+
+/// A harness for review PNGs: the machine's cached item list and a temp copy of its
+/// cached icons, and the RuneScape fonts if
+/// `BANKSTANDER_FONTS` points at a folder with them.
+fn bank_shot_harness(tag: &str, size: egui::Vec2, ppp: f32) -> AppHarness {
+    let mut h = shot_harness(tag, size, ppp);
+    if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+        with_rs_fonts(&mut h);
+    }
+    with_icon_copy(&mut h, tag);
+    to_bank(&mut h);
+    h
+}
+
+/// Icons from a temp copy of the machine's cached icons.
+pub(super) fn with_icon_copy(h: &mut AppHarness, tag: &str) {
+    // A temp copy of the cached icons: missing ones are fetched into the copy, so the
+    // app's own cache is only read.
+    let cache = std::env::temp_dir().join("bankstander-ui-tests").join(format!("{tag}-icons-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::create_dir_all(cache.join("item-icons")).unwrap();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let real = PathBuf::from(local).join("bankstander").join("cache").join("item-icons");
+        for e in std::fs::read_dir(real).into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == "png") {
+                let _ = std::fs::copy(e.path(), cache.join("item-icons").join(e.file_name()));
+            }
+        }
+    }
+    h.state_mut().as_mut().unwrap().icons = Icons::new(&cache);
+}
+
+/// Steps until the icons on screen have loaded (or 10 s passed).
+pub(super) fn settle_icons(h: &mut AppHarness) {
+    for _ in 0..200 {
+        h.run_steps(1);
+        if !app(h).icons.busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    h.run_steps(2);
+}
+
+/// The first farming item with bank swap lines, if any (else the first item).
+fn item_with_bank_swaps(h: &AppHarness) -> (usize, i32) {
+    let f = swaps(h);
+    let t = &tags(h)[0];
+    let idx = t
+        .items
+        .iter()
+        .position(|it| app(h).db.get(it.id).is_some_and(|i| f.lines.iter().any(|l| l.name == i.name && l.options.iter().any(|o| o.starts_with("Withdraw-") || o.starts_with("Deposit-")))))
+        .unwrap_or(0);
+    (idx, t.items[idx].id)
+}
+
+fn cell_of(h: &AppHarness, idx: usize) -> egui::Pos2 {
+    let it = &tags(h)[0].items[idx];
+    bank(h).cell_center_for_test(it.col, it.row)
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn bank_screenshots() {
+    // Desktop.
+    let mut h = bank_shot_harness("bank-shot-wide", vec2(1000.0, 720.0), 1.0);
+    settle_icons(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-11-bank.png");
+    let (idx, _) = item_with_bank_swaps(&h);
+    let cell = cell_of(&h, idx);
+    tap(&mut h, cell, PointerButton::Secondary);
+    h.run_steps(3);
+    save(&mut h, "task-11-bank-menu.png");
+
+    // Phone-ish: ~420 dp wide at 2x.
+    let mut h = bank_shot_harness("bank-shot-narrow", vec2(420.0, 900.0), 2.0);
+    settle_icons(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-11-bank-narrow.png");
+
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    h.run_steps(2);
+    type_into_search(&mut h, "ranarr");
+    settle_icons(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-11-picker.png");
+    tap_on(&mut h, "Done adding", PointerButton::Primary);
+    h.run_steps(2);
+
+    let (idx, _) = item_with_bank_swaps(&h);
+    let cell = cell_of(&h, idx);
+    tap(&mut h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+    settle_icons(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    save(&mut h, "task-11-swaps-panel.png");
+}

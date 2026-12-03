@@ -129,6 +129,12 @@ pub fn write_tags(p: &mut Prefs, tags: &[BankTag]) -> Result<(), FormatError> {
         p.set(COLS + 3 * s, Value::IntArray { subtype: 0, values: col(|i| i.col) });
         p.set(ROWS + 3 * s, Value::IntArray { subtype: 0, values: col(|i| i.row) });
     }
+    // A fresh account has no order list (nor any tag record); writing no tags to it
+    // leaves it that way. With tags, the full 20-entry list is written as in a file
+    // that has tags, and `set` keeps every record in ascending key order.
+    if slots.is_empty() && (0..MAX_TAGS as u16).all(|i| p.get(ORDER + i).is_none()) {
+        return Ok(());
+    }
     for i in 0..MAX_TAGS {
         let v = slots.get(i).map_or(-1, |&s| s as i32);
         p.set(ORDER + i as u16, Value::Int(v));
@@ -232,6 +238,50 @@ mod tests {
             .collect();
         assert!(matches!(write_tags(&mut p, &t), Err(FormatError::Malformed { .. })));
         assert_eq!(p, before);
+    }
+    fn fresh() -> Prefs {
+        Prefs::parse(&crate::prefs::tests::fresh_bytes()).unwrap()
+    }
+    #[test]
+    fn fresh_file_has_no_tags() {
+        let mut p = fresh();
+        let before = p.clone();
+        assert!(read_tags(&p).unwrap().is_empty());
+        // Writing no tags back adds nothing (no empty order list).
+        write_tags(&mut p, &[]).unwrap();
+        assert_eq!(p, before);
+    }
+    #[test]
+    fn first_tag_on_fresh_file_roundtrips_and_reads_back() {
+        let mut p = fresh();
+        let tag = BankTag {
+            slot: None,
+            name: "herbs".into(),
+            icon: 257,
+            items: vec![TagItem { id: 257, col: 0, row: 0 }, TagItem { id: 199, col: 1, row: 0 }],
+        };
+        write_tags(&mut p, std::slice::from_ref(&tag)).unwrap();
+        let bytes = p.to_bytes().unwrap();
+        let q = Prefs::parse(&bytes).unwrap();
+        assert_eq!(q.to_bytes().unwrap(), bytes);
+        assert_eq!(read_tags(&q).unwrap(), vec![BankTag { slot: Some(0), ..tag }]);
+        // Same keys, types and shapes as the u0 fixture's slot 0.
+        let u0 = u0();
+        let shape = |v: &Value| match v {
+            Value::Int(_) => (0, 0),
+            Value::Str(_) => (2, 0),
+            Value::IntArray { subtype, .. } => (5, *subtype),
+        };
+        let keys: Vec<u16> = (0x0565..=0x0578).chain([0x057a, 0x058e, 0x05a2, 0x05a3, 0x05a4]).collect();
+        for k in &keys {
+            assert_eq!(q.get(*k).map(shape), u0.get(*k).map(shape), "key {k:#06x}");
+        }
+        assert_eq!(q.get(0x0565), Some(&Value::Int(0)));
+        assert_eq!(q.get(0x0566), Some(&Value::Int(-1)));
+        // Nothing else was added, the old records are kept, and keys stay ascending.
+        assert_eq!(q.records.len(), 2 + keys.len());
+        assert!(q.records.windows(2).all(|w| w[0].key < w[1].key));
+        assert_eq!(q.tail, fresh().tail);
     }
     #[test]
     fn read_rejects_inconsistent_lengths() {

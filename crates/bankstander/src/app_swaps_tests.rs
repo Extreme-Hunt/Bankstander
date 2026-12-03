@@ -1,0 +1,398 @@
+//! The swap editor's edit mode, available options and guided "+ swap", driven headless
+//! (egui_kittest; synthetic input into the app's own queue only) on scratch copies of
+//! the test fixtures.
+
+use super::bank_tests::{bank_db, retype, tap, tap_on};
+use super::*;
+use eframe::egui::accesskit::Role;
+use osrs_formats::SwapLine;
+
+/// The swaps screen at the user's phone width, with `menus` in use.
+pub(super) fn swaps_harness(tag: &str, size: egui::Vec2, menus: Option<osrs_menus::MenuIndex>) -> AppHarness {
+    let mut h = harness(tag, size);
+    let a = h.state_mut().as_mut().unwrap();
+    a.db = bank_db();
+    a.menus = menus.map(std::sync::Arc::new);
+    to_swaps(&mut h);
+    h
+}
+
+/// Types `text` into the search field (the top-most text field).
+pub(super) fn search(h: &mut AppHarness, text: &str) {
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(h, field, text);
+    if text.is_empty() {
+        h.key_press(egui::Key::Backspace); // the text is still selected
+    }
+    h.remove_cursor();
+    h.run_steps(2);
+}
+
+/// Opens line `i`'s edit mode through its Choose Option menu.
+pub(super) fn edit_line(h: &mut AppHarness, i: usize) {
+    let name = swaps(h).lines[i].name.clone();
+    let at = points(h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    tap(h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    tap_on(h, &format!("Edit {name}"), PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// The rect (points) of the button labelled `label`.
+fn button(h: &AppHarness, label: &str) -> Rect {
+    let n = h.query_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no {label:?} button"));
+    points(h, n.rect())
+}
+
+fn has_button(h: &AppHarness, label: &str) -> bool {
+    h.query_all_by_role_and_label(Role::Button, label).next().is_some()
+}
+
+/// Ardougne cloak 4 in the game menus (the swaps fixture has a line for it).
+fn cloak4_menus() -> osrs_menus::MenuIndex {
+    // Slots as in the live cache (2778): option 1 empty, Wear is option 2.
+    let cloak = osrs_menus::ItemMenus::from_ops(["", "Wear", "Monastery Teleport", "Farm Teleport", "Drop"], &["Kandarin Monastery", "Ardougne Farm"]);
+    osrs_menus::MenuIndex::from_parts(2778, Some(243), [("Ardougne cloak 4".into(), cloak)], [])
+}
+
+#[test]
+fn edit_row_remove_removes_that_option() {
+    let mut h = swaps_harness("swaps-edit-remove", vec2(412.0, 915.0), None);
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    search(&mut h, "Battlestaff");
+    edit_line(&mut h, i);
+    let before = swaps(&h).lines[i].options.clone();
+    // Each option is one framed row holding its own remove button.
+    for o in &before {
+        let x = button(&h, &format!("Remove {o}"));
+        let row = h
+            .get_all_by_label(o)
+            .filter(|n| n.accesskit_node().role() == Role::Label)
+            .map(|n| points(&h, n.rect()))
+            .find(|r| r.contains(x.center()));
+        let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
+        assert!(row.height() >= widgets::min_touch(), "{o}: {row:?}");
+        assert!(has_button(&h, &format!("Move {o}")) && has_button(&h, &format!("Deprioritise {o}")));
+    }
+    let at = button(&h, &format!("Remove {}", before[2])).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    let mut want = before.clone();
+    want.remove(2);
+    assert_eq!(swaps(&h).lines[i].options, want);
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    // The deprioritise toggle sits in the row too.
+    let at = button(&h, &format!("Deprioritise {}", want[0])).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options[0], format!("-{}", want[0]));
+    assert!(has_button(&h, &format!("Restore {}", want[0])));
+}
+
+#[test]
+fn available_options_append() {
+    let mut h = swaps_harness("swaps-available", vec2(412.0, 915.0), Some(cloak4_menus()));
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
+    assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport"]);
+    search(&mut h, "Ardougne cloak 4");
+    edit_line(&mut h, i);
+    assert!(h.query_by_label("Available options").is_some());
+    // The inventory menu (with the client's Use) and Examine; the worn menu is another line.
+    for o in ["Wear", "Monastery Teleport", "Use", "Drop", "Examine"] {
+        assert!(has_button(&h, o), "{o} is offered");
+    }
+    for o in ["Farm Teleport", "Kandarin Monastery", "Remove"] {
+        assert!(!has_button(&h, o), "{o} is not offered (used, or of the worn menu)");
+    }
+    tap_on(&mut h, "Monastery Teleport", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport", "Monastery Teleport"]);
+    assert!(!has_button(&h, "Monastery Teleport"), "now a row, no longer offered");
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    // Free text as a last resort.
+    tap_on(&mut h, "custom...", PointerButton::Primary);
+    h.run_steps(2);
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(&mut h, field, "Rub");
+    tap_on(&mut h, "Add", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport", "Monastery Teleport", "Rub"]);
+}
+
+/// Removing a line's only option deletes the line (a name alone is no swap).
+#[test]
+fn removing_the_last_option_deletes_the_line() {
+    let mut h = swaps_harness("swaps-remove-last", vec2(412.0, 915.0), Some(cloak4_menus()));
+    let n = swaps(&h).lines.len();
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
+    search(&mut h, "Ardougne cloak 4");
+    edit_line(&mut h, i);
+    let at = button(&h, "Remove Farm Teleport").center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    let f = swaps(&h);
+    assert_eq!(f.lines.len(), n - 1);
+    assert!(f.lines.iter().all(|l| l.name != "Ardougne cloak 4"));
+}
+
+/// Opens "+ swap" and types `name`.
+fn guided_add(h: &mut AppHarness, name: &str) {
+    if h.query_by_label("+ swap").is_some() {
+        tap_on(h, "+ swap", PointerButton::Primary);
+        h.run_steps(2);
+    }
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    retype(h, field, name);
+    h.remove_cursor();
+    h.run_steps(2);
+}
+
+/// The top-most button labelled `label` (the guided add's, above the lines).
+fn top_button(h: &AppHarness, label: &str) -> egui::Pos2 {
+    h.query_all_by_role_and_label(Role::Button, label)
+        .map(|n| points(h, n.rect()).center())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_else(|| panic!("no {label:?} button"))
+}
+
+/// Is a button labelled `label` in the guided add's panel (above its "Add swap"; the
+/// lines below have chips of their own)?
+fn offered(h: &AppHarness, label: &str) -> bool {
+    let add = button(h, "Add swap").top();
+    h.query_all_by_role_and_label(Role::Button, label).any(|n| points(h, n.rect()).bottom() <= add)
+}
+
+/// The guided add's rows, top to bottom (from their remove buttons).
+fn rows(h: &AppHarness) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = h
+        .get_all_by_role(Role::Button)
+        .filter_map(|n| {
+            let label = n.accesskit_node().label()?;
+            Some((points(h, n.rect()).center().y, label.strip_prefix("Remove ")?.to_owned()))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|r| r.1).collect()
+}
+
+#[test]
+fn add_swap_shows_full_menu_and_saves_order() {
+    let mut h = swaps_harness("swaps-guided-add", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    let n = swaps(&h).lines.len();
+    guided_add(&mut h, "Ardougne cloak 3");
+    // The game's inventory menu, in its order: options 1..3, Use, options 4..5 (the
+    // user's own line has this set: `Monastery Teleport,Wear,Use,Farm Teleport,Drop`).
+    assert_eq!(rows(&h), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
+    // Examine is offered, not preselected; the worn menu is not mixed in.
+    assert!(offered(&h, "Examine"));
+    assert!(!offered(&h, "Kandarin Monastery") && !offered(&h, "Remove"));
+    assert!(dirty(&h).is_empty(), "nothing saved yet");
+    // Remove Drop and add it back (to the end), then drag Farm Teleport to the top.
+    let at = button(&h, "Remove Drop").center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!rows(&h).contains(&"Drop".to_owned()));
+    let drop = top_button(&h, "Drop");
+    tap(&mut h, drop, PointerButton::Primary);
+    h.run_steps(2);
+    let from = button(&h, "Move Farm Teleport").center();
+    let to = button(&h, "Move Wear").center();
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(0.0, -12.0));
+    h.hover_at(to);
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Farm Teleport", "Wear", "Monastery Teleport", "Use", "Drop"]);
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    let f = swaps(&h);
+    assert_eq!(f.lines.len(), n + 1);
+    assert_eq!(last_named(&h, "Ardougne cloak 3"), SwapLine::from_csv("Ardougne cloak 3,Farm Teleport,Wear,Monastery Teleport,Use,Drop"));
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+/// The worn menu is a choice of its own: "Remove", then the worn options.
+#[test]
+fn add_swap_worn_menu_starts_with_remove() {
+    let mut h = swaps_harness("swaps-guided-worn", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    guided_add(&mut h, "Banker");
+    assert!(h.query_by_label("Worn").is_none(), "no worn menu for an NPC");
+    guided_add(&mut h, "Ardougne cloak 3");
+    tap_on(&mut h, "Worn", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Remove", "Kandarin Monastery", "Ardougne Farm"]);
+    assert!(offered(&h, "Examine") && !offered(&h, "Monastery Teleport"));
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(last_named(&h, "Ardougne cloak 3"), SwapLine::from_csv("Ardougne cloak 3,Remove,Kandarin Monastery,Ardougne Farm"));
+}
+
+/// Teleport destinations under "Rub" can be put into the main menu line, inventory and
+/// worn: offered as chips, never preselected.
+#[test]
+fn sub_ops_are_offered_in_both_item_menus() {
+    let mut glory = osrs_menus::ItemMenus::from_ops(["", "Wear", "", "Rub", "Drop"], &["Edgeville", "Karamja"]);
+    glory.sub_ops[3] = vec!["Edgeville".into(), "Karamja".into(), "Draynor Village".into()];
+    let ix = osrs_menus::MenuIndex::from_parts(2778, Some(243), [("Amulet of glory(4)".into(), glory)], []);
+    let mut h = swaps_harness("swaps-sub-ops", vec2(412.0, 915.0), Some(ix));
+    guided_add(&mut h, "Amulet of glory(4)");
+    assert_eq!(rows(&h), ["Wear", "Use", "Rub", "Drop"]);
+    for o in ["Edgeville", "Karamja", "Draynor Village"] {
+        assert!(offered(&h, o), "inventory: {o} offered");
+    }
+    let at = top_button(&h, "Draynor Village");
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Wear", "Use", "Rub", "Drop", "Draynor Village"]);
+    tap_on(&mut h, "Worn", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Remove", "Edgeville", "Karamja"]);
+    assert!(offered(&h, "Draynor Village"), "worn: offered too");
+}
+
+/// A name that already has lines says so before a second line is added.
+#[test]
+fn add_swap_names_existing_lines() {
+    let mut h = swaps_harness("swaps-guided-existing", vec2(412.0, 915.0), None);
+    let n = swaps(&h).lines.iter().filter(|l| l.name == "Battlestaff").count();
+    guided_add(&mut h, "Battlestaff");
+    assert!(h.query_by_label_contains(&format!("Battlestaff already has {n} lines")).is_some());
+    guided_add(&mut h, "Nobody at all");
+    assert!(h.query_by_label_contains("already has").is_none());
+}
+
+#[test]
+fn bank_panel_withdraw_offers_bank_set() {
+    let mut h = harness("bank-swap-edit", vec2(1000.0, 720.0));
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.run_steps(1);
+    let tab = points(&h, h.get_by_label("Bank").rect());
+    click(&h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    // Magic secateurs (farming tag, column 0, row 2): a new withdraw line.
+    let cell = app(&h).bank.cell_center_for_test(0, 2);
+    tap(&mut h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+    tap_on(&mut h, "Withdraw-1", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(last_named(&h, "Magic secateurs"), SwapLine::from_csv("Magic secateurs,Withdraw-1"));
+    tap_on(&mut h, "Edit", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Remove Withdraw-1"), "edit mode rows in the panel");
+    for o in ["Withdraw-5", "Withdraw-10", "Withdraw-X", "Withdraw-All", "Withdraw-All-but-1", "Placeholder", "Examine"] {
+        assert!(has_button(&h, o), "{o} is offered");
+    }
+    assert!(!has_button(&h, "Withdraw-1"), "used");
+    assert!(!has_button(&h, "Deposit-All"), "a withdraw line offers the withdraw menu only");
+    tap_on(&mut h, "Placeholder", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(last_named(&h, "Magic secateurs"), SwapLine::from_csv("Magic secateurs,Withdraw-1,Placeholder"));
+}
+
+/// The last line named `name` (new lines land after the name's other lines).
+fn last_named(h: &AppHarness, name: &str) -> SwapLine {
+    let f = swaps(h);
+    f.lines.iter().rev().find(|l| l.name == name).unwrap_or_else(|| panic!("no {name} line")).clone()
+}
+
+/// Loading and saving sort the lines, so there is no "Sort A–Z" button; the action
+/// bar keeps "+ swap".
+#[test]
+fn no_sort_button() {
+    let mut h = swaps_harness("swaps-no-sort", vec2(412.0, 915.0), None);
+    assert!(h.query_by_label_contains("Sort").is_none(), "no sort button");
+    assert!(has_button(&h, "+ swap"));
+    let f = swaps(&h);
+    let mut sorted = f.clone();
+    crate::swaps_state::sort_lines(&mut sorted);
+    assert_eq!(f, sorted, "shown A-Z");
+    h.run_steps(2);
+    assert!(dirty(&h).is_empty(), "drawing the sorted list changes nothing");
+}
+
+/// A new line from "+ swap" lands in its A-Z place, after the name's other lines.
+#[test]
+fn added_line_lands_sorted() {
+    let mut h = swaps_harness("swaps-add-sorted", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    let n = swaps(&h).lines.len();
+    // The fixture has `Banker,Bank,Talk-to,Collect`; a shorter menu is another line.
+    guided_add(&mut h, "Banker");
+    let at = button(&h, "Remove Collect").center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    let f = swaps(&h);
+    assert_eq!(f.lines.len(), n + 1);
+    let mut sorted = f.clone();
+    crate::swaps_state::sort_lines(&mut sorted);
+    assert_eq!(f, sorted);
+    let i = f.lines.iter().rposition(|l| l.name == "Banker").unwrap();
+    assert_eq!(f.lines[i], SwapLine::from_csv("Banker,Talk-to,Bank"));
+    assert_eq!(f.lines[i - 1], SwapLine::from_csv("Banker,Bank,Talk-to,Collect"), "after the name's other line");
+    assert_ne!(i, f.lines.len() - 1, "not appended at the end");
+}
+
+/// The "Shop" filter tab lists the shop lines (the user's `Battlestaff,Buy 50,...`).
+#[test]
+fn shop_filter_tab_lists_shop_lines() {
+    let mut h = swaps_harness("swaps-shop-filter", vec2(360.0, 800.0), None);
+    let f = swaps(&h);
+    let shop: Vec<_> = f.lines.iter().filter(|l| l.category() == osrs_formats::Category::Shop).collect();
+    assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
+    tap_on(&mut h, "Shop", PointerButton::Primary);
+    h.run_steps(2);
+    let count = format!("{} of {} lines.", shop.len(), f.lines.len());
+    assert!(h.query_by_label_contains(&count).is_some(), "{count}");
+    assert!(h.query_by_label("Buy 50").is_some(), "the shop line's chips");
+}
+
+/// "+ swap" with "Buy": the shop's stock menu in the game's order, Examine offered.
+#[test]
+fn guided_add_buy_preselects_shop_menu() {
+    let mut h = swaps_harness("swaps-guided-buy", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    guided_add(&mut h, "Battlestaff");
+    tap_on(&mut h, "Buy", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50"]);
+    assert!(offered(&h, "Examine"));
+    assert!(!offered(&h, "Withdraw-1") && !offered(&h, "Sell 1"));
+    tap_on(&mut h, "Sell", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Value", "Sell 1", "Sell 5", "Sell 10", "Sell 50"]);
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(last_named(&h, "Battlestaff"), SwapLine::from_csv("Battlestaff,Value,Sell 1,Sell 5,Sell 10,Sell 50"));
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+// ---- Item sprites on lines (Task 12m) -----------------------------------------------
+
+#[test]
+fn swap_line_shows_item_sprite_not_for_npc() {
+    let rake = osrs_menus::ItemMenus::from_ops(["", "Rake", "", "", "Drop"], &[]);
+    let menus = osrs_menus::MenuIndex::from_parts(1, None, [("Rake".into(), rake)], [("Rake".into(), vec!["Talk-to".into()])]);
+    for (tag, menus) in [("with-menus", Some(menus)), ("no-menus", None)] {
+        let mut h = swaps_harness(&format!("swaps-sprite-{tag}"), vec2(360.0, 800.0), menus);
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        // "Rake" is an item and an NPC; Spade an item; Zzz unknown.
+        let f = a.ws.as_mut().unwrap().session.swaps_mut().unwrap();
+        f.lines = ["Rake,Talk-to", "Spade,Dig", "Zzz,Use", "Ranarr seed,Withdraw-5"].map(SwapLine::from_csv).into();
+        a.icons.insert_for_test(&ctx, 5341);
+        a.icons.insert_for_test(&ctx, 952);
+        a.icons.insert_for_test(&ctx, 5295);
+        h.run_steps(3);
+        assert!(h.query_by_label("Rake sprite").is_none(), "{tag}: an NPC line has no sprite");
+        assert!(h.query_by_label("Spade sprite").is_some(), "{tag}: item line");
+        assert!(h.query_by_label("Zzz sprite").is_none(), "{tag}: unknown name");
+        assert!(h.query_by_label("Ranarr seed sprite").is_some(), "{tag}: bank line");
+        // Names line up with or without a sprite.
+        let left = |h: &AppHarness, n: &str| points(h, h.get_all_by_label(n).next().unwrap().rect()).left();
+        assert_eq!(left(&h, "Rake"), left(&h, "Spade"), "{tag}: aligned");
+        assert_eq!(left(&h, "Zzz"), left(&h, "Spade"), "{tag}: aligned");
+    }
+}

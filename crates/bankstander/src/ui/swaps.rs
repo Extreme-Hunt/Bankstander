@@ -1,0 +1,859 @@
+//! Entry swaps / alt swaps editor. Renders from the read accessors; an edit is worked
+//! out while drawing, tried on a copy, and only applied through the session's `_mut`
+//! accessor (which marks the file changed) when it really changes something.
+//!
+//! A line shows its options as chips (tap deprioritises, drag reorders, hold for the
+//! line's menu). In edit mode it becomes a list with one framed row per option (drag
+//! handle, name, deprioritise toggle, remove) and the menu's unused options below it
+//! ([`OptionList`], also used by "+ swap" and the bank swaps panel).
+
+use std::collections::HashMap;
+
+use eframe::egui::{self, vec2, Align2, Margin, Pos2, Rect, RichText, Sense, Stroke};
+use osrs_formats::{Category, SwapFile, SwapLine};
+use osrs_items::ItemDb;
+use osrs_menus::MenuIndex;
+use osrs_sync::FileKind;
+
+use crate::icons::Icons;
+use crate::session::{Parsed, Session};
+use crate::swaps_state::{self as st, OptionsKind, SwapsState};
+use crate::text_input;
+use crate::ui::theme::{self, label_style};
+use crate::ui::widgets::{self, ChipKind, MenuEntry};
+
+/// One change the user asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    Move { line: usize, from: usize, to: usize },
+    Dash { line: usize, opt: usize },
+    Remove { line: usize, opt: usize },
+    Add { line: usize, opt: String },
+    Delete(usize),
+    AddLine { name: String, options: Vec<String> },
+}
+
+impl Edit {
+    pub fn apply(&self, f: &mut SwapFile) {
+        match self {
+            Edit::Move { line, from, to } => st::move_option(f, *line, *from, *to),
+            Edit::Dash { line, opt } => st::toggle_dash(f, *line, *opt),
+            Edit::Remove { line, opt } => st::remove_option(f, *line, *opt),
+            Edit::Add { line, opt } => st::add_option(f, *line, opt.clone()),
+            Edit::Delete(line) => st::delete_line(f, *line),
+            Edit::AddLine { name, options } => st::add_short_line(f, name, options.clone()),
+        }
+    }
+}
+
+/// One change to a list of options: a line's in edit mode, or the new swap's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptEdit {
+    Move { from: usize, to: usize },
+    Dash(usize),
+    Remove(usize),
+    Add(String),
+}
+
+impl OptEdit {
+    /// The same change to line `line` of a file.
+    pub fn on_line(self, line: usize) -> Edit {
+        match self {
+            OptEdit::Move { from, to } => Edit::Move { line, from, to },
+            OptEdit::Dash(opt) => Edit::Dash { line, opt },
+            OptEdit::Remove(opt) => Edit::Remove { line, opt },
+            OptEdit::Add(opt) => Edit::Add { line, opt },
+        }
+    }
+
+    /// Applies it to options that are not in a file yet, by a file line's rules.
+    pub fn apply_to(self, options: &mut Vec<String>) {
+        let line = SwapLine { name: String::new(), options: std::mem::take(options) };
+        let mut f = SwapFile { header: "1".into(), lines: vec![line] };
+        self.on_line(0).apply(&mut f);
+        *options = f.lines.pop().map(|l| l.options).unwrap_or_default();
+    }
+}
+
+const CATEGORIES: [(Option<Category>, &str); 6] = [
+    (None, "All"),
+    (Some(Category::BankWithdraw), "Withdraw"),
+    (Some(Category::BankDeposit), "Deposit"),
+    (Some(Category::Shop), "Shop"),
+    (Some(Category::NpcObject), "NPC/object"),
+    (Some(Category::Item), "Item"),
+];
+
+const TABS: [(bool, &str); 2] = [(false, "Entry swaps"), (true, "Alt swaps")];
+
+/// The menus "+ swap" makes a line for.
+/// "Worn" is only offered for an item with worn options.
+const KINDS: [(OptionsKind, &str); 6] = [
+    (OptionsKind::Any, "Item/NPC"),
+    (OptionsKind::Worn, "Worn"),
+    (OptionsKind::BankWithdraw, "Withdraw"),
+    (OptionsKind::BankDeposit, "Deposit"),
+    (OptionsKind::ShopBuy, "Buy"),
+    (OptionsKind::ShopSell, "Sell"),
+];
+
+/// From this width the search field and the category filter share a row.
+const WIDE_HEADER: f32 = 720.0;
+
+/// Below this height (a phone in landscape) the header scrolls away with the list, so
+/// the list keeps the room.
+const SHORT_VIEW: f32 = 480.0;
+
+/// What a Choose Option entry of a line does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineAction {
+    /// Edit mode for this line (or back to the chips).
+    Edit,
+    Dash(usize),
+    Delete,
+}
+
+/// The Choose Option entries of a line: Edit, one deprioritise toggle per option,
+/// Delete line.
+fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
+    let name = Some(l.name.as_str());
+    let mut out = vec![(LineAction::Edit, MenuEntry::new("Edit", name))];
+    for (o, text) in l.options.iter().enumerate() {
+        let entry = match text.strip_prefix('-') {
+            Some(shown) => MenuEntry::new("Restore", Some(shown)),
+            None => MenuEntry::new("Deprioritise", Some(text)),
+        };
+        out.push((LineAction::Dash(o), entry));
+    }
+    out.push((LineAction::Delete, MenuEntry::new("Delete line", name)));
+    out
+}
+
+/// How option `o` (`text`, with any `-`) is shown.
+fn chip_kind(o: usize, text: &str) -> ChipKind {
+    match (o, text.starts_with('-')) {
+        (_, true) => ChipKind::Deprioritised,
+        (0, false) => ChipKind::LeftClick,
+        _ => ChipKind::Normal,
+    }
+}
+
+/// The options of `menu` that `used` doesn't have yet (with or without a `-`).
+fn unused(menu: Vec<String>, used: &[String]) -> Vec<String> {
+    let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
+    menu.into_iter().filter(|m| !used.iter().any(|u| bare(u) == *m)).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dragging {
+    line: usize,
+    opt: usize,
+    /// Last pointer position seen while dragging: on touch the pointer is gone on the
+    /// release frame, so the drop uses this.
+    pos: Option<Pos2>,
+}
+
+/// Applies `e` to the session's entryswaps (`alt`: entryswapsalt) if it changes the
+/// file; only then is the file taken through its `_mut` accessor (which marks it
+/// changed). Returns true if line numbers may have moved (lines added or removed).
+pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
+    let file = if alt { session.swaps_alt() } else { session.swaps() };
+    let Some(file) = file.ok() else { return false };
+    let mut trial = file.clone();
+    e.apply(&mut trial);
+    if &trial == file {
+        return false;
+    }
+    let shifted = trial.lines.len() != file.lines.len();
+    let target = if alt { session.swaps_alt_mut() } else { session.swaps_mut() };
+    if let Some(f) = target {
+        *f = trial;
+    }
+    shifted
+}
+
+#[derive(Default)]
+pub struct SwapsView {
+    alt: bool,
+    state: SwapsState,
+    lines: LineEditor,
+    new_swap: NewSwap,
+    /// Where the scrolling list was drawn last frame.
+    #[cfg_attr(not(test), allow(dead_code))]
+    list_rect: Option<Rect>,
+}
+
+impl SwapsView {
+    /// Forgets per-line state, as after a reload (the session's lines may have changed).
+    pub fn reset(&mut self) {
+        self.lines.reset();
+        self.new_swap.list.reset();
+    }
+
+    /// `menus`: the game's menus, for the options a line can use (`None`: not built).
+    /// `db`: the item list, for name suggestions in "+ swap".
+    pub fn ui(&mut self, ui: &mut egui::Ui, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
+        self.lines.base = egui::Id::new(("swap-lines", self.alt));
+        let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
+        let parsed = if self.alt { session.swaps_alt() } else { session.swaps() };
+        let file = match parsed {
+            Parsed::Ok(f) => f,
+            Parsed::Locked(reason) => {
+                let name = kind.file_name();
+                let text = format!("{name}: not understood ({reason}). It is left exactly as it is.");
+                self.problem(ui, RichText::new(text).color(theme::DANGER));
+                return;
+            }
+            Parsed::Missing => {
+                self.problem(ui, RichText::new(format!("{} is missing.", kind.file_name())).color(theme::MUTED));
+                return;
+            }
+        };
+        if let Some(e) = self.view(ui, file, menus, db, icons) {
+            if apply_edit(session, self.alt, &e) {
+                self.lines.reset();
+            }
+        }
+    }
+
+    /// The tabs and a message in place of the editor.
+    fn problem(&mut self, ui: &mut egui::Ui, text: RichText) {
+        egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 0 }).show(ui, |ui| self.tabs(ui));
+        note(ui, text);
+    }
+
+    fn tabs(&mut self, ui: &mut egui::Ui) {
+        let mut alt = self.alt;
+        if widgets::underline_tabs(ui, &mut alt, &TABS) {
+            self.alt = alt;
+            self.lines.reset();
+        }
+    }
+
+    fn view(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
+        let mut edit = None;
+        // First, so the list is laid out above it, never under it.
+        widgets::action_bar(ui, "swaps-actions", |ui| {
+            let label = if self.new_swap.open { "Close" } else { "+ swap" };
+            let w = ui.available_width();
+            if widgets::primary_button_wide(ui, label, w).clicked() {
+                self.new_swap.toggle(self.state.category);
+            }
+        });
+        let short = ui.available_height() < SHORT_VIEW;
+        let margin = Margin { left: 10, right: 10, top: 4, bottom: 0 };
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            let mut visible = (!short).then(|| self.header(ui, f));
+            let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let visible = visible.take().unwrap_or_else(|| self.header(ui, f));
+                if self.new_swap.open {
+                    if let Some(e) = self.new_swap.ui(ui, f, menus, db) {
+                        edit = Some(e);
+                    }
+                }
+                if let Some(e) = self.lines.show(ui, f, &visible, menus, Some(&mut widgets::RowIcons { db, icons: &mut *icons })) {
+                    edit = Some(e);
+                }
+            });
+            self.list_rect = Some(out.inner_rect);
+        });
+        self.lines.overlay(ui, f);
+        edit
+    }
+
+    /// The Entry/Alt tabs, search, category filter and hint; returns the lines to show.
+    fn header(&mut self, ui: &mut egui::Ui, f: &SwapFile) -> Vec<usize> {
+        self.tabs(ui);
+        ui.add_space(4.0);
+        // Side by side when there is room (landscape), saving a row for the lines.
+        let search = |ui: &mut egui::Ui, filter: &mut String| {
+            text_input::field(ui, "swaps-search", "Search names", filter, "Search names", ui.available_width().min(320.0));
+        };
+        if ui.available_width() >= WIDE_HEADER {
+            ui.horizontal(|ui| {
+                search(ui, &mut self.state.filter);
+                widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
+            });
+        } else {
+            search(ui, &mut self.state.filter);
+            ui.add_space(2.0);
+            widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
+        }
+        let visible = self.state.visible(f);
+        ui.label(
+            RichText::new(format!(
+                "{} of {} lines. Tap an option to deprioritise it, drag to reorder; hold or right-click for more.",
+                visible.len(),
+                f.lines.len()
+            ))
+            .small()
+            .color(theme::MUTED),
+        );
+        ui.separator();
+        visible
+    }
+
+    /// The visible parts of last frame's option rows (edit mode and "+ swap") and chips.
+    #[cfg(test)]
+    pub(crate) fn rows_for_test(&self) -> Vec<Rect> {
+        let chips = self.lines.chips.values().copied();
+        self.lines.list.shown.iter().chain(&self.new_swap.list.shown).copied().chain(chips).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_rect_for_test(&self) -> Rect {
+        self.list_rect.unwrap_or(Rect::NOTHING)
+    }
+}
+
+/// "+ swap": a name, then that name's whole menu in the game's order, to reorder or
+/// trim before it is added.
+#[derive(Default)]
+struct NewSwap {
+    open: bool,
+    name: String,
+    kind: OptionsKind,
+    /// The name (as the index keys it) and menu that `menu` and `order` are for.
+    made_for: Option<(String, OptionsKind)>,
+    /// Every option of that menu.
+    menu: Vec<String>,
+    /// The line being made.
+    order: Vec<String>,
+    list: OptionList,
+}
+
+impl NewSwap {
+    /// Opens (for the menu the list is filtered to) or closes the panel.
+    fn toggle(&mut self, category: Option<Category>) {
+        self.open = !self.open;
+        if self.open {
+            self.kind = match category {
+                Some(c @ (Category::BankWithdraw | Category::BankDeposit | Category::Shop)) => OptionsKind::of(c),
+                _ => OptionsKind::Any,
+            };
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb) -> Option<Edit> {
+        let mut edit = None;
+        ui.add_space(6.0);
+        widgets::panel(ui, Some("New swap"), |ui| {
+            let w = ui.available_width().min(320.0);
+            text_input::field(ui, "swaps-new-name", "Name", &mut self.name, "Name (item, NPC or object)", w);
+            let suggestions = st::name_suggestions(f, db, &self.name, 6);
+            if !suggestions.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    for s in suggestions {
+                        if widgets::chip(ui, &s, ChipKind::Normal, false).clicked() {
+                            self.name = s;
+                        }
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            let name = self.name.trim().to_owned();
+            let worn = st::default_menu(menus, &name, OptionsKind::Worn).is_some();
+            if self.kind == OptionsKind::Worn && !worn {
+                self.kind = OptionsKind::Any;
+            }
+            let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != OptionsKind::Worn || worn).collect();
+            widgets::segmented(ui, &mut self.kind, &kinds);
+            if name.is_empty() {
+                ui.label(RichText::new("Type a name to see its menu.").small().color(theme::MUTED));
+                return;
+            }
+            let key = (st::name_key(&name), self.kind);
+            if self.made_for.as_ref() != Some(&key) {
+                self.menu = st::options_for(menus, f, &name, self.kind);
+                // Only the game's own menu, when known. Examine, sub-options and the
+                // file's extras stay available, not preselected.
+                self.order = st::default_menu(menus, &name, self.kind).unwrap_or_default();
+                self.made_for = Some(key);
+                self.list.reset();
+            }
+            let existing = st::lines_named(f, &name);
+            if existing > 0 {
+                let lines = if existing == 1 { "1 line".to_owned() } else { format!("{existing} lines") };
+                let text = format!(
+                    "{name} already has {lines}. A line with the same options is replaced; a different set is added as another line."
+                );
+                ui.label(RichText::new(text).small().color(theme::WARNING));
+            }
+            let hint = if self.order.is_empty() {
+                "Tap options in the order you want; the first is the left-click."
+            } else {
+                "Its menu in the game's order. The first is the left-click; options you remove keep the game's order after these."
+            };
+            ui.add_space(4.0);
+            ui.label(RichText::new(hint).small().color(theme::MUTED));
+            let available = unused(self.menu.clone(), &self.order);
+            if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available) {
+                e.apply_to(&mut self.order);
+            }
+            ui.add_space(6.0);
+            let ok = !name.contains(',') && !self.order.is_empty();
+            if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::primary_button(ui, "Add swap")).clicked() {
+                edit = Some(Edit::AddLine { name, options: self.order.clone() });
+                *self = NewSwap::default();
+            }
+        });
+        ui.add_space(6.0);
+        edit
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ListDrag {
+    opt: usize,
+    /// Last pointer position seen (see [`Dragging::pos`]).
+    pos: Option<Pos2>,
+}
+
+/// An option list in edit mode: one framed row per option (drag handle, name,
+/// deprioritise toggle, remove), then "Available options" (tap to append) and
+/// "custom..." for free text.
+#[derive(Default)]
+pub struct OptionList {
+    drag: Option<ListDrag>,
+    /// Each row's rect last frame, to find the drop target.
+    rows: Vec<Rect>,
+    /// The rows' visible parts last frame.
+    shown: Vec<Rect>,
+    /// The "custom..." field is open.
+    custom: bool,
+    text: String,
+}
+
+impl OptionList {
+    pub fn reset(&mut self) {
+        self.drag = None;
+        self.custom = false;
+        self.text.clear();
+    }
+
+    /// Draws `options` (with any `-`) and the `available` ones to add. `id` keys the
+    /// rows, `salt` the free-text field.
+    pub fn show(&mut self, ui: &mut egui::Ui, id: egui::Id, salt: &str, options: &[String], available: &[String]) -> Option<OptEdit> {
+        if self.drag.is_some_and(|d| d.opt >= options.len()) {
+            self.drag = None;
+        }
+        if let Some(d) = self.drag.as_mut() {
+            if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()) {
+                d.pos = Some(p);
+            }
+        }
+        let target = self.drag.and_then(|_| self.drop_target(ui));
+        let mut edit = None;
+        let (mut rows, mut shown) = (Vec::new(), Vec::new());
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            for (o, text) in options.iter().enumerate() {
+                let lifted = self.drag.is_some_and(|d| d.opt == o);
+                let bare = text.strip_prefix('-').unwrap_or(text);
+                let r = widgets::option_row(ui, id.with(o), bare, chip_kind(o, text), target == Some(o) && !lifted, lifted);
+                rows.push(r.rect);
+                let vis = r.rect.intersect(ui.clip_rect());
+                if vis.is_positive() {
+                    shown.push(vis);
+                }
+                if r.handle.drag_started() {
+                    self.drag = Some(ListDrag { opt: o, pos: r.handle.interact_pointer_pos() });
+                }
+                if r.handle.drag_stopped() && lifted {
+                    let to = self.drop_target(ui);
+                    self.drag = None;
+                    if let Some(to) = to.filter(|&t| t != o) {
+                        edit = Some(OptEdit::Move { from: o, to });
+                    }
+                }
+                if r.dash.clicked() {
+                    edit = Some(OptEdit::Dash(o));
+                }
+                if r.remove.clicked() {
+                    edit = Some(OptEdit::Remove(o));
+                }
+            }
+        });
+        self.rows = rows;
+        self.shown = shown;
+        ui.add_space(6.0);
+        ui.label(RichText::new("Available options").small().color(theme::MUTED));
+        ui.horizontal_wrapped(|ui| {
+            for s in available {
+                if widgets::chip(ui, s, ChipKind::Normal, false).clicked() {
+                    edit = Some(OptEdit::Add(s.clone()));
+                }
+            }
+            if widgets::chip(ui, "custom...", ChipKind::Normal, self.custom).clicked() {
+                self.custom = !self.custom;
+                self.text.clear();
+            }
+        });
+        if self.custom {
+            ui.horizontal_wrapped(|ui| {
+                let w = ui.available_width().min(220.0);
+                text_input::field(ui, salt, "Option", &mut self.text, "Option name", w);
+                let ok = !self.text.trim().is_empty() && !self.text.contains(',');
+                if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
+                    edit = Some(OptEdit::Add(self.text.trim().to_owned()));
+                    self.text.clear();
+                    self.custom = false;
+                }
+            });
+        }
+        if let Some(text) = self.drag.and_then(|d| options.get(d.opt)) {
+            if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag.and_then(|d| d.pos)) {
+                drag_label(ui, text, p);
+            }
+        }
+        edit
+    }
+
+    /// The row a dragged one would drop on (from last frame's layout): the one under
+    /// the pointer's height, or the first/last above/below the list.
+    fn drop_target(&self, ui: &egui::Ui) -> Option<usize> {
+        let p = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag?.pos)?;
+        let last = self.rows.len().checked_sub(1)?;
+        Some(self.rows.iter().position(|r| p.y < r.bottom() + 2.0).unwrap_or(last))
+    }
+}
+
+/// The dragged option, following the finger/pointer on top of everything.
+fn drag_label(ui: &egui::Ui, text: &str, p: Pos2) {
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("swap-drag")));
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), theme::GOLD_INK);
+    let rect = Rect::from_center_size(p, galley.size() + vec2(24.0, 16.0));
+    painter.rect(rect, theme::RADIUS, theme::SELECTED_FILL, Stroke::new(1.0, theme::GOLD), egui::StrokeKind::Inside);
+    painter.text(p, Align2::CENTER_CENTER, text, font, theme::GOLD_INK);
+}
+
+/// Draws and edits swap lines: option chips (tap deprioritises, drag reorders), the
+/// line's Choose Option menu, and one line at a time in edit mode ([`OptionList`]).
+/// Shared by the swaps view and the bank swaps panel, which edit the same `SwapFile`.
+pub struct LineEditor {
+    /// Ids of this editor's widgets derive from it (one per place it is shown).
+    pub base: egui::Id,
+    /// The line in edit mode.
+    editing: Option<usize>,
+    /// Its option list.
+    list: OptionList,
+    drag: Option<Dragging>,
+    /// Where each chip was drawn last frame, to find the drop target.
+    chips: HashMap<(usize, usize), Rect>,
+}
+
+impl Default for LineEditor {
+    fn default() -> LineEditor {
+        LineEditor::new(egui::Id::new("swap-lines"))
+    }
+}
+
+impl LineEditor {
+    pub fn new(base: egui::Id) -> LineEditor {
+        LineEditor { base, editing: None, list: OptionList::default(), drag: None, chips: HashMap::new() }
+    }
+
+    /// Forgets per-line state; call when line numbers may have moved.
+    pub fn reset(&mut self) {
+        self.editing = None;
+        self.drag = None;
+        self.list.reset();
+    }
+
+    /// Is an option being dragged?
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some() || self.list.drag.is_some()
+    }
+
+    /// The hit area of line `i`'s name, which opens the line's menu.
+    fn name_id(&self, i: usize) -> egui::Id {
+        self.base.with(("name", i))
+    }
+
+    fn set_editing(&mut self, line: Option<usize>) {
+        if self.editing != line {
+            self.list.reset();
+        }
+        self.editing = line;
+    }
+
+    /// Draws `rows` (line indices of `f`), each followed by a separator.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &SwapFile,
+        rows: &[usize],
+        menus: Option<&MenuIndex>,
+        mut sprites: Option<&mut widgets::RowIcons>,
+    ) -> Option<Edit> {
+        if let Some(d) = self.drag.as_mut() {
+            if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()) {
+                d.pos = Some(p);
+            }
+        }
+        if self.editing.is_some_and(|i| !rows.contains(&i)) {
+            self.set_editing(None);
+        }
+        let mut chips = HashMap::new();
+        let mut edit = None;
+        for &i in rows {
+            if let Some(e) = self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()) {
+                edit = Some(e);
+            }
+            ui.separator();
+        }
+        if self.editing.is_none() {
+            self.list.shown.clear();
+        }
+        self.chips = chips;
+        edit
+    }
+
+    /// Runs the line's Choose Option menu on `resp`.
+    fn menu(&mut self, resp: &egui::Response, l: &SwapLine, i: usize) -> Option<Edit> {
+        let picked = widgets::choose_option(resp, || line_menu(l).into_iter().map(|(_, e)| e).collect())?;
+        match line_menu(l).get(picked)?.0 {
+            LineAction::Edit => {
+                self.set_editing(if self.editing == Some(i) { None } else { Some(i) });
+                None
+            }
+            LineAction::Dash(opt) => Some(Edit::Dash { line: i, opt }),
+            LineAction::Delete => Some(Edit::Delete(i)),
+        }
+    }
+
+    fn line(
+        &mut self,
+        ui: &mut egui::Ui,
+        f: &SwapFile,
+        i: usize,
+        chips: &mut HashMap<(usize, usize), Rect>,
+        menus: Option<&MenuIndex>,
+        sprites: Option<&mut widgets::RowIcons>,
+    ) -> Option<Edit> {
+        let l = &f.lines[i];
+        let editing = self.editing == Some(i);
+        let mut edit = None;
+        ui.horizontal_wrapped(|ui| {
+            // Item lines show their sprite; other lines keep the empty slot, so names align.
+            if let Some(s) = sprites {
+                s.slot(ui, &l.name, st::names_item(l, menus));
+            }
+            let name = egui::Label::new(RichText::new(&l.name).text_style(label_style()).color(theme::HEADING)).selectable(false);
+            let shown = ui.add(name).rect;
+            // The text stays as drawn; only its hit area grows to a touch target.
+            let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));
+            let resp = ui.interact(hit, self.name_id(i), Sense::click());
+            if let Some(e) = self.menu(&resp, l, i) {
+                edit = Some(e);
+            }
+            if editing {
+                if widgets::button(ui, "Delete line").clicked() {
+                    edit = Some(Edit::Delete(i));
+                }
+                if widgets::button(ui, "Done").clicked() {
+                    self.set_editing(None);
+                }
+            }
+        });
+        if editing {
+            let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
+            let available = unused(menu, &l.options);
+            if let Some(e) = self.list.show(ui, self.base.with(("edit", i)), "swaps-custom", &l.options, &available) {
+                // Removing the last option deletes the line: a name alone is no swap.
+                edit = Some(match e {
+                    OptEdit::Remove(_) if l.options.len() == 1 => Edit::Delete(i),
+                    e => e.on_line(i),
+                });
+            }
+            return edit;
+        }
+        let hover = self.drag.filter(|d| d.line == i).and_then(|_| self.drop_target(ui, i));
+        ui.horizontal_wrapped(|ui| {
+            for (o, text) in l.options.iter().enumerate() {
+                let kind = chip_kind(o, text);
+                let dragging = self.is_dragging(i, o);
+                let resp = widgets::chip(ui, text.strip_prefix('-').unwrap_or(text), kind, hover == Some(o) && !dragging);
+                if dragging {
+                    ui.painter().rect_filled(resp.rect, theme::RADIUS, theme::BG.gamma_multiply(0.7));
+                }
+                let visible = resp.rect.intersect(ui.clip_rect());
+                if visible.is_positive() {
+                    chips.insert((i, o), visible);
+                }
+                if let Some(e) = self.menu(&resp, l, i) {
+                    edit = Some(e);
+                }
+                let resp = match kind {
+                    ChipKind::LeftClick => widgets::tooltip(resp, "Left-click", "A left-click picks this option."),
+                    ChipKind::Deprioritised => widgets::tooltip(resp, "Deprioritised", "Listed after the other options."),
+                    ChipKind::Normal => resp,
+                };
+                if resp.drag_started() {
+                    self.drag = Some(Dragging { line: i, opt: o, pos: resp.interact_pointer_pos() });
+                }
+                if resp.drag_stopped() && self.is_dragging(i, o) {
+                    let to = self.drop_target(ui, i);
+                    self.drag = None;
+                    if let Some(to) = to.filter(|&t| t != o) {
+                        edit = Some(Edit::Move { line: i, from: o, to });
+                    }
+                } else if widgets::tapped(&resp) {
+                    edit = Some(Edit::Dash { line: i, opt: o });
+                }
+            }
+        });
+        // Edit mode (the options as a list, with the menu's other options to add) has
+        // its own row, never wrapped in with the chips.
+        ui.horizontal(|ui| {
+            if widgets::button(ui, "Edit").clicked() {
+                self.set_editing(Some(i));
+            }
+        });
+        edit
+    }
+
+    fn is_dragging(&self, line: usize, opt: usize) -> bool {
+        self.drag.is_some_and(|d| d.line == line && d.opt == opt)
+    }
+
+    /// The chip of line `i` under the pointer (from last frame's layout).
+    fn drop_target(&self, ui: &egui::Ui, i: usize) -> Option<usize> {
+        let p = ui.ctx().input(|inp| inp.pointer.latest_pos()).or(self.drag?.pos)?;
+        self.chips.iter().find(|((l, _), r)| *l == i && r.expand(3.0).contains(p)).map(|((_, o), _)| *o)
+    }
+
+    /// A dragged chip follows the finger/pointer on top of everything.
+    pub fn overlay(&self, ui: &egui::Ui, f: &SwapFile) {
+        let Some(d) = self.drag else { return };
+        let Some(text) = f.lines.get(d.line).and_then(|l| l.options.get(d.opt)) else { return };
+        let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(d.pos) else { return };
+        drag_label(ui, text, p);
+    }
+}
+
+/// A message in place of the editor.
+fn note(ui: &mut egui::Ui, text: RichText) {
+    egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.label(text);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use osrs_sync::{AccountId, Layout, MemFs, Place, SaveTarget};
+
+    const SWAPS: &[u8] = include_bytes!("../../../osrs-formats/tests/fixtures/swaps_u0.dat");
+
+    fn session(swaps: &[u8]) -> Session {
+        let fs = MemFs::new();
+        let l = Layout::android_default();
+        let base = AccountId::fixture(Place::U0).base(&l).unwrap().to_string_lossy().replace('\\', "/");
+        fs.put(&format!("{base}/{}", FileKind::EntrySwaps.file_name()), swaps);
+        Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)))
+    }
+
+    fn themed() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        theme::install_fonts(&ctx, &theme::RsFonts::default());
+        ctx
+    }
+
+    fn frame(view: &mut SwapsView, s: &mut Session) {
+        let ctx = themed();
+        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+    }
+
+    #[test]
+    fn drawing_does_not_mark_the_file_changed() {
+        let mut s = session(SWAPS);
+        let mut view = SwapsView::default();
+        frame(&mut view, &mut s);
+        view.new_swap.open = true;
+        view.new_swap.name = "Zaff".into();
+        view.lines.editing = Some(0);
+        frame(&mut view, &mut s);
+        assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn locked_and_missing_files_draw_without_an_editor() {
+        let mut s = session(b"9
+not a swap file
+");
+        let mut view = SwapsView::default();
+        frame(&mut view, &mut s);
+        assert!(s.swaps().locked().is_some());
+        view.alt = true; // the alt file was never put: missing
+        frame(&mut view, &mut s);
+        assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn line_name_hit_area_is_a_touch_target() {
+        let mut s = session(SWAPS);
+        let mut view = SwapsView::default();
+        let ctx = themed();
+        for t in [0.1, 0.2] {
+            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+        }
+        let hit = ctx.read_response(view.lines.name_id(0)).expect("line 0's name is drawn").rect;
+        assert!(hit.height() >= widgets::min_touch(), "{hit:?}");
+    }
+
+    #[test]
+    fn edits_that_change_nothing_leave_the_file_equal() {
+        let mut f = SwapFile::parse(SWAPS).unwrap();
+        let before = f.clone();
+        Edit::Move { line: 0, from: 0, to: 0 }.apply(&mut f);
+        Edit::Add { line: 0, opt: f.lines[0].options[0].clone() }.apply(&mut f); // already there
+        assert_eq!(f, before);
+    }
+
+    fn raw(events: Vec<egui::Event>, t: f64) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(t),
+            events,
+            ..Default::default()
+        }
+    }
+
+    /// Touch release: the pointer is already gone on the frame the drag stops.
+    #[test]
+    fn drop_works_when_release_frame_has_no_pointer_position() {
+        let mut s = session(b"1
+Zaff,Trade,Talk-to
+");
+        let mut view = SwapsView::default();
+        let ctx = themed();
+        let mut t = 0.0;
+        let mut run = |view: &mut SwapsView, s: &mut Session, events| {
+            t += 0.1;
+            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+        };
+        run(&mut view, &mut s, vec![]);
+        run(&mut view, &mut s, vec![]); // chips are laid out from the previous frame
+        let from = view.lines.chips[&(0, 0)].center();
+        let to = view.lines.chips[&(0, 1)].center();
+        let btn = |pressed| egui::Event::PointerButton {
+            pos: if pressed { from } else { to },
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        run(&mut view, &mut s, vec![egui::Event::PointerMoved(from)]);
+        run(&mut view, &mut s, vec![btn(true)]);
+        run(&mut view, &mut s, vec![egui::Event::PointerMoved(from + vec2(20.0, 0.0))]);
+        run(&mut view, &mut s, vec![egui::Event::PointerMoved(to)]);
+        run(&mut view, &mut s, vec![egui::Event::PointerMoved(to)]);
+        assert!(view.lines.drag.is_some(), "drag started");
+        run(&mut view, &mut s, vec![btn(false), egui::Event::PointerGone]);
+        let f = s.swaps().ok().unwrap();
+        assert_eq!(f.lines[0].options, ["Talk-to", "Trade"]);
+        assert_eq!(s.dirty(), [FileKind::EntrySwaps]);
+    }
+}
