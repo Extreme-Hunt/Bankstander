@@ -13,6 +13,6 @@ pub use fs::{FileInfo, Fs, LocalFs};
 pub use layout::{is_account_id, AccountId, FileKind, Layout, Place, FIXTURE_IDS};
 pub use rootfs::RootFs;
 pub use ops::{
-    delete_account, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject,
+    delete_account, force_close_game, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
     SaveTarget, StatusRow,
 };

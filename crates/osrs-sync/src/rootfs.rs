@@ -8,6 +8,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::fs::FileInfo;
 
+/// The trivial command run through `su` to check that root works.
+pub const ROOT_PROBE: &str = "true";
+
 /// Marker printed by `perms_script` when chown fails.
 pub const CHOWN_FAILED: &str = "OSRS_CHOWN_FAILED";
 
@@ -32,6 +35,11 @@ pub fn write_script(tmp: &Path, dst: &Path) -> String {
 /// Removes folder `p` and everything in it.
 pub fn remove_dir_script(p: &Path) -> String {
     format!("rm -rf -- {}", q(p))
+}
+
+/// Force-stops the game on every profile (u0 and u10), like Force stop in app info.
+pub fn stop_game_script() -> String {
+    "am force-stop --user all com.jagex.oldscape.android".to_string()
 }
 
 /// Whether `p` is a plain absolute path: `/` then non-empty names, none `.` or `..`.
@@ -139,6 +147,13 @@ mod android {
     const MODE_NSENTER: u8 = 2;
     static MODE: AtomicU8 = AtomicU8::new(MODE_UNKNOWN);
 
+    /// Whether `su` works, remembered for the process until "Check again" or a later
+    /// `su` command succeeds.
+    const ROOT_UNKNOWN: u8 = 0;
+    const ROOT_OK: u8 = 1;
+    const ROOT_NONE: u8 = 2;
+    static ROOT: AtomicU8 = AtomicU8::new(ROOT_UNKNOWN);
+
     fn run_su(script: &str, mount_master: bool) -> io::Result<Output> {
         Command::new("su").args(su_args(script, mount_master)).output().map_err(|e| {
             if e.kind() == io::ErrorKind::NotFound {
@@ -149,8 +164,17 @@ mod android {
         })
     }
 
-    /// Runs `script` as root in the global mount namespace.
+    /// Runs `script` as root in the global mount namespace. A run that succeeds shows
+    /// root works.
     fn su(script: &str) -> io::Result<Output> {
+        let out = su_mode(script)?;
+        if out.status.success() {
+            ROOT.store(ROOT_OK, Ordering::Relaxed);
+        }
+        Ok(out)
+    }
+
+    fn su_mode(script: &str) -> io::Result<Output> {
         match MODE.load(Ordering::Relaxed) {
             MODE_MOUNT_MASTER => run_su(script, true),
             MODE_NSENTER => run_su(script, false),
@@ -237,6 +261,28 @@ mod android {
             su_ok(&remove_dir_script(p)).map(|_| ())
         }
 
+        /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
+        /// trivial command all mean no root.
+        fn root_ok(&self) -> bool {
+            match ROOT.load(Ordering::Relaxed) {
+                ROOT_OK => true,
+                ROOT_NONE => false,
+                _ => {
+                    let ok = su_ok(ROOT_PROBE).is_ok();
+                    ROOT.store(if ok { ROOT_OK } else { ROOT_NONE }, Ordering::Relaxed);
+                    ok
+                }
+            }
+        }
+
+        fn recheck_root(&self) {
+            ROOT.store(ROOT_UNKNOWN, Ordering::Relaxed);
+        }
+
+        fn stop_game(&self) -> io::Result<()> {
+            su_ok(&stop_game_script()).map(|_| ())
+        }
+
         fn game_running(&self) -> io::Result<bool> {
             let out = su("pidof com.jagex.oldscape.android")?;
             interpret_pidof(out.status.code(), &String::from_utf8_lossy(&out.stderr))
@@ -284,6 +330,12 @@ mod tests {
         for p in ["", "/", "relative/1", "/a/../1", "/a/./1", "//", "/a//1"] {
             assert!(!plain_abs_path(p.as_ref()), "{p}");
         }
+    }
+    #[test]
+    fn rootfs_stop_game_script() {
+        let s = stop_game_script();
+        assert_eq!(s, "am force-stop --user all com.jagex.oldscape.android");
+        assert_eq!(su_args(&s, true)[2], s);
     }
     #[test]
     fn parse_ls_lines() {

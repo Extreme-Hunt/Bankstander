@@ -96,20 +96,32 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> j
     }
 }
 
-/// Opens the native text dialog. Returns false if it could not be opened.
-pub fn show_text_input(id: u64, title: &str, initial: &str) -> bool {
+/// Opens the native text dialog in the app's look (`None`: no frame drawn yet, so the
+/// Java side picks its own sizes). Returns false if it could not be opened.
+pub fn show_text_input(id: u64, title: &str, initial: &str, look: Option<&crate::text_input::DialogLook>) -> bool {
     with_bridge("showTextInput", |env, b, class| {
         let title = env.new_string(title)?;
         let initial = env.new_string(initial)?;
+        let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
+        // Zeros tell Java to use its own defaults.
+        let (ppp, title_px, text_px, width, pad, touch) =
+            look.map_or((0.0, 0.0, 0.0, 0, 0, 0), |l| (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px));
         env.call_static_method(
             class,
             "showTextInput",
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;)V",
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFIII)V",
             &[
                 JValue::Object(b.activity.as_obj()),
                 JValue::Long(id as i64),
                 JValue::Object(&title),
                 JValue::Object(&initial),
+                JValue::Object(&fonts_dir),
+                JValue::Float(ppp),
+                JValue::Float(title_px),
+                JValue::Float(text_px),
+                JValue::Int(width),
+                JValue::Int(pad),
+                JValue::Int(touch),
             ],
         )?;
         Ok(())

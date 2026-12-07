@@ -211,14 +211,14 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
         vec2(widgets::ROW_ICON, widgets::ROW_ICON),
     );
     sprites.paint(ui, slot, name, true);
-    let font = theme::label_style().resolve(ui.style());
+    // The plain body face: names in a list read as text, not as labels.
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(name.to_owned(), font, theme::TEXT);
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - 6.0, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);
     let pos = egui::pos2(slot.right() + widgets::ROW_ICON_GAP, rect.center().y - g.size().y / 2.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("ground-name-x", i)), pos.x));
-    painter.galley(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
     painter.galley(pos, g, theme::TEXT);
     if button.inner.clicked() {
         op = Some(Op::Remove(i));

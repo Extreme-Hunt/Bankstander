@@ -2,7 +2,7 @@
 //! (egui_kittest; synthetic input into the app's own queue only) on scratch copies of
 //! the test fixtures.
 
-use super::bank_tests::{bank_db, retype, tap, tap_on};
+use super::bank_tests::{assert_plain, bank_db, retype, tap, tap_on};
 use super::*;
 use eframe::egui::accesskit::Role;
 use osrs_formats::SwapLine;
@@ -395,4 +395,12 @@ fn swap_line_shows_item_sprite_not_for_npc() {
         assert_eq!(left(&h, "Rake"), left(&h, "Spade"), "{tag}: aligned");
         assert_eq!(left(&h, "Zzz"), left(&h, "Spade"), "{tag}: aligned");
     }
+}
+
+#[test]
+fn swaps_names_use_plain_font() {
+    let mut h = swaps_harness("swaps-plain-font", vec2(412.0, 915.0), None);
+    h.run_steps(2);
+    let first = swaps(&h).lines[0].name.clone();
+    assert_plain(&h, &first);
 }

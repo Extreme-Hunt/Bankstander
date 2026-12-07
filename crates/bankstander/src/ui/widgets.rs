@@ -419,6 +419,24 @@ pub fn danger_button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
     any_button(ui, text, name, Look::Danger, 0.0)
 }
 
+/// A framed note in the danger colour: `text` wrapped to the room there is, then a plain
+/// `button` (enabled when `enabled`) below it. Returns whether the button was pressed.
+pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) -> bool {
+    let mut pressed = false;
+    Frame::new()
+        .fill(theme::DANGER_FILL)
+        .stroke(edge(theme::DANGER))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(egui::RichText::new(text).color(theme::DANGER)).wrap());
+            ui.add_space(4.0);
+            pressed = ui.add_enabled(enabled, |ui: &mut Ui| button(ui, button_text)).clicked();
+        });
+    pressed
+}
+
 /// A 16 px inset mark (a box or, for `radio`, a circle) and a label that wraps to the
 /// room left; the whole row is the tap target. Paints the mark's state with `mark`.
 fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
@@ -650,6 +668,15 @@ const DIALOG_MARGIN: i8 = 16;
 pub fn dialog_width(screen_w: f32) -> f32 {
     (screen_w - 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32)).clamp(0.0, 528.0)
 }
+
+/// The whole dialog's width (content and margins) on a screen `screen_w` wide: the
+/// screen less the side gap, as wide as a [`confirm`] dialog gets.
+pub fn dialog_panel_width(screen_w: f32) -> f32 {
+    dialog_width(screen_w) + 2.0 * DIALOG_MARGIN as f32
+}
+
+/// A dialog's inner margin.
+pub const DIALOG_PAD: f32 = DIALOG_MARGIN as f32;
 
 /// A modal with `lines`, a primary `confirm_label` button and Cancel. `Some(true)`
 /// when confirmed, `Some(false)` when cancelled or dismissed, `None` while open.

@@ -19,7 +19,7 @@ use crate::icons::Icons;
 use crate::session::{Parsed, Session};
 use crate::swaps_state::{self as st, OptionsKind, SwapsState};
 use crate::text_input;
-use crate::ui::theme::{self, label_style};
+use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, MenuEntry};
 
 /// One change the user asked for.
@@ -640,7 +640,7 @@ impl LineEditor {
             if let Some(s) = sprites {
                 s.slot(ui, &l.name, st::names_item(l, menus));
             }
-            let name = egui::Label::new(RichText::new(&l.name).text_style(label_style()).color(theme::HEADING)).selectable(false);
+            let name = egui::Label::new(RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING)).selectable(false);
             let shown = ui.add(name).rect;
             // The text stays as drawn; only its hit area grows to a touch target.
             let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));

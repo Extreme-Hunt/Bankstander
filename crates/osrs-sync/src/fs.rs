@@ -18,11 +18,21 @@ pub trait Fs {
     /// `Some(warning)` carries a non-fatal warning.
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>>;
     fn game_running(&self) -> io::Result<bool>;
+    /// Force-stops the game (Android: every profile). Not every side can.
+    fn stop_game(&self) -> io::Result<()>;
     /// The names in directory `p` (files and folders, no `.`/`..`), in no set order.
     fn list_dir(&self, p: &Path) -> io::Result<Vec<String>>;
     /// Removes folder `p` and everything in it. Only `ops::delete_account` calls this,
     /// after checking that `p` is an account's `users/<id>` folder.
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
+    /// Whether the root access this `Fs` needs works: `su` runs and is allowed. Plain file
+    /// access needs none (`true`). Root access asks once and remembers the answer.
+    fn root_ok(&self) -> bool {
+        true
+    }
+    /// Forgets a remembered root check, so the next [`Fs::root_ok`] asks again
+    /// ("Check again").
+    fn recheck_root(&self) {}
 }
 
 /// A shared `Fs` is an `Fs` (the editor's tests hand one in-memory folder to every job).
@@ -48,11 +58,20 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     fn game_running(&self) -> io::Result<bool> {
         (**self).game_running()
     }
+    fn stop_game(&self) -> io::Result<()> {
+        (**self).stop_game()
+    }
     fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
         (**self).list_dir(p)
     }
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         (**self).remove_dir_all(p)
+    }
+    fn root_ok(&self) -> bool {
+        (**self).root_ok()
+    }
+    fn recheck_root(&self) {
+        (**self).recheck_root()
     }
 }
 
@@ -121,6 +140,9 @@ impl Fs for LocalFs {
     fn game_running(&self) -> io::Result<bool> {
         Ok(false)
     }
+    fn stop_game(&self) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "force close is only for the phone"))
+    }
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -137,6 +159,10 @@ mod mem {
         files: BTreeMap<String, Vec<u8>>,
         dirs: BTreeSet<String>,
         running: bool,
+        /// How many times `stop_game` was called.
+        stops: usize,
+        /// Root access is missing or refused (see `MemFs::set_root`).
+        no_root: bool,
         fail_prefixes: Vec<String>,
     }
 
@@ -209,6 +235,14 @@ mod mem {
         pub fn set_running(&self, r: bool) {
             self.state.lock().unwrap().running = r;
         }
+        /// How many times `stop_game` was called.
+        pub fn stops(&self) -> usize {
+            self.state.lock().unwrap().stops
+        }
+        /// Whether root access works, as `Fs::root_ok` reports it (`true` by default).
+        pub fn set_root(&self, ok: bool) {
+            self.state.lock().unwrap().no_root = !ok;
+        }
         /// Makes `write` and `create_dir_all` fail under `prefix`.
         pub fn fail_writes_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_prefixes.push(norm(prefix));
@@ -271,6 +305,15 @@ mod mem {
         }
         fn game_running(&self) -> io::Result<bool> {
             Ok(self.state.lock().unwrap().running)
+        }
+        fn stop_game(&self) -> io::Result<()> {
+            let mut st = self.state.lock().unwrap();
+            st.stops += 1;
+            st.running = false;
+            Ok(())
+        }
+        fn root_ok(&self) -> bool {
+            !self.state.lock().unwrap().no_root
         }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
             let p = pnorm(p);

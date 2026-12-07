@@ -1,7 +1,7 @@
 //! The hidden ground items view driven headless (egui_kittest; synthetic input into the
 //! app's own queue only), on scratch copies of the test fixtures.
 
-use super::bank_tests::{bank_db, centre_of, retype, scratch_dir, session_prefs, tap, tap_on, wait_sync_idle};
+use super::bank_tests::{assert_plain, bank_db, centre_of, retype, scratch_dir, session_prefs, tap, tap_on, wait_sync_idle};
 use super::*;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Prefs;
@@ -204,4 +204,14 @@ fn rows_aligned_without_sprite() {
     let (x0, x1, x2) = (name_x(&with, 0), name_x(&with, 1), name_x(&with, 2));
     assert_eq!((x0, x1), (x1, x2), "names align in one list");
     assert_eq!(x0, name_x(&without, 0), "same x with and without the sprite");
+}
+
+#[test]
+fn ground_names_use_plain_font() {
+    let mut h = harness("ground-plain-font", vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    let first = hidden(&h)[0].clone();
+    assert_plain(&h, &first);
 }

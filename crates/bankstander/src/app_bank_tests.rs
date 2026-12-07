@@ -128,6 +128,44 @@ fn painted(h: &AppHarness, text: &str) -> Vec<egui::Color32> {
     out
 }
 
+/// The font families of the last frame's painted texts that read exactly `text`.
+pub(super) fn painted_families(h: &AppHarness, text: &str) -> Vec<egui::FontFamily> {
+    fn walk(s: &egui::Shape, text: &str, out: &mut Vec<egui::FontFamily>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                out.extend(t.galley.job.sections.iter().map(|s| s.format.font_id.family.clone()))
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, text, &mut out);
+    }
+    out
+}
+
+/// Every painted `text` uses the plain body face (RuneScape Plain 12), none the bold one.
+pub(super) fn assert_plain(h: &AppHarness, text: &str) {
+    let fams = painted_families(h, text);
+    assert!(!fams.is_empty(), "{text:?} is painted");
+    let body = egui::FontFamily::Name("body".into());
+    assert!(fams.iter().all(|f| *f == body), "{text:?} in {fams:?}");
+}
+
+#[test]
+fn picker_names_use_plain_font() {
+    let mut h = bank_harness("bank-picker-font", vec2(412.0, 915.0));
+    to_bank(&mut h);
+    h.get_by_label("+ Add items").click();
+    h.run_steps(2);
+    type_into_search(&mut h, "ranarr");
+    h.run_steps(2);
+    assert_plain(&h, "Ranarr seed");
+    assert_plain(&h, "Ranarr weed");
+}
+
 #[test]
 fn bank_grid_shows_herb_label() {
     let mut h = bank_harness("bank-herb-label", vec2(1000.0, 720.0));
@@ -348,6 +386,32 @@ fn item_menu_removes_the_item() {
     assert_eq!(items.len(), n - 1);
     assert_eq!(items.iter().filter(|i| i.id == MAGIC_SECATEURS).count(), 2, "only the one in that cell");
     assert!(items.iter().all(|i| (i.col, i.row) != (0, 2)));
+}
+
+#[test]
+fn duplicate_menu_adds_copy() {
+    let mut h = bank_harness("bank-item-duplicate", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let before = tags(&h)[0].items.clone();
+    let free = bank(&h).state().unwrap().first_free_cell();
+    let cell = bank(&h).cell_center_for_test(0, 2); // the first of three Magic secateurs
+    tap(&mut h, cell, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Duplicate Magic secateurs").click();
+    h.run_steps(2);
+    let items = &tags(&h)[0].items;
+    assert_eq!(items.len(), before.len() + 1);
+    assert_eq!(items[..before.len()], before[..], "the others stay put");
+    let copy = items.last().unwrap();
+    assert_eq!((copy.id, copy.col, copy.row), (MAGIC_SECATEURS, free.0, free.1), "a copy in the first free cell");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    // Removing the copy removes only it.
+    let at = bank(&h).cell_center_for_test(free.0, free.1);
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Remove Magic secateurs").click();
+    h.run_steps(2);
+    assert_eq!(tags(&h)[0].items, before);
 }
 
 #[test]

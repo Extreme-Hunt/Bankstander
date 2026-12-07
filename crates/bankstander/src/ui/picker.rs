@@ -10,7 +10,7 @@ use osrs_menus::MenuIndex;
 use crate::herb_labels;
 use crate::icons::Icons;
 use crate::text_input;
-use crate::ui::theme::{self, label_style};
+use crate::ui::theme;
 use crate::ui::widgets;
 
 const LIMIT: usize = 50;
@@ -151,13 +151,13 @@ fn row(ui: &mut Ui, items: &mut Items, id: i32, draggable: bool) -> Option<Picke
     let small = egui::TextStyle::Small.resolve(ui.style());
     let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, id.to_string(), small, theme::MUTED);
     // A long name is cut off before the id rather than running under it.
-    let font = label_style().resolve(ui.style());
+    // The plain body face, as every list of names.
+    let font = egui::TextStyle::Body.resolve(ui.style());
     let text_x = slot.right() + 10.0;
     let g = ui.painter().layout_no_wrap(name, font, theme::TEXT);
     let pos = pos2(text_x, rect.center().y - g.size().y / 2.0);
     let clip = Rect::from_min_max(pos2(text_x, rect.top()), pos2(id_rect.left() - 8.0, rect.bottom()));
     let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
-    painter.galley(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
     painter.galley(pos, g, theme::TEXT);
     if icon.drag_started() {
         Some(Picked::DragStarted(id))

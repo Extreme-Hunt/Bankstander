@@ -157,6 +157,7 @@ fn tag_menu(t: &BankTag, exp: Experimental) -> Vec<(TagAction, MenuEntry)> {
 enum ItemAction {
     Swaps,
     Icon,
+    Duplicate,
     Remove,
 }
 
@@ -164,6 +165,7 @@ fn item_menu(name: &str) -> Vec<(ItemAction, MenuEntry)> {
     vec![
         (ItemAction::Swaps, MenuEntry::new("Bank swaps", Some(name))),
         (ItemAction::Icon, MenuEntry::new("Use as tag icon", Some(name))),
+        (ItemAction::Duplicate, MenuEntry::new("Duplicate", Some(name))),
         (ItemAction::Remove, MenuEntry::new("Remove", Some(name))),
     ]
 }
@@ -494,9 +496,6 @@ mod tests {
         assert!(s.dirty().is_empty(), "unencodable name");
         assert!(v.error.as_deref().unwrap().contains("Windows-1252"), "{:?}", v.error);
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
-        v.commit(&mut s, Op::AddItem(7409, None));
-        assert!(s.dirty().is_empty(), "duplicate id");
-        assert!(v.error.as_deref().unwrap().contains("already"));
         v.commit(&mut s, Op::Rename(0, "farming  ".into()));
         assert_eq!(s.dirty(), [FileKind::Preferences2]);
         assert!(v.error.is_none());
@@ -560,6 +559,29 @@ mod tests {
         assert!(v.state().unwrap_err().contains("version"));
         v.commit(&mut s, Op::RemoveItem(0));
         assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn picker_has_no_duplicate_error() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        let n = v.state().unwrap().tags[0].items.len();
+        let free = v.state().unwrap().first_free_cell();
+        v.commit(&mut s, Op::AddItem(7409, None));
+        assert!(v.error.is_none(), "{:?}", v.error);
+        assert_eq!(s.dirty(), [FileKind::Preferences2]);
+        let items = &v.state().unwrap().tags[0].items;
+        assert_eq!(items.len(), n + 1);
+        let added = items.last().unwrap();
+        assert_eq!((added.id, added.col, added.row), (7409, free.0, free.1), "another copy at the first free cell");
+        assert_eq!(v.selected, Some(n));
+    }
+
+    #[test]
+    fn item_menu_has_duplicate_between_icon_and_remove() {
+        let labels: Vec<String> = item_menu("Rake").iter().map(|(_, e)| e.label()).collect();
+        assert_eq!(labels, ["Bank swaps Rake", "Use as tag icon Rake", "Duplicate Rake", "Remove Rake"]);
     }
 
     #[test]

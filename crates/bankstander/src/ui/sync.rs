@@ -165,6 +165,9 @@ struct DeleteDialog {
 const DELETE_WARNING: &str =
     "This can't be undone. The game makes a new folder with default settings the next time this account logs in here.";
 const DELETE_KEPT: &str = "Your copy in current/ and the backups are kept.";
+const FORCE_BUTTON: &str = "Force close game";
+const FORCE_TITLE: &str = "Force close Old School RuneScape?";
+const FORCE_WARNING: &str = "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
 const DELETE_TICK: &str = "I understand this can't be undone";
 
 /// Why a run did nothing: osrs-sync refused, or the editor itself did.
@@ -179,6 +182,9 @@ impl From<Refused> for Refusal {
         Refusal::Sync(r)
     }
 }
+
+/// At the top of "Open for editing" when `su` is missing, refused or fails (Android).
+const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
 
 /// Said once on the Sync screen: what an "account" is here.
 const PER_ACCOUNT: &str =
@@ -203,8 +209,9 @@ struct Run {
 
 enum Job {
     /// The accounts found on this side and their files, the accounts with copies, and
-    /// (when asked for) every one's name.
-    Status { found: Vec<AccountId>, rows: Vec<StatusRow>, copies: Vec<AccountId>, names: Option<Vec<(AccountId, Option<String>)>> },
+    /// (when asked for) every one's name; `root` is whether root access works (nothing
+    /// is read without it).
+    Status { found: Vec<AccountId>, rows: Vec<StatusRow>, copies: Vec<AccountId>, names: Option<Vec<(AccountId, Option<String>)>>, root: bool },
     Ran(Run),
     /// A delete of this account's game folder: its run (refused, failed or done).
     Deleted(Run, AccountId),
@@ -270,6 +277,8 @@ pub struct SyncScreen {
     push: Option<PushDialog>,
     delete: Option<DeleteDialog>,
     confirm: Option<Confirm>,
+    /// The "Force close Old School RuneScape?" dialog is open (phone).
+    force_close: bool,
     error: Option<String>,
     /// A run just finished: scroll its result into view.
     show_result: bool,
@@ -278,6 +287,8 @@ pub struct SyncScreen {
     /// Show the phone's controls (game profiles, Pull / Push): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
+    /// The last account read found that root access is missing or refused (Android).
+    no_root: bool,
 }
 
 /// A folder, e.g. "current/u0-1/": relative to `base` (the sync folder) when it is
@@ -421,10 +432,12 @@ impl SyncScreen {
             push: None,
             delete: None,
             confirm: None,
+            force_close: false,
             error: None,
             show_result: false,
             fonts_dir,
             phone: cfg!(target_os = "android"),
+            no_root: false,
         }
     }
 
@@ -491,16 +504,21 @@ impl SyncScreen {
 
     /// Finds the accounts again and reads their files; the names stay as last read.
     pub fn refresh_status(&mut self, ctx: &egui::Context) {
-        self.read_accounts(ctx, false);
+        self.read_accounts(ctx, false, false);
     }
 
     /// Finds the accounts again, reads their files and their names (start-up, the
     /// Refresh button, after a Pull).
     pub fn refresh_accounts(&mut self, ctx: &egui::Context) {
-        self.read_accounts(ctx, true);
+        self.read_accounts(ctx, true, false);
     }
 
-    fn read_accounts(&mut self, ctx: &egui::Context, names: bool) {
+    /// "Check again": asks for root again, then reads the accounts and their names.
+    fn check_root_again(&mut self, ctx: &egui::Context) {
+        self.read_accounts(ctx, true, true);
+    }
+
+    fn read_accounts(&mut self, ctx: &egui::Context, names: bool, recheck_root: bool) {
         // The game folders don't need the sync folder, so desktop works before it is set;
         // only the copies in it do.
         let l = self.layout();
@@ -510,6 +528,12 @@ impl SyncScreen {
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
         self.start(ctx, label, move |fs| {
+            if recheck_root {
+                fs.recheck_root();
+            }
+            if !fs.root_ok() {
+                return Job::Status { found: Vec::new(), rows: Vec::new(), copies: Vec::new(), names: None, root: false };
+            }
             let found: Vec<AccountId> = osrs_sync::discover(fs, &l).into_iter().filter(|a| a.place.is_phone() == phone).collect();
             let rows = osrs_sync::status_for(fs, &l, &found);
             let copies = if has_sync_dir { osrs_sync::accounts_with_copies(fs, &l) } else { Vec::new() };
@@ -518,7 +542,7 @@ impl SyncScreen {
                 all.extend(copies.iter().filter(|a| !found.contains(a)).cloned());
                 osrs_sync::read_names(fs, &l, &all)
             });
-            Job::Status { found, rows, copies, names }
+            Job::Status { found, rows, copies, names, root: true }
         });
     }
 
@@ -908,7 +932,8 @@ impl SyncScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, names } => {
+            Job::Status { found, rows, copies, names, root } => {
+                self.no_root = !root;
                 self.status = rows;
                 self.accounts.found = found;
                 self.accounts.copies = copies;
@@ -963,7 +988,7 @@ impl SyncScreen {
         self.log.truncate(LOG_LEN);
         if refresh {
             let names = std::mem::take(&mut self.names_next);
-            self.read_accounts(ctx, names);
+            self.read_accounts(ctx, names, false);
         }
     }
 
@@ -972,7 +997,7 @@ impl SyncScreen {
         let mut out = Outcome::default();
         let ctx = ui.ctx().clone();
         self.poll(&ctx, ws, &mut out);
-        let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none();
+        let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some((label, _)) = &self.job {
@@ -1060,6 +1085,7 @@ impl SyncScreen {
         });
         self.push_dialog(&ctx, ws);
         self.delete_dialog(&ctx, ws);
+        self.force_close_dialog(&ctx);
         self.confirm_dialog(&ctx, ws, &mut out);
         out
     }
@@ -1067,6 +1093,13 @@ impl SyncScreen {
     fn editing_section(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool) {
         let ctx = ui.ctx().clone();
         widgets::panel(ui, Some("Open for editing"), |ui| {
+            // Only the phone needs root; the desktop never says it is missing.
+            if self.phone && self.no_root {
+                if widgets::danger_note(ui, NO_ROOT_NOTE, "Check again", idle) {
+                    self.check_root_again(&ctx);
+                }
+                ui.add_space(GAP);
+            }
             match ws.as_ref() {
                 None => muted(ui, "Nothing open."),
                 Some(w) => {
@@ -1126,6 +1159,10 @@ impl SyncScreen {
     fn account_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ws: &mut Option<Workspace>, idle: bool) {
         let all = self.accounts.all();
         if all.is_empty() {
+            // The no-root note above already says why none are found.
+            if self.phone && self.no_root {
+                return;
+            }
             let text = if self.accounts.read { "No accounts found yet: log in to the game once, then Refresh." } else { "Reading accounts…" };
             muted(ui, text);
             return;
@@ -1291,6 +1328,9 @@ impl SyncScreen {
         ui.add_space(GAP);
         let accounts = &self.accounts;
         let label = |a: &AccountId| accounts.label(a);
+        // The game's process is often still cached after the user left it: offer to stop it.
+        let (phone, idle) = (self.phone, self.job.is_none() && !self.force_close);
+        let mut ask_force = false;
         let r = widgets::panel(ui, Some("Results"), |ui| {
             for (n, run) in self.log.iter().enumerate() {
                 if n > 0 {
@@ -1300,6 +1340,9 @@ impl SyncScreen {
                 match &run.result {
                     Err(r) => {
                         ui.label(RichText::new(format!("Refused: {}", refused_text(r, &label))).color(FAIL));
+                        if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && big(ui, idle, FORCE_BUTTON) {
+                            ask_force = true;
+                        }
                     }
                     Ok(rep) => {
                         for l in &rep.lines {
@@ -1320,8 +1363,29 @@ impl SyncScreen {
                 }
             }
         });
+        self.force_close |= ask_force;
         if std::mem::take(&mut self.show_result) {
             r.scroll_to_me(Some(egui::Align::TOP));
+        }
+    }
+
+    /// Confirms, then force-stops the game in a job. Only the result is shown; the
+    /// refused action is not retried.
+    fn force_close_dialog(&mut self, ctx: &egui::Context) {
+        if !self.force_close {
+            return;
+        }
+        let choice = widgets::danger_dialog(ctx, "sync-force-close", FORCE_TITLE, "Force close", true, |ui| {
+            ui.label(RichText::new(FORCE_WARNING).color(theme::TEXT));
+        });
+        let Some(go) = choice else { return };
+        self.force_close = false;
+        if go {
+            self.names_next = false;
+            self.start(ctx, "Closing the game…", |fs| {
+                let report = osrs_sync::force_close_game(fs);
+                Job::Ran(Run { title: "Force close game".into(), at: stamp(), base: PathBuf::new(), result: Ok(report) })
+            });
         }
     }
 

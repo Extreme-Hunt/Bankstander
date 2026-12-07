@@ -57,6 +57,70 @@ pub fn decode(s: &str) -> Option<(u64, Option<String>)> {
     }
 }
 
+/// How the native dialog is drawn, in physical pixels (Android sizes come in px): the
+/// app's look at the app's scale. See `AndroidUi.showTextInput`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DialogLook {
+    /// Where the RuneScape fonts are; empty (or a missing file) uses the default typeface.
+    pub fonts_dir: String,
+    /// One point in pixels: borders, corners and the text shadow.
+    pub px_per_point: f32,
+    /// The title's text size (the app's label size, RuneScape Bold 12).
+    pub title_px: f32,
+    /// The field's and buttons' text size (the app's body size, RuneScape Plain 12).
+    pub text_px: f32,
+    /// The panel's width: the screen less the app's side margin.
+    pub width_px: i32,
+    /// The panel's inner margin.
+    pub pad_px: i32,
+    /// The smallest tappable height.
+    pub touch_px: i32,
+}
+
+impl DialogLook {
+    /// The look on a screen `screen_w` points wide at `ppp` pixels per point, with the
+    /// app's text sizes in points.
+    pub fn new(fonts_dir: &str, ppp: f32, screen_w: f32, title_pt: f32, text_pt: f32) -> DialogLook {
+        let px = |pt: f32| (pt * ppp).round() as i32;
+        DialogLook {
+            fonts_dir: fonts_dir.to_owned(),
+            px_per_point: ppp,
+            title_px: title_pt * ppp,
+            text_px: text_pt * ppp,
+            width_px: px(crate::ui::widgets::dialog_panel_width(screen_w)),
+            pad_px: px(crate::ui::widgets::DIALOG_PAD),
+            touch_px: px(crate::ui::widgets::min_touch()),
+        }
+    }
+}
+
+static FONTS_DIR: Mutex<String> = Mutex::new(String::new());
+static LOOK: Mutex<Option<DialogLook>> = Mutex::new(None);
+
+/// Where the dialog finds the RuneScape fonts (the app's fonts folder).
+pub fn set_fonts_dir(dir: &std::path::Path) {
+    *FONTS_DIR.lock().unwrap_or_else(|e| e.into_inner()) = dir.to_string_lossy().into_owned();
+}
+
+/// The look of a dialog opened over `ctx`: its scale, screen width and text sizes.
+fn look_of(ctx: &egui::Context, fonts_dir: &str) -> DialogLook {
+    let size = |s: egui::TextStyle| ctx.global_style().text_styles.get(&s).map(|f| f.size);
+    let title = size(crate::ui::theme::label_style()).unwrap_or(crate::ui::theme::LABEL_SIZE);
+    let text = size(egui::TextStyle::Body).unwrap_or(crate::ui::theme::BODY_SIZE);
+    DialogLook::new(fonts_dir, ctx.pixels_per_point(), ctx.content_rect().width(), title, text)
+}
+
+/// Keeps the look for the next dialog up to date.
+fn update_look(ctx: &egui::Context) {
+    let dir = FONTS_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    *LOOK.lock().unwrap_or_else(|e| e.into_inner()) = Some(look_of(ctx, &dir));
+}
+
+/// The look of the next dialog (the last frame's).
+pub fn look() -> Option<DialogLook> {
+    LOOK.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 static REQUESTS: LazyLock<Mutex<Requests>> = LazyLock::new(Default::default);
 
 fn requests() -> std::sync::MutexGuard<'static, Requests> {
@@ -76,7 +140,7 @@ pub fn request(id: egui::Id, title: &str, initial: &str) {
         return;
     }
     #[cfg(target_os = "android")]
-    let opened = crate::android::show_text_input(key, title, initial);
+    let opened = crate::android::show_text_input(key, title, initial, look().as_ref());
     #[cfg(not(target_os = "android"))]
     let opened = {
         let _ = (title, initial);
@@ -89,6 +153,7 @@ pub fn request(id: egui::Id, title: &str, initial: &str) {
 
 /// Collects finished dialogs. Call once per frame; keeps repainting while one is open.
 pub fn poll(ctx: &egui::Context) {
+    update_look(ctx);
     #[cfg(target_os = "android")]
     while let Some(s) = crate::android::poll_text_input() {
         match decode(&s) {
@@ -174,6 +239,42 @@ mod tests {
         r.start(1);
         r.finish(1, None);
         assert_eq!(r.take(1), Some(None));
+    }
+
+    #[test]
+    fn dialog_look_matches_the_app() {
+        // A 412-point phone at 2.625 px per point, RuneScape sizes 16/2.625*k.
+        let ppp = 2.625;
+        let l = DialogLook::new("/data/x/cache/fonts", ppp, 412.0, 32.0 / ppp, 48.0 / ppp);
+        assert_eq!(l.fonts_dir, "/data/x/cache/fonts");
+        assert_eq!(l.width_px, ((412.0 - 24.0) * ppp).round() as i32, "the screen less the side gap");
+        assert_eq!(l.pad_px, (16.0 * ppp).round() as i32);
+        assert!((l.text_px - 48.0).abs() < 1e-3, "body text in px");
+        assert!((l.title_px - 32.0).abs() < 1e-3);
+        assert_eq!(l.touch_px, (crate::ui::widgets::min_touch() * ppp).round() as i32);
+        // Wide screens cap it like the app's dialogs.
+        assert_eq!(DialogLook::new("", 1.0, 915.0, 16.0, 16.0).width_px, 528 + 32);
+    }
+
+    #[test]
+    fn look_uses_the_app_text_sizes() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx, &Default::default());
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0))),
+            ..Default::default()
+        };
+        let mut l = None;
+        let _ = ctx.run_ui(raw, |ui| {
+            poll(ui.ctx());
+            l = Some(look_of(ui.ctx(), "fonts-here"));
+        });
+        let l = l.unwrap();
+        assert_eq!(l.fonts_dir, "fonts-here");
+        assert_eq!(l.text_px, crate::ui::theme::BODY_SIZE, "no RuneScape fonts: the body target, at 1 px per point");
+        assert_eq!(l.title_px, crate::ui::theme::LABEL_SIZE);
+        assert_eq!(l.width_px, 412 - 24);
+        assert!(look().is_some(), "poll keeps a look for the next dialog");
     }
 
     #[test]

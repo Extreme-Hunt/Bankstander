@@ -161,6 +161,8 @@ impl BankView {
                     match item_menu(&label)[k].0 {
                         ItemAction::Swaps => self.open_swaps(idx, it.id),
                         ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
+                        // A copy in the first free cell (selected once added).
+                        ItemAction::Duplicate => op = Some(Op::AddItem(it.id, None)),
                         ItemAction::Remove => {
                             op = Some(Op::RemoveItem(idx));
                             self.selected = None; // indices after it shift

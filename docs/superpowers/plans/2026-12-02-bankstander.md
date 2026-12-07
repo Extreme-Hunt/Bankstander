@@ -1535,6 +1535,115 @@ Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankst
 
 ---
 
+### Task 12p: Root detection, readable ground names, duplicate bank items, styled text dialog
+
+**Source:** user feedback on build 432dcbe (2026-12-07), from screenshots:
+1. Without root, Pull said "No account folders found (log in to the game once first)". The user said: "Maybe it's handy to detect that somewhere."
+2. On Ground items the names are hard to read: "Is it bold? That may be the cause."
+3. In the bank item menu the user asked: "allow to duplicate an item in the bank".
+4. In the add picker the error "Item 25584 is already in this tag." should go: "allow to add duplicate items. So the error text is redundant."
+5. The native "Search items" text dialog is a stock Material dialog. The user asked: "Can these be styled professionally in the same way as the rest of the app? Check other places too."
+
+**Behaviour:**
+- **Root detection (Android only):**
+  - **The check:** on the first discovery or Pull, osrs-sync checks once whether `su` works, by running a trivial command through the existing su wrapper. The result is cached until the user presses "Check again" or a later su command succeeds.
+  - **When su is missing, refused or fails:**
+    - The Sync screen shows a danger note at the top of "Open for editing": "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager." The note has a "Check again" button.
+    - Pull and Push report "No root access" as their failure line in Results, instead of "No account folders found…".
+    - "No account folders found…" remains only when root works but no account folder exists.
+  - The note fits 360 px and wraps. The desktop and PC never show it.
+- **Readable ground names:**
+  - Hidden ground-item names use the regular body font, RuneScape Plain 12. Their colour stays the same, or becomes the primary text colour if it is darker today.
+  - Apply the same font to the item-name rows of the add picker results and the swaps list names, so lists read the same. The bank tag title and section headings keep their bold font.
+  - Check: no list row of names uses the Bold 12 face.
+- **Duplicate bank items:**
+  - `BankState::add_item` no longer refuses an id already in the tag, and the "already in this tag" error is removed.
+  - The picker adds another copy at the first free cell, and its result row stays tappable.
+  - The bank item menu gains "Duplicate <name>". It places a copy of that item in the first free cell of the open tag, and it sits between "Use as tag icon" and "Remove".
+  - "Remove" removes only the tapped copy.
+  - Read and write keep duplicates. Each copy is its own entry with its own position, in the same three arrays.
+  - `read_tags`/`write_tags` round-trip a tag with the same id twice (test).
+  - **Unverified:** whether the game shows duplicates. The user verifies this in game.
+- **Styled text dialog** (`AndroidUi.showTextInput`, used by every `text_input::field` on Android, which is all text boxes):
+  - **Look:** replace the stock AlertDialog look with the app's look, using the tokens in `docs/superpowers/specs/references/scim-design-tokens.md`:
+    - **Panel:** background `#221c14`, a 1 px border `#3e3428`, 2 px corners, no Material rounding or elevation tint.
+    - **Title:** heading colour `#e2cea3`.
+    - **Field:** inset background `#0c0a06`, a 1 px border `#3e3428` that turns `#cf8a3e` when focused, text `#d3c2a3`, hint `#9c8768`, cursor and selection in accent `#cf8a3e`.
+    - **Buttons:** "Cancel" uses surface `#181410`, border `#3e3428` and text `#c3a777`. "OK" is the primary button, with accent border `#cf8a3e` and text `#e0a35c`. Square buttons, the same shape as the app's.
+    - **Backdrop:** dim `rgba(8,6,4,0.72)`.
+  - **Fonts:** the title uses `RuneScape-Bold-12.ttf` and the field and buttons use `RuneScape-Plain-12.ttf`, loaded with `Typeface.createFromFile` from the fonts dir. Rust passes the path. If the files are missing, it falls back to the default typeface.
+  - **Behaviour stays the same:** OK, Cancel, IME Done, dismiss and one result per call. The keyboard itself is the system keyboard and is not styled.
+  - The dialog is sized to the screen width minus the app's side margin, and its text sizes match the app's text sizes.
+
+**Files:**
+- `osrs-sync/src/{rootfs,ops,fs}.rs`, for the root probe and the report line.
+- `bankstander/src/ui/sync.rs`.
+- `ui/ground.rs`, `ui/picker.rs` and `ui/swaps.rs`, for the fonts.
+- `bank_state.rs`, `ui/bank/mod.rs` and `osrs-formats/src/tags.rs`, if duplicates are dropped anywhere.
+- `java/dev/bankstander/app/AndroidUi.java` and `android.rs`/`text_input.rs`, to pass the font dir.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `no_root_reports_no_root_not_no_accounts`. Use a RootFs probe seam, or an Fs that reports a no-root error kind.
+  - `sync_shows_no_root_note_and_check_again`
+  - `ground_names_use_plain_font`
+  - `add_item_allows_duplicate`
+  - `duplicate_menu_adds_copy`
+  - `remove_removes_only_tapped_copy`
+  - `tags_roundtrip_duplicate_ids`
+  - `picker_has_no_duplicate_error`
+  - The layout test still passes at all 3 sizes.
+  - Java has no unit test. Check it by building the APK.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Run `cargo test --workspace` and build the signed APK.
+- [ ] **Step 5: Commit:** `git commit -m "Detect missing root, plain list names, duplicate bank items, styled text dialog"`
+
+---
+
+### Task 12q: Force close the game from a "game is running" refusal
+
+**Source:** user, 2026-12-07, with a screenshot of the refusal "Save to Test Main · u0 game: Refused: The game is running; close it first". The user asked: "Is it possible to add a button to force close it? I don't have the game open regarding my activities."
+
+**Cause:** `RootFs::game_running` runs `pidof com.jagex.oldscape.android`. Android keeps the game's process cached, or running in the background, after the user leaves the game or swipes it from recents. So `pidof` finds it although no game window is open.
+
+**Behaviour (Android only):**
+- **Where the button shows:**
+  - Every Results entry refused with `Refused::GameRunning` on the phone gets a "Force close game" button under the refusal line. That covers Save, Push, Delete and Pull if it is guarded.
+  - The confirm dialogs that already warn about the game do not change.
+- **The confirm dialog:**
+  - Tapping the button opens a confirm titled "Force close Old School RuneScape?" with the text "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet."
+  - Its buttons are a danger "Force close" and "Cancel", with Cancel as the default.
+- **What it does:**
+  - It runs `am force-stop --user all com.jagex.oldscape.android` through the existing su wrapper, as a job off the UI thread.
+  - Then it checks `game_running()` again.
+- **What it reports:**
+  - **Success:** "Game closed." When the game is closed afterwards, the Results line reads exactly that.
+  - **Still running:** "The game is still running." When it is still found, it reports that line as a failure.
+  - **Error:** if su fails, the error line.
+- **No auto-retry:** the refused action is not retried automatically. The user taps Save or Push again.
+- **Desktop and PC:** they never show the button; the PC refusal stays as today.
+- **Interfaces:**
+  - `Fs::stop_game(&self) -> io::Result<()>`. RootFs implements it with the command above. LocalFs and the PC return `Unsupported`. MemFs records the call and clears its running flag.
+  - `osrs_sync::force_close_game(fs) -> Report`.
+- **Layout:** the button fits 360 px.
+
+**Files:** `osrs-sync/src/{fs,rootfs,ops,lib}.rs` and `bankstander/src/ui/sync.rs`.
+
+- [ ] **Step 1: Write the failing tests:**
+  - `force_close_stops_and_rechecks` (MemFs)
+  - `force_close_reports_still_running`
+  - `rootfs_stop_game_script` (asserts the exact command string)
+  - `refused_game_running_shows_force_close_button` (harness, phone)
+  - `force_close_needs_confirm`
+  - `desktop_refusal_has_no_force_close`
+  - The layout test still passes at all 3 sizes.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Build the signed APK *after* committing, so the build label shows the commit.
+- [ ] **Step 5: Commit:** `git commit -m "Force close the game from a game-is-running refusal"`
+
+---
+
 ### Task 13: In-game verification of tag features (user checkpoint)
 
 **Files:**

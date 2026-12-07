@@ -158,6 +158,7 @@ impl App {
     fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>) -> App {
         theme::apply(ctx);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
+        text_input::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
         theme::install_fonts(ctx, &fonts);
         App {

@@ -161,6 +161,21 @@ mod tests {
         assert_eq!(t[0].items[0], TagItem { id: 7409, col: 0, row: 2 });
     }
     #[test]
+    fn tags_roundtrip_duplicate_ids() {
+        let mut p = u0();
+        let mut t = read_tags(&p).unwrap();
+        // The same id twice more, each copy its own entry with its own cell.
+        t[1].items.push(TagItem { id: 995, col: 6, row: 7 });
+        t[1].items.push(TagItem { id: 995, col: 7, row: 7 });
+        write_tags(&mut p, &t).unwrap();
+        let back = read_tags(&Prefs::parse(&p.to_bytes().unwrap()).unwrap()).unwrap();
+        assert_eq!(back, t);
+        let n = back[1].items.len();
+        assert_eq!(back[1].items[n - 2..], [TagItem { id: 995, col: 6, row: 7 }, TagItem { id: 995, col: 7, row: 7 }]);
+        // The fixture's farming tag already holds 7409 three times.
+        assert_eq!(back[0].items.iter().filter(|i| i.id == 7409).count(), 3);
+    }
+    #[test]
     fn write_unchanged_is_byte_identical() {
         let mut p = u0();
         let before = p.to_bytes().unwrap();

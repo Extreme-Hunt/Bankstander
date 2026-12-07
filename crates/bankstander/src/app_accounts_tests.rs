@@ -661,3 +661,145 @@ fn delete_on_own_row_left_aligned_all_sizes() {
         assert_eq!(del.left(), game.left(), "{size:?}: left-aligned with Game folder");
     }
 }
+
+const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
+
+#[test]
+fn sync_shows_no_root_note_and_check_again() {
+    let (fs, l) = accounts_fs();
+    fs.set_root(false);
+    let mut h = phone_on("acct-no-root", fs.clone(), l);
+    assert!(shown(&h, NO_ROOT_NOTE), "the note shows without root");
+    assert!(h.query_by_label("Check again").is_some());
+    assert!(!h.query_all_by_label_contains("No accounts found yet").any(|_| true), "the note says why");
+    // Pull says so, not "No account folders found…".
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(shown(&h, "No root access"));
+    assert!(!h.query_all_by_label_contains("No account folders found").any(|_| true));
+    assert!(shown(&h, NO_ROOT_NOTE), "still no root after the pull");
+    // Root allowed now: Check again hides the note and finds the accounts.
+    fs.set_root(true);
+    press_label(&mut h, "Check again");
+    wait_idle(&mut h);
+    assert!(!shown(&h, NO_ROOT_NOTE));
+    assert!(h.query_by_label("Check again").is_none());
+    for label in four_labels() {
+        assert!(shown(&h, &label), "{label} is listed");
+    }
+}
+
+#[test]
+fn no_root_note_wraps_at_360() {
+    let (fs, l) = accounts_fs();
+    fs.set_root(false);
+    let mut h = harness("acct-no-root-360", vec2(360.0, 800.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.set_phone_for_test();
+    a.sync.use_fs_for_test(fs, l);
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(&mut h);
+    h.run_steps(3);
+    for label in [NO_ROOT_NOTE, "Check again"] {
+        let n = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}"));
+        let r = points(&h, n.rect());
+        assert!(r.left() >= 0.0 && r.right() <= 360.0, "{label:?} fits 360: {r:?}");
+    }
+}
+
+#[test]
+fn desktop_never_shows_no_root_note() {
+    let (fs, l) = accounts_fs();
+    // Even an Fs that says no root: the desktop has no root to ask for.
+    fs.set_root(false);
+    let mut h = harness("acct-no-root-desktop", vec2(915.0, 412.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.use_fs_for_test(fs, l);
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(&mut h);
+    assert!(!shown(&h, NO_ROOT_NOTE));
+    assert!(h.query_by_label("Check again").is_none());
+}
+
+const FORCE: &str = "Force close game";
+const FORCE_TITLE: &str = "Force close Old School RuneScape?";
+
+/// A Delete refused because the game runs (Pull isn't guarded).
+fn refuse_delete_while_running(h: &mut AppHarness, fs: &MemFs) {
+    ask_delete(h, "Test Main · u0");
+    press_role(h, Role::CheckBox, TICK);
+    fs.set_running(true);
+    press_last(h, "Delete for good");
+    wait_idle(h);
+}
+
+fn force_button(h: &AppHarness) -> bool {
+    h.query_all_by_role_and_label(Role::Button, FORCE).next().is_some()
+}
+
+#[test]
+fn refused_game_running_shows_force_close_button() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-force-button", fs.clone(), l);
+    assert!(!force_button(&h), "nothing refused yet");
+    refuse_delete_while_running(&mut h, &fs);
+    assert!(shown(&h, "Refused: The game is running; close it first"));
+    assert!(force_button(&h));
+    assert_eq!(fs.stops(), 0, "showing the button stops nothing");
+}
+
+#[test]
+fn force_close_needs_confirm() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-force-confirm", fs.clone(), l.clone());
+    refuse_delete_while_running(&mut h, &fs);
+    press_label(&mut h, FORCE);
+    h.run_steps(2);
+    assert!(shown(&h, FORCE_TITLE));
+    assert!(shown(&h, "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet."));
+    // Cancel, or Enter (the default is Cancel), stops nothing.
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+    assert!(h.query_by_label(FORCE_TITLE).is_none());
+    press_label(&mut h, FORCE);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label(FORCE_TITLE).is_none());
+    wait_idle(&mut h);
+    assert_eq!(fs.stops(), 0);
+    // Confirmed: stops, checks again, says so, and does not retry the Pull.
+    press_label(&mut h, FORCE);
+    h.run_steps(2);
+    press_last(&mut h, "Force close");
+    wait_idle(&mut h);
+    assert_eq!(fs.stops(), 1);
+    assert_eq!(results(&h)[0], "Force close game");
+    assert!(shown(&h, "Game closed."));
+    assert!(game_files(&fs, &l, &AccountId::fixture(Place::U0)).len() > 0, "the Delete was not retried");
+}
+
+#[test]
+fn desktop_refusal_has_no_force_close() {
+    let Some(pc_users) = Layout::windows_default(PathBuf::new()).pc_users else { return };
+    let pc = AccountId::new(Place::Pc, "5555555555555555555");
+    let fs = Arc::new(MemFs::new());
+    let base = norm(&pc_users.join(&pc.id));
+    fs.put(&format!("{base}/preferences2.dat"), &prefs_named("Test Main"));
+    fs.put(&format!("{base}/entryswaps.dat"), SWAPS);
+    let mut h = harness("acct-force-desktop", vec2(1000.0, 900.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.use_fs_only_for_test(fs.clone());
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(&mut h);
+    ask_delete(&mut h, "Test Main · PC");
+    press_role(&mut h, Role::CheckBox, TICK);
+    fs.set_running(true);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    assert!(shown(&h, "Refused: The game is running; close it first"));
+    assert!(!force_button(&h));
+}

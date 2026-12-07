@@ -137,8 +137,27 @@ impl SaveTarget {
     }
 }
 
+/// The failure line of a pull or push when `su` is missing, refused or fails.
+pub const NO_ROOT: &str = "No root access";
+
 fn shown(p: &Path) -> String {
     p.display().to_string()
+}
+
+/// The line of a force close that worked.
+pub const GAME_CLOSED: &str = "Game closed.";
+/// The failure line when the game is still found after a force close.
+pub const GAME_STILL_RUNNING: &str = "The game is still running.";
+
+/// Force-stops the game, then checks it is gone. Nothing is retried afterwards.
+pub fn force_close_game(fs: &dyn Fs) -> Report {
+    let mut rep = Report::default();
+    match fs.stop_game() {
+        Err(e) => rep.fail(e.to_string()),
+        Ok(()) if matches!(fs.game_running(), Ok(false)) => rep.ok(GAME_CLOSED.to_string()),
+        Ok(()) => rep.fail(GAME_STILL_RUNNING.to_string()),
+    }
+    rep
 }
 
 /// An unreadable process list is treated as "running", the safe answer.
@@ -324,6 +343,10 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
 /// Copies each of `accts`' game files to its working copy (`Layout::current_path`),
 /// backing up the old copy. A file the account doesn't have is skipped.
 fn pull_accounts(fs: &dyn Fs, l: &Layout, accts: &[AccountId], now: NaiveDateTime, rep: &mut Report) {
+    if !fs.root_ok() {
+        rep.fail(NO_ROOT.into());
+        return;
+    }
     if accts.is_empty() {
         rep.fail("No account folders found (log in to the game once first)".into());
     }
@@ -385,6 +408,12 @@ fn push_to(
     allowed: fn(Place) -> bool,
     now: NaiveDateTime,
 ) -> Result<Report, Refused> {
+    // Without root nothing below can be read (the game check would say "running").
+    if !fs.root_ok() {
+        let mut rep = Report::default();
+        rep.fail(NO_ROOT.into());
+        return Ok(rep);
+    }
     ensure_closed(fs)?;
     let known = discover(fs, l);
     let mut targets: Vec<&AccountId> = Vec::new();
@@ -532,6 +561,7 @@ mod tests {
     use super::*;
     use crate::accounts::tests::{a, b, bytes, c, cur_file, game_file, layout, norm, now, pc_a, seed_current, seeded, SYNC};
     use crate::fs::MemFs;
+    use std::io;
 
     /// The `src_tag` copy of `from`'s preferences2.dat as pushed over `to`'s `target_tag` one.
     fn moved(src_tag: &str, from: &AccountId, target_tag: &str, to: &AccountId) -> Vec<u8> {
@@ -645,6 +675,28 @@ mod tests {
     fn pull_with_no_accounts_fails_loudly() {
         let rep = pull(&MemFs::new(), &layout(), now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+    }
+
+    #[test]
+    fn no_root_reports_no_root_not_no_accounts() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        fs.set_root(false);
+        let before = snapshot(&fs);
+        let fail_texts = |rep: &Report| rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.clone()).collect::<Vec<_>>();
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(fail_texts(&rep), vec![NO_ROOT.to_string()], "{:#?}", rep.lines);
+        assert_eq!(rep.failures, 1);
+        let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+        assert_eq!(fail_texts(&rep), vec![NO_ROOT.to_string()], "{:#?}", rep.lines);
+        assert_eq!(before, snapshot(&fs), "nothing written without root");
+        assert_eq!(NO_ROOT, "No root access");
+        // With root and no account folder, the old line stays.
+        let rep = pull(&MemFs::new(), &l, now()).unwrap();
+        assert_eq!(fail_texts(&rep), vec!["No account folders found (log in to the game once first)".to_string()]);
+        // Root came back ("Check again"): the pull works.
+        fs.set_root(true);
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
     }
 
     #[test]
@@ -811,6 +863,38 @@ mod tests {
         let rep = save_profile(&fs, &l, &SaveTarget::Game(ghost.clone()), &[(FileKind::EntrySwaps, b"x".to_vec())], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:?}", rep.lines);
         assert!(!fs.is_dir(&ghost.base(&l).unwrap()));
+    }
+
+    #[test]
+    fn force_close_stops_and_rechecks() {
+        let fs = MemFs::new();
+        fs.set_running(true);
+        let rep = force_close_game(&fs);
+        assert_eq!(fs.stops(), 1);
+        assert_eq!(rep.failures, 0);
+        assert_eq!(rep.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Game closed."]);
+        assert!(!fs.game_running().unwrap());
+    }
+
+    #[test]
+    fn force_close_reports_still_running() {
+        struct Stubborn(MemFs);
+        impl Fs for Stubborn {
+            fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.0.read(p) }
+            fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> { self.0.write(p, d) }
+            fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.0.info(p) }
+            fn is_dir(&self, p: &Path) -> bool { self.0.is_dir(p) }
+            fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.0.create_dir_all(p) }
+            fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.0.fix_app_perms(p) }
+            fn game_running(&self) -> io::Result<bool> { Ok(true) }
+            fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
+            fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
+            fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+        }
+        let rep = force_close_game(&Stubborn(MemFs::new()));
+        assert_eq!(rep.failures, 1);
+        assert_eq!(rep.lines[0].text, "The game is still running.");
+        assert!(!rep.lines[0].ok);
     }
 
     #[test]

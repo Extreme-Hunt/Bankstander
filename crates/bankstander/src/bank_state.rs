@@ -108,13 +108,11 @@ impl BankState {
     }
 
     /// Adds item `id` to the open tag at (`col`, `row`); an item already in that cell
-    /// moves to the first free cell. Fails if the tag already has `id`.
+    /// moves to the first free cell. A tag may hold the same id more than once: each
+    /// copy is its own entry with its own cell.
     pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), String> {
         let free = self.first_free_cell();
         let Some(items) = self.open_items() else { return Err("No tag is open.".into()) };
-        if items.iter().any(|i| i.id == id) {
-            return Err(format!("Item {id} is already in this tag."));
-        }
         if !(0..GRID_COLS).contains(&col) || row < 0 {
             return Err(format!("Cell ({col}, {row}) is outside the grid."));
         }
@@ -208,12 +206,25 @@ mod tests {
     }
 
     #[test]
-    fn add_item_rejects_duplicate_id() {
+    fn add_item_allows_duplicate() {
         let mut s = BankState::from_prefs(&u0()).unwrap();
         assert_eq!(s.tags[0].name, "farming ");
-        let before = s.clone();
-        assert!(s.add_item(7409, 7, 9).is_err());
-        assert_eq!(s, before);
+        let n = s.tags[0].items.len();
+        s.add_item(7409, 7, 9).unwrap();
+        let items = &s.tags[0].items;
+        assert_eq!(items.len(), n + 1);
+        assert_eq!(items[n], ti(7409, 7, 9));
+        assert_eq!(items.iter().filter(|i| i.id == 7409).count(), 4);
+    }
+
+    #[test]
+    fn remove_removes_only_tapped_copy() {
+        let mut s = one_tag(vec![ti(5, 0, 0), ti(5, 1, 0), ti(5, 2, 0)]);
+        s.remove_item(1);
+        assert_eq!(s.tags[0].items, vec![ti(5, 0, 0), ti(5, 2, 0)]);
+        // Moving a copy moves that copy only.
+        s.place(1, 4, 4);
+        assert_eq!(s.tags[0].items, vec![ti(5, 0, 0), ti(5, 4, 4)]);
     }
 
     #[test]
