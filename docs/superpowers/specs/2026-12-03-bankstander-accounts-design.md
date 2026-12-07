@@ -125,41 +125,98 @@ The user noted two things about pushing one account's `preferences2.dat` to anot
 
 ### Delete an account folder
 
-**Where:** the Sync screen. Each discovered account row gets "Delete…". It is styled as a destructive action and kept apart from Open, so it can't be tapped by mistake.
+> **Revised 2026-12-07 (Task 12r): "Delete…" covers both the game folder and the copy.** The user: "I was able to delete the data, however I've noticed when pulling it would also try to pull data from the deleted game folder, as well as pushing to it until I closed and reopened the app after a game folder delete. It also shows still the button for the copy in current for other alt, which I think the delete button should cover, it should cover both." What follows is the rule as revised; the original keep-the-copy rule is superseded.
 
-**Confirm (my call on the shape):** a dialog titled "Delete <display name>'s game folder?". It shows:
-- the full path
-- the files that will be deleted
-- the warning "This can't be undone. The game makes a new folder with default settings the next time this account logs in here."
-- the note "Your copy in current/ and the backups are kept."
+**Where:** the Sync screen. Every account row gets "Delete…", including an account that only has a copy left in `current/` (Test Alt · u0 in the user's screenshot). It is styled as a destructive action and kept apart from Open, so it can't be tapped by mistake. Its accessible name is "Delete <display name>".
+
+**Confirm (my call on the shape):** a dialog titled "Delete <display name>'s game folder and copy?" ("…'s game folder?" or "…'s copy?" when only one exists). It shows:
+- the full path of each folder that will be deleted, each with its files
+- the warning "This can't be undone. The game makes a new folder with default settings the next time this account logs in here." (just "This can't be undone." when the game folder is not part of it)
+- for a copy-only account of the other side (a PC account's copy on the phone, a u0/u10 copy on the desktop): "Only the copy in current/ is deleted; the game folder on the <PC|phone> is not touched."
+- the note "The backups in osrs_backups/ are kept, so you can restore from them."
 
 The red "Delete for good" button is enabled only after the user ticks "I understand this can't be undone". "Cancel" is the default.
 
-**What it does:** it removes `users/<id>/` and everything in it.
-- **How it runs:** on the phone it runs through su as `rm -rf -- '<path>'`, quoted with `sh_quote`. On the PC it uses `remove_dir_all`. Then accounts are discovered again.
-- **What is kept:** the `current/<key>/` working copy and `osrs_backups/<key>/`.
-- **Undoing it:** after the account logs in again and the game recreates the folder, the user can push the kept copy back.
+**Which folders:** the dialog finds them afresh when "Delete…" is pressed (a fresh `discover()` and a check of `current/<key>/`), not from the possibly out-of-date account list. If neither is there, no dialog opens and Results says "<display name>: nothing to delete".
+
+**What it does:** it removes exactly the folders the dialog showed (`users/<id>/`, `current/<key>/`, or both) and everything in them. A folder that appeared since is left alone; a shown folder that is gone by then is skipped and reported as not found.
+- **How it runs:** on the phone each runs through su as `rm -rf -- '<path>'`, quoted with `sh_quote`. On the PC it uses `remove_dir_all`. The game folder goes first; if that fails, the copy is kept. Then accounts are discovered again, so the account leaves the list, the Push dialog (targets and sources) and Pull at once, with no restart.
+- **What is kept:** `osrs_backups/<key>/`, always.
+- **Interface:** `delete_account(fs, l, a, DeleteParts { game, copy })` takes the confirmed parts and reports which it removed (`Subject::Deleted { account, game, copy }`).
+- **Undoing it:** after the account logs in again and the game recreates the folder, the user can restore a backup to the copy (Task 12s) and push it.
 
 **Refused, and nothing deleted, when:**
-- the game for that place is running (the same guard as push)
-- the account is not in the latest `discover()`
-- the path is not exactly `<users root>/<decimal id>`
+- the game for that place is running (the same guard as push), but only when the game folder is confirmed; a copy-only delete doesn't need the game closed
+- none of the confirmed folders exists any more
+- a path is not exactly `<users root>/<decimal id>`, or `<sync folder>/current/<key>` with a valid key (never `current/` itself)
 - the account is open in the editor with unsaved changes (the user must Save or Discard first)
 
-If the account is open with no unsaved changes, the editor closes it first.
+If the account is open with no unsaved changes, the editor closes it once its folder (game folder or copy) is deleted.
 
-**Report:** a Results line "<display name>: deleted users/<id>/", or the reason it was refused.
+**Report:** a Results line "<display name>: deleted users/<id>/ and current/<key>/" (or just the part that existed), or the reason it was refused.
+
+**Root cause of the stale Pull/Push report (Task 12r):** no cache was found. `pull`/`push` call `discover()` fresh, RootFs caches nothing but the su mode and the root check, and the editor re-reads the accounts after every delete. What still named the deleted account was its kept `current/<key>/` copy: it stayed in the account list and in Push's "Copy from" list. Older runs in Results, which a restart clears, also still named it. See `task-12s-report.md`.
 
 ### Verification
 
 - **Tests (MemFs):**
-  - delete removes only that folder
+  - delete removes the game folder and the copy, and keeps the backups
+  - a copy-only delete skips the game-running check
+  - the copy path is validated
   - delete is refused for each case above
   - the RootFs delete script quotes the path
 - **Harness tests:**
   - "Delete…" needs the tick before the button enables
   - Cancel deletes nothing
   - the account disappears from the list after delete
+  - after delete, Pull leaves it out and the Push dialog offers it neither as a target nor as a source, without a restart
+  - an account with only a copy has "Delete…"
   - the layout test still passes at all three sizes
 - **On the phone (user):**
   - pull/push still work for the main accounts
+
+## Addendum (2026-12-07): Restore from backups (Task 12s)
+
+**The user's requests:**
+- "Also would it be possible to restore from a backup made in the app?"
+- "When we restore from a backup make sure it backups whatever is in current instead of overwriting it."
+
+**What the backups are:** `osrs_backups/<key>/<stem>_<YYYYMMDD_HHMMSS>[_N].dat`. Pull writes them (the old copy), Push and Save write them (the old game file), and so do copy saves. Only files whose names parse as `<entryswaps|entryswapsalt|preferences2>_<timestamp>[_N].dat` are offered (`osrs_sync::parse_backup_name`). Folders named like a backup, other names, and the old script's names such as `entryswaps_u0_<timestamp>.dat` are left out. Only account keys (`AccountId::from_key`) count: an opened plain folder's `osrs_backups/<folder name>/` never does.
+
+**Where:**
+- Each account row on the Sync screen gets "Backups…" (accessible name "Show backups of <display name>") when `osrs_backups/<key>/` has at least one such backup. It sits beside "Game folder" and "Copy in current/".
+- Accounts with only backups left (no game folder on this side, no copy) are listed as "<display name> (backups only)". Their rows have just "Backups…": no Open and no Delete, and they are no Push source.
+- Their name comes from the newest `preferences2` backup that has one. `read_names` falls back game folder → copy → preferences2 backups, newest first, so `display_names` applies the same rules (duplicates, "… 1234").
+- `accounts_with_backups(fs, l)` lists them. It is read with the other accounts, only when the sync folder is known.
+
+**The Backups list:**
+- A list dialog titled "Backups of <name>". It shows the backup folder's full path (wrapped), then one row per set, newest first.
+- A set is the files sharing a timestamp and `_N` suffix. Every operation that backs up files (Pull, Push, Save, restore) picks one round, free for all of its files, and uses it for each of them, so a set always comes from one operation. A game save backs up the game files in one round and the copy's files in the next, shown as "… (2)".
+- Each row is a button with the time ("2026-12-07 18:52:04", accessible name "Restore from …"), with each file and its size beneath ("entryswaps.dat (1234 B)").
+- It scrolls, Cancel closes it, and it fits 360 px.
+
+**Restore:**
+- Tapping a set opens the confirm "Restore these files to <name>'s copy in current/?". It lists the files and says the copy's current files are backed up first and that nothing is written to the game. The buttons are "Restore" and "Cancel".
+- `osrs_sync::restore(fs, l, a, set, now)` does it in strict order and stops at the first failure:
+  1. It reads every backup in the set. A failed read means nothing is written.
+  2. It makes `current/<key>/` if missing, then backs up every copy file it will overwrite into `osrs_backups/<key>/` with the usual naming, in one round free for all of them. No backup is ever overwritten, the set being restored included: a clash moves the round to `_2`, `_3`, …. A file the copy doesn't have needs no backup. If any backup fails, nothing is written, and the failure line names the file and ends "nothing restored".
+  3. Only then does it write the files, under the game's names. The first failed write stops it, and the run fails. Its summary never says to push: "<name>: restore stopped at <file>; restored <files done>. Your previous files are in osrs_backups/<key>/ (<backups made>). Don't push until this is fixed."
+- It never writes into a game folder, so the game may run.
+- **Report, in order:**
+  - "backed up <file> -> osrs_backups/<key>/<backup name>" for each backup
+  - "Restored <file> to current/<key>/" for each file
+  - "<name>: restored <files> from <time> to current/<key>/. Push to put them in the game."
+  - The Results title is "Restore <name>".
+- **Refused, with nothing done:**
+  - when a file of the set is not directly in `osrs_backups/<key>/`, or its name doesn't parse as its kind with the set's time and round, or a kind repeats, or the set is empty (`Refused::BadPath`)
+  - when the copy folder isn't exactly `<sync folder>/current/<key>`
+  - in the editor, while that account's copy is open with unsaved changes
+- Without root, it reports "No root access" and writes nothing.
+- **Afterwards:** a clean open session on that copy is read again, but only if it is still open and clean once the restore finishes. If it was edited meanwhile, its edits are kept and Results adds "<name>: your open copy has unsaved edits and was not reloaded; Discard to see the restored files." The accounts and names are read again, so a backups-only account becomes a copy account.
+
+**Interfaces:**
+- `list_backups(fs, l, a) -> Vec<BackupSet { at, round, files: Vec<(FileKind, PathBuf, u64)> }>`. `round` was added to the brief's shape.
+- `restore(fs, l, a, &set, now) -> Result<Report, Refused>`
+- `accounts_with_backups(fs, l)`
+- `Subject::BackedUp { name, to }`, `Subject::Restored { account, files, at }` and `Subject::RestoreStopped { account, file, done, backups }`
+- `backup::BackupTo { dir, round }` (`BackupTo::free`, `backup_to`): one round per operation

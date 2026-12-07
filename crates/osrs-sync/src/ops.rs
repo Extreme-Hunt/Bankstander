@@ -1,4 +1,5 @@
 use crate::accounts::{discover, with_name_of};
+use crate::backup::{BackupSet, BackupTo};
 use crate::fs::{FileInfo, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use chrono::NaiveDateTime;
@@ -50,8 +51,17 @@ pub enum Subject {
     Skipped { account: AccountId, name: String },
     /// A backup was written here.
     Backup(PathBuf),
-    /// `account`'s game folder, `users/<id>/`, was deleted.
-    Deleted(AccountId),
+    /// A delete removed `account`'s game folder, `users/<id>/` (`game`), its working
+    /// copies, `current/<key>/` (`copy`), or both.
+    Deleted { account: AccountId, game: bool, copy: bool },
+    /// Before a restore wrote over it, the copy's `name` was backed up to `to`.
+    BackedUp { name: String, to: PathBuf },
+    /// A restore wrote `files` (game file names) from `account`'s backups made `at` into
+    /// its copy, `current/<key>/`.
+    Restored { account: AccountId, files: Vec<String>, at: NaiveDateTime },
+    /// A restore into `account`'s copy stopped when writing `file` failed, after writing
+    /// `done`; `backups` are the names of the backups it made of the copy's files first.
+    RestoreStopped { account: AccountId, file: String, done: Vec<String>, backups: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -169,9 +179,10 @@ fn ensure_closed(fs: &dyn Fs) -> Result<(), Refused> {
     }
 }
 
-/// Backs up `dst`, writes `data` over it and fixes permissions. Problems are
-/// recorded in `rep` rather than aborting. Returns whether the write happened.
-/// `from` names the source and `to` names `dst`; `label` is `dst` for people.
+/// Backs up `dst` (into `bk`'s folder, in the operation's round), writes `data` over it
+/// and fixes permissions. Problems are recorded in `rep` rather than aborting. Returns
+/// whether the write happened. `from` names the source and `to` names `dst`; `label` is
+/// `dst` for people.
 #[allow(clippy::too_many_arguments)]
 fn write_target(
     fs: &dyn Fs,
@@ -180,7 +191,7 @@ fn write_target(
     dst: &Path,
     data: &[u8],
     label: &str,
-    backup_dir: &Path,
+    bk: BackupTo,
     now: NaiveDateTime,
     rep: &mut Report,
 ) -> bool {
@@ -191,7 +202,7 @@ fn write_target(
             return false;
         }
     }
-    match crate::backup::backup(fs, dst, backup_dir, now) {
+    match crate::backup::backup_to(fs, dst, bk, now) {
         Ok(Some(b)) => rep.backup(b),
         Ok(None) => {}
         Err(_) => {
@@ -229,7 +240,7 @@ fn copy_file(
     src: &Path,
     dst: &Path,
     label: &str,
-    backup_dir: &Path,
+    bk: BackupTo,
     now: NaiveDateTime,
     rep: &mut Report,
     rewrite: Rewrite,
@@ -255,7 +266,7 @@ fn copy_file(
         }
         None => data,
     };
-    write_target(fs, from, to, dst, &data, label, backup_dir, now, rep)
+    write_target(fs, from, to, dst, &data, label, bk, now, rep)
 }
 
 /// `copy_file` for a `dst` that doesn't exist yet: reported as created.
@@ -266,19 +277,31 @@ fn create_file(
     src: &Path,
     dst: &Path,
     label: &str,
-    backup_dir: &Path,
+    bk: BackupTo,
     now: NaiveDateTime,
     rep: &mut Report,
     rewrite: Rewrite,
 ) {
     let name = to.name();
-    if !copy_file(fs, from, to, src, dst, label, backup_dir, now, rep, rewrite) {
+    if !copy_file(fs, from, to, src, dst, label, bk, now, rep, rewrite) {
         return;
     }
     let line = rep.lines.last_mut().expect("a written copy reports a line");
     if let Some(Subject::Copied { from, to }) = line.subject.take() {
         line.text = format!("Created {name} in {label}");
         line.subject = Some(Subject::Created { from, to });
+    }
+}
+
+/// The round one operation's backups into `dir` share (see `BackupTo`), free for every
+/// one of `files`, from round `from` on; `None` (and reported) if `dir` can't be read.
+fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: NaiveDateTime, from: u32, rep: &mut Report) -> Option<BackupTo<'a>> {
+    match BackupTo::free(fs, dir, files, now, from) {
+        Ok(bk) => Some(bk),
+        Err(e) => {
+            rep.fail(format!("FAILED to check the backups in {}: {e}; nothing written there", shown(dir)));
+            None
+        }
     }
 }
 
@@ -356,6 +379,9 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, accts: &[AccountId], now: NaiveDateTim
             continue;
         }
         let label = current_label(a);
+        let backup_dir = l.backup_dir_for(a);
+        let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
+        let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, rep) else { continue };
         for kind in FileKind::ALL {
             let dst = l.current_path(a, kind);
             if !game_has(fs, a, kind, &base.join(kind.file_name()), rep) {
@@ -368,7 +394,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, accts: &[AccountId], now: NaiveDateTim
                 &base.join(kind.file_name()),
                 &dst,
                 &label,
-                &l.backup_dir_for(a),
+                bk,
                 now,
                 rep,
                 None,
@@ -436,6 +462,9 @@ fn push_to(
         };
         let base = t.base(l).expect("discovered accounts have a base");
         let label = format!("{} client", t.key());
+        let backup_dir = l.backup_dir_for(t);
+        let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| base.join(k.file_name())).collect();
+        let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
         for kind in FileKind::ALL {
             let src = l.current_path(from, kind);
             let dst = base.join(kind.file_name());
@@ -449,14 +478,14 @@ fn push_to(
             };
             if matches!(fs.info(&dst), Ok(None)) {
                 if exists(fs, &src) {
-                    create_file(fs, ends(), &src, &dst, &label, &l.backup_dir_for(t), now, &mut rep, rewrite);
+                    create_file(fs, ends(), &src, &dst, &label, bk, now, &mut rep, rewrite);
                 } else {
                     skipped(&mut rep, t, kind);
                 }
                 continue;
             }
             let (from_end, to_end) = ends();
-            copy_file(fs, from_end, to_end, &src, &dst, &label, &l.backup_dir_for(t), now, &mut rep, rewrite);
+            copy_file(fs, from_end, to_end, &src, &dst, &label, bk, now, &mut rep, rewrite);
         }
     }
     Ok(rep)
@@ -483,6 +512,8 @@ pub fn save_profile(
     let mut rep = Report::default();
     match target {
         SaveTarget::Folder { dir, backup_dir } => {
+            let dsts: Vec<PathBuf> = files.iter().map(|(k, _)| dir.join(k.file_name())).collect();
+            let Some(bk) = backup_round(fs, backup_dir, &dsts, now, 1, &mut rep) else { return Ok(rep) };
             for (kind, data) in files {
                 let name = kind.file_name().to_string();
                 let dst = dir.join(&name);
@@ -490,7 +521,7 @@ pub fn save_profile(
                     rep.ok(format!("Unchanged: {name}"));
                     continue;
                 }
-                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", backup_dir, now, &mut rep);
+                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", bk, now, &mut rep);
             }
         }
         SaveTarget::Game(a) => {
@@ -498,6 +529,11 @@ pub fn save_profile(
             ensure_closed(fs)?;
             let label = format!("{} client", a.key());
             let backup_dir = l.backup_dir_for(a);
+            // The game files' backups are one set, the copy's the next round's.
+            let games: Vec<PathBuf> = files.iter().map(|(k, _)| base.join(k.file_name())).collect();
+            let copies: Vec<PathBuf> = files.iter().map(|(k, _)| l.current_path(a, *k)).collect();
+            let Some(bk) = backup_round(fs, &backup_dir, &games, now, 1, &mut rep) else { return Ok(rep) };
+            let Some(bk_copy) = backup_round(fs, &backup_dir, &copies, now, bk.round + 1, &mut rep) else { return Ok(rep) };
             let mut cur_ready = None;
             for (kind, data) in files {
                 let dst = base.join(kind.file_name());
@@ -507,7 +543,7 @@ pub fn save_profile(
                 }
                 let edited = End::Edited(kind.file_name().into());
                 let to = End::Game { account: a.clone(), name: kind.file_name().into() };
-                if !write_target(fs, edited.clone(), to, &dst, data, &label, &backup_dir, now, &mut rep) {
+                if !write_target(fs, edited.clone(), to, &dst, data, &label, bk, now, &mut rep) {
                     continue;
                 }
                 if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, &mut rep)) {
@@ -515,7 +551,7 @@ pub fn save_profile(
                 }
                 let mirror = l.current_path(a, *kind);
                 let mirror_label = current_label(a);
-                write_target(fs, edited, End::Copy { account: a.clone(), path: mirror.clone() }, &mirror, data, &mirror_label, &backup_dir, now, &mut rep);
+                write_target(fs, edited, End::Copy { account: a.clone(), path: mirror.clone() }, &mirror, data, &mirror_label, bk_copy, now, &mut rep);
             }
         }
     }
@@ -528,30 +564,233 @@ fn plain_root(root: &Path) -> bool {
     !s.is_empty() && !s.split('/').any(|n| n == "." || n == "..")
 }
 
-/// Deletes `a`'s game folder, `users/<id>/`, and everything in it, for good. Its
-/// working copies (`current/<key>/`) and backups (`osrs_backups/<key>/`) are kept.
-/// Refused, with nothing deleted, when the folder is not exactly `<users root>/<decimal
-/// id>`, while the game runs (on the PC, the PC client), or when `a` is not a
-/// discovered account. Whether the account is open in the editor is the editor's check.
-pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Report, Refused> {
-    let root = l.users_root(a.place).ok_or(Refused::NoPcClient)?;
+/// `a`'s game folder, `users/<id>/`, if `l` has that place; refused unless it is exactly
+/// `<users root>/<decimal id>`.
+fn game_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
+    let Some(root) = l.users_root(a.place) else { return Ok(None) };
     let dir = root.join(&a.id);
     let exact = dir.parent() == Some(root) && dir.file_name() == Some(a.id.as_ref());
     if !is_account_id(&a.id) || !plain_root(root) || !exact {
         return Err(Refused::BadPath(dir));
     }
-    ensure_closed(fs)?;
-    if !discover(fs, l).contains(a) {
+    Ok(Some(dir))
+}
+
+/// `a`'s working copies, `current/<key>/`, if a sync folder is set; refused unless it is
+/// exactly `<sync folder>/current/<key>` with a valid key (never `current/` itself).
+fn copy_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
+    if l.sync_dir.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let dir = l.current_copies(a);
+    let key = a.key();
+    let exact = dir.parent() == Some(l.current_dir().as_path())
+        && dir.file_name() == Some(key.as_ref())
+        && AccountId::from_key(&key).as_ref() == Some(a);
+    if !plain_root(&l.sync_dir) || !exact {
+        return Err(Refused::BadPath(dir));
+    }
+    Ok(Some(dir))
+}
+
+/// Which of an account's folders a delete may remove: what the user confirmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeleteParts {
+    /// The game folder, `users/<id>/`.
+    pub game: bool,
+    /// The working copies, `current/<key>/`.
+    pub copy: bool,
+}
+
+impl DeleteParts {
+    pub const BOTH: DeleteParts = DeleteParts { game: true, copy: true };
+    pub const GAME: DeleteParts = DeleteParts { game: true, copy: false };
+    pub const COPY: DeleteParts = DeleteParts { game: false, copy: true };
+}
+
+/// Deletes, for good, the parts of `a` the user confirmed: its game folder
+/// (`users/<id>/`) and/or its working copies (`current/<key>/`), and everything in them.
+/// Only those: a part that appeared since is left alone, and a confirmed part that is gone
+/// by now is skipped and reported as not found. Its backups (`osrs_backups/<key>/`) are
+/// always kept. The report's `Subject::Deleted` says which parts were removed.
+///
+/// Refused, with nothing deleted, when a confirmed folder is not exactly `<users
+/// root>/<decimal id>` or `<sync folder>/current/<key>`; while the game runs (on the PC,
+/// the PC client) when the game folder is confirmed; or when no confirmed part exists
+/// (`UnknownAccount`, or `NoPcClient` for a game folder on a machine without the PC
+/// client). The game folder goes first: if that fails, the copy is kept. Whether the
+/// account is open in the editor is the editor's check.
+pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts) -> Result<Report, Refused> {
+    let game_dir = if parts.game { Some(game_dir_to_delete(l, a)?.ok_or(Refused::NoPcClient)?) } else { None };
+    let copy_dir = if parts.copy { copy_dir_to_delete(l, a)? } else { None };
+    if game_dir.is_some() {
+        ensure_closed(fs)?;
+    }
+    let game = game_dir.as_ref().filter(|_| discover(fs, l).contains(a));
+    let copy = copy_dir.as_ref().filter(|d| fs.is_dir(d));
+    if game.is_none() && copy.is_none() {
         return Err(Refused::UnknownAccount(a.key()));
     }
     let mut rep = Report::default();
-    match fs.remove_dir_all(&dir) {
-        Ok(()) if !fs.is_dir(&dir) => {
-            let text = format!("{}: deleted users/{}/", a.key(), a.id);
-            rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Deleted(a.clone())) });
+    let not_found = |what: String, rep: &mut Report| rep.ok(format!("{}: {what} not found, skipped", a.key()));
+    if game_dir.is_some() && game.is_none() {
+        not_found(format!("users/{}/", a.id), &mut rep);
+    }
+    if parts.copy && copy.is_none() {
+        not_found(current_label(a), &mut rep);
+    }
+    let remove = |dir: &Path, rep: &mut Report| match fs.remove_dir_all(dir) {
+        Ok(()) if !fs.is_dir(dir) => true,
+        Ok(()) => {
+            rep.fail(format!("FAILED to delete {}: it is still there", shown(dir)));
+            false
         }
-        Ok(()) => rep.fail(format!("FAILED to delete {}: it is still there", shown(&dir))),
-        Err(e) => rep.fail(format!("FAILED to delete {}: {e}", shown(&dir))),
+        Err(e) => {
+            rep.fail(format!("FAILED to delete {}: {e}", shown(dir)));
+            false
+        }
+    };
+    let game_gone = match game {
+        Some(d) if !remove(d, &mut rep) => return Ok(rep),
+        Some(_) => true,
+        None => false,
+    };
+    let copy_gone = copy.is_some_and(|d| remove(d, &mut rep));
+    if game_gone || copy_gone {
+        let mut done = Vec::new();
+        if game_gone {
+            done.push(format!("users/{}/", a.id));
+        }
+        if copy_gone {
+            done.push(current_label(a));
+        }
+        let text = format!("{}: deleted {}", a.key(), done.join(" and "));
+        let subject = Subject::Deleted { account: a.clone(), game: game_gone, copy: copy_gone };
+        rep.lines.insert(0, ReportLine { ok: true, text, subject: Some(subject) });
+    }
+    Ok(rep)
+}
+
+/// Checks that `set` is a set of `a`'s own backups: each file directly in
+/// `osrs_backups/<key>/`, named `<stem>_<timestamp>[_N].dat` for its kind and the set's
+/// time and round, one per kind, at least one.
+fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
+    let dir = l.backup_dir_for(a);
+    if set.files.is_empty() {
+        return Err(Refused::BadPath(dir));
+    }
+    for (i, (kind, path, _)) in set.files.iter().enumerate() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let parsed = crate::backup::parse_backup_name(&name);
+        let ok = path.parent() == Some(dir.as_path())
+            && parsed == Some((*kind, set.at, set.round))
+            && !set.files[..i].iter().any(|f| f.0 == *kind);
+        if !ok {
+            return Err(Refused::BadPath(path.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// The summary of a restore that stopped at `file` (see `Subject::RestoreStopped`), with
+/// the account called `name`.
+pub fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], backups: &[String]) -> String {
+    let mut t = format!("{name}: restore stopped at {file}");
+    if !done.is_empty() {
+        t.push_str(&format!("; restored {}", done.join(", ")));
+    }
+    if backups.is_empty() {
+        t.push_str(". The copy had none of these files before.");
+    } else {
+        t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
+    }
+    t.push_str(" Don't push until this is fixed.");
+    t
+}
+
+/// Restores `set`, backups of `a`'s files, into its copy, `current/<key>/` (made if
+/// missing), under the game's file names. It never writes into a game folder, so the
+/// game may run; pushing puts the files in the game.
+///
+/// Strictly in this order, and stopping at the first failure:
+/// 1. every backup in `set` is read;
+/// 2. every copy file it will overwrite is backed up into `osrs_backups/<key>/` with the
+///    usual naming, all in one round (`_N`) free for every one of them, so never over an
+///    existing backup; a file the copy doesn't have needs none;
+/// 3. only then are the files written; the first failed write stops it, and its summary
+///    (`Subject::RestoreStopped`) names what was written and the backups, and says not
+///    to push.
+///
+/// So a failed read or backup writes nothing. Refused, with nothing done, when `set` isn't
+/// `a`'s own backups (see `check_set`) or the copy folder isn't exactly
+/// `<sync folder>/current/<key>`. Whether the copy is open with unsaved changes is the
+/// editor's check.
+pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: NaiveDateTime) -> Result<Report, Refused> {
+    let dir = copy_dir_to_delete(l, a)?.ok_or_else(|| Refused::BadPath(l.current_copies(a)))?;
+    check_set(l, a, set)?;
+    let mut rep = Report::default();
+    if !fs.root_ok() {
+        rep.fail(NO_ROOT.into());
+        return Ok(rep);
+    }
+    let label = current_label(a);
+    let rel = |p: &Path| p.strip_prefix(&l.sync_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| shown(p));
+    let mut files = Vec::new();
+    for (kind, src, _) in &set.files {
+        match fs.read(src) {
+            Ok(d) => files.push((*kind, src, d)),
+            Err(e) => {
+                rep.fail(format!("FAILED to read {}: {e}; nothing restored", shown(src)));
+                return Ok(rep);
+            }
+        }
+    }
+    if !ensure_current(fs, l, a, &mut rep) {
+        return Ok(rep);
+    }
+    let backup_dir = l.backup_dir_for(a);
+    let dsts: Vec<PathBuf> = files.iter().map(|(k, _, _)| dir.join(k.file_name())).collect();
+    let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { return Ok(rep) };
+    let mut backups = Vec::new();
+    for (kind, _, _) in &files {
+        let name = kind.file_name().to_string();
+        match crate::backup::backup_to(fs, &dir.join(&name), bk, now) {
+            Ok(Some(to)) => {
+                let text = format!("backed up {name} -> {}", rel(&to));
+                backups.push(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::BackedUp { name, to }) });
+            }
+            Ok(None) => {}
+            Err(e) => {
+                rep.fail(format!("FAILED to back up {label}{name} ({e}); nothing restored"));
+                return Ok(rep);
+            }
+        }
+    }
+    let mut done = Vec::new();
+    for (kind, src, data) in &files {
+        let name = kind.file_name().to_string();
+        let dst = dir.join(&name);
+        if let Err(e) = fs.write(&dst, data) {
+            rep.fail(format!("FAILED to restore {name} to {label}: {e}"));
+            let text = restore_stopped_text(&a.key(), a, &name, &done, &backups);
+            let subject = Subject::RestoreStopped { account: a.clone(), file: name, done, backups };
+            rep.lines.push(ReportLine { ok: false, text, subject: Some(subject) });
+            return Ok(rep);
+        }
+        let (from, to) = (End::File(src.to_path_buf()), End::Copy { account: a.clone(), path: dst });
+        rep.lines.push(ReportLine { ok: true, text: format!("Restored {name} to {label}"), subject: Some(Subject::Copied { from, to }) });
+        done.push(name);
+    }
+    if !done.is_empty() {
+        let text = format!(
+            "{}: restored {} from {} to {label}. Push to put them in the game.",
+            a.key(),
+            done.join(", "),
+            set.at.format("%Y-%m-%d %H:%M:%S")
+        );
+        let subject = Subject::Restored { account: a.clone(), files: done, at: set.at };
+        rep.lines.push(ReportLine { ok: true, text, subject: Some(subject) });
     }
     Ok(rep)
 }
@@ -1030,35 +1269,169 @@ mod tests {
         fs.paths().into_iter().filter(|p| p.starts_with(&format!("{dir}/"))).collect()
     }
 
+    fn deleted_line(a: &AccountId, game: bool, copy: bool, text: &str) -> ReportLine {
+        ReportLine { ok: true, text: text.into(), subject: Some(Subject::Deleted { account: a.clone(), game, copy }) }
+    }
+
     #[test]
-    fn delete_removes_only_that_folder() {
+    fn delete_removes_game_folder_and_copy_keeps_backups() {
         let (fs, l) = seeded_for_delete();
         let base = norm(&a().base(&l).unwrap());
+        let copy = norm(&l.current_copies(&a()));
+        fs.put(&format!("{copy}/notes.txt"), b"n");
         let before = snapshot(&fs);
-        let rep = delete_account(&fs, &l, &a()).unwrap();
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::BOTH).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let text = format!("{}: deleted users/{}/", a().key(), a().id);
-        assert_eq!(rep.lines, vec![ReportLine { ok: true, text, subject: Some(Subject::Deleted(a())) }]);
-        // users/<id>/ and everything in it is gone.
-        assert!(under(&fs, &base).is_empty(), "{:?}", under(&fs, &base));
-        assert!(!fs.is_dir(Path::new(&base)));
-        // Everything else is as it was: the working copies, the backups, the PC
-        // account with the same id, the other accounts.
-        let kept: Vec<_> = before.into_iter().filter(|(p, _)| !p.starts_with(&format!("{base}/"))).collect();
+        let text = format!("{}: deleted users/{}/ and current/{}/", a().key(), a().id, a().key());
+        assert_eq!(rep.lines, vec![deleted_line(&a(), true, true, &text)]);
+        // users/<id>/ and current/<key>/ and everything in them are gone.
+        for dir in [&base, &copy] {
+            assert!(under(&fs, dir).is_empty(), "{:?}", under(&fs, dir));
+            assert!(!fs.is_dir(Path::new(dir)), "{dir}");
+        }
+        // Everything else is as it was: the backups, the PC account with the same id
+        // (game folder and copy), the other accounts.
+        let gone = |p: &str| p.starts_with(&format!("{base}/")) || p.starts_with(&format!("{copy}/"));
+        let kept: Vec<_> = before.into_iter().filter(|(p, _)| !gone(p)).collect();
         assert_eq!(snapshot(&fs), kept);
         for k in FileKind::ALL {
-            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("cur", &a(), k), "current/<key>/ kept");
             assert_eq!(fs.get(&game_file(&l, &pc_a(), k)).unwrap(), bytes("game", &pc_a(), k));
+            assert_eq!(fs.get(&cur_file(&l, &pc_a(), k)).unwrap(), bytes("cur", &pc_a(), k));
+            assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), bytes("cur", &b(), k));
         }
         assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), b"bk", "osrs_backups/<key>/ kept");
         assert!(fs.is_dir(Path::new(&norm(&l.u0_users))), "the users root stays");
+        assert!(fs.is_dir(&l.current_dir()), "current/ stays");
         assert_eq!(discover(&fs, &l), vec![b(), c(), pc_a()]);
-        // Deleting the PC account's folder leaves the phone's alone, and the PC's copies.
-        let rep = delete_account(&fs, &l, &pc_a()).unwrap();
+        assert_eq!(crate::accounts::accounts_with_copies(&fs, &l), vec![b(), c(), pc_a()]);
+        // Deleting the PC account leaves the phone's alone; its backups stay.
+        let rep = delete_account(&fs, &l, &pc_a(), DeleteParts::BOTH).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(discover(&fs, &l), vec![b(), c()]);
-        assert_eq!(fs.get(&cur_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &pc_a(), FileKind::EntrySwaps));
+        assert_eq!(crate::accounts::accounts_with_copies(&fs, &l), vec![b(), c()]);
         assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&pc_a()))).unwrap(), b"bk");
+        // Only a game folder (no copy): just that part, and said so.
+        let fs = MemFs::new();
+        for k in FileKind::ALL {
+            fs.put(&game_file(&l, &c(), k), &bytes("game", &c(), k));
+        }
+        let rep = delete_account(&fs, &l, &c(), DeleteParts::GAME).unwrap();
+        let text = format!("{}: deleted users/{}/", c().key(), c().id);
+        assert_eq!(rep.lines, vec![deleted_line(&c(), true, false, &text)]);
+    }
+
+    #[test]
+    fn delete_copy_only_skips_game_running_check() {
+        let (fs, l) = seeded_for_delete();
+        // a's game folder is gone already; its copy is left.
+        fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
+        fs.set_running(true);
+        let copy = norm(&l.current_copies(&a()));
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::COPY).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let text = format!("{}: deleted current/{}/", a().key(), a().key());
+        assert_eq!(rep.lines, vec![deleted_line(&a(), false, true, &text)]);
+        assert!(under(&fs, &copy).is_empty() && !fs.is_dir(Path::new(&copy)));
+        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), b"bk");
+        // While the game runs, an account with a game folder is still refused, copy and all.
+        let before = snapshot(&fs);
+        assert_eq!(delete_account(&fs, &l, &b(), DeleteParts::BOTH), Err(Refused::GameRunning));
+        assert_eq!(before, snapshot(&fs));
+        // A PC account's copy on a phone (no PC client here): only its copy goes.
+        fs.set_running(false);
+        let mut phone = l.clone();
+        phone.pc_users = None;
+        let rep = delete_account(&fs, &phone, &pc_a(), DeleteParts::COPY).unwrap();
+        let text = format!("{}: deleted current/{}/", pc_a().key(), pc_a().key());
+        assert_eq!(rep.lines, vec![deleted_line(&pc_a(), false, true, &text)]);
+        assert!(fs.get(&game_file(&l, &pc_a(), FileKind::EntrySwaps)).is_some(), "the PC game folder is not the phone's to delete");
+        // Nothing left of a's: nothing to delete.
+        assert_eq!(delete_account(&fs, &l, &a(), DeleteParts::COPY), Err(Refused::UnknownAccount(a().key())));
+    }
+
+    #[test]
+    fn delete_copy_path_validated() {
+        let (fs, l) = seeded_for_delete();
+        fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
+        let before = snapshot(&fs);
+        // A sync folder that isn't a plain path: the copy would not be exactly
+        // <sync>/current/<key>, so nothing is deleted.
+        for sync in ["/storage/emulated/0/Documents/../Documents/bankstander", "./bankstander", "/storage/./bankstander"] {
+            let mut odd = l.clone();
+            odd.sync_dir = PathBuf::from(sync);
+            let r = delete_account(&fs, &odd, &a(), DeleteParts::COPY);
+            assert_eq!(r, Err(Refused::BadPath(odd.current_copies(&a()))), "{sync:?}");
+        }
+        // An id that isn't one: the key would not be valid.
+        for id in ["", "12a", "..", "1/2"] {
+            let bad = AccountId::new(Place::U10, id);
+            assert!(matches!(delete_account(&fs, &l, &bad, DeleteParts::COPY), Err(Refused::BadPath(_))), "{id:?}");
+        }
+        assert_eq!(before, snapshot(&fs));
+        assert!(fs.is_dir(&l.current_dir()), "current/ itself is never deleted");
+        // No sync folder chosen (the desktop before it is set): there is no copy to delete.
+        let mut none = l.clone();
+        none.sync_dir = PathBuf::new();
+        assert_eq!(delete_account(&fs, &none, &a(), DeleteParts::COPY), Err(Refused::UnknownAccount(a().key())));
+        assert_eq!(before, snapshot(&fs));
+        // The plain path is deleted.
+        assert_eq!(delete_account(&fs, &l, &a(), DeleteParts::COPY).unwrap().failures, 0);
+        assert!(!fs.is_dir(&l.current_copies(&a())));
+    }
+
+    #[test]
+    fn delete_only_confirmed_parts() {
+        let (fs, l) = seeded_for_delete();
+        let base = norm(&a().base(&l).unwrap());
+        let copy = norm(&l.current_copies(&a()));
+        // Shown as copy-only, then the account logs in and the game makes its folder again.
+        fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
+        fs.put(&format!("{base}/preferences2.dat"), b"new");
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::COPY).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let text = format!("{}: deleted current/{}/", a().key(), a().key());
+        assert_eq!(rep.lines, vec![deleted_line(&a(), false, true, &text)]);
+        assert_eq!(fs.get(&format!("{base}/preferences2.dat")).unwrap(), b"new", "the new game folder survives");
+        assert!(!fs.is_dir(Path::new(&copy)));
+        // Only the game folder confirmed: a copy that appeared since is left alone.
+        fs.put(&format!("{copy}/entryswaps.dat"), b"c");
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::GAME).unwrap();
+        let text = format!("{}: deleted users/{}/", a().key(), a().id);
+        assert_eq!(rep.lines, vec![deleted_line(&a(), true, false, &text)]);
+        assert_eq!(fs.get(&format!("{copy}/entryswaps.dat")).unwrap(), b"c");
+        // Both confirmed, but the game folder is gone by now: skipped, said so; the copy goes.
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::BOTH).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let text = format!("{}: deleted current/{}/", a().key(), a().key());
+        assert_eq!(rep.lines[0], deleted_line(&a(), false, true, &text));
+        assert_eq!(rep.lines[1].text, format!("{}: users/{}/ not found, skipped", a().key(), a().id));
+        assert!(rep.lines[1].ok && rep.lines.len() == 2);
+        // The game-running check still applies when the game folder is confirmed.
+        fs.set_running(true);
+        let before = snapshot(&fs);
+        assert_eq!(delete_account(&fs, &l, &b(), DeleteParts::GAME), Err(Refused::GameRunning));
+        assert_eq!(before, snapshot(&fs));
+    }
+
+    #[test]
+    fn delete_copy_failure_is_reported() {
+        let (fs, l) = seeded_for_delete();
+        let copy = norm(&l.current_copies(&a()));
+        fs.fail_writes_under(&copy);
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::BOTH).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        let text = format!("{}: deleted users/{}/", a().key(), a().id);
+        assert_eq!(rep.lines[0], deleted_line(&a(), true, false, &text));
+        assert!(rep.lines[1].text.replace('\\', "/").starts_with(&format!("FAILED to delete {copy}")), "{:#?}", rep.lines);
+        assert!(fs.is_dir(Path::new(&copy)));
+        // The game folder failing: the copy is kept, so the account stays whole enough to push back.
+        let (fs, l) = seeded_for_delete();
+        let base = norm(&a().base(&l).unwrap());
+        fs.fail_writes_under(&base);
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::BOTH).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert!(!rep.lines.iter().any(|x| x.subject.is_some()), "{:#?}", rep.lines);
+        assert!(fs.is_dir(&l.current_copies(&a())), "the copy is kept");
     }
 
     #[test]
@@ -1066,8 +1439,8 @@ mod tests {
         let (fs, l) = seeded_for_delete();
         fs.set_running(true);
         let before = snapshot(&fs);
-        assert_eq!(delete_account(&fs, &l, &a()), Err(Refused::GameRunning));
-        assert_eq!(delete_account(&fs, &l, &pc_a()), Err(Refused::GameRunning), "the PC client's guard too");
+        assert_eq!(delete_account(&fs, &l, &a(), DeleteParts::BOTH), Err(Refused::GameRunning));
+        assert_eq!(delete_account(&fs, &l, &pc_a(), DeleteParts::BOTH), Err(Refused::GameRunning), "the PC client's guard too");
         assert_eq!(before, snapshot(&fs));
     }
 
@@ -1077,13 +1450,13 @@ mod tests {
         let before = snapshot(&fs);
         // An empty folder (not an account the game made), a made-up id, files that aren't ours.
         for bad in [AccountId::new(Place::U0, "555"), AccountId::new(Place::U10, "999"), AccountId::new(Place::U10, "777")] {
-            assert_eq!(delete_account(&fs, &l, &bad), Err(Refused::UnknownAccount(bad.key())));
+            assert_eq!(delete_account(&fs, &l, &bad, DeleteParts::BOTH), Err(Refused::UnknownAccount(bad.key())));
         }
         assert!(fs.is_dir(Path::new(&format!("{}/555", norm(&l.u0_users)))), "the empty folder stays");
-        // No PC client on this machine.
+        // No PC client on this machine, and no copy either.
         let mut phone = l.clone();
         phone.pc_users = None;
-        assert_eq!(delete_account(&fs, &phone, &pc_a()), Err(Refused::NoPcClient));
+        assert_eq!(delete_account(&fs, &phone, &AccountId::new(Place::Pc, "42"), DeleteParts::BOTH), Err(Refused::NoPcClient));
         assert_eq!(before, snapshot(&fs));
     }
 
@@ -1093,13 +1466,13 @@ mod tests {
         let before = snapshot(&fs);
         for id in ["", "12a", "../5555555555555555555", "5555555555555555555/..", "1/2", ".", "123456789012345678901"] {
             let bad = AccountId::new(Place::U0, id);
-            assert!(matches!(delete_account(&fs, &l, &bad), Err(Refused::BadPath(_))), "{id:?}");
+            assert!(matches!(delete_account(&fs, &l, &bad, DeleteParts::BOTH), Err(Refused::BadPath(_))), "{id:?}");
         }
         // A users root that isn't a plain folder path: refused before anything runs.
         for root in ["", "/data/user/0/../0/com.jagex.oldscape.android/files/Old School Runescape/users", "./users"] {
             let mut odd = l.clone();
             odd.u0_users = PathBuf::from(root);
-            let r = delete_account(&fs, &odd, &a());
+            let r = delete_account(&fs, &odd, &a(), DeleteParts::BOTH);
             assert_eq!(r, Err(Refused::BadPath(odd.u0_users.join(&a().id))), "{root:?}");
         }
         assert_eq!(before, snapshot(&fs));
@@ -1132,5 +1505,310 @@ mod tests {
         let ghost = AccountId::new(Place::U10, "999");
         assert_eq!(push(&fs, &l, &PushSource::From(a()), std::slice::from_ref(&ghost), now()), Err(Refused::UnknownAccount(ghost.key())));
         assert!(!fs.is_dir(&ghost.base(&l).unwrap()));
+    }
+
+    // ---- Restore an account's copy from its backups (Task 12s) ----
+
+    fn at(s: &str) -> NaiveDateTime {
+        NaiveDateTime::parse_from_str(s, "%Y%m%d_%H%M%S").unwrap()
+    }
+
+    /// `a`'s backups of entryswaps.dat and preferences2.dat made at `ts`.
+    fn put_set(fs: &MemFs, a: &AccountId, ts: &str, tag: &str) {
+        for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
+            let stem = k.file_name().trim_end_matches(".dat");
+            fs.put(&format!("{}{stem}_{ts}.dat", backups(a)), &bytes(tag, a, k));
+        }
+    }
+
+    fn set_at(fs: &MemFs, l: &Layout, a: &AccountId, ts: &str) -> crate::backup::BackupSet {
+        crate::backup::list_backups(fs, l, a).into_iter().find(|s| s.at == at(ts) && s.round == 1).expect("the set")
+    }
+
+    #[test]
+    fn restore_writes_copy_and_backs_up_old() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000");
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k), "{k:?}");
+        }
+        // A file not in the set is left alone.
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("cur", &a(), FileKind::EntrySwapsAlt));
+        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
+        let key = a().key();
+        assert_eq!(
+            texts,
+            vec![
+                format!("backed up entryswaps.dat -> osrs_backups/{key}/entryswaps_20261203_100000.dat"),
+                format!("backed up preferences2.dat -> osrs_backups/{key}/preferences2_20261203_100000.dat"),
+                format!("Restored entryswaps.dat to current/{key}/"),
+                format!("Restored preferences2.dat to current/{key}/"),
+                format!("{key}: restored entryswaps.dat, preferences2.dat from 2026-12-01 12:00:00 to current/{key}/. Push to put them in the game."),
+            ]
+        );
+        let last = rep.lines.last().unwrap();
+        assert_eq!(
+            last.subject,
+            Some(Subject::Restored { account: a(), files: vec!["entryswaps.dat".into(), "preferences2.dat".into()], at: at("20261201_120000") })
+        );
+        assert_eq!(
+            rep.lines[0].subject,
+            Some(Subject::BackedUp { name: "entryswaps.dat".into(), to: l.backup_dir_for(&a()).join("entryswaps_20261203_100000.dat") })
+        );
+        // The restored set's own files are untouched.
+        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+    }
+
+    #[test]
+    fn restore_backs_up_current_before_writing() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000");
+        restore(&fs, &l, &a(), &set, now()).unwrap();
+        for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
+            let stem = k.file_name().trim_end_matches(".dat");
+            let new_backup = format!("{}{stem}_20261203_100000.dat", backups(&a()));
+            assert_eq!(fs.get(&new_backup).unwrap(), bytes("cur", &a(), k), "the old copy is kept");
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k), "the copy is restored");
+        }
+        // A file the copy didn't have needs no backup: a copy-less account gets its
+        // folder made and no backups.
+        let gone = AccountId::new(Place::U10, "42");
+        put_set(&fs, &gone, "20261201_120000", "bk");
+        let before = count_under(&fs, &backups(&gone));
+        let rep = restore(&fs, &l, &gone, &set_at(&fs, &l, &gone, "20261201_120000"), now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(count_under(&fs, &backups(&gone)), before);
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::BackedUp { .. }))));
+        assert_eq!(fs.get(&cur_file(&l, &gone, FileKind::EntrySwaps)).unwrap(), bytes("bk", &gone, FileKind::EntrySwaps));
+    }
+
+    #[test]
+    fn restore_aborts_when_backup_fails() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000");
+        // The second file's backup fails (the first one's works).
+        struct FailSecond(MemFs, std::cell::Cell<usize>);
+        impl Fs for FailSecond {
+            fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.0.read(p) }
+            fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+                if p.to_string_lossy().contains("osrs_backups") {
+                    self.1.set(self.1.get() + 1);
+                    if self.1.get() == 2 {
+                        return Err(io::Error::other("disk full"));
+                    }
+                }
+                self.0.write(p, d)
+            }
+            fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.0.info(p) }
+            fn is_dir(&self, p: &Path) -> bool { self.0.is_dir(p) }
+            fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.0.create_dir_all(p) }
+            fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.0.fix_app_perms(p) }
+            fn game_running(&self) -> io::Result<bool> { self.0.game_running() }
+            fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
+            fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
+            fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+        }
+        let f = FailSecond(fs, std::cell::Cell::new(0));
+        let rep = restore(&f, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        let fail = rep.lines.iter().find(|x| !x.ok).unwrap();
+        assert!(fail.text.contains("preferences2.dat") && fail.text.contains("nothing restored"), "{}", fail.text);
+        for k in FileKind::ALL {
+            assert_eq!(f.0.get(&cur_file(&l, &a(), k)).unwrap(), bytes("cur", &a(), k), "{k:?}: copy unchanged");
+        }
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Restored { .. } | Subject::Copied { .. }))));
+        // Every backup is blocked: nothing written either.
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let before = snapshot(&fs);
+        fs.fail_writes_under(&backups(&a()));
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert_eq!(before, snapshot(&fs));
+    }
+
+    #[test]
+    fn restore_backup_name_never_clobbers_existing_backup() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        // The set being restored was made in this very second (now()).
+        put_set(&fs, &a(), "20261203_100000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261203_100000");
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let dir = backups(&a());
+        for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
+            let stem = k.file_name().trim_end_matches(".dat");
+            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
+            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000_2.dat")).unwrap(), bytes("cur", &a(), k), "a name of its own");
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
+        }
+        // Restored again in the same second: _3, still nothing overwritten.
+        restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000_3.dat")).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000_2.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+    }
+
+    #[test]
+    fn restore_never_touches_game_folder() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000");
+        let game = |fs: &MemFs| snapshot(fs).into_iter().filter(|(p, _)| !p.starts_with(SYNC)).collect::<Vec<_>>();
+        let before = game(&fs);
+        // Not even with the game running: only the copy is written.
+        fs.set_running(true);
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(game(&fs), before);
+        // An account with no game folder gets none.
+        let gone = AccountId::new(Place::U0, "42");
+        put_set(&fs, &gone, "20261201_120000", "bk");
+        restore(&fs, &l, &gone, &set_at(&fs, &l, &gone, "20261201_120000"), now()).unwrap();
+        assert!(!fs.is_dir(&gone.base(&l).unwrap()));
+        assert_eq!(game(&fs), before);
+    }
+
+    #[test]
+    fn restore_refuses_files_from_elsewhere() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let good = set_at(&fs, &l, &a(), "20261201_120000");
+        let before = snapshot(&fs);
+        let with = |p: PathBuf| {
+            let mut s = good.clone();
+            s.files[0].1 = p;
+            s
+        };
+        let other = l.backup_dir_for(&c()).join("entryswaps_20261201_120000.dat");
+        let renamed = l.backup_dir_for(&a()).join("notes.dat");
+        let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000.dat");
+        let wrong_time = l.backup_dir_for(&a()).join("entryswaps_20261202_120000.dat");
+        let game = PathBuf::from(game_file(&l, &a(), FileKind::EntrySwaps));
+        for bad in [other, renamed, wrong_kind, wrong_time, game] {
+            assert_eq!(restore(&fs, &l, &a(), &with(bad.clone()), now()), Err(Refused::BadPath(bad.clone())), "{bad:?}");
+        }
+        let mut twice = good.clone();
+        twice.files.push(good.files[0].clone());
+        assert!(matches!(restore(&fs, &l, &a(), &twice, now()), Err(Refused::BadPath(_))));
+        let mut empty = good.clone();
+        empty.files.clear();
+        assert!(matches!(restore(&fs, &l, &a(), &empty, now()), Err(Refused::BadPath(_))));
+        assert_eq!(before, snapshot(&fs));
+        // No root: said so, nothing written.
+        fs.set_root(false);
+        let rep = restore(&fs, &l, &a(), &good, now()).unwrap();
+        assert_eq!(rep.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), [NO_ROOT]);
+        assert_eq!(before, snapshot(&fs));
+    }
+
+    /// A MemFs whose `n`th write into `current/` fails.
+    struct FailCopyWrite(MemFs, std::cell::Cell<usize>, usize);
+    impl Fs for FailCopyWrite {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.0.read(p) }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+            if p.to_string_lossy().replace('\\', "/").contains("/current/") {
+                self.1.set(self.1.get() + 1);
+                if self.1.get() == self.2 {
+                    return Err(io::Error::other("disk full"));
+                }
+            }
+            self.0.write(p, d)
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.0.info(p) }
+        fn is_dir(&self, p: &Path) -> bool { self.0.is_dir(p) }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.0.create_dir_all(p) }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.0.fix_app_perms(p) }
+        fn game_running(&self) -> io::Result<bool> { self.0.game_running() }
+        fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+    }
+
+    #[test]
+    fn restore_stops_at_first_write_failure() {
+        let key = a().key();
+        let bk = |stem: &str| format!("{stem}_20261203_100000.dat");
+        for (fail, done, stopped) in [(1, vec![], "entryswaps.dat"), (2, vec!["entryswaps.dat"], "entryswapsalt.dat")] {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "cur");
+            for k in FileKind::ALL {
+                let stem = k.file_name().trim_end_matches(".dat");
+                fs.put(&format!("{}{stem}_20261201_120000.dat", backups(&a())), &bytes("bk", &a(), k));
+            }
+            let set = set_at(&fs, &l, &a(), "20261201_120000");
+            assert_eq!(set.files.len(), 3);
+            let f = FailCopyWrite(fs, std::cell::Cell::new(0), fail);
+            let rep = restore(&f, &l, &a(), &set, now()).unwrap();
+            assert!(rep.failures >= 1, "the run failed: {:#?}", rep.lines);
+            // Stopped: the failed file and every later one keep the old copy.
+            for (i, k) in FileKind::ALL.iter().enumerate() {
+                let want = if i + 1 < fail { bytes("bk", &a(), *k) } else { bytes("cur", &a(), *k) };
+                assert_eq!(f.0.get(&cur_file(&l, &a(), *k)).unwrap(), want, "{fail}: {k:?}");
+            }
+            let last = rep.lines.last().unwrap();
+            assert!(!last.ok);
+            assert!(!last.text.contains("Push"), "{}", last.text);
+            let names = format!("{}, {}, {}", bk("entryswaps"), bk("entryswapsalt"), bk("preferences2"));
+            let restored = if done.is_empty() { String::new() } else { format!("; restored {}", done.join(", ")) };
+            assert_eq!(
+                last.text,
+                format!("{key}: restore stopped at {stopped}{restored}. Your previous files are in osrs_backups/{key}/ ({names}). Don't push until this is fixed.")
+            );
+            assert!(matches!(&last.subject, Some(Subject::RestoreStopped { file, .. }) if file == stopped));
+            assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Restored { .. }))));
+            // The backups it names hold the old copy.
+            assert_eq!(f.0.get(&format!("{}{}", backups(&a()), bk("preferences2"))).unwrap(), bytes("cur", &a(), FileKind::Preferences2));
+        }
+        // Nothing to back up: it says so instead.
+        let gone = AccountId::new(Place::U0, "42");
+        assert_eq!(
+            restore_stopped_text("X", &gone, "entryswaps.dat", &[], &[]),
+            "X: restore stopped at entryswaps.dat. The copy had none of these files before. Don't push until this is fixed."
+        );
+    }
+
+    #[test]
+    fn one_operation_shares_one_round() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        // Only one file's round-1 name is taken at now(): every file of the next
+        // operation goes to round 2, so each listed set is one operation's.
+        let ts = "20261203_100000";
+        fs.put(&format!("{}entryswaps_{ts}.dat", backups(&a())), b"earlier");
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let sets = crate::backup::list_backups(&fs, &l, &a());
+        let shape: Vec<(u32, usize)> = sets.iter().map(|s| (s.round, s.files.len())).collect();
+        assert_eq!(shape, [(2, 3), (1, 1)]);
+        // A push into the game, then a restore, in the same second: rounds 3 and 4, each
+        // whole.
+        let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.round == 2).unwrap();
+        restore(&fs, &l, &a(), &set, now()).unwrap();
+        let shape: Vec<(u32, usize)> = crate::backup::list_backups(&fs, &l, &a()).iter().map(|s| (s.round, s.files.len())).collect();
+        assert_eq!(shape, [(4, 3), (3, 3), (2, 3), (1, 1)]);
+        // A game save backs up the game files and the copy's: two whole rounds after the
+        // pull's (round 1).
+        let files: Vec<(FileKind, Vec<u8>)> = FileKind::ALL.iter().map(|k| (*k, bytes("new", &b(), *k))).collect();
+        seed_current(&fs, &l, "cur");
+        save_profile(&fs, &l, &SaveTarget::Game(b()), &files, now()).unwrap();
+        let shape: Vec<(u32, usize)> = crate::backup::list_backups(&fs, &l, &b()).iter().map(|s| (s.round, s.files.len())).collect();
+        assert_eq!(shape, [(3, 3), (2, 3), (1, 3)]);
+        let set = |r: u32| crate::backup::list_backups(&fs, &l, &b()).into_iter().find(|s| s.round == r).unwrap();
+        assert_eq!(fs.get(&norm(&set(2).files[0].1)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "round 2: the game's");
+        assert_eq!(fs.get(&norm(&set(3).files[0].1)).unwrap(), bytes("cur", &b(), FileKind::EntrySwaps), "round 3: the copy's");
     }
 }

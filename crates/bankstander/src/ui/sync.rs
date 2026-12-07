@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
-use osrs_sync::{AccountId, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{AccountId, BackupSet, DeleteParts, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
 use crate::fonts;
@@ -85,6 +85,8 @@ enum Action {
     /// Save the open session, then (only if every write succeeded) run the push.
     SaveThen(Box<Action>),
     Open(SaveTarget, Layout),
+    /// Restore the backups `set` into `account`'s copy in `current/`.
+    Restore { account: AccountId, set: BackupSet },
 }
 
 /// The accounts this screen knows, and how they are shown.
@@ -94,6 +96,8 @@ struct Accounts {
     found: Vec<AccountId>,
     /// Accounts with working copies in the sync folder, from any side.
     copies: Vec<AccountId>,
+    /// Accounts with backups the app can restore, in `osrs_backups/<key>/`.
+    backups: Vec<AccountId>,
     /// The names read at the last refresh or Pull; kept until the next one.
     names: HashMap<AccountId, Option<String>>,
     /// What each account is called on screen (`osrs_sync::display_names`).
@@ -111,8 +115,21 @@ impl Accounts {
         v
     }
 
+    /// [`Self::all`] and the accounts with only backups left, by place and then id.
+    fn listed(&self) -> Vec<AccountId> {
+        let mut v = self.all();
+        v.extend(self.backups.iter().filter(|a| !v.contains(a)).cloned().collect::<Vec<_>>());
+        v.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+        v
+    }
+
+    /// Has backups, but neither a game folder on this side nor a copy.
+    fn backups_only(&self, a: &AccountId) -> bool {
+        self.backups.contains(a) && !self.found.contains(a) && !self.copies.contains(a)
+    }
+
     fn relabel(&mut self) {
-        let all = self.all();
+        let all = self.listed();
         let named: Vec<(AccountId, Option<String>)> =
             all.iter().map(|a| (a.clone(), self.names.get(a).cloned().flatten())).collect();
         let old = std::mem::replace(&mut self.labels, all.into_iter().zip(osrs_sync::display_names(&named)).collect());
@@ -151,20 +168,61 @@ impl PushDialog {
     }
 }
 
-/// The open delete dialog: whose game folder, where, and what is in it.
-struct DeleteDialog {
-    account: AccountId,
+/// One folder a delete removes: where, and what is in it.
+struct DeletePart {
     /// The folder's full path, as shown.
     path: String,
     /// Its names (a folder's ending in `/`), or why they couldn't be listed.
     files: Result<Vec<String>, String>,
+}
+
+/// The open delete dialog: whose folders (the game folder, the copy in `current/`, or
+/// both), and the tick. Exactly the folders shown are what a confirm deletes.
+struct DeleteDialog {
+    account: AccountId,
+    game: Option<DeletePart>,
+    copy: Option<DeletePart>,
+    /// A copy-only account of the other side: where its game folder is ("PC", "phone"),
+    /// which the delete doesn't touch.
+    elsewhere: Option<&'static str>,
     /// "I understand this can't be undone" is ticked.
     understood: bool,
 }
 
+/// The open Backups list: one account's backup sets, newest first.
+struct BackupsDialog {
+    account: AccountId,
+    /// The backup folder, as shown.
+    folder: String,
+    sets: Vec<BackupSet>,
+}
+
+/// When a backup set was made, as shown: "2026-12-07 18:52:04", with " (2)" for a second
+/// set in the same second.
+fn set_time(s: &BackupSet) -> String {
+    let at = s.at.format("%Y-%m-%d %H:%M:%S");
+    if s.round > 1 {
+        format!("{at} ({})", s.round)
+    } else {
+        at.to_string()
+    }
+}
+
+/// A backup's file as listed: "entryswaps.dat (1234 B)".
+fn set_file(kind: FileKind, size: u64) -> String {
+    format!("{} ({size} B)", kind.file_name())
+}
+
+/// After a restore, when the copy open in the editor was edited while it ran.
+const NOT_RELOADED: &str = "your open copy has unsaved edits and was not reloaded; Discard to see the restored files.";
+const RESTORE_BACKS_UP: &str = "The copy's current files are backed up first.";
+const RESTORE_NOT_GAME: &str = "Nothing is written to the game: push afterwards to put them there.";
+
 const DELETE_WARNING: &str =
     "This can't be undone. The game makes a new folder with default settings the next time this account logs in here.";
-const DELETE_KEPT: &str = "Your copy in current/ and the backups are kept.";
+/// The warning when the game folder is not part of the delete.
+const DELETE_UNDONE: &str = "This can't be undone.";
+const DELETE_KEPT: &str = "The backups in osrs_backups/ are kept, so you can restore from them.";
 const FORCE_BUTTON: &str = "Force close game";
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 const FORCE_WARNING: &str = "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
@@ -175,6 +233,8 @@ enum Refusal {
     Sync(Refused),
     /// The account (named so) is open in the editor with unsaved changes.
     Unsaved(String),
+    /// The account (named so) has neither a game folder nor a copy left to delete.
+    NothingToDelete(String),
 }
 
 impl From<Refused> for Refusal {
@@ -211,9 +271,17 @@ enum Job {
     /// The accounts found on this side and their files, the accounts with copies, and
     /// (when asked for) every one's name; `root` is whether root access works (nothing
     /// is read without it).
-    Status { found: Vec<AccountId>, rows: Vec<StatusRow>, copies: Vec<AccountId>, names: Option<Vec<(AccountId, Option<String>)>>, root: bool },
+    Status {
+        found: Vec<AccountId>,
+        rows: Vec<StatusRow>,
+        copies: Vec<AccountId>,
+        /// The accounts with backups to restore.
+        backups: Vec<AccountId>,
+        names: Option<Vec<(AccountId, Option<String>)>>,
+        root: bool,
+    },
     Ran(Run),
-    /// A delete of this account's game folder: its run (refused, failed or done).
+    /// A delete of this account's game folder and copy: its run (refused, failed or done).
     Deleted(Run, AccountId),
     /// A save, the session read back from disk if every write succeeded, and the push
     /// run after it ("Save and push").
@@ -221,8 +289,14 @@ enum Job {
     Opened(Box<Workspace>),
     /// "Refresh fonts": the run, and the fonts if they were built and saved.
     Fonts(Run, Option<Vec<(Face, Vec<u8>)>>),
-    /// An account's game folder was listed for the delete dialog.
-    DeleteAsk { account: AccountId, path: String, files: Result<Vec<String>, String> },
+    /// An account's game folder and copy, found afresh, listed for the delete dialog
+    /// (`None`: not there).
+    DeleteAsk { account: AccountId, game: Option<DeletePart>, copy: Option<DeletePart> },
+    /// An account's backup sets, listed afresh for the Backups list.
+    BackupsListed { account: AccountId, folder: String, sets: Vec<BackupSet> },
+    /// A restore into this account's copy: its run, and its open copy read again (when
+    /// it was open with no unsaved changes and the restore wrote something).
+    Restored(Run, AccountId, Option<Box<Workspace>>),
 }
 
 /// What changed this frame, for the rest of the app.
@@ -276,6 +350,7 @@ pub struct SyncScreen {
     log: Vec<Run>,
     push: Option<PushDialog>,
     delete: Option<DeleteDialog>,
+    backups: Option<BackupsDialog>,
     confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     force_close: bool,
@@ -356,7 +431,9 @@ fn sync_op(fs: &dyn Fs, l: &Layout, a: Action) -> Result<Report, Refused> {
         Action::Push { pc: false, src, to } => osrs_sync::push(fs, l, &src, &to, now()),
         Action::Push { pc: true, src, to } => osrs_sync::push_pc(fs, l, &src, &to, now()),
         Action::PullPc => osrs_sync::pull_pc(fs, l, now()),
-        Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) => unreachable!("not a pull or push"),
+        Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) | Action::Restore { .. } => {
+            unreachable!("not a pull or push")
+        }
     }
 }
 
@@ -395,6 +472,11 @@ fn button_named(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> boo
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button_named(ui, text, name)).clicked()
 }
 
+/// An enabled `big` with a fuller accessible name (inside a dialog, which is never busy).
+fn big_named(ui: &mut egui::Ui, text: &str, name: &str) -> bool {
+    widgets::button_named(ui, text, name).clicked()
+}
+
 fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::primary_button(ui, text)).clicked()
 }
@@ -431,6 +513,7 @@ impl SyncScreen {
             log: Vec::new(),
             push: None,
             delete: None,
+            backups: None,
             confirm: None,
             force_close: false,
             error: None,
@@ -532,17 +615,22 @@ impl SyncScreen {
                 fs.recheck_root();
             }
             if !fs.root_ok() {
-                return Job::Status { found: Vec::new(), rows: Vec::new(), copies: Vec::new(), names: None, root: false };
+                return Job::Status { found: Vec::new(), rows: Vec::new(), copies: Vec::new(), backups: Vec::new(), names: None, root: false };
             }
             let found: Vec<AccountId> = osrs_sync::discover(fs, &l).into_iter().filter(|a| a.place.is_phone() == phone).collect();
             let rows = osrs_sync::status_for(fs, &l, &found);
             let copies = if has_sync_dir { osrs_sync::accounts_with_copies(fs, &l) } else { Vec::new() };
+            let backups = if has_sync_dir { osrs_sync::accounts_with_backups(fs, &l) } else { Vec::new() };
             let names = names.then(|| {
                 let mut all = found.clone();
-                all.extend(copies.iter().filter(|a| !found.contains(a)).cloned());
+                for a in copies.iter().chain(&backups) {
+                    if !all.contains(a) {
+                        all.push(a.clone());
+                    }
+                }
                 osrs_sync::read_names(fs, &l, &all)
             });
-            Job::Status { found, rows, copies, names, root: true }
+            Job::Status { found, rows, copies, backups, names, root: true }
         });
     }
 
@@ -602,6 +690,7 @@ impl SyncScreen {
             }
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
+            Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
@@ -637,7 +726,9 @@ impl SyncScreen {
                 (label, format!("{}{}", if *pc { "PC: " } else { "" }, self.push_summary(src, to.len())))
             }
             Action::PullPc => ("Pulling from the PC client…", "Pull PC".to_string()),
-            Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) => unreachable!("not a pull or push"),
+            Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) | Action::Restore { .. } => {
+                unreachable!("not a pull or push")
+            }
         }
     }
 
@@ -759,9 +850,9 @@ impl SyncScreen {
         }
     }
 
-    /// "Delete Test Main · u0 game folder": the Results title of a delete.
+    /// "Delete Test Main · u0": the Results title of a delete.
     fn delete_title(&self, a: &AccountId) -> String {
-        format!("Delete {} game folder", self.accounts.label(a))
+        format!("Delete {}", self.accounts.label(a))
     }
 
     /// The open session if it is `a`'s: its game folder, or its copy in `current/`.
@@ -779,12 +870,98 @@ impl SyncScreen {
         self.layout().unwrap_or_else(|| Layout::windows_default(PathBuf::new()))
     }
 
-    /// Shows in Results that deleting `a`'s game folder was refused.
+    /// Shows in Results that deleting `a`'s folders was refused.
     fn refuse_delete(&mut self, a: &AccountId, why: Refusal) {
+        self.refuse(self.delete_title(a), why);
+    }
+
+    /// Shows in Results that the run `title` was refused.
+    fn refuse(&mut self, title: String, why: Refusal) {
         let base = self.delete_layout().sync_dir;
-        self.log.insert(0, Run { title: self.delete_title(a), at: stamp(), base, result: Err(why) });
+        self.log.insert(0, Run { title, at: stamp(), base, result: Err(why) });
         self.log.truncate(LOG_LEN);
         self.show_result = true;
+    }
+
+    /// "Backups…": lists `a`'s backup sets afresh, then opens the Backups list.
+    fn ask_backups(&mut self, ctx: &egui::Context, a: AccountId) {
+        let Some(l) = self.known_layout() else { return };
+        let dir = l.backup_dir_for(&a);
+        let folder = if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) };
+        let label = format!("Reading the backups of {}…", self.accounts.label(&a));
+        self.start(ctx, &label, move |fs| {
+            let sets = osrs_sync::list_backups(fs, &l, &a);
+            Job::BackupsListed { account: a, folder, sets }
+        });
+    }
+
+    /// The Backups list: each set, newest first, with its files; tapping one asks to
+    /// restore it.
+    fn backups_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &self.backups else { return };
+        let title = format!("Backups of {}", self.accounts.label(&d.account));
+        let mut chosen = None;
+        let closed = widgets::list_dialog(ctx, "sync-backups", &title, |ui| {
+            muted(ui, &d.folder);
+            if d.sets.is_empty() {
+                muted(ui, "No backups found.");
+            }
+            muted(ui, "Tap a time to restore its files to the copy in current/.");
+            for (i, s) in d.sets.iter().enumerate() {
+                ui.add_space(4.0);
+                let t = set_time(s);
+                if big_named(ui, &t, &format!("Restore from {t}")) {
+                    chosen = Some(i);
+                }
+                for (k, _, size) in &s.files {
+                    ui.label(RichText::new(set_file(*k, *size)).color(theme::TEXT));
+                }
+            }
+        });
+        if let Some(i) = chosen {
+            let d = self.backups.take().unwrap();
+            let set = d.sets[i].clone();
+            let name = self.accounts.label(&d.account);
+            let mut lines = vec![format!("From {}:", set_time(&set))];
+            lines.extend(set.files.iter().map(|(k, _, size)| set_file(*k, *size)));
+            lines.push(RESTORE_BACKS_UP.into());
+            lines.push(RESTORE_NOT_GAME.into());
+            self.confirm = Some(Confirm {
+                title: format!("Restore these files to {name}'s copy in current/?"),
+                lines,
+                button: "Restore",
+                action: Action::Restore { account: d.account, set },
+                alt: None,
+            });
+        } else if closed {
+            self.backups = None;
+        }
+    }
+
+    /// The open session if it is `a`'s copy in `current/`.
+    fn open_copy_of<'w>(ws: &'w Option<Workspace>, a: &AccountId) -> Option<&'w Workspace> {
+        ws.as_ref().filter(|w| w.session.source.is_current_of(&w.layout, a))
+    }
+
+    /// Restores `set` into `a`'s copy in a job; refused (in Results) while that copy is
+    /// open with unsaved changes. A clean open copy is read again afterwards.
+    fn start_restore(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+        let title = format!("Restore {}", self.accounts.label(&a));
+        let open = Self::open_copy_of(ws, &a);
+        if open.is_some_and(|w| !w.session.dirty().is_empty()) {
+            self.refuse(title, Refusal::Unsaved(self.accounts.label(&a)));
+            return;
+        }
+        let reload = open.map(|w| (w.session.source.clone(), w.layout.clone()));
+        let Some(l) = self.known_layout() else { return };
+        // The name may come from the restored preferences2.dat.
+        self.names_next = true;
+        self.start(ctx, "Restoring…", move |fs| {
+            let result = osrs_sync::restore(fs, &l, &a, &set, now()).map_err(Refusal::from);
+            let wrote = matches!(&result, Ok(r) if r.lines.iter().any(|x| matches!(x.subject, Some(Subject::Copied { .. }))));
+            let reloaded = reload.filter(|_| wrote).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
+            Job::Restored(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, a, reloaded)
+        });
     }
 
     /// Refuses the delete in Results if `a` is open with unsaved changes; true if so.
@@ -796,77 +973,101 @@ impl SyncScreen {
         dirty
     }
 
-    /// Deletes `a`'s game folder in a job (osrs-sync refuses while the game runs, and
-    /// for an account or path that isn't right). Every outcome is shown in Results; the
-    /// accounts are read again afterwards.
-    fn start_delete(&mut self, ctx: &egui::Context, a: AccountId) {
+    /// Deletes `a`'s game folder and copy in a job (osrs-sync refuses while the game runs
+    /// if the game folder is part of it, and for an account or path that isn't right).
+    /// Every outcome is shown in Results; the accounts are read again afterwards, so a
+    /// deleted account leaves the list, the Push dialog and Pull at once.
+    /// Only `parts`, the folders the dialog showed, are deleted.
+    fn start_delete(&mut self, ctx: &egui::Context, a: AccountId, parts: DeleteParts) {
         let l = self.delete_layout();
         let title = self.delete_title(&a);
         self.names_next = false;
         self.start(ctx, "Deleting…", move |fs| {
-            let result = osrs_sync::delete_account(fs, &l, &a).map_err(Refusal::from);
+            let result = osrs_sync::delete_account(fs, &l, &a, parts).map_err(Refusal::from);
             Job::Deleted(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, a)
         });
     }
 
-    /// "Delete…": refused while `a` is open with unsaved changes; else lists its game
-    /// folder, then opens the delete dialog.
+    /// "Delete…": refused while `a` is open with unsaved changes; else finds afresh (not
+    /// from the account list, which may be out of date) its game folder on this side and its
+    /// copy in `current/`, lists what is there, then opens the delete dialog.
     fn ask_delete(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId) {
         if self.refuse_if_unsaved(ws, &a) {
             return;
         }
-        let Some(dir) = a.base(&self.delete_layout()) else {
-            self.refuse_delete(&a, Refusal::Sync(Refused::NoPcClient));
-            return;
-        };
-        let path = if a.place.is_phone() { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
-        let label = format!("Reading {} game folder…", self.accounts.label(&a));
+        let l = self.delete_layout();
+        let game = a.base(&l).filter(|_| a.place.is_phone() == self.phone);
+        let copy = (!l.sync_dir.as_os_str().is_empty()).then(|| l.current_copies(&a));
+        // Phone paths read with `/` (the game folder's always; the copy's on the phone
+        // side, which the desktop's tests of the phone layout show too).
+        let (game_slash, copy_slash) = (a.place.is_phone(), self.phone);
+        let label = format!("Reading {}…", self.accounts.label(&a));
         self.start(ctx, &label, move |fs| {
-            let files = fs
-                .list_dir(&dir)
-                .map(|mut names| {
-                    names.sort();
-                    names.into_iter().map(|n| if fs.is_dir(&dir.join(&n)) { format!("{n}/") } else { n }).collect()
-                })
-                .map_err(|e| e.to_string());
-            Job::DeleteAsk { account: a, path, files }
+            let part = |dir: PathBuf, slash: bool| {
+                let path = if slash { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
+                let files = fs
+                    .list_dir(&dir)
+                    .map(|mut names| {
+                        names.sort();
+                        names.into_iter().map(|n| if fs.is_dir(&dir.join(&n)) { format!("{n}/") } else { n }).collect()
+                    })
+                    .map_err(|e| e.to_string());
+                DeletePart { path, files }
+            };
+            let game = game.filter(|_| osrs_sync::discover(fs, &l).contains(&a)).map(|d| part(d, game_slash));
+            let copy = copy.filter(|d| fs.is_dir(d)).map(|d| part(d, copy_slash));
+            Job::DeleteAsk { account: a, game, copy }
         });
     }
 
-    /// The delete dialog: the folder, its files, the warning and the tick. "Delete for
-    /// good" is refused if the account is open with unsaved changes; else it deletes,
-    /// and only once that is done is the account's session closed (see `poll`).
+    /// The delete dialog: each folder (the game folder, the copy) with its files, the
+    /// warning and the tick. "Delete for good" is refused if the account is open with
+    /// unsaved changes; else it deletes, and only once that is done is the account's
+    /// session closed (see `poll`).
     fn delete_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
         let Some(d) = &mut self.delete else { return };
-        let title = format!("Delete {}'s game folder?", self.accounts.label(&d.account));
+        let what = match (&d.game, &d.copy) {
+            (Some(_), Some(_)) => "game folder and copy",
+            (None, Some(_)) => "copy",
+            _ => "game folder",
+        };
+        let title = format!("Delete {}'s {what}?", self.accounts.label(&d.account));
         let understood = d.understood;
         let choice = widgets::danger_dialog(ctx, "sync-delete", &title, "Delete for good", understood, |ui| {
-            ui.label(RichText::new(&d.path).color(theme::TEXT));
-            match &d.files {
-                Ok(files) => {
-                    muted(ui, "Files that will be deleted:");
-                    if files.is_empty() {
-                        muted(ui, "  (none)");
+            for part in [&d.game, &d.copy].into_iter().flatten() {
+                ui.label(RichText::new(&part.path).color(theme::TEXT));
+                match &part.files {
+                    Ok(files) => {
+                        muted(ui, "Files that will be deleted:");
+                        if files.is_empty() {
+                            muted(ui, "  (none)");
+                        }
+                        for f in files {
+                            ui.label(RichText::new(format!("  {f}")).color(theme::TEXT));
+                        }
                     }
-                    for f in files {
-                        ui.label(RichText::new(format!("  {f}")).color(theme::TEXT));
+                    Err(e) => {
+                        ui.label(RichText::new(format!("Couldn't list its files: {e}")).color(FAIL));
                     }
                 }
-                Err(e) => {
-                    ui.label(RichText::new(format!("Couldn't list its files: {e}")).color(FAIL));
-                }
+                ui.add_space(4.0);
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new(DELETE_WARNING).color(FAIL));
+            if let Some(side) = d.elsewhere {
+                let note = format!("Only the copy in current/ is deleted; the game folder on the {side} is not touched.");
+                ui.label(RichText::new(note).color(theme::TEXT));
+            }
+            let warning = if d.game.is_some() { DELETE_WARNING } else { DELETE_UNDONE };
+            ui.label(RichText::new(warning).color(FAIL));
             ui.label(RichText::new(DELETE_KEPT).color(theme::TEXT));
             ui.add_space(4.0);
             widgets::checkbox(ui, &mut d.understood, DELETE_TICK);
         });
         match choice {
             Some(true) => {
-                let a = self.delete.take().unwrap().account;
-                if !self.refuse_if_unsaved(ws, &a) {
-                    self.start_delete(ctx, a);
+                let d = self.delete.take().unwrap();
+                let parts = DeleteParts { game: d.game.is_some(), copy: d.copy.is_some() };
+                if !self.refuse_if_unsaved(ws, &d.account) {
+                    self.start_delete(ctx, d.account, parts);
                 }
             }
             Some(false) => self.delete = None,
@@ -932,11 +1133,12 @@ impl SyncScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, names, root } => {
+            Job::Status { found, rows, copies, backups, names, root } => {
                 self.no_root = !root;
                 self.status = rows;
                 self.accounts.found = found;
                 self.accounts.copies = copies;
+                self.accounts.backups = backups;
                 if let Some(names) = names {
                     self.accounts.names = names.into_iter().collect();
                 }
@@ -949,10 +1151,26 @@ impl SyncScreen {
                 self.show_result = true;
             }
             Job::Deleted(run, a) => {
-                let deleted = run.result.as_ref().is_ok_and(|r| r.lines.iter().any(|l| l.subject == Some(Subject::Deleted(a.clone()))));
-                // Its game folder is gone: close the account's session, unless it was
-                // edited meanwhile (on another screen), which keeps the edits.
-                if deleted && Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
+                // Which of its folders are gone.
+                let (game, copy) = run
+                    .result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.lines.iter().find_map(|l| match &l.subject {
+                        Some(Subject::Deleted { account, game, copy }) if *account == a => Some((*game, *copy)),
+                        _ => None,
+                    }))
+                    .unwrap_or_default();
+                // The open session's folder is gone: close it, unless it was edited
+                // meanwhile (on another screen), which keeps the edits.
+                let close = Self::open_for(ws, &a).is_some_and(|w| {
+                    let gone = match &w.session.source {
+                        SaveTarget::Game(_) => game,
+                        SaveTarget::Folder { .. } => copy,
+                    };
+                    gone && w.session.dirty().is_empty()
+                });
+                if close {
                     *ws = None;
                     out.opened = true;
                 }
@@ -980,8 +1198,41 @@ impl SyncScreen {
                 out.fonts = built.map(fonts::to_rs_fonts);
                 refresh = false;
             }
-            Job::DeleteAsk { account, path, files } => {
-                self.delete = Some(DeleteDialog { account, path, files, understood: false });
+            Job::BackupsListed { account, folder, sets } => {
+                self.backups = Some(BackupsDialog { account, folder, sets });
+                refresh = false;
+            }
+            Job::Restored(mut run, a, reloaded) => {
+                // Read again only if it is still that copy, still with no unsaved changes.
+                let open = Self::open_copy_of(ws, &a);
+                let still_clean = open.is_some_and(|w| w.session.dirty().is_empty());
+                match reloaded {
+                    Some(w) if still_clean => {
+                        *ws = Some(*w);
+                        out.opened = true;
+                    }
+                    // Edited while the restore ran: the edits stay, and Results says so.
+                    Some(_) if open.is_some() => {
+                        if let Ok(rep) = &mut run.result {
+                            let text = format!("{}: {NOT_RELOADED}", self.accounts.label(&a));
+                            rep.lines.push(ReportLine { ok: true, text, subject: None });
+                        }
+                    }
+                    _ => {}
+                }
+                self.log.insert(0, run);
+                self.show_result = true;
+            }
+            Job::DeleteAsk { account, game, copy } => {
+                if game.is_none() && copy.is_none() {
+                    let name = self.accounts.label(&account);
+                    self.refuse_delete(&account, Refusal::NothingToDelete(name));
+                } else {
+                    let other_side = account.place.is_phone() != self.phone;
+                    let side = if account.place.is_phone() { "phone" } else { "PC" };
+                    let elsewhere = (game.is_none() && other_side).then_some(side);
+                    self.delete = Some(DeleteDialog { account, game, copy, elsewhere, understood: false });
+                }
                 refresh = false;
             }
         }
@@ -997,7 +1248,7 @@ impl SyncScreen {
         let mut out = Outcome::default();
         let ctx = ui.ctx().clone();
         self.poll(&ctx, ws, &mut out);
-        let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && !self.force_close;
+        let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && self.backups.is_none() && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some((label, _)) = &self.job {
@@ -1085,6 +1336,7 @@ impl SyncScreen {
         });
         self.push_dialog(&ctx, ws);
         self.delete_dialog(&ctx, ws);
+        self.backups_dialog(&ctx);
         self.force_close_dialog(&ctx);
         self.confirm_dialog(&ctx, ws, &mut out);
         out
@@ -1157,7 +1409,7 @@ impl SyncScreen {
     /// Every known account by name, with its game folder (if found on this side) and its
     /// working copy in `current/`.
     fn account_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ws: &mut Option<Workspace>, idle: bool) {
-        let all = self.accounts.all();
+        let all = self.accounts.listed();
         if all.is_empty() {
             // The no-root note above already says why none are found.
             if self.phone && self.no_root {
@@ -1170,24 +1422,39 @@ impl SyncScreen {
         for a in all {
             let label = self.accounts.label(&a);
             ui.add_space(2.0);
-            ui.label(RichText::new(&label).color(theme::TEXT));
-            let (mut game, mut copy, mut delete) = (false, false, false);
+            let only_backups = self.accounts.backups_only(&a);
+            let heading = if only_backups { format!("{label} (backups only)") } else { label.clone() };
+            ui.label(RichText::new(heading).color(theme::TEXT));
+            let (mut game, mut copy, mut delete, mut backups) = (false, false, false, false);
             let found = self.accounts.found.contains(&a);
+            let has_backups = self.accounts.backups.contains(&a);
             ui.horizontal_wrapped(|ui| {
                 if found {
                     game = button_named(ui, idle, "Game folder", &format!("Open {label} game folder"));
                 }
-                copy = button_named(ui, idle, "Copy in current/", &format!("Open {label} copy"));
+                if !only_backups {
+                    copy = button_named(ui, idle, "Copy in current/", &format!("Open {label} copy"));
+                }
+                if has_backups {
+                    backups = button_named(ui, idle, "Backups…", &format!("Show backups of {label}"));
+                }
             });
-            // Destructive: on a row of its own, left-aligned, a gap below the Open buttons.
-            if found {
-                ui.add_space(ui.spacing().item_spacing.y);
-                let row = vec2(ui.available_width(), widgets::min_touch());
-                ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let name = format!("Delete {label} game folder");
-                    delete = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::danger_button_named(ui, "Delete…", &name)).clicked();
-                });
+            if backups {
+                self.ask_backups(ctx, a);
+                continue;
             }
+            // Nothing to delete: its backups are always kept.
+            if only_backups {
+                continue;
+            }
+            // Destructive: on a row of its own, left-aligned, a gap below the Open buttons.
+            // It deletes the game folder and the copy, so every row has one.
+            ui.add_space(ui.spacing().item_spacing.y);
+            let row = vec2(ui.available_width(), widgets::min_touch());
+            ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let name = format!("Delete {label}");
+                delete = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::danger_button_named(ui, "Delete…", &name)).clicked();
+            });
             if delete {
                 self.ask_delete(ctx, ws, a);
                 continue;
@@ -1339,7 +1606,7 @@ impl SyncScreen {
                 ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
                 match &run.result {
                     Err(r) => {
-                        ui.label(RichText::new(format!("Refused: {}", refused_text(r, &label))).color(FAIL));
+                        ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
                         if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && big(ui, idle, FORCE_BUTTON) {
                             ask_force = true;
                         }
@@ -1349,7 +1616,7 @@ impl SyncScreen {
                             // Backups and skips are the quieter lines; copies and failures stand out.
                             let color = match (&l.subject, l.ok) {
                                 (_, false) => FAIL,
-                                (Some(Subject::Backup(_) | Subject::Skipped { .. }), true) => theme::MUTED,
+                                (Some(Subject::Backup(_) | Subject::BackedUp { .. } | Subject::Skipped { .. }), true) => theme::MUTED,
                                 _ => theme::TEXT,
                             };
                             ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
@@ -1448,6 +1715,15 @@ impl SyncScreen {
         self.job = Some(("Vanishing…".into(), rx));
     }
 
+    /// Finishes a restore of `a`'s copy with `report`, as the background job would,
+    /// having read the open copy again (as it does when that copy was clean at the start).
+    pub(crate) fn finish_restore_for_test(&mut self, a: AccountId, report: Report, reloaded: Workspace) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let run = Run { title: format!("Restore {}", self.accounts.label(&a)), at: stamp(), base: reloaded.layout.sync_dir.clone(), result: Ok(report) };
+        tx.send(Job::Restored(run, a, Some(Box::new(reloaded)))).unwrap();
+        self.job = Some(("Restoring…".into(), rx));
+    }
+
     /// Shows the phone's controls (Android's) on desktop.
     pub(crate) fn set_phone_for_test(&mut self) {
         self.phone = true;
@@ -1480,6 +1756,16 @@ impl SyncScreen {
         self.push.as_ref().map(|d| (d.source.clone(), d.targets.clone()))
     }
 
+    /// The line texts of run `n` in Results (0 is the newest), as shown.
+    pub(crate) fn run_lines_for_test(&self, n: usize) -> Vec<String> {
+        let run = &self.log[n];
+        let label = |a: &AccountId| self.accounts.label(a);
+        match &run.result {
+            Ok(rep) => rep.lines.iter().map(|l| line_text(l, &run.base, &label)).collect(),
+            Err(r) => vec![refusal_line(r, &label)],
+        }
+    }
+
     pub(crate) fn busy_for_test(&self) -> bool {
         self.job.is_some()
     }
@@ -1500,11 +1786,20 @@ pub fn rel_to(base: &Path, p: &Path) -> String {
     }
 }
 
+/// A refused run's line in Results: "Refused: <why>", or "<name>: nothing to delete".
+fn refusal_line(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
+    match r {
+        Refusal::NothingToDelete(_) => refused_text(r, label),
+        _ => format!("Refused: {}", refused_text(r, label)),
+    }
+}
+
 /// Why a run was refused, naming an account by `label`.
 fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
     match r {
         Refusal::Sync(r) => sync_refused_text(r, label),
         Refusal::Unsaved(name) => format!("{name} is open with unsaved changes; Save or Discard them first"),
+        Refusal::NothingToDelete(name) => format!("{name}: nothing to delete"),
     }
 }
 
@@ -1549,7 +1844,27 @@ pub fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) -> Stri
         Some(Subject::Created { from, to }) => format!("{} (new file)", copy(from, to)),
         Some(Subject::Skipped { account, name }) => format!("{}: no {name} (skipped)", label(account)),
         Some(Subject::Backup(p)) => format!("Backup: {}", rel_to(base, p)),
-        Some(Subject::Deleted(a)) => format!("{}: deleted users/{}/", label(a), a.id),
+        Some(Subject::Deleted { account: a, game, copy }) => {
+            let mut parts = Vec::new();
+            if *game {
+                parts.push(format!("users/{}/", a.id));
+            }
+            if *copy {
+                parts.push(format!("current/{}/", a.key()));
+            }
+            format!("{}: deleted {}", label(a), parts.join(" and "))
+        }
+        Some(Subject::RestoreStopped { account, file, done, backups }) => {
+            osrs_sync::restore_stopped_text(&label(account), account, file, done, backups)
+        }
+        Some(Subject::BackedUp { name, to }) => format!("backed up {name} -> {}", rel_to(base, to)),
+        Some(Subject::Restored { account, files, at }) => format!(
+            "{}: restored {} from {} to current/{}/. Push to put them in the game.",
+            label(account),
+            files.join(", "),
+            at.format("%Y-%m-%d %H:%M:%S"),
+            account.key()
+        ),
         None => l.text.clone(),
     }
 }

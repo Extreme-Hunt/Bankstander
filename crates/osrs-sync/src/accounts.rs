@@ -45,6 +45,22 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     found
 }
 
+/// Every account with at least one backup the app can restore in `osrs_backups/<key>/`
+/// (see `backup::parse_backup_name`), whether or not it still has a game folder or a
+/// copy. Folders that aren't account keys (opened plain folders back up into
+/// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the names.
+pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
+    let root = l.sync_dir.join("osrs_backups");
+    let keys = fs.list_dir(&root).unwrap_or_default();
+    let has_backup = |a: &AccountId| {
+        let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
+        names.iter().any(|n| crate::backup::parse_backup_name(n).is_some())
+    };
+    let mut found: Vec<AccountId> = keys.iter().filter_map(|k| AccountId::from_key(k)).filter(has_backup).collect();
+    sort_accounts(&mut found);
+    found
+}
+
 /// The account's name from its `preferences2.dat` bytes (key `0x0234`), trimmed, with
 /// the game's non-breaking spaces as plain spaces. `None` if missing or blank.
 pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
@@ -64,16 +80,22 @@ pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, 
     p.to_bytes()
 }
 
-/// Each account's name, read from its game folder's preferences2.dat, or else from
-/// its `current/` copy.
+/// Each account's name, read from its game folder's preferences2.dat, else from its
+/// `current/` copy, else from its preferences2 backups, newest first, the first that
+/// has a name (an account with only backups left).
 pub fn read_names(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<(AccountId, Option<String>)> {
     let kind = FileKind::Preferences2;
+    let name_in = |p: &std::path::Path| fs.read(p).ok().and_then(|b| account_name(&b));
     accts
         .iter()
         .map(|a| {
             let game = a.base(l).map(|b| b.join(kind.file_name()));
             let copy = l.current_path(a, kind);
-            let n = game.iter().chain(std::iter::once(&copy)).find_map(|p| fs.read(p).ok().and_then(|b| account_name(&b)));
+            let n = game
+                .iter()
+                .chain(std::iter::once(&copy))
+                .find_map(|p| name_in(p))
+                .or_else(|| crate::backup::backups_newest_first(fs, l, a, kind).iter().find_map(|p| name_in(p)));
             (a.clone(), n)
         })
         .collect()
@@ -279,5 +301,38 @@ pub(crate) mod tests {
         fs.put(&format!("{SYNC}/current/notakey/entryswaps.dat"), b"x");
         fs.put(&format!("{SYNC}/current/u0-1/other.dat"), b"x");
         assert_eq!(accounts_with_copies(&fs, &l), vec![b(), a(), c(), pc_a()]);
+    }
+
+    #[test]
+    fn backups_only_account_listed() {
+        let (fs, l) = seeded();
+        assert!(accounts_with_backups(&fs, &l).is_empty());
+        let gone = AccountId::new(Place::U0, "42");
+        let bdir = |a: &AccountId| norm(&l.backup_dir_for(a));
+        // Its game folder and copy are gone; only backups are left.
+        let named = |n: &str| {
+            let mut p = osrs_formats::Prefs::parse(PREFS_U0).unwrap();
+            p.set(NAME_KEY, osrs_formats::Value::Str(n.into()));
+            p.to_bytes().unwrap()
+        };
+        fs.put(&format!("{}/preferences2_20261201_100000.dat", bdir(&gone)), &named("Old Name"));
+        fs.put(&format!("{}/preferences2_20261205_100000.dat", bdir(&gone)), &named("New Name"));
+        fs.put(&format!("{}/entryswaps_20261206_100000.dat", bdir(&gone)), b"x");
+        // The newest one has no name (and one is unreadable): the newest named one counts.
+        fs.put(&format!("{}/preferences2_20261206_100000.dat", bdir(&gone)), &named(""));
+        fs.put(&format!("{}/preferences2_20261207_100000.dat", bdir(&gone)), b"junk");
+        fs.put(&format!("{}/entryswaps_20261203_100000.dat", bdir(&c())), b"x");
+        // Not listed: a folder of no account, a key folder without restorable backups.
+        fs.put(&format!("{SYNC}/osrs_backups/stuff/entryswaps_20261203_100000.dat"), b"x");
+        fs.put(&format!("{}/entryswaps_u0_20261203_100000.dat", bdir(&b())), b"x");
+        fs.mkdir(&bdir(&pc_a()));
+        assert_eq!(accounts_with_backups(&fs, &l), vec![gone.clone(), c()]);
+        // Its name comes from the newest preferences2 backup; the others' as before.
+        let names = read_names(&fs, &l, &[gone.clone(), c()]);
+        assert_eq!(names[0].1.as_deref(), Some("New Name"));
+        assert_eq!(names[1].1, Some(format!("game:{}", c().key())));
+        assert_eq!(display_names(&names)[0], "New Name · u0");
+        // No backups folder at all: none.
+        assert!(accounts_with_backups(&MemFs::new(), &l).is_empty());
     }
 }

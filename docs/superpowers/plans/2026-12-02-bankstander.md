@@ -1644,6 +1644,97 @@ Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankst
 
 ---
 
+### Task 12r: Delete covers the copy too; no deleted account in Pull/Push
+
+**Source:** the user, 2026-12-07, with a screenshot of the Sync account list. The user said: "I was able to delete the data, however I've noticed when pulling it would also try to pull data from the deleted game folder, as well as pushing to it until I closed and reopened the app after a game folder delete. It also shows still the button for the copy in current for other alt, which I think the delete button should cover, it should cover both."
+
+**Bug:** after "Delete…", Pull and Push still included the deleted account until the app restarted.
+- `ops::pull`/`push` call `discover()` fresh, so the stale account comes from somewhere else. The candidates are:
+  - a cache in RootFs (listing or `info`)
+  - the editor's `Accounts` state, used for the Push target list or for Pull's labels
+  - a delete that didn't really remove the folder until later
+- **Find the root cause first** (systematic debugging) and write a failing test that reproduces it: discover, delete, then Pull/Push.
+- After a successful delete, the account must be gone from every list and every job until the folder reappears.
+
+**Delete covers both:**
+- "Delete…" removes the account's game folder **and** its working copy `current/<key>/`, whichever of the two exist.
+- An account that only has a copy left gets "Delete…" too. That is Test Alt · u0 in the screenshot.
+- **Backups in `osrs_backups/<key>/` are always kept.**
+- The dialog lists both paths that will be deleted and keeps the tick. Its note becomes: "The backups in osrs_backups/ are kept, so you can restore from them."
+- The refusal rules from 12l still apply:
+  - the game must not be running, but only when the game folder is part of the delete
+  - unsaved edits block the delete
+  - a clean open session is closed only after a successful delete
+  - paths are validated exactly: the game folder as today, and the copy as exactly `<sync>/current/<key>` with a valid key
+- The Results line reads "<name>: deleted users/<id>/ and current/<key>/" (or just the part that existed).
+- **Interface:** `delete_account` returns which parts it removed.
+
+**Files:**
+- `osrs-sync/src/{ops,accounts,rootfs,fs}.rs`
+- `bankstander/src/ui/sync.rs`
+- the spec addendum: update section 2 for "both" and record the user's request
+
+- [ ] **Step 1: Write the failing tests:**
+  - `deleted_account_absent_from_pull_and_push_without_restart` (harness: delete, then Pull, then the Push dialog targets)
+  - `delete_removes_game_folder_and_copy_keeps_backups`
+  - `copy_only_account_has_delete`
+  - `delete_copy_only_skips_game_running_check`
+  - `delete_copy_path_validated`
+  - The layout test still passes at all 3 sizes.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Commit, then build the signed APK.
+- [ ] **Step 5: Commit:** `git commit -m "Delete removes the game folder and the copy; deleted accounts leave Pull and Push at once"`
+
+---
+
+### Task 12s: Restore from the app's backups
+
+**Source:** the user, 2026-12-07: "Also would it be possible to restore from a backup made in the app?"
+
+**What the backups are today:** `osrs_backups/<key>/<stem>_<YYYYMMDD_HHMMSS>.dat`, written by Pull (the old copy), Push and Save (the old game file), and copy saves (see `backup.rs`).
+
+**Behaviour (the controller's calls):**
+- **Where:** each account row on the Sync screen gets "Backups…", shown when `osrs_backups/<key>/` has at least one backup.
+  - Accounts that only have backups left (no game folder, no copy) are listed too, under the same name rules, with "(backups only)".
+  - Their name comes from the newest `preferences2` backup.
+- **The Backups screen:**
+  - A dialog/panel lists the backups newest first, grouped by timestamp. One row per timestamp shows the time ("2026-12-07 18:52:04") and the files in that group (entryswaps, entryswapsalt, preferences2) with their sizes.
+  - It fits 360 px and scrolls.
+- **Restore:**
+  - Tapping a group opens a confirm: "Restore these files to <name>'s copy in current/?", listing the files. The copy's current files are backed up first. Buttons: "Restore" and "Cancel".
+  - Restore writes the chosen backup files into `current/<key>/` under the game file names (`entryswaps.dat` …), creating the folder if needed.
+  - It never writes into the game folder. To put the files in the game, the user pushes as usual.
+  - The Results line reads "<name>: restored <files> from <time> to current/<key>/. Push to put them in the game."
+- **Safety:**
+  - Only files from `osrs_backups/<key>/` whose names parse as `<known stem>_<timestamp>.dat` are offered.
+  - The copy's current files are backed up before they are overwritten.
+  - It is refused while that account's copy is open with unsaved edits. A clean open copy session is reloaded afterwards.
+- **Interfaces:**
+  - `osrs_sync::list_backups(fs, l, a) -> Vec<BackupSet { at: NaiveDateTime, files: Vec<(FileKind, PathBuf, u64)> }>`
+  - `osrs_sync::restore(fs, l, a, set, now) -> Result<Report, Refused>`
+  - `accounts::backup_only_accounts(fs, l)`, or extend discovery listing with a flag.
+
+**Files:**
+- `osrs-sync/src/{backup,ops,accounts,lib}.rs`
+- `bankstander/src/ui/sync.rs`
+- `ui::widgets`, if a list dialog is needed
+
+- [ ] **Step 1: Write the failing tests:**
+  - `list_backups_groups_by_timestamp_newest_first` (ignores files that don't parse)
+  - `restore_writes_copy_and_backs_up_old`
+  - `restore_never_touches_game_folder`
+  - `restore_refused_with_unsaved_copy`
+  - `backups_only_account_listed`
+  - `backups_dialog_lists_and_confirms` (harness)
+  - The layout test still passes at all 3 sizes, with a backups list.
+- [ ] **Step 2: Run them and confirm they fail.**
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run them and confirm they pass.** Commit, then build the signed APK.
+- [ ] **Step 5: Commit:** `git commit -m "Restore an account's copy from the app's backups"`
+
+---
+
 ### Task 13: In-game verification of tag features (user checkpoint)
 
 **Files:**

@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(su_args(&s, true)[2], s);
         assert_eq!(su_args(&s, false)[1], format!("nsenter -t 1 -m -- sh -c {}", sh_quote(&s)));
         // Only a plain absolute path is ever handed to rm -rf.
-        for p in ["/data/user/0/x/users/1", "/a b/c's/2"] {
+        for p in ["/data/user/0/x/users/1", "/a b/c's/2", "/storage/emulated/0/Documents/bankstander/current/u0-1"] {
             assert!(plain_abs_path(p.as_ref()), "{p}");
         }
         for p in ["", "/", "relative/1", "/a/../1", "/a/./1", "//", "/a//1"] {

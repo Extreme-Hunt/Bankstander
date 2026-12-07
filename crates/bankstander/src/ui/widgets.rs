@@ -712,6 +712,12 @@ pub fn dialog(
     dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, body).map(|c| c == Some(0))
 }
 
+/// A modal that only shows `body` (scrolled when taller than the screen allows), whose
+/// own buttons act; its one button, Cancel, closes it. `true` once closed or dismissed.
+pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
+    dialog_choice(ctx, id, title, &[], true, false, body).is_some()
+}
+
 /// [`dialog`] for an action that destroys something for good: `danger_label` is a red
 /// button, and Cancel is the default (the primary button, focused when the dialog
 /// opens, so Enter cancels).
