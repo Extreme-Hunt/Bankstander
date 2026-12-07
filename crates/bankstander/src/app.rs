@@ -24,6 +24,17 @@ use crate::ui::{theme, widgets};
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
 
+/// What this frame's Back press does (see [`App::begin_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Back {
+    /// No press, or it is ignored.
+    None,
+    /// It closes the dialog, popup or menu open on top.
+    Closing,
+    /// Nothing was open: unless a dialog takes it, go to Sync or the background.
+    Unclaimed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     Sync,
@@ -133,6 +144,8 @@ pub struct App {
     menus_unchecked: bool,
     /// Where those runs download from (OpenRS2; tests swap in their own).
     menus_source: menus::Source,
+    /// How often Back sent the app to the background (see [`App::send_to_background`]).
+    backgrounded: u32,
 }
 
 impl App {
@@ -179,6 +192,7 @@ impl App {
             menus_forced: false,
             menus_unchecked: false,
             menus_source: menus::Source::OPENRS2,
+            backgrounded: 0,
             fonts,
             fonts_ppp: ctx.pixels_per_point(),
             labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
@@ -310,8 +324,68 @@ impl App {
         #[cfg(target_os = "android")]
         self.refresh_safe_area(ui.ctx(), full.size());
         ui.painter().rect_filled(full, 0.0, theme::BG);
-        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(insets::shrink(full, self.safe_area)));
+        let safe = insets::shrink(full, self.safe_area);
+        widgets::set_safe_rect(ui.ctx(), safe);
+        let back = self.begin_back(ui.ctx());
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        if back == Back::Unclaimed {
+            self.back_fallback(ui.ctx());
+        }
+    }
+
+    /// Takes this frame's Back presses (Android's Back arrives as `Key::BrowserBack`).
+    /// Back closes the topmost dialog, popup or menu as Cancel would: it becomes an
+    /// Escape press, which egui's modals and popups close on (a modal only when it is
+    /// the topmost one, and never while a popup is open over it). A dialog never
+    /// confirms on Escape. While a run is in progress Back does nothing.
+    fn begin_back(&mut self, ctx: &egui::Context) -> Back {
+        let presses = ctx.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
+        if presses == 0 || self.sync.busy() {
+            return Back::None;
+        }
+        // Open last frame: a popup or menu (closes on Escape without consuming it), or
+        // a modal (consumes it). Either way the press is spent on closing it.
+        let open = egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+        });
+        if open {
+            Back::Closing
+        } else {
+            Back::Unclaimed
+        }
+    }
+
+    /// Back with nothing open to close: the next step, unless something this frame took
+    /// the Escape (e.g. egui cancelling a drag). Another tab goes to Sync; Sync sends
+    /// the app to the background. Never discards anything.
+    fn back_fallback(&mut self, ctx: &egui::Context) {
+        let taken = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if taken {
+            return;
+        }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if self.screen != Screen::Sync {
+            self.screen = Screen::Sync;
+            ctx.request_repaint();
+        } else {
+            self.send_to_background();
+        }
+    }
+
+    /// Moves the app to the background (Android `moveTaskToBack`); elsewhere it does
+    /// nothing but count (tests read the count).
+    fn send_to_background(&mut self) {
+        self.backgrounded += 1;
+        #[cfg(target_os = "android")]
+        crate::android::move_to_back();
     }
 
     /// Re-reads the system insets: every frame until they have settled after start,

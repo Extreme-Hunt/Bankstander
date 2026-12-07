@@ -127,7 +127,7 @@ fn open_list_shows_all_accounts_by_name() {
 }
 
 #[test]
-fn push_dialog_targets_and_presets() {
+fn push_dialog_has_no_presets() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-push-dialog", fs, l);
     for old in ["Push each", "Push u0 -> both", "Push u10 -> both"] {
@@ -135,14 +135,16 @@ fn push_dialog_targets_and_presets() {
     }
     press_label(&mut h, "Push…");
     h.run_steps(4);
-    // It opens on "each to itself", every discovered account ticked.
+    // It opens on "each account's own copy", every discovered account ticked.
     assert_eq!(dialog(&h), (None, all(true)));
     assert!(h.query_by_role_and_label(Role::RadioButton, "Each account's own copy").is_some());
     for label in four_labels() {
         assert!(h.query_by_role_and_label(Role::CheckBox, &label).is_some(), "target {label}");
         assert!(h.query_by_role_and_label(Role::RadioButton, &format!("{label} copy")).is_some(), "source {label}");
     }
-    assert!(h.get_by_label("This account to all").accesskit_node().is_disabled(), "needs one account as the source");
+    for gone in ["Each to itself", "This account to all"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} is gone");
+    }
     press_role(&mut h, Role::CheckBox, "Test Alt · u10");
     let mut want = all(true);
     want[3].1 = false;
@@ -152,15 +154,11 @@ fn push_dialog_targets_and_presets() {
     press_role(&mut h, Role::RadioButton, "Test Main · u0 copy");
     let main = AccountId::fixture(Place::U0);
     assert_eq!(dialog(&h), (Some(main.clone()), want));
-    press_label(&mut h, "This account to all");
-    assert_eq!(dialog(&h), (Some(main), all(true)));
-    press_label(&mut h, "Each to itself");
-    assert_eq!(dialog(&h), (None, all(true)));
-    // Nothing ticked: nothing to push.
-    for label in four_labels() {
-        press_role(&mut h, Role::CheckBox, &label);
+    // Nothing ticked: nothing to push (u10 is already unticked).
+    for label in &four_labels()[..3] {
+        press_role(&mut h, Role::CheckBox, label);
     }
-    assert_eq!(dialog(&h), (None, all(false)));
+    assert_eq!(dialog(&h), (Some(main), all(false)));
     assert!(h.get_by_label("Next").accesskit_node().is_disabled());
     press_label(&mut h, "Cancel");
     h.run_steps(2);
@@ -178,7 +176,6 @@ fn push_confirm_lists_targets() {
         press_label(h, "Push…");
         h.run_steps(4);
         press_role(h, Role::RadioButton, "Test Main · u0 copy");
-        press_label(h, "This account to all");
         press_role(h, Role::CheckBox, "Test Alt · u10");
         press_label(h, "Next");
         h.run_steps(3);
@@ -315,7 +312,6 @@ fn main_to_all(h: &mut AppHarness) {
     press_label(h, "Push…");
     h.run_steps(4);
     press_role(h, Role::RadioButton, "Test Main · u0 copy");
-    press_label(h, "This account to all");
     press_label(h, "Next");
     h.run_steps(3);
 }
@@ -337,12 +333,12 @@ fn main_copy(fs: &MemFs, l: &Layout) -> Vec<u8> {
 #[test]
 fn push_confirm_warns_of_unsaved_edits_in_a_pushed_copy() {
     let (mut h, _fs, _l) = dirty_main_copy("acct-unsaved-warn");
-    // "Each to itself" pushes the main account's own copy too.
+    // Each account's own copy pushes the main account's own copy too.
     press_label(&mut h, "Push…");
     h.run_steps(4);
     press_label(&mut h, "Next");
     h.run_steps(3);
-    assert!(shown(&h, UNSAVED), "each to itself");
+    assert!(shown(&h, UNSAVED), "each account's own copy");
     assert!(h.query_by_label("Save and push").is_some() && h.query_by_label("Push without them").is_some());
     press_label(&mut h, "Cancel");
     h.run_steps(3);
@@ -431,7 +427,7 @@ fn pushed_prefs(copy: &[u8], a: &AccountId, name: &str) -> Vec<u8> {
 const TICK: &str = "I understand this can't be undone";
 const WARNING: &str = "This can't be undone. The game makes a new folder with default settings the next time this account logs in here.";
 const UNDONE: &str = "This can't be undone.";
-const KEPT: &str = "The backups in osrs_backups/ are kept, so you can restore from them.";
+const BACKUPS_GO: &str = "Its backups in osrs_backups/ are deleted too, so nothing can be restored afterwards.";
 
 /// Every file under `a`'s game folder.
 fn game_files(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<String> {
@@ -465,12 +461,12 @@ fn delete_needs_tick() {
     fs.put(&format!("{}/extra/notes.txt", norm(&main.base(&l).unwrap())), b"x");
     let mut h = phone_on("acct-delete-tick", fs.clone(), l.clone());
     ask_delete(&mut h, "Test Main · u0");
-    assert!(shown(&h, "Delete Test Main · u0's game folder?"));
+    assert!(shown(&h, "Delete Test Main · u0 permanently"));
     assert!(shown(&h, &norm(&main.base(&l).unwrap())), "the full path");
     for f in ["entryswaps.dat", "entryswapsalt.dat", "preferences2.dat", "extra/"] {
         assert!(shown(&h, &format!("  {f}")), "lists {f}");
     }
-    assert!(shown(&h, WARNING) && shown(&h, KEPT));
+    assert!(shown(&h, WARNING) && !shown(&h, BACKUPS_GO), "no backups to delete");
     assert!(!delete_enabled(&h), "needs the tick");
     press_role(&mut h, Role::CheckBox, TICK);
     assert!(delete_enabled(&h));
@@ -829,19 +825,22 @@ fn deleted_account_absent_from_pull_and_push_without_restart() {
     press_label(&mut h, "Pull");
     wait_idle(&mut h);
     let backups = format!("{}/", norm(&l.backup_dir_for(&x)));
-    let kept: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups)).collect();
-    assert!(!kept.is_empty(), "a backup to keep");
+    assert!(fs.paths().iter().any(|p| p.starts_with(&backups)), "a backup to delete");
     ask_delete(&mut h, "Test Alt · u0");
-    assert!(shown(&h, "Delete Test Alt · u0's game folder and copy?"));
-    // Both paths, each with its files.
+    assert!(shown(&h, "Delete Test Alt · u0 permanently"));
+    // All three paths, each with its files.
     assert!(shown(&h, &norm(&x.base(&l).unwrap())));
     assert!(shown(&h, &norm(&l.current_copies(&x))));
-    assert!(shown(&h, KEPT) && shown(&h, WARNING));
+    assert!(shown(&h, &norm(&l.backup_dir_for(&x))));
+    assert!(shown(&h, BACKUPS_GO) && shown(&h, WARNING));
     press_role(&mut h, Role::CheckBox, TICK);
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
     assert_eq!(results(&h)[0], "Delete Test Alt · u0");
-    assert_eq!(newest_run(&h)[0], "Test Alt · u0: deleted users/12222222222222222222/ and current/u0-12222222222222222222/");
+    assert_eq!(
+        newest_run(&h)[0],
+        "Test Alt · u0: deleted users/12222222222222222222/, current/u0-12222222222222222222/ and osrs_backups/u0-12222222222222222222/"
+    );
     // Gone from the list, without a restart.
     for gone in ["Open Test Alt · u0 copy", "Open Test Alt · u0 game folder", "Delete Test Alt · u0", "Test Alt · u0"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
@@ -864,9 +863,8 @@ fn deleted_account_absent_from_pull_and_push_without_restart() {
     assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u0 copy").is_none());
     assert!(h.query_by_role_and_label(Role::CheckBox, "Test Alt · u0").is_none());
     assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u10 copy").is_some());
-    // The backups are kept.
-    let after: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups)).collect();
-    assert_eq!(after, kept);
+    // The backups are gone too.
+    assert!(!fs.paths().iter().any(|p| p.starts_with(&backups)));
 }
 
 #[test]
@@ -886,13 +884,14 @@ fn copy_only_account_has_delete() {
     wait_idle(&mut h);
     assert!(source(&h).is_current_of(&l, &x));
     ask_delete(&mut h, "Test Alt · u0");
-    assert!(shown(&h, "Delete Test Alt · u0's copy?"));
+    assert!(shown(&h, "Delete Test Alt · u0 permanently"));
     assert!(shown(&h, &copy), "the copy's path");
+    assert!(shown(&h, &norm(&l.backup_dir_for(&x))), "the backups' path");
     assert!(!shown(&h, &norm(&x.base(&l).unwrap())), "no game folder to list");
-    for f in ["entryswaps.dat", "preferences2.dat"] {
+    for f in ["entryswaps.dat", "preferences2.dat", "entryswaps_20261207_120000.dat"] {
         assert!(shown(&h, &format!("  {f}")), "lists {f}");
     }
-    assert!(shown(&h, KEPT));
+    assert!(shown(&h, BACKUPS_GO));
     // No game folder in it: the short warning, and no note about another side's folder.
     assert!(shown(&h, UNDONE) && !shown(&h, WARNING));
     assert!(!h.query_all_by_label_contains("is not touched").any(|_| true));
@@ -902,10 +901,10 @@ fn copy_only_account_has_delete() {
     fs.set_running(true);
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
-    assert_eq!(newest_run(&h)[0], "Test Alt · u0: deleted current/u0-12222222222222222222/");
+    assert_eq!(newest_run(&h)[0], "Test Alt · u0: deleted current/u0-12222222222222222222/ and osrs_backups/u0-12222222222222222222/");
     assert!(app(&h).ws.is_none(), "the clean session of the copy was closed");
     assert!(fs.paths().iter().all(|p| !p.starts_with(&format!("{copy}/"))));
-    assert_eq!(fs.get(&backup).unwrap(), b"bk", "backups kept");
+    assert!(fs.get(&backup).is_none(), "backups deleted");
     assert!(h.query_by_label("Open Test Alt · u0 copy").is_none(), "gone from the list");
     // The others are untouched.
     for (a, _) in four() {
@@ -926,7 +925,7 @@ fn delete_dialog_finds_parts_afresh_and_nothing_to_delete() {
     // The account logs in on the phone: the game makes its folder again, unseen by the list.
     fs.put(&game_file(&l, &x, FileKind::Preferences2), &prefs_named("Test Alt"));
     ask_delete(&mut h, "Test Alt · u0");
-    assert!(shown(&h, "Delete Test Alt · u0's game folder and copy?"));
+    assert!(shown(&h, "Delete Test Alt · u0 permanently"));
     assert!(shown(&h, &norm(&x.base(&l).unwrap())));
     assert!(shown(&h, WARNING) && !shown(&h, UNDONE));
     press_last(&mut h, "Cancel");
@@ -951,8 +950,8 @@ fn other_side_copy_only_says_game_folder_untouched() {
     fs.put(&format!("{copy}/entryswaps.dat"), SWAPS);
     let mut h = phone_on("acct-delete-other-side", fs.clone(), l.clone());
     ask_delete(&mut h, "Test Main · PC");
-    assert!(shown(&h, "Delete Test Main · PC's copy?"));
-    assert!(shown(&h, "Only the copy in current/ is deleted; the game folder on the PC is not touched."));
+    assert!(shown(&h, "Delete Test Main · PC permanently"));
+    assert!(shown(&h, "Its game folder on the PC is not touched."));
     assert!(shown(&h, UNDONE));
     press_role(&mut h, Role::CheckBox, TICK);
     press_last(&mut h, "Delete for good");
@@ -1101,7 +1100,7 @@ fn backups_only_account_listed() {
     // the same id has the same name).
     assert!(shown(&h, "Test Alt · u0 (backups only)"));
     assert!(h.query_by_label("Show backups of Test Alt · u0").is_some());
-    for none in ["Open Test Alt · u0 copy", "Open Test Alt · u0 game folder", "Delete Test Alt · u0"] {
+    for none in ["Open Test Alt · u0 copy", "Open Test Alt · u0 game folder"] {
         assert!(h.query_by_label(none).is_none(), "{none}");
     }
     assert!(h.query_all_by_label_contains("stuff").next().is_none());
@@ -1164,4 +1163,348 @@ fn stopped_restore_line_names_the_account() {
         text,
         format!("Test Main · u0: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/{MAIN_KEY}/ (entryswaps_20261207_185204.dat). Don't push until this is fixed.")
     );
+}
+
+// ---- The Back button (Task 12u) --------------------------------------------------------
+
+/// Presses Android's Back (egui `Key::BrowserBack`).
+pub(super) fn back(h: &mut AppHarness) {
+    h.key_press(egui::Key::BrowserBack);
+    h.run_steps(2);
+}
+
+#[test]
+fn back_closes_dialog_without_confirming() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("back-delete", fs.clone(), l.clone());
+    let before = game_files(&fs, &l, &main);
+    ask_delete(&mut h, "Test Main · u0");
+    press_role(&mut h, Role::CheckBox, TICK);
+    assert!(delete_enabled(&h), "ready to delete");
+    back(&mut h);
+    assert!(h.query_by_label("Delete for good").is_none(), "Back closed the dialog");
+    wait_idle(&mut h);
+    assert_eq!(game_files(&fs, &l, &main), before, "nothing deleted");
+    assert!(results(&h).is_empty(), "nothing ran");
+    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).backgrounded, 0, "one step per press: the app stays");
+}
+
+// ---- Remove an account from the app, and bring it back (Task 12w) -------------------
+
+const REMOVE_HIDDEN: &str =
+    "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are.";
+const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
+
+fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
+    fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).map(|b| String::from_utf8(b).unwrap())
+}
+
+/// Presses "Remove…" on `label`'s row, then "Remove" in its confirm, and waits.
+fn remove(h: &mut AppHarness, label: &str) {
+    press_label(h, &format!("Remove {label}"));
+    h.run_steps(3);
+    assert!(shown(h, &format!("Remove {label}?")), "the confirm");
+    press_last(h, "Remove");
+    wait_idle(h);
+}
+
+/// Unfolds "Removed accounts (n)".
+fn unfold_removed(h: &mut AppHarness, n: usize) {
+    press_label(h, &format!("Removed accounts ({n})"));
+    h.run_steps(3);
+}
+
+#[test]
+fn remove_hides_row_and_push_targets() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-remove", fs.clone(), l.clone());
+    // Copies to push from, then the main account's game folder open (clean).
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    press_label(&mut h, "Open Test Main · u0 game folder");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_some());
+    let before = fs.paths();
+    // The confirm says what it does; Cancel does nothing.
+    press_label(&mut h, "Remove Test Main · u0");
+    h.run_steps(3);
+    assert!(shown(&h, "Remove Test Main · u0?") && shown(&h, REMOVE_HIDDEN) && shown(&h, REMOVE_BACK));
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+    assert!(removed_file(&fs, &l).is_none());
+    remove(&mut h, "Test Main · u0");
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", main.key()));
+    assert_eq!(results(&h)[0], "Remove Test Main · u0");
+    assert!(app(&h).ws.is_none(), "the clean open session was closed");
+    // Nothing deleted: only the removed list was written.
+    let mut after = fs.paths();
+    after.retain(|p| !p.ends_with("removed-accounts.txt"));
+    assert_eq!(after, before);
+    // Gone from the rows and the Game files list (the folded section doesn't show it).
+    for gone in ["Open Test Main · u0 copy", "Open Test Main · u0 game folder", "Delete Test Main · u0", "Remove Test Main · u0"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert!(!shown(&h, "Test Main · u0"));
+    assert!(shown(&h, "Removed accounts (1)"));
+    // Push offers it neither as a source nor as a target.
+    press_label(&mut h, "Push…");
+    h.run_steps(4);
+    let (_, targets) = dialog(&h);
+    assert!(!targets.iter().any(|(a, _)| *a == main), "{targets:?}");
+    assert_eq!(targets.len(), 3);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Main · u0 copy").is_none());
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u10 copy").is_some());
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    // Pull leaves it out.
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    let pulled = newest_run(&h);
+    assert!(pulled.iter().any(|t| t.starts_with("Test Alt · u10: ")), "{pulled:#?}");
+    assert!(!pulled.iter().any(|t| t.contains("Test Main · u0") || t.contains(&main.key())), "{pulled:#?}");
+    // Still removed after the game writes its folder again.
+    fs.put(&game_file(&l, &main, FileKind::EntrySwaps), SWAPS_ALT);
+    press_label(&mut h, "Refresh");
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Open Test Main · u0 game folder").is_none());
+    // Listed by name in the section, with Bring back and Delete….
+    unfold_removed(&mut h, 1);
+    assert!(shown(&h, "Test Main · u0"));
+    assert!(h.query_by_label("Bring back Test Main · u0").is_some());
+    assert!(h.query_by_label("Delete Test Main · u0").is_some());
+}
+
+#[test]
+fn bring_back_restores_row() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-bring-back", fs.clone(), l.clone());
+    remove(&mut h, "Test Main · u0");
+    remove(&mut h, "Test Alt · u10");
+    assert!(shown(&h, "Removed accounts (2)"));
+    unfold_removed(&mut h, 2);
+    press_label(&mut h, "Bring back Test Main · u0");
+    wait_idle(&mut h);
+    assert_eq!(results(&h)[0], "Bring back Test Main · u0");
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+    assert!(h.query_by_label("Open Test Main · u0 game folder").is_some());
+    assert!(h.query_by_label("Remove Test Main · u0").is_some());
+    assert!(shown(&h, "Removed accounts (1)"));
+    // The last one back: the section is gone, the file empty.
+    press_label(&mut h, "Bring back Test Alt · u10");
+    wait_idle(&mut h);
+    assert_eq!(removed_file(&fs, &l).unwrap(), "");
+    assert!(h.query_by_label("Open Test Alt · u10 game folder").is_some());
+    assert!(h.query_all_by_label_contains("Removed accounts").next().is_none());
+    // Pull includes it again.
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(newest_run(&h).iter().any(|t| t.starts_with("Test Main · u0: ")));
+}
+
+#[test]
+fn remove_refused_with_unsaved_edits() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-remove-unsaved", fs.clone(), l.clone());
+    press_label(&mut h, "Open Test Main · u0 game folder");
+    wait_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    h.run_steps(2);
+    press_label(&mut h, "Remove Test Main · u0");
+    wait_idle(&mut h);
+    assert!(!shown(&h, "Remove Test Main · u0?"), "no confirm");
+    assert!(shown(&h, "Save or discard Test Main · u0's changes first."));
+    assert_eq!(results(&h)[0], "Remove Test Main · u0");
+    assert!(removed_file(&fs, &l).is_none(), "nothing written");
+    assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "still open, edits kept");
+    // Another account's unsaved edits don't stop it; that session stays open.
+    remove(&mut h, "Test Alt · u10");
+    assert!(app(&h).ws.is_some());
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+    // The file can't be written: Results says so, and nothing changes.
+    app_discard(&mut h);
+    fs.fail_writes_under(&norm(&l.sync_dir));
+    remove(&mut h, "Test Main · u0");
+    assert_eq!(results(&h)[0], "Remove Test Main · u0");
+    assert!(newest_run(&h).iter().any(|t| t.starts_with("FAILED to write removed-accounts.txt")), "{:?}", newest_run(&h));
+    assert!(h.query_by_label("Open Test Main · u0 game folder").is_some());
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+}
+
+fn app_discard(h: &mut AppHarness) {
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.discard();
+    h.run_steps(2);
+}
+
+#[test]
+fn removed_section_absent_when_none() {
+    let (fs, l) = accounts_fs();
+    // Lines that aren't account keys remove nothing.
+    fs.put(&norm(&l.sync_dir.join("removed-accounts.txt")), b"junk\nu0-\n");
+    let mut h = phone_on("acct-removed-none", fs, l);
+    h.run_steps(2);
+    assert!(h.query_all_by_label_contains("Removed accounts").next().is_none());
+    for label in four_labels() {
+        assert!(h.query_by_label(&format!("Remove {label}")).is_some(), "{label}: Remove…");
+    }
+}
+
+// ---- Delete an account permanently (Task 12x) ----------------------------------------
+
+/// Puts a backup of the swaps in `a`'s backups folder; its path.
+fn with_backup(fs: &MemFs, l: &Layout, a: &AccountId) -> String {
+    let p = backup_file(l, a, "entryswaps_20261207_120000.dat");
+    fs.put(&p, SWAPS);
+    p
+}
+
+#[test]
+fn delete_dialog_lists_all_three() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-delete-all-three", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    with_backup(&fs, &l, &main);
+    let boxes = |h: &AppHarness| h.query_all_by_role(Role::CheckBox).count();
+    let before = boxes(&h);
+    ask_delete(&mut h, "Test Main · u0");
+    assert!(shown(&h, "Delete Test Main · u0 permanently"));
+    // Each folder by its full path, in order, with what is in it.
+    let path = |h: &AppHarness, p: String| points(h, h.query_all_by_label(&p).next().unwrap_or_else(|| panic!("no {p}")).rect()).top();
+    let (game, copy, backups) = (
+        path(&h, norm(&main.base(&l).unwrap())),
+        path(&h, norm(&l.current_copies(&main))),
+        path(&h, norm(&l.backup_dir_for(&main))),
+    );
+    assert!(game < copy && copy < backups, "game folder, copy, backups");
+    assert!(shown(&h, "  entryswaps_20261207_120000.dat"), "the backups' files");
+    assert!(shown(&h, WARNING) && shown(&h, BACKUPS_GO));
+    // No per-part choice: the dialog's only tick box is "I understand".
+    assert_eq!(boxes(&h), before + 1);
+    assert!(!delete_enabled(&h));
+    press_role(&mut h, Role::CheckBox, TICK);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    assert_eq!(
+        newest_run(&h)[0],
+        format!("Test Main · u0: deleted users/5555555555555555555/, current/{MAIN_KEY}/ and osrs_backups/{MAIN_KEY}/")
+    );
+    for dir in [main.base(&l).unwrap(), l.current_copies(&main), l.backup_dir_for(&main)] {
+        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir), "{dir:?}");
+    }
+    assert!(!shown(&h, "Test Main · u0"), "gone from the list");
+    // Another account's copy is untouched.
+    assert!(osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&AccountId::fixture(Place::U10))));
+}
+
+#[test]
+fn backups_only_account_can_be_deleted() {
+    let (fs, l) = accounts_fs();
+    let x = other_u0();
+    fs.put(&backup_file(&l, &x, "preferences2_20261205_100000.dat"), &prefs_named("Test Alt"));
+    let bk = with_backup(&fs, &l, &x);
+    let mut h = phone_on("acct-delete-backups-only", fs.clone(), l.clone());
+    assert!(shown(&h, "Test Alt · u0 (backups only)"));
+    // Delete… on its own row, like every account's.
+    let rect = |h: &AppHarness, label: &str| points(h, h.get_by_role_and_label(Role::Button, label).rect());
+    let (show, del) = (rect(&h, "Show backups of Test Alt · u0"), rect(&h, "Delete Test Alt · u0"));
+    assert!(del.top() >= show.bottom() + 4.0 && del.left() == show.left(), "{del:?} {show:?}");
+    ask_delete(&mut h, "Test Alt · u0");
+    assert!(shown(&h, "Delete Test Alt · u0 permanently"));
+    assert!(shown(&h, &norm(&l.backup_dir_for(&x))));
+    assert!(shown(&h, UNDONE) && shown(&h, BACKUPS_GO) && !shown(&h, WARNING));
+    // Only backups: the game may run.
+    fs.set_running(true);
+    press_role(&mut h, Role::CheckBox, TICK);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    assert_eq!(newest_run(&h)[0], "Test Alt · u0: deleted osrs_backups/u0-12222222222222222222/");
+    assert!(fs.get(&bk).is_none());
+    assert!(!shown(&h, "Test Alt · u0 (backups only)"), "gone from the list");
+    assert!(h.query_by_label("Delete Test Alt · u0").is_none());
+}
+
+#[test]
+fn removed_account_can_be_deleted() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-delete-removed", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    with_backup(&fs, &l, &main);
+    remove(&mut h, "Test Main · u0");
+    remove(&mut h, "Test Alt · u10");
+    unfold_removed(&mut h, 2);
+    // Delete… on a row of its own below Bring back, left-aligned, a gap between.
+    let rect = |h: &AppHarness, label: &str| points(h, h.get_by_role_and_label(Role::Button, label).rect());
+    let (back, del) = (rect(&h, "Bring back Test Main · u0"), rect(&h, "Delete Test Main · u0"));
+    assert!(del.top() >= back.bottom() + 4.0, "{del:?} {back:?}");
+    assert_eq!(del.left(), back.left());
+    ask_delete(&mut h, "Test Main · u0");
+    assert!(shown(&h, "Delete Test Main · u0 permanently"));
+    for dir in [main.base(&l).unwrap(), l.current_copies(&main), l.backup_dir_for(&main)] {
+        assert!(shown(&h, &norm(&dir)), "{dir:?}");
+    }
+    assert!(shown(&h, "It is taken off Removed accounts."));
+    press_role(&mut h, Role::CheckBox, TICK);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    assert_eq!(results(&h)[0], "Delete Test Main · u0");
+    for dir in [main.base(&l).unwrap(), l.current_copies(&main), l.backup_dir_for(&main)] {
+        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir), "{dir:?}");
+    }
+    // Its line is gone, the other's kept; gone from every list at once.
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+    assert!(shown(&h, "Removed accounts (1)"));
+    assert!(h.query_by_label("Bring back Test Main · u0").is_none());
+    assert!(h.query_by_label("Delete Test Main · u0").is_none());
+    assert!(!shown(&h, "Test Main · u0"));
+    // A removed account with nothing left but its line: Delete takes the line out.
+    osrs_sync::removed::write(&*fs, &l, &std::collections::BTreeSet::from([main.clone(), AccountId::fixture(Place::U10)])).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().sync.refresh_status(&ctx);
+    wait_idle(&mut h);
+    h.run_steps(2);
+    ask_delete(&mut h, "Test Main · u0");
+    press_role(&mut h, Role::CheckBox, TICK);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    assert_eq!(newest_run(&h)[0], "Test Main · u0: taken off the removed accounts");
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+}
+
+#[test]
+fn all_removed_says_so() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-all-removed", fs.clone(), l.clone());
+    for label in four_labels() {
+        remove(&mut h, &label);
+    }
+    assert!(shown(&h, "All accounts are removed (see Removed accounts)."));
+    assert!(shown(&h, "All accounts on u0 are removed."));
+    assert!(shown(&h, "All accounts on u10 are removed."));
+    assert!(!h.query_all_by_label_contains("No accounts found").any(|_| true));
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert_eq!(newest_run(&h), ["All accounts on this phone are removed (see Removed accounts)."]);
+    assert!(!h.query_all_by_label_contains("No account folders found").any(|_| true));
+}
+
+/// A side that never had accounts keeps "No accounts found yet…", even with a removed
+/// account (one whose folders are elsewhere or gone).
+#[test]
+fn no_accounts_with_removed_elsewhere_says_none_found() {
+    let fs = Arc::new(MemFs::new());
+    let l = Layout::android_default();
+    let removed = std::collections::BTreeSet::from([AccountId::fixture(Place::Pc)]);
+    osrs_sync::removed::write(&*fs, &l, &removed).unwrap();
+    let h = phone_on("acct-none-removed-elsewhere", fs, l);
+    assert!(shown(&h, "Removed accounts (1)"));
+    assert!(shown(&h, "No accounts found yet: log in to the game once, then Refresh."));
+    assert!(!shown(&h, "All accounts are removed (see Removed accounts)."));
+    assert!(shown(&h, "No accounts found on u0") && shown(&h, "No accounts found on u10"));
 }

@@ -1735,6 +1735,120 @@ Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankst
 
 ---
 
+### Task 12t: Simpler push dialog
+
+**Source:** the user, 2026-12-07, with the spec's addendum "remove or delete an account, simpler push, live text, back button" (accounts spec). That addendum is binding for 12t–12x.
+
+**Behaviour:** remove the "Each to itself" and "This account to all" buttons and `PushDialog::{each_to_itself,this_to_all}`. Everything else is unchanged: Copy from (radio), To these accounts (all ticked when it opens), Next and Cancel.
+
+**Files:** `bankstander/src/ui/sync.rs`, `app_accounts_tests.rs`, `app_layout_tests.rs`
+
+- [ ] **Step 1:** Update the tests:
+  - `push_dialog_targets_and_presets` becomes `push_dialog_has_no_presets`: neither label exists, all targets are ticked when it opens, and picking a copy and unticking a target still pushes as chosen.
+  - The tests that pressed the presets select via the radio and tick boxes instead.
+  - The layout scenes drop the preset press.
+- [ ] **Step 2:** Implement, and run `cargo test --workspace`. Expected: all pass.
+- [ ] **Step 3:** Commit: `git commit -m "Push dialog: just Copy from and To these accounts"`
+
+---
+
+### Task 12u: Dialogs within the safe area; the Back button
+
+**Behaviour:** see the addendum's sections "Dialogs and the system bars" and "Back button".
+- The app's safe-area rect is made readable by `ui::widgets` (e.g. stored in egui `Context` data each frame). `dialog_choice` and every other modal place and size themselves within it.
+- **Back:** map `Key::BrowserBack` to closing the topmost modal, popup or menu.
+  - The suggested way: turn it into an Escape press at frame start, then fall back when nothing consumed it.
+  - The fallback is: Sync tab, then background through a new JNI call `AndroidUi.moveToBack(Activity)` → `moveTaskToBack(true)`. The background step is a no-op off Android.
+  - It is ignored while a run is in progress.
+  - It must never confirm a dialog.
+
+**Files:** `bankstander/src/{app.rs,android.rs}`, `ui/widgets.rs`, `java/dev/bankstander/app/AndroidUi.java`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - `dialog_stays_above_nav_bar`: with bottom insets of 48 pt, the Backups list with many sets has its frame fully inside the safe rect.
+  - `back_closes_dialog_without_confirming`: the delete dialog is open, BrowserBack is pressed, the dialog is closed and nothing is deleted.
+  - `back_goes_to_sync_tab`
+  - `back_on_sync_requests_background` (via a test hook or counter)
+  - `back_ignored_while_busy`
+  - The layout test passes at all 3 sizes.
+- [ ] **Step 2:** Run them and confirm they fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run them and confirm they pass. Commit, then build the signed APK.
+- [ ] **Step 5:** Commit: `git commit -m "Dialogs stay within the system bars; Back closes, then goes to Sync"`
+
+---
+
+### Task 12v: Live text and quick clear
+
+**Behaviour:** see the addendum's section "Live text and quick clear".
+- **Java:** a `TextWatcher` on the dialog's `EditText` queues a live-update event for `id`, which `text_input::poll` applies to the field. Use the same queue and wire form as the final result, extended with an event kind.
+  - The dialog gets `Gravity.TOP` and keeps within the system bars.
+  - Add a Clear button. Cancel sends the original text back.
+- **Rust:** `text_input::field` applies live events, and Cancel restores. It draws the "×" when the text isn't empty, on desktop too.
+- The picker's search, swaps search and name, ground search and add, and the bank tag names all go through `text_input::field`, so they all gain both.
+
+**Files:** `java/.../AndroidUi.java`, `bankstander/src/{text_input.rs,android.rs}`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - `decode_live_update_event` and `cancel_restores_original` (unit tests on `text_input`'s wire form and state)
+  - `clear_button_empties_field` (harness, swaps search: the list shows everything again)
+  - `clear_button_absent_when_empty`
+  - The layout test passes at all 3 sizes with a filled search.
+- [ ] **Step 2:** Run them and confirm they fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run them and confirm they pass. Commit, then build the signed APK.
+- [ ] **Step 5:** Commit: `git commit -m "Text fields update as you type and clear with one tap"`
+
+---
+
+### Task 12w: Remove an account (reversible)
+
+**Behaviour:** see the addendum's section "Remove (reversible)".
+- **Interfaces:**
+  - `osrs_sync::removed::{read(fs, l) -> BTreeSet<AccountId>, write(fs, l, &BTreeSet<AccountId>) -> io::Result<()>}`, with the file at `l.sync_dir.join("removed-accounts.txt")`
+  - Pull and push filter their discovered accounts by it.
+  - The editor keeps the set with the accounts and re-reads it whenever the accounts are read.
+
+**Files:** `osrs-sync/src/{removed.rs (new),ops.rs,lib.rs}`, `bankstander/src/ui/sync.rs`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - `removed_round_trip_ignores_junk`
+  - `pull_and_push_skip_removed`
+  - `remove_hides_row_and_push_targets` (harness)
+  - `bring_back_restores_row`
+  - `remove_refused_with_unsaved_edits`
+  - `removed_section_absent_when_none`
+  - The layout test passes at all 3 sizes with a removed account.
+- [ ] **Step 2:** Run them and confirm they fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run them and confirm they pass. Commit, then build the signed APK.
+- [ ] **Step 5:** Commit: `git commit -m "Remove an account from the app, and bring it back"`
+
+---
+
+### Task 12x: Delete an account permanently
+
+**Behaviour:** see the addendum's section "Delete (permanent)".
+- `DeleteParts` gains `backups`, and the editor always passes every part present. Keep the struct so `osrs_sync` stays explicit.
+- The backups path is validated exactly. Removing the account's line from `removed-accounts.txt` happens after the folders are gone.
+
+**Files:** `osrs-sync/src/ops.rs`, `bankstander/src/ui/sync.rs`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - `delete_removes_backups_too`
+  - `delete_rejects_wrong_backup_path`
+  - `delete_drops_removed_line`
+  - `backups_only_account_can_be_deleted` (harness)
+  - `removed_account_can_be_deleted`
+  - `delete_dialog_lists_all_three` (harness)
+  - The layout test passes at all 3 sizes.
+- [ ] **Step 2:** Run them and confirm they fail.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run them and confirm they pass. Commit, then build the signed APK.
+- [ ] **Step 5:** Commit: `git commit -m "Delete removes everything for an account, backups included"`
+
+---
+
 ### Task 13: In-game verification of tag features (user checkpoint)
 
 **Files:**

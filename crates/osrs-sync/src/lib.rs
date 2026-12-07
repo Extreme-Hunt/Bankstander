@@ -3,6 +3,7 @@ pub mod backup;
 pub mod fs;
 pub mod layout;
 pub mod ops;
+pub mod removed;
 pub mod rootfs;
 
 pub use accounts::{account_name, accounts_with_backups, accounts_with_copies, discover, display_names, read_names};

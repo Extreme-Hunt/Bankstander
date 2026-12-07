@@ -6,6 +6,15 @@
 //! the widget that asked. On desktop [`field`] is a normal egui `TextEdit`, and
 //! [`request`] has no dialog, so it completes at once as cancelled.
 //!
+//! While the dialog is open it sends every change as a live update, which [`field`]
+//! applies at once (so lists filter as you type). The final result is the text to put
+//! in the field: OK, the keyboard's Done and a tap outside the dialog keep the typed
+//! text (the results behind it already show it); Cancel and Back make the Java side
+//! send the text from before the dialog opened, so a cancelled dialog restores the
+//! field the same way OK sets it.
+//!
+//! Every [`field`] with text shows a "×" at its right end that empties it.
+//!
 //! Requests are keyed by `egui::Id`, so any widget can own one.
 
 use std::collections::{HashMap, HashSet};
@@ -14,10 +23,13 @@ use std::time::Duration;
 
 use eframe::egui;
 
-/// Request bookkeeping: each started id yields exactly one result.
+/// Request bookkeeping: each started id yields exactly one result, and any number of
+/// live updates before it.
 #[derive(Debug, Default)]
 pub struct Requests {
     pending: HashSet<u64>,
+    /// The latest live text per waiting id (rapid typing coalesces).
+    live: HashMap<u64, String>,
     done: HashMap<u64, Option<String>>,
 }
 
@@ -29,8 +41,41 @@ impl Requests {
     /// Records the outcome (`None` = cancelled); ignored unless `id` is waiting.
     pub fn finish(&mut self, id: u64, result: Option<String>) {
         if self.pending.remove(&id) {
+            // The result supersedes any live text not yet applied.
+            self.live.remove(&id);
             self.done.insert(id, result);
         }
+    }
+    /// Records live text for `id`; ignored unless `id` is waiting.
+    pub fn update(&mut self, id: u64, text: String) {
+        if self.pending.contains(&id) {
+            self.live.insert(id, text);
+        }
+    }
+    /// The latest live text for `id` not yet taken.
+    pub fn take_live(&mut self, id: u64) -> Option<String> {
+        self.live.remove(&id)
+    }
+    /// Routes one queued event in its wire form (see [`decode`]). False if malformed.
+    pub fn deliver(&mut self, wire: &str) -> bool {
+        match decode(wire) {
+            Some((id, Event::Live(t))) => self.update(id, t),
+            Some((id, Event::Done(r))) => self.finish(id, r),
+            None => return false,
+        }
+        true
+    }
+    /// Applies `id`'s live text and result to `text`; true if `text` changed.
+    pub fn apply(&mut self, id: u64, text: &mut String) -> bool {
+        // Live text is drained first, so a result arriving with it wins.
+        let live = self.take_live(id);
+        let new = match (live, self.take(id)) {
+            (_, Some(Some(t))) | (Some(t), _) => t,
+            _ => return false,
+        };
+        let changed = *text != new;
+        *text = new;
+        changed
     }
     /// The outcome for `id`, once: `Some(Some(text))`, `Some(None)` if cancelled,
     /// `None` if there is none (yet).
@@ -45,14 +90,26 @@ impl Requests {
     }
 }
 
-/// Parses a Java-side result: `"<id>:0"` (cancelled) or `"<id>:1<text>"`. Java prints
-/// the id as a signed `long`.
-pub fn decode(s: &str) -> Option<(u64, Option<String>)> {
+/// One event from the native dialog.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// The text as it is now, while the dialog stays open.
+    Live(String),
+    /// The dialog closed: `Some(text)` to put in the field (OK's text, or on Cancel the
+    /// text from before it opened), `None` if it never opened.
+    Done(Option<String>),
+}
+
+/// Parses a Java-side event: `"<id>:2<text>"` (live), `"<id>:1<text>"` (closed, put
+/// `text` in the field) or `"<id>:0"` (never opened). Java prints the id as a signed
+/// `long`.
+pub fn decode(s: &str) -> Option<(u64, Event)> {
     let (id, rest) = s.split_once(':')?;
     let id = id.parse::<i64>().ok()? as u64;
     match rest.as_bytes().first()? {
-        b'0' if rest.len() == 1 => Some((id, None)),
-        b'1' => Some((id, Some(rest[1..].to_string()))),
+        b'0' if rest.len() == 1 => Some((id, Event::Done(None))),
+        b'1' => Some((id, Event::Done(Some(rest[1..].to_string())))),
+        b'2' => Some((id, Event::Live(rest[1..].to_string()))),
         _ => None,
     }
 }
@@ -151,14 +208,22 @@ pub fn request(id: egui::Id, title: &str, initial: &str) {
     }
 }
 
-/// Collects finished dialogs. Call once per frame; keeps repainting while one is open.
+/// Collects live updates and finished dialogs. Call once per frame, before the fields;
+/// keeps repainting while a dialog is open, and at once when events arrive so the
+/// screen follows the typing without a touch.
 pub fn poll(ctx: &egui::Context) {
     update_look(ctx);
     #[cfg(target_os = "android")]
-    while let Some(s) = crate::android::poll_text_input() {
-        match decode(&s) {
-            Some((id, result)) => requests().finish(id, result),
-            None => log::warn!("bad text input result {s:?}"),
+    {
+        let mut any = false;
+        while let Some(s) = crate::android::poll_text_input() {
+            any = true;
+            if !requests().deliver(&s) {
+                log::warn!("bad text input event {s:?}");
+            }
+        }
+        if any {
+            ctx.request_repaint();
         }
     }
     if requests().any_pending() {
@@ -171,39 +236,87 @@ pub fn take(id: egui::Id) -> Option<Option<String>> {
     requests().take(id.value())
 }
 
+/// The width of the "×" that clears a field, in whole points.
+const CLEAR_W_PT: i8 = 32;
+/// The width of the "×" that clears a field: a 32-point hit target, as tall as the field.
+pub const CLEAR_W: f32 = CLEAR_W_PT as f32;
+/// The desktop field's text margin, and its right margin with room for the "×"
+/// (computed in `i8` at compile time, so an overflow fails the build).
+const TEXT_MARGIN: i8 = 4;
+const TEXT_MARGIN_CLEAR: i8 = TEXT_MARGIN + CLEAR_W_PT;
+
 /// A single-line text field: an egui `TextEdit` on desktop, a tappable box that opens
-/// the native dialog on Android. The response is marked changed when `text` changes.
-/// `id_salt` must be unique among the fields on screen.
+/// the native dialog on Android (live updates and the result are applied here). With
+/// text, a "×" at its right end (accessible name "Clear <hint>") empties it without
+/// opening the dialog. The response is the field's, marked changed when `text`
+/// changes. `id_salt` must be unique among the fields on screen.
 pub fn field(ui: &mut egui::Ui, id_salt: &str, title: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
-    if !uses_dialog() {
-        return ui.add(
-            egui::TextEdit::singleline(text).id_salt(id_salt).hint_text(hint).desired_width(width).min_size(egui::vec2(0.0, 32.0)),
-        );
-    }
+    field_in(ui, uses_dialog(), id_salt, title, text, hint, width)
+}
+
+/// [`field`], with `dialog` choosing the platform's form (tests use either).
+fn field_in(ui: &mut egui::Ui, dialog: bool, id_salt: &str, title: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
     // Not tied to the parent `Ui`: a field that moves (e.g. the swaps header scrolling
-    // with the list once the screen is rotated) still gets its dialog's result. Each
+    // with the list once the screen is rotated) still gets its dialog's events. Each
     // `id_salt` is unique on its screen.
     let id = egui::Id::new(("text-field", id_salt));
-    let mut changed = false;
-    if let Some(Some(t)) = take(id) {
-        if *text != t {
-            *text = t;
-            changed = true;
+    let mut changed = dialog && requests().apply(id.value(), text);
+    // Room for the "×", taken from the text's side of the field.
+    let has_x = !text.is_empty();
+    let mut resp = if dialog {
+        let label = if text.is_empty() {
+            egui::RichText::new(hint).weak()
+        } else {
+            egui::RichText::new(text.as_str())
+        };
+        let button = if has_x {
+            egui::Button::new((label, egui::Atom::custom(id.with("clear-room"), egui::vec2(CLEAR_W, 0.0))))
+        } else {
+            egui::Button::new(label)
+        };
+        let resp = ui.add(button.min_size(egui::vec2(width, 32.0)));
+        if resp.clicked() {
+            request(id, title, text);
         }
-    }
-    let label = if text.is_empty() {
-        egui::RichText::new(hint).weak()
+        resp
     } else {
-        egui::RichText::new(text.as_str())
+        let right = if has_x { TEXT_MARGIN_CLEAR } else { TEXT_MARGIN };
+        let m = egui::Margin { left: TEXT_MARGIN, right, top: 2, bottom: 2 };
+        ui.add(egui::TextEdit::singleline(text).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m).min_size(egui::vec2(0.0, 32.0)))
     };
-    let mut resp = ui.add(egui::Button::new(label).min_size(egui::vec2(width, 32.0)));
-    if resp.clicked() {
-        request(id, title, text);
+    if !text.is_empty() && clear_button(ui, &resp, hint).clicked() {
+        text.clear();
+        changed = true;
     }
     if changed {
         resp.mark_changed();
     }
     resp
+}
+
+/// The "×" over the right end of `field`: [`CLEAR_W`] wide and as tall as the field,
+/// so it never takes taps meant for a row above or below (32x32 on the phone, whose
+/// fields are at least 32 tall). Added after the field, so it is on top and a tap on
+/// it never reaches the field.
+fn clear_button(ui: &mut egui::Ui, field: &egui::Response, hint: &str) -> egui::Response {
+    use crate::ui::theme;
+    let r = field.rect;
+    let rect = egui::Rect::from_min_max(egui::pos2(r.right() - CLEAR_W, r.top()), r.max);
+    let x = ui.interact(rect, field.id.with("clear"), egui::Sense::click());
+    x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Clear {hint}")));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if x.hovered() {
+            p.rect_filled(rect.shrink(2.0), theme::RADIUS, theme::HOVER_FILL);
+        }
+        let ink = if x.hovered() || x.is_pointer_button_down_on() { theme::LABEL } else { theme::MUTED };
+        let s = egui::Stroke::new(2.0, ink);
+        let c = rect.center();
+        let d = 4.5;
+        p.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], s);
+        p.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], s);
+    }
+    x
 }
 
 #[cfg(test)]
@@ -279,22 +392,142 @@ mod tests {
 
     #[test]
     fn decodes_results() {
-        assert_eq!(decode("42:1ranarr seed"), Some((42, Some("ranarr seed".into()))));
-        assert_eq!(decode("42:1"), Some((42, Some(String::new()))));
-        assert_eq!(decode("42:1a:b"), Some((42, Some("a:b".into()))));
-        assert_eq!(decode("42:0"), Some((42, None)));
-        assert_eq!(decode("-1:0"), Some((u64::MAX, None)), "Java longs are signed");
+        let done = |t: &str| Event::Done(Some(t.into()));
+        assert_eq!(decode("42:1ranarr seed"), Some((42, done("ranarr seed"))));
+        assert_eq!(decode("42:1"), Some((42, done(""))));
+        assert_eq!(decode("42:1a:b"), Some((42, done("a:b"))));
+        assert_eq!(decode("42:0"), Some((42, Event::Done(None))));
+        assert_eq!(decode("-1:0"), Some((u64::MAX, Event::Done(None))), "Java longs are signed");
         assert_eq!(decode("42:0x"), None);
         assert_eq!(decode("42:"), None);
+        assert_eq!(decode("42:3x"), None);
         assert_eq!(decode("x:0"), None);
         assert_eq!(decode("nocolon"), None);
+    }
+
+    #[test]
+    fn decode_live_update_event() {
+        assert_eq!(decode("42:2ran"), Some((42, Event::Live("ran".into()))));
+        assert_eq!(decode("42:2"), Some((42, Event::Live(String::new()))), "Clear sends empty text");
+        assert_eq!(decode("-1:2a:b"), Some((u64::MAX, Event::Live("a:b".into()))));
+        // Live text reaches the field while the dialog is open; the latest wins.
+        let mut r = Requests::default();
+        assert!(r.start(42));
+        assert!(r.deliver("42:2r") && r.deliver("42:2ran"));
+        let mut text = "old".to_owned();
+        assert!(r.apply(42, &mut text));
+        assert_eq!(text, "ran");
+        assert!(!r.apply(42, &mut text), "nothing new");
+        assert!(r.is_pending(42), "still open");
+        assert!(r.deliver("42:1ranarr"));
+        assert!(r.apply(42, &mut text));
+        assert_eq!(text, "ranarr");
+        assert!(!r.any_pending());
+        // Not waiting: ignored.
+        assert!(r.deliver("42:2late"));
+        assert!(!r.apply(42, &mut text));
+        assert!(!r.deliver("42:9"));
+    }
+
+    #[test]
+    fn cancel_restores_original() {
+        // Java sends the text from before the dialog opened as the result of Cancel.
+        let mut r = Requests::default();
+        let mut text = "ranarr".to_owned();
+        r.start(5);
+        r.deliver("5:2toad");
+        assert!(r.apply(5, &mut text));
+        assert_eq!(text, "toad", "the list filters live");
+        r.deliver("5:2");
+        r.apply(5, &mut text);
+        assert_eq!(text, "", "Clear in the dialog");
+        r.deliver("5:2snap");
+        r.deliver("5:1ranarr"); // Cancel, before the live text was applied
+        assert!(r.apply(5, &mut text));
+        assert_eq!(text, "ranarr", "back to the text from before");
+        assert_eq!(r.take(5), None);
+        // A dialog that never opened leaves the field as it is.
+        r.start(5);
+        r.deliver("5:0");
+        assert!(!r.apply(5, &mut text));
+        assert_eq!(text, "ranarr");
+        assert!(r.start(5), "free again");
     }
 
     #[test]
     fn ids_round_trip_through_java_long() {
         let id = egui::Id::new("search").value();
         let wire = format!("{}:0", id as i64);
-        assert_eq!(decode(&wire), Some((id, None)));
+        assert_eq!(decode(&wire), Some((id, Event::Done(None))));
+    }
+
+    /// One frame of `field_in` over `text` with input `events`.
+    fn frame(ctx: &egui::Context, dialog: bool, salt: &str, text: &mut String, events: Vec<egui::Event>) -> egui::Response {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = None;
+        let _ = ctx.run_ui(raw, |ui| {
+            let resp = field_in(ui, dialog, salt, "Search names", text, "Search names", 300.0);
+            out = Some(resp);
+        });
+        out.unwrap()
+    }
+
+    fn click_at(p: egui::Pos2) -> Vec<Vec<egui::Event>> {
+        let press = |pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        vec![vec![egui::Event::PointerMoved(p)], vec![press(true)], vec![press(false)], vec![]]
+    }
+
+    #[test]
+    fn clear_does_not_open_the_dialog() {
+        for dialog in [true, false] {
+            let ctx = egui::Context::default();
+            let salt = if dialog { "clear-test-dialog" } else { "clear-test-desktop" };
+            let mut text = "ranarr".to_owned();
+            let resp = frame(&ctx, dialog, salt, &mut text, vec![]);
+            let x = egui::pos2(resp.rect.right() - CLEAR_W / 2.0, resp.rect.center().y);
+            let mut changed = false;
+            for events in click_at(x) {
+                let resp = frame(&ctx, dialog, salt, &mut text, events);
+                changed |= resp.changed();
+                assert!(!resp.clicked(), "the tap is the x's, not the field's");
+            }
+            assert_eq!(text, "", "dialog: {dialog}");
+            assert!(changed, "marked changed like a typed edit");
+            // A tap on the field itself still opens the dialog (on desktop: completes as cancelled).
+            if dialog {
+                text = "ranarr".into();
+                let resp = frame(&ctx, dialog, salt, &mut text, vec![]);
+                let mut clicked = false;
+                for events in click_at(resp.rect.left_center() + egui::vec2(20.0, 0.0)) {
+                    clicked |= frame(&ctx, dialog, salt, &mut text, events).clicked();
+                }
+                assert!(clicked, "the field opens the dialog");
+                assert_eq!(text, "ranarr");
+            }
+        }
+    }
+
+    #[test]
+    fn live_events_change_the_field() {
+        let ctx = egui::Context::default();
+        let salt = "live-test";
+        let key = egui::Id::new(("text-field", salt)).value();
+        let mut text = String::new();
+        frame(&ctx, true, salt, &mut text, vec![]);
+        assert!(requests().start(key));
+        requests().deliver(&format!("{}:2ran", key as i64));
+        let resp = frame(&ctx, true, salt, &mut text, vec![]);
+        assert_eq!(text, "ran");
+        assert!(resp.changed());
+        requests().deliver(&format!("{}:1", key as i64));
+        let resp = frame(&ctx, true, salt, &mut text, vec![]);
+        assert_eq!(text, "");
+        assert!(resp.changed());
+        assert!(!requests().is_pending(key));
     }
 
     #[test]

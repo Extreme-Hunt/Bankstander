@@ -129,7 +129,8 @@ pub fn show_text_input(id: u64, title: &str, initial: &str, look: Option<&crate:
     .is_some()
 }
 
-/// The oldest queued dialog result in its wire form (see `text_input::decode`).
+/// The oldest queued dialog event (live text or result) in its wire form (see
+/// `text_input::decode`).
 pub fn poll_text_input() -> Option<String> {
     with_bridge("poll", |env, _, class| {
         let obj = env.call_static_method(class, "poll", "()Ljava/lang/String;", &[])?.l()?;
@@ -157,4 +158,12 @@ pub fn insets_px() -> Option<[i32; 4]> {
         Ok(Some(px))
     })
     .flatten()
+}
+
+/// Moves the app's task to the background, as Back does at the root of an app.
+pub fn move_to_back() {
+    with_bridge("moveToBack", |env, b, class| {
+        env.call_static_method(class, "moveToBack", "(Landroid/app/Activity;)V", &[JValue::Object(b.activity.as_obj())])?;
+        Ok(())
+    });
 }

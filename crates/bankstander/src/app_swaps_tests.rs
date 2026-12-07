@@ -404,3 +404,50 @@ fn swaps_names_use_plain_font() {
     let first = swaps(&h).lines[0].name.clone();
     assert_plain(&h, &first);
 }
+
+/// The header's "N of M lines" count.
+fn shown_count(h: &AppHarness) -> String {
+    let n = h.query_all_by_label_contains(" lines. Tap").next().expect("the count line");
+    let a = n.accesskit_node();
+    let text = a.label().or(a.value()).expect("its text");
+    text.split(" lines.").next().unwrap().to_owned()
+}
+
+/// Whether a label `name` is in the swaps list.
+fn listed(h: &AppHarness, name: &str) -> bool {
+    h.query_all_by_label(name).any(|n| n.accesskit_node().role() == Role::Label)
+}
+
+#[test]
+fn clear_button_empties_field() {
+    let mut h = swaps_harness("swaps-clear-search", vec2(412.0, 915.0), None);
+    let first = swaps(&h).lines.iter().find(|l| l.name != "Battlestaff").unwrap().name.clone();
+    let all = shown_count(&h);
+    let n = swaps(&h).lines.len();
+    assert_eq!(all, format!("{n} of {n}"));
+    assert!(listed(&h, &first));
+    search(&mut h, "Battlestaff");
+    assert!(!listed(&h, &first), "filtered away");
+    assert_ne!(shown_count(&h), all);
+    let field = points(&h, h.get_by_role(Role::TextInput).rect());
+    let x = points(&h, h.get_by_label("Clear Search names").rect());
+    assert!(x.width() >= 32.0, "a 32-point wide target: {x:?}");
+    // Within the field, at its right end (as tall as the field: not over other rows).
+    assert!(field.expand(0.5).contains_rect(x) && (field.right() - x.right()).abs() < 0.5, "{x:?} in {field:?}");
+    tap(&mut h, x.center(), PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(2);
+    assert_eq!(app(&h).swaps_view.filter_for_test(), "", "the search String is emptied");
+    assert_eq!(h.get_by_role(Role::TextInput).accesskit_node().value().unwrap_or_default(), "");
+    assert_eq!(shown_count(&h), all, "the list shows every line again");
+    assert!(listed(&h, &first), "the list shows everything again");
+    assert!(h.query_by_label("Clear Search names").is_none(), "gone once empty");
+    assert!(dirty(&h).is_empty(), "searching edits nothing");
+}
+
+#[test]
+fn clear_button_absent_when_empty() {
+    let h = swaps_harness("swaps-clear-absent", vec2(412.0, 915.0), None);
+    assert!(h.get_all_by_role(Role::TextInput).next().is_some());
+    assert!(h.query_by_label("Clear Search names").is_none());
+}

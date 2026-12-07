@@ -180,8 +180,6 @@ fn push_dialog_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let radio = h.query_all_by_role_and_label(Role::RadioButton, "Test Main · u0 copy").next().expect("source radio");
     press_at(h, radio.rect(), PointerButton::Primary);
     h.run_steps(2);
-    press_at(h, h.get_by_label("This account to all").rect(), PointerButton::Primary);
-    h.run_steps(2);
     press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
     h.run_steps(4);
     assert!(h.query_by_label("Push the Test Main · u0 copy to 4 accounts?").is_some(), "on to the confirm");
@@ -200,10 +198,40 @@ fn sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let open = format!("Open {} 6543 · u10 game folder", super::accounts_tests::LONG);
     check_confirm(h, "discard confirm", &open, "Discard and open", out);
     delete_scene(h, out);
+    removed_scene(h, out);
 }
 
-/// The delete confirm for the long-named u10 account, its game folder and its copy (both
-/// paths, long) listed from an in-memory copy of the phone, ticked; then cancelled.
+/// The four accounts read from an in-memory phone with the long-named u10 one removed:
+/// the remove confirm for another, and the unfolded "Removed accounts (1)" section.
+fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
+    let l = Layout::android_default();
+    let fs = MemFs::new();
+    for (a, name) in super::accounts_tests::four() {
+        fs.put(&a.base(&l).unwrap().join("preferences2.dat").to_string_lossy(), &super::accounts_tests::prefs_named(name));
+    }
+    let gone = super::accounts_tests::alt_u10();
+    fs.put(&l.sync_dir.join("removed-accounts.txt").to_string_lossy(), format!("{}
+", gone.key()).as_bytes());
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.use_fs_for_test(std::sync::Arc::new(fs), l);
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(h);
+    h.run_steps(3);
+    let long = format!("{} 6789 · u0", super::accounts_tests::LONG);
+    check_confirm(h, "remove confirm", &format!("Remove {long}"), "Remove", out);
+    let at = bring_into_view(h, "Removed accounts (1)");
+    click(h, at.center(), PointerButton::Primary);
+    h.run_steps(3);
+    let label = format!("Bring back {} 6543 · u10", super::accounts_tests::LONG);
+    bring_into_view(h, &label);
+    out.extend(overflows(h, "removed accounts"));
+    out.extend(small_targets(h, "removed accounts"));
+}
+
+/// The delete confirm for the long-named u10 account, its game folder, its copy and its
+/// backups (all three paths, long) listed from an in-memory copy of the phone, ticked;
+/// then cancelled.
 fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     let l = Layout::android_default();
     let a = super::accounts_tests::alt_u10();
@@ -212,6 +240,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
         fs.put(&a.base(&l).unwrap().join(k.file_name()).to_string_lossy(), b"x");
         fs.put(&l.current_path(&a, k).to_string_lossy(), b"x");
     }
+    fs.put(&l.backup_dir_for(&a).join("entryswaps_20261207_120000.dat").to_string_lossy(), b"x");
     h.state_mut().as_mut().unwrap().sync.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
     let label = format!("Delete {} 6543 · u10", super::accounts_tests::LONG);
     let at = bring_into_view(h, &label);
@@ -219,8 +248,10 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     wait_idle(h);
     h.run_steps(3);
     assert!(h.query_by_label("I understand this can't be undone").is_some(), "the delete confirm is open");
-    let copy = l.current_copies(&a).to_string_lossy().replace('\\', "/");
-    assert!(h.query_by_label(&copy).is_some(), "both paths are listed");
+    for dir in [l.current_copies(&a), l.backup_dir_for(&a)] {
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        assert!(h.query_by_label(&dir).is_some(), "every path is listed: {dir}");
+    }
     out.extend(overflows(h, "delete confirm"));
     let tick = h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().unwrap();
     press_at(h, tick.rect(), PointerButton::Primary);
@@ -306,6 +337,9 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     // Edit mode on the 7-option Battlestaff line, with "custom..." open.
     let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
     super::swaps_tests::search(h, "Battlestaff");
+    // A filled search: its "×" fits too.
+    assert!(h.query_by_label("Clear Search names").is_some());
+    out.extend(overflows(h, "swaps filled search"));
     super::swaps_tests::edit_line(h, i);
     tap_on(h, "custom...", PointerButton::Primary);
     h.remove_cursor();
@@ -381,6 +415,7 @@ fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     retype(h, field, "ranarr");
     h.remove_cursor();
     h.run_steps(2);
+    assert!(h.query_by_label("Clear Name to hide (item, or with *)").is_some());
     out.extend(overflows(h, "ground suggestions"));
 }
 
@@ -701,6 +736,32 @@ fn discard_disabled_when_clean() {
     assert!(h.get_by_role_and_label(Role::Button, "Discard").accesskit_node().is_disabled(), "disabled when clean");
 }
 
+/// Opens the Backups list of the long-named u10 account, with 28 sets of 3 files and
+/// its long folder path; returns that folder as shown.
+fn open_many_backups(h: &mut AppHarness) -> String {
+    let l = Layout::android_default();
+    let a = super::accounts_tests::alt_u10();
+    let fs = MemFs::new();
+    fs.put(&a.base(&l).unwrap().join("preferences2.dat").to_string_lossy(), &super::accounts_tests::prefs_named(super::accounts_tests::LONG));
+    let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
+    for d in 1..=28 {
+        for k in ["entryswaps", "entryswapsalt", "preferences2"] {
+            fs.put(&format!("{dir}/{k}_202611{d:02}_235959.dat"), &vec![0; 123_456]);
+        }
+    }
+    h.state_mut().as_mut().unwrap().sync.use_fs_for_test(std::sync::Arc::new(fs), l);
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
+    wait_idle(h);
+    h.run_steps(3);
+    let label = format!("Show backups of {} · u10", super::accounts_tests::LONG);
+    let at = bring_into_view(h, &label);
+    click(h, at.center(), PointerButton::Primary);
+    wait_idle(h);
+    h.run_steps(4);
+    dir
+}
+
 /// The Backups list of the long-named u10 account, with many sets and its long folder
 /// path: it fits the width and scrolls, Cancel stays on screen, and the oldest set can
 /// be scrolled to and confirmed (the confirm fits too).
@@ -709,26 +770,7 @@ fn backups_list_fits_and_scrolls() {
     let mut out = Vec::new();
     for size in SIZES {
         let mut h = phone_harness(&format!("backups-{}x{}", size.0, size.1), size);
-        let l = Layout::android_default();
-        let a = super::accounts_tests::alt_u10();
-        let fs = MemFs::new();
-        fs.put(&a.base(&l).unwrap().join("preferences2.dat").to_string_lossy(), &super::accounts_tests::prefs_named(super::accounts_tests::LONG));
-        let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
-        for d in 1..=28 {
-            for k in ["entryswaps", "entryswapsalt", "preferences2"] {
-                fs.put(&format!("{dir}/{k}_202611{d:02}_235959.dat"), &vec![0; 123_456]);
-            }
-        }
-        h.state_mut().as_mut().unwrap().sync.use_fs_for_test(std::sync::Arc::new(fs), l);
-        let ctx = h.ctx.clone();
-        h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
-        wait_idle(&mut h);
-        h.run_steps(3);
-        let label = format!("Show backups of {} · u10", super::accounts_tests::LONG);
-        let at = bring_into_view(&mut h, &label);
-        click(&h, at.center(), PointerButton::Primary);
-        wait_idle(&mut h);
-        h.run_steps(4);
+        let dir = open_many_backups(&mut h);
         let scene = format!("backups at {size:?}");
         assert!(h.query_by_label(&format!("{dir}/")).is_some(), "{scene}: the folder");
         out.extend(overflows(&h, &scene));
@@ -746,4 +788,54 @@ fn backups_list_fits_and_scrolls() {
         out.extend(buttons_on_screen(&h, &format!("{scene} confirm"), &["Restore", "Cancel"]));
     }
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// With a 48-point navigation bar at the bottom (and a status bar at the top), a tall
+/// dialog stays within the safe area: its frame and its buttons are above the bar.
+#[test]
+fn dialog_stays_above_nav_bar() {
+    let mut out = Vec::new();
+    for size in SIZES {
+        let mut h = phone_harness(&format!("backups-nav-{}x{}", size.0, size.1), size);
+        open_many_backups(&mut h);
+        // The bars as the phone reports them (set after opening: the test's clicks
+        // don't know about them).
+        h.state_mut().as_mut().unwrap().safe_area = [0.0, 24.0, 0.0, 48.0];
+        h.run_steps(4);
+        let full = h.ctx.content_rect();
+        let safe = crate::ui::insets::shrink(full, [0.0, 24.0, 0.0, 48.0]).expand(0.5);
+        let frame = h.ctx.memory(|m| m.area_rect(egui::Id::new("sync-backups"))).expect("the Backups list is open");
+        if !safe.contains_rect(frame) {
+            out.push(format!("{size:?}: the dialog {frame:?} is outside the safe area {safe:?}"));
+        }
+        assert!(frame.height() > full.height() / 2.0, "{size:?}: a tall list ({frame:?})");
+        for l in ["Cancel", "Restore from 2026-11-28 23:59:59"] {
+            let r = points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect());
+            if r.bottom() > safe.bottom() {
+                out.push(format!("{size:?}: {l:?} at {r:?} is under the navigation bar"));
+            }
+        }
+    }
+    assert!(out.is_empty(), "{}", out.join("
+"));
+}
+
+/// Back over the Restore confirm (opened from the Backups list, which it replaces)
+/// cancels it and does nothing more: nothing is restored, the app stays on Sync.
+#[test]
+fn back_cancels_the_restore_confirm() {
+    let mut h = phone_harness("back-restore", SIZES[1]);
+    open_many_backups(&mut h);
+    let newest = "Restore from 2026-11-28 23:59:59";
+    let r = bring_into_view(&mut h, newest);
+    click(&h, r.center(), PointerButton::Primary);
+    h.run_steps(4);
+    let title = format!("Restore these files to {} · u10's copy in current/?", super::accounts_tests::LONG);
+    assert!(h.query_by_label(&title).is_some(), "the confirm");
+    super::accounts_tests::back(&mut h);
+    assert!(h.query_by_label(&title).is_none(), "the confirm closed");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "no other dialog");
+    assert!(!app(&h).sync.busy_for_test(), "nothing restored");
+    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).backgrounded, 0, "one step per press");
 }

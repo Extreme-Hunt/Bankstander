@@ -220,3 +220,65 @@ If the account is open with no unsaved changes, the editor closes it once its fo
 - `accounts_with_backups(fs, l)`
 - `Subject::BackedUp { name, to }`, `Subject::Restored { account, files, at }` and `Subject::RestoreStopped { account, file, done, backups }`
 - `backup::BackupTo { dir, round }` (`BackupTo::free`, `backup_to`): one round per operation
+
+## Addendum (2026-12-07): remove or delete an account, simpler push, live text, back button
+
+**Source:** the user, 2026-12-07, with four phone screenshots:
+- "Allow me to remove an acount from the sync, or even the option to permanently delete it."
+- "Removing an account means not showing even it's backups, game folder and current. Should be reversible. Or permanently, which deletes everything for that jagex account"
+- On the push dialog: "Keep it simple. Select one specific account, or the each own copy bullet, and then the accounts listed to do that push action."
+- "is it possible to dynamically search for an item? If so, also apply it to the search in the bank interface. Allow me to clear a search. More quickly."
+- On the Backups list: "it didn't account for the on screen navigation buttons at the bottom of the screen."
+- "Is it possible to make navigation buttons usable in this app? E.g. navigating back from a dialog closes that"
+
+**Remove (reversible):**
+- Each account row gets "Remove…" (accessible name "Remove <name>"). It opens the confirm "Remove <name>?":
+  - "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are."
+  - "Bring it back under Removed accounts."
+  - Buttons "Remove" and "Cancel".
+- The removed keys are kept in `<sync folder>/removed-accounts.txt`, one account key per line, written through `Fs` (root on the phone). The file is in the sync folder, so the choice survives a reinstall. Lines that aren't account keys are ignored and dropped on the next write. A missing file means none removed.
+- A removed account is left out everywhere:
+  - its row
+  - the Push dialog (as a source and as a target)
+  - Pull and Push, including their discovery (`osrs_sync` filters by the removed list it is given)
+  - the status rows
+  - the Game files open list
+- It is still removed after the game writes its folder again.
+- At the bottom of the Sync screen, a folded section "Removed accounts (N)" lists each removed account by name. Each has "Bring back" (accessible name "Bring back <name>") and "Delete…". The section is absent when none are removed.
+- Removing is refused while that account is open in the editor with unsaved changes: "Save or discard <name>'s changes first." A clean open session on it is closed.
+- Without root, or when the file can't be written, it reports the failure in Results and changes nothing.
+
+**Delete (permanent):**
+- Delete now deletes everything for that Jagex account on this device:
+  - its game folder (if it is on this side)
+  - its copy in `current/<key>/`
+  - its backups in `osrs_backups/<key>/`
+  - its line in `removed-accounts.txt`
+- The dialog's title is "Delete <name> permanently". It lists every folder it will delete with its contents, as now. It says the deletion can't be undone, including the backups, and keeps the "I understand this can't be undone" tick.
+- The per-part choice is gone.
+- The backups folder path is validated exactly, as `<sync>/osrs_backups/<key>`.
+- "(backups only)" accounts and removed accounts get "Delete…" too.
+- A copy-only account of the other side still says its game folder there is not touched.
+- The game-running check applies only when a game folder is in the delete.
+- Afterwards the account is gone from every list at once.
+
+**Push dialog:**
+- The "Each to itself" and "This account to all" buttons are removed.
+- The dialog is "Copy from" (radio: "Each account's own copy", or one account's copy), then "To these accounts" (tick boxes, all ticked when it opens), then Next and Cancel.
+
+**Live text and quick clear:**
+- The phone's text dialog sends every change to the app as you type, so lists filter live. This applies to every field.
+- The dialog sits at the top of the screen, below the status bar, so results show between it and the keyboard.
+- Its buttons are "Clear" (empties the box and keeps it open), "Cancel" (puts back the text from before the dialog opened) and "OK". The keyboard's Done means OK.
+- Every text field, on phone and desktop, shows a "×" button at its right end when it has text. It is at least 32 px, with accessible name "Clear <hint>". Tapping it empties the field without opening the dialog.
+
+**Dialogs and the system bars:** every modal dialog is placed and sized within the safe area: the screen less the status bar, display cutout and navigation bar. A tall list scrolls above the navigation buttons.
+
+**Back button (Android):**
+- Back arrives as egui `Key::BrowserBack`. One press does one step:
+  1. If a dialog, popup or menu is open, it closes the topmost, as Cancel would.
+  2. Otherwise, if the tab isn't Sync, it switches to Sync.
+  3. Otherwise it moves the app to the background (`Activity.moveTaskToBack(true)`).
+- Back never discards unsaved edits and never confirms a dialog.
+- While a run is in progress, Back does nothing.
+- In the native text dialog, Back cancels it.

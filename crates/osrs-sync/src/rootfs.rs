@@ -32,6 +32,40 @@ pub fn write_script(tmp: &Path, dst: &Path) -> String {
     format!("cp {} {} && rm -f {}", q(tmp), q(dst), q(tmp))
 }
 
+/// Printed (on stderr) by `read_script` when the file isn't there.
+pub const NOT_FOUND: &str = "OSRS_NOT_FOUND";
+
+/// Prints file `p`; if it doesn't exist, says so with [`NOT_FOUND`] and fails, so a
+/// missing file can be told from `su` failing.
+pub fn read_script(p: &Path) -> String {
+    let p = q(p);
+    format!("[ -e {p} ] || {{ echo {NOT_FOUND} >&2; exit 3; }}; cat {p}")
+}
+
+/// The result of running `read_script`: the file, `NotFound` only when the script said
+/// so (on stderr, or on stdout for an `su` that merges the two), any other failure (su
+/// refused, cat failed) an error of another kind.
+pub fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::Result<Vec<u8>> {
+    if success {
+        Ok(stdout)
+    } else if stderr.lines().any(|l| l.trim() == NOT_FOUND) || String::from_utf8_lossy(&stdout).trim() == NOT_FOUND {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))
+    } else {
+        Err(std::io::Error::other(format!("su read failed: {}", stderr.trim())))
+    }
+}
+
+/// The result of a read through `su`: `run` is `Err` when `su` couldn't be run at all
+/// (its spawn error, `NotFound` when the `su` binary is missing), else (success, stdout,
+/// stderr). Only the script's marker means the file is missing: an `su` that can't run is
+/// never reported as `NotFound`.
+pub fn read_result(run: std::io::Result<(bool, Vec<u8>, String)>) -> std::io::Result<Vec<u8>> {
+    match run {
+        Ok((success, stdout, stderr)) => interpret_read(success, stdout, &stderr),
+        Err(e) => Err(std::io::Error::other(format!("su read failed: {e}"))),
+    }
+}
+
 /// Removes folder `p` and everything in it.
 pub fn remove_dir_script(p: &Path) -> String {
     format!("rm -rf -- {}", q(p))
@@ -206,8 +240,12 @@ mod android {
     }
 
     impl Fs for RootFs {
+        /// `NotFound` only when the file truly isn't there (see `read_script`).
         fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
-            Ok(su_ok(&format!("cat {}", q(p)))?.stdout)
+            // A spawn error (NotFound when `su` is missing) is mapped to Other by
+            // `read_result`: only the script's marker means the file isn't there.
+            let run = su(&read_script(p)).map(|out| (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned()));
+            read_result(run)
         }
 
         fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
@@ -330,6 +368,35 @@ mod tests {
         for p in ["", "/", "relative/1", "/a/../1", "/a/./1", "//", "/a//1"] {
             assert!(!plain_abs_path(p.as_ref()), "{p}");
         }
+    }
+    #[test]
+    fn rootfs_read_not_found_only_when_missing() {
+        let s = read_script("/a b/it's.txt".as_ref());
+        assert_eq!(s, r"[ -e '/a b/it'\''s.txt' ] || { echo OSRS_NOT_FOUND >&2; exit 3; }; cat '/a b/it'\''s.txt'");
+        assert_eq!(interpret_read(true, b"k\n".to_vec(), "").unwrap(), b"k\n");
+        // The file isn't there: the script says so.
+        let e = interpret_read(false, Vec::new(), "OSRS_NOT_FOUND\n").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        // su refused or failed, or cat failed: an error, never "not found".
+        for err in ["", "Permission denied", "su: denied", "cat: /x: No such file or directory"] {
+            let e = interpret_read(false, Vec::new(), err).unwrap_err();
+            assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{err:?}");
+        }
+        // An su that merges stderr into stdout: the marker on stdout counts too.
+        let e = interpret_read(false, b"OSRS_NOT_FOUND\n".to_vec(), "").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_ne!(interpret_read(false, b"x OSRS_NOT_FOUND\n".to_vec(), "").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+    #[test]
+    fn rootfs_read_su_missing_is_not_not_found() {
+        // `su` can't be spawned (the binary is missing): not a missing file.
+        let spawn = std::io::Error::new(std::io::ErrorKind::NotFound, "root access unavailable: `su` binary not found");
+        let e = read_result(Err(spawn)).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().contains("`su` binary not found"), "says why: {e}");
+        // The script's marker still is.
+        assert_eq!(read_result(Ok((false, Vec::new(), "OSRS_NOT_FOUND\n".into()))).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(read_result(Ok((true, b"k".to_vec(), String::new()))).unwrap(), b"k");
     }
     #[test]
     fn rootfs_stop_game_script() {

@@ -76,12 +76,10 @@ fn read(fs: &dyn Fs, l: &Layout, source: &SaveTarget, kind: FileKind) -> Result<
     let Some(path) = file_path(l, source, kind) else { return Ok(None) };
     match fs.read(&path) {
         Ok(b) => Ok(Some(b)),
+        // Root reads too say NotFound only for a file that isn't there; any other failure
+        // (su refused, say) is not "missing", so a save can't write over the real file.
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        // Root reads report a missing file as a failed command; ask again.
-        Err(e) => match fs.info(&path) {
-            Ok(None) => Ok(None),
-            _ => Err(format!("could not read {}: {e}", path.display())),
-        },
+        Err(e) => Err(format!("could not read {}: {e}", path.display())),
     }
 }
 

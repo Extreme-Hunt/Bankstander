@@ -52,8 +52,9 @@ pub enum Subject {
     /// A backup was written here.
     Backup(PathBuf),
     /// A delete removed `account`'s game folder, `users/<id>/` (`game`), its working
-    /// copies, `current/<key>/` (`copy`), or both.
-    Deleted { account: AccountId, game: bool, copy: bool },
+    /// copies, `current/<key>/` (`copy`), its backups, `osrs_backups/<key>/` (`backups`),
+    /// and took its line out of `removed-accounts.txt` (`unlisted`).
+    Deleted { account: AccountId, game: bool, copy: bool, backups: bool, unlisted: bool },
     /// Before a restore wrote over it, the copy's `name` was backed up to `to`.
     BackedUp { name: String, to: PathBuf },
     /// A restore wrote `files` (game file names) from `account`'s backups made `at` into
@@ -98,7 +99,8 @@ pub enum Refused {
     NoPcClient,
     /// A push target that isn't a discovered account folder (its key).
     UnknownAccount(String),
-    /// A folder to delete that is not exactly `<users root>/<decimal id>`.
+    /// A folder to delete that is not exactly `<users root>/<decimal id>`,
+    /// `<sync folder>/current/<key>` or `<sync folder>/osrs_backups/<key>`.
     BadPath(PathBuf),
 }
 
@@ -110,9 +112,7 @@ impl fmt::Display for Refused {
             Refused::UnknownAccount(key) => {
                 write!(f, "No game folder for account {key}; log in with it there once first")
             }
-            Refused::BadPath(p) => {
-                write!(f, "{} is not an account's game folder (<users folder>/<decimal id>); nothing was deleted", shown(p))
-            }
+            Refused::BadPath(p) => write!(f, "{} is not one of an account's folders; nothing was deleted", shown(p)),
         }
     }
 }
@@ -344,9 +344,15 @@ fn unchanged(fs: &dyn Fs, dst: &Path, data: &[u8]) -> bool {
     matches!(fs.read(dst), Ok(d) if d == data)
 }
 
-/// The three files of every discovered account.
+/// Every discovered account the app hasn't removed (`removed-accounts.txt`).
+fn discover_kept(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
+    let removed = crate::removed::read(fs, l);
+    discover(fs, l).into_iter().filter(|a| !removed.contains(a)).collect()
+}
+
+/// The three files of every discovered account, except removed ones.
 pub fn status(fs: &dyn Fs, l: &Layout) -> Vec<StatusRow> {
-    status_for(fs, l, &discover(fs, l))
+    status_for(fs, l, &discover_kept(fs, l))
 }
 
 /// The three files of each of `accts` (already discovered).
@@ -363,17 +369,24 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
     rows
 }
 
-/// Copies each of `accts`' game files to its working copy (`Layout::current_path`),
-/// backing up the old copy. A file the account doesn't have is skipped.
-fn pull_accounts(fs: &dyn Fs, l: &Layout, accts: &[AccountId], now: NaiveDateTime, rep: &mut Report) {
+/// Copies the game files of each account `mine` picks out (discovered, not removed) to its
+/// working copy (`Layout::current_path`), backing up the old copy. A file the account
+/// doesn't have is skipped. With none, it says why: none found, or all of them on `side`
+/// ("this phone", "this PC") removed.
+fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, side: &str, now: NaiveDateTime, rep: &mut Report) {
     if !fs.root_ok() {
         rep.fail(NO_ROOT.into());
         return;
     }
-    if accts.is_empty() {
+    let found: Vec<AccountId> = discover(fs, l).into_iter().filter(|a| mine(a)).collect();
+    let removed = crate::removed::read(fs, l);
+    let accts: Vec<AccountId> = found.iter().filter(|a| !removed.contains(a)).cloned().collect();
+    if found.is_empty() {
         rep.fail("No account folders found (log in to the game once first)".into());
+    } else if accts.is_empty() {
+        rep.ok(format!("All accounts on {side} are removed (see Removed accounts)."));
     }
-    for a in accts {
+    for a in &accts {
         let Some(base) = a.base(l) else { continue };
         if !ensure_current(fs, l, a, rep) {
             continue;
@@ -403,20 +416,20 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, accts: &[AccountId], now: NaiveDateTim
     }
 }
 
-/// Pulls every discovered phone account (u0, u10) to its own working copies.
+/// Pulls every discovered phone account (u0, u10) to its own working copies, except
+/// removed ones.
 pub fn pull(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
     let mut rep = Report::default();
-    let accts: Vec<AccountId> = discover(fs, l).into_iter().filter(|a| a.place.is_phone()).collect();
-    pull_accounts(fs, l, &accts, now, &mut rep);
+    pull_accounts(fs, l, |a| a.place.is_phone(), "this phone", now, &mut rep);
     Ok(rep)
 }
 
-/// Pulls every discovered PC account to its own `current/<key>/`; nothing else in `current/` is touched.
+/// Pulls every discovered PC account (except removed ones) to its own `current/<key>/`;
+/// nothing else in `current/` is touched.
 pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
     l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
     let mut rep = Report::default();
-    let accts: Vec<AccountId> = discover(fs, l).into_iter().filter(|a| a.place == Place::Pc).collect();
-    pull_accounts(fs, l, &accts, now, &mut rep);
+    pull_accounts(fs, l, |a| a.place == Place::Pc, "this PC", now, &mut rep);
     Ok(rep)
 }
 
@@ -425,7 +438,8 @@ pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Re
 /// (of a place `allowed` accepts), so no account folder is ever made. A file the
 /// target's folder doesn't have is created there from the copy (through the same
 /// write, permissions and SELinux fix as any other), or skipped if there is no copy
-/// either; a missing copy of a file the target has is a failure for that file.
+/// either; a missing copy of a file the target has is a failure for that file. A removed
+/// target is skipped without a word (the editor doesn't offer it).
 fn push_to(
     fs: &dyn Fs,
     l: &Layout,
@@ -442,8 +456,9 @@ fn push_to(
     }
     ensure_closed(fs)?;
     let known = discover(fs, l);
+    let removed = crate::removed::read(fs, l);
     let mut targets: Vec<&AccountId> = Vec::new();
-    for t in to {
+    for t in to.iter().filter(|t| !removed.contains(t)) {
         if !allowed(t.place) || !known.contains(t) {
             return Err(Refused::UnknownAccount(t.key()));
         }
@@ -576,21 +591,32 @@ fn game_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refu
     Ok(Some(dir))
 }
 
-/// `a`'s working copies, `current/<key>/`, if a sync folder is set; refused unless it is
-/// exactly `<sync folder>/current/<key>` with a valid key (never `current/` itself).
-fn copy_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
+/// `a`'s folder `dir` in the sync folder (`current/<key>` or `osrs_backups/<key>`), if a
+/// sync folder is set; refused unless it is exactly `<sync folder>/<parent>/<key>` with a
+/// valid key (never the parent itself).
+fn sync_dir_to_delete(l: &Layout, a: &AccountId, parent: &Path, dir: PathBuf) -> Result<Option<PathBuf>, Refused> {
     if l.sync_dir.as_os_str().is_empty() {
         return Ok(None);
     }
-    let dir = l.current_copies(a);
     let key = a.key();
-    let exact = dir.parent() == Some(l.current_dir().as_path())
+    let exact = dir.parent() == Some(parent)
+        && parent.parent() == Some(l.sync_dir.as_path())
         && dir.file_name() == Some(key.as_ref())
         && AccountId::from_key(&key).as_ref() == Some(a);
     if !plain_root(&l.sync_dir) || !exact {
         return Err(Refused::BadPath(dir));
     }
     Ok(Some(dir))
+}
+
+/// `a`'s working copies, `current/<key>/`; see [`sync_dir_to_delete`].
+fn copy_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
+    sync_dir_to_delete(l, a, &l.current_dir(), l.current_copies(a))
+}
+
+/// `a`'s backups, `osrs_backups/<key>/`; see [`sync_dir_to_delete`].
+fn backups_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
+    sync_dir_to_delete(l, a, &l.sync_dir.join("osrs_backups"), l.backup_dir_for(a))
 }
 
 /// Which of an account's folders a delete may remove: what the user confirmed.
@@ -600,35 +626,53 @@ pub struct DeleteParts {
     pub game: bool,
     /// The working copies, `current/<key>/`.
     pub copy: bool,
+    /// The backups, `osrs_backups/<key>/`.
+    pub backups: bool,
 }
 
 impl DeleteParts {
-    pub const BOTH: DeleteParts = DeleteParts { game: true, copy: true };
-    pub const GAME: DeleteParts = DeleteParts { game: true, copy: false };
-    pub const COPY: DeleteParts = DeleteParts { game: false, copy: true };
+    pub const ALL: DeleteParts = DeleteParts { game: true, copy: true, backups: true };
+    pub const BOTH: DeleteParts = DeleteParts { game: true, copy: true, backups: false };
+    pub const GAME: DeleteParts = DeleteParts { game: true, copy: false, backups: false };
+    pub const COPY: DeleteParts = DeleteParts { game: false, copy: true, backups: false };
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
 }
 
 /// Deletes, for good, the parts of `a` the user confirmed: its game folder
-/// (`users/<id>/`) and/or its working copies (`current/<key>/`), and everything in them.
-/// Only those: a part that appeared since is left alone, and a confirmed part that is gone
-/// by now is skipped and reported as not found. Its backups (`osrs_backups/<key>/`) are
-/// always kept. The report's `Subject::Deleted` says which parts were removed.
+/// (`users/<id>/`), its working copies (`current/<key>/`) and its backups
+/// (`osrs_backups/<key>/`), and everything in them. Only those: a part that appeared since
+/// is left alone, and a confirmed part that is gone by now is skipped and reported as not
+/// found. Once every confirmed part is gone, `a`'s line in `removed-accounts.txt` (if it
+/// has one) is taken out too. The report's `Subject::Deleted` says what was removed.
 ///
 /// Refused, with nothing deleted, when a confirmed folder is not exactly `<users
-/// root>/<decimal id>` or `<sync folder>/current/<key>`; while the game runs (on the PC,
-/// the PC client) when the game folder is confirmed; or when no confirmed part exists
-/// (`UnknownAccount`, or `NoPcClient` for a game folder on a machine without the PC
-/// client). The game folder goes first: if that fails, the copy is kept. Whether the
-/// account is open in the editor is the editor's check.
+/// root>/<decimal id>`, `<sync folder>/current/<key>` or `<sync folder>/osrs_backups/<key>`;
+/// while the game runs (on the PC, the PC client) when the game folder is confirmed; or
+/// when no confirmed part exists and `a` has no removed line (`UnknownAccount`, or
+/// `NoPcClient` for a game folder on a machine without the PC client). The parts go in
+/// that order, game folder first; if one fails, the rest (and the removed line) are kept.
+/// Whether the account is open in the editor is the editor's check.
 pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts) -> Result<Report, Refused> {
     let game_dir = if parts.game { Some(game_dir_to_delete(l, a)?.ok_or(Refused::NoPcClient)?) } else { None };
     let copy_dir = if parts.copy { copy_dir_to_delete(l, a)? } else { None };
+    let backups_dir = if parts.backups { backups_dir_to_delete(l, a)? } else { None };
     if game_dir.is_some() {
         ensure_closed(fs)?;
     }
     let game = game_dir.as_ref().filter(|_| discover(fs, l).contains(a));
     let copy = copy_dir.as_ref().filter(|d| fs.is_dir(d));
-    if game.is_none() && copy.is_none() {
+    let backups = backups_dir.as_ref().filter(|d| fs.is_dir(d));
+    // Whether `a` has a line in removed-accounts.txt (an error if that can't be read).
+    let listed = crate::removed::try_read(fs, l).map(|set| set.contains(a));
+    if game.is_none() && copy.is_none() && backups.is_none() && !matches!(listed, Ok(true)) {
         return Err(Refused::UnknownAccount(a.key()));
     }
     let mut rep = Report::default();
@@ -638,6 +682,9 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
     }
     if parts.copy && copy.is_none() {
         not_found(current_label(a), &mut rep);
+    }
+    if parts.backups && backups.is_none() {
+        not_found(format!("osrs_backups/{}/", a.key()), &mut rep);
     }
     let remove = |dir: &Path, rep: &mut Report| match fs.remove_dir_all(dir) {
         Ok(()) if !fs.is_dir(dir) => true,
@@ -650,13 +697,35 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
             false
         }
     };
-    let game_gone = match game {
-        Some(d) if !remove(d, &mut rep) => return Ok(rep),
-        Some(_) => true,
-        None => false,
-    };
-    let copy_gone = copy.is_some_and(|d| remove(d, &mut rep));
-    if game_gone || copy_gone {
+    // In order; the first that fails stops the rest.
+    let mut gone = [false; 3];
+    let mut failed = false;
+    for (i, dir) in [game, copy, backups].into_iter().enumerate() {
+        let Some(dir) = dir else { continue };
+        if !remove(dir, &mut rep) {
+            failed = true;
+            break;
+        }
+        gone[i] = true;
+    }
+    let [game_gone, copy_gone, backups_gone] = gone;
+    let unlisted = !failed
+        && match listed {
+            Ok(true) => match crate::removed::set_removed(fs, l, a, false) {
+                Ok(()) => true,
+                Err(e) => {
+                    rep.fail(format!("FAILED to take {} out of removed-accounts.txt: {e}", a.key()));
+                    false
+                }
+            },
+            Ok(false) => false,
+            // Whether it had a line is unknown: say so, write nothing.
+            Err(_) => {
+                rep.ok(format!("Couldn't check removed-accounts.txt; if {} is listed under Removed accounts, delete again.", a.key()));
+                false
+            }
+        };
+    if game_gone || copy_gone || backups_gone || unlisted {
         let mut done = Vec::new();
         if game_gone {
             done.push(format!("users/{}/", a.id));
@@ -664,8 +733,15 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
         if copy_gone {
             done.push(current_label(a));
         }
-        let text = format!("{}: deleted {}", a.key(), done.join(" and "));
-        let subject = Subject::Deleted { account: a.clone(), game: game_gone, copy: copy_gone };
+        if backups_gone {
+            done.push(format!("osrs_backups/{}/", a.key()));
+        }
+        let text = if done.is_empty() {
+            format!("{}: taken off the removed accounts", a.key())
+        } else {
+            format!("{}: deleted {}", a.key(), and_list(&done))
+        };
+        let subject = Subject::Deleted { account: a.clone(), game: game_gone, copy: copy_gone, backups: backups_gone, unlisted };
         rep.lines.insert(0, ReportLine { ok: true, text, subject: Some(subject) });
     }
     Ok(rep)
@@ -908,6 +984,57 @@ mod tests {
                 })));
         let backup = l.backup_dir_for(&c()).join("entryswaps_20261203_100000.dat");
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(backup.clone()))));
+    }
+
+    /// Removed accounts (b on u0, the PC's a) are left out of Pull, Pull PC and the status,
+    /// and Push skips them as targets, saying nothing about them; nothing of theirs is
+    /// written. A removed account is still removed after the game writes its folder again.
+    #[test]
+    fn pull_and_push_skip_removed() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([b(), pc_a()])).unwrap();
+        let mentions = |rep: &Report, x: &AccountId| rep.lines.iter().any(|r| r.text.contains(&x.key()) || r.text.contains(&x.id));
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        for k in FileKind::ALL {
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k));
+            assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), bytes("old", &b(), k), "b is not pulled");
+        }
+        assert!(!mentions(&rep, &b()), "{:#?}", rep.lines);
+        assert_eq!(count_under(&fs, &backups(&b())), 0);
+        // Pull PC: its only account is removed.
+        let rep = pull_pc(&fs, &l, now()).unwrap();
+        assert!(!mentions(&rep, &pc_a()), "{:#?}", rep.lines);
+        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["All accounts on this PC are removed (see Removed accounts)."]);
+        assert_eq!(rep.failures, 0, "removing them was the user's choice");
+        assert_eq!(fs.get(&cur_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &pc_a(), FileKind::EntrySwaps));
+        // The status leaves it out.
+        let accts: Vec<AccountId> = status(&fs, &l).into_iter().map(|r| r.account).collect();
+        assert!(accts.contains(&a()) && accts.contains(&c()));
+        assert!(!accts.contains(&b()) && !accts.contains(&pc_a()));
+        // Push: the removed target is skipped without a word; the others get their copies.
+        let rep = push(&fs, &l, &PushSource::Each, &[a(), b()], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(!mentions(&rep, &b()), "{:#?}", rep.lines);
+        for k in FileKind::ALL {
+            assert_eq!(fs.get(&game_file(&l, &b(), k)).unwrap(), bytes("game", &b(), k), "b's game folder untouched");
+        }
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap());
+        let before = snapshot(&fs);
+        let rep = push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], now()).unwrap();
+        assert!(!mentions(&rep, &pc_a()), "{:#?}", rep.lines);
+        assert_eq!(before, snapshot(&fs), "nothing written to the removed PC account");
+        // The game writes b's folder again: still removed.
+        fs.put(&game_file(&l, &b(), FileKind::EntrySwaps), b"new");
+        assert!(!status(&fs, &l).iter().any(|r| r.account == b()));
+        assert!(crate::removed::read(&fs, &l).contains(&b()));
+        // Every phone account removed: Pull says so, not "No account folders found".
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([a(), b(), c()])).unwrap();
+        let rep = pull(&fs, &l, now()).unwrap();
+        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, ["All accounts on this phone are removed (see Removed accounts)."]);
     }
 
     #[test]
@@ -1270,7 +1397,8 @@ mod tests {
     }
 
     fn deleted_line(a: &AccountId, game: bool, copy: bool, text: &str) -> ReportLine {
-        ReportLine { ok: true, text: text.into(), subject: Some(Subject::Deleted { account: a.clone(), game, copy }) }
+        let subject = Subject::Deleted { account: a.clone(), game, copy, backups: false, unlisted: false };
+        ReportLine { ok: true, text: text.into(), subject: Some(subject) }
     }
 
     #[test]
@@ -1476,6 +1604,112 @@ mod tests {
             assert_eq!(r, Err(Refused::BadPath(odd.u0_users.join(&a().id))), "{root:?}");
         }
         assert_eq!(before, snapshot(&fs));
+    }
+
+    #[test]
+    fn delete_removes_backups_too() {
+        let (fs, l) = seeded_for_delete();
+        let bk = norm(&l.backup_dir_for(&a()));
+        fs.put(&format!("{bk}/sub/notes.txt"), b"n");
+        let before = snapshot(&fs);
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let text = format!("{}: deleted users/{}/, current/{}/ and osrs_backups/{}/", a().key(), a().id, a().key(), a().key());
+        let line = ReportLine {
+            ok: true,
+            text,
+            subject: Some(Subject::Deleted { account: a(), game: true, copy: true, backups: true, unlisted: false }),
+        };
+        assert_eq!(rep.lines, vec![line]);
+        assert!(under(&fs, &bk).is_empty() && !fs.is_dir(Path::new(&bk)), "osrs_backups/<key>/ is gone");
+        assert!(fs.is_dir(&l.sync_dir.join("osrs_backups")), "osrs_backups/ itself stays");
+        // Everything else is as it was: the PC account with the same id keeps its backups.
+        let base = norm(&a().base(&l).unwrap());
+        let copy = norm(&l.current_copies(&a()));
+        let gone = |p: &str| [&base, &copy, &bk].iter().any(|d| p.starts_with(&format!("{d}/")));
+        let kept: Vec<_> = before.into_iter().filter(|(p, _)| !gone(p)).collect();
+        assert_eq!(snapshot(&fs), kept);
+        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&pc_a()))).unwrap(), b"bk");
+        // Only the backups confirmed: only they go, and the game may run.
+        fs.set_running(true);
+        let rep = delete_account(&fs, &l, &pc_a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        let text = format!("{}: deleted osrs_backups/{}/", pc_a().key(), pc_a().key());
+        assert_eq!(rep.lines[0].text, text);
+        assert!(!fs.is_dir(&l.backup_dir_for(&pc_a())));
+        // The copy failing: the backups are kept.
+        let (fs, l) = seeded_for_delete();
+        fs.fail_writes_under(&norm(&l.current_copies(&a())));
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert!(fs.is_dir(&l.backup_dir_for(&a())), "the backups are kept");
+    }
+
+    #[test]
+    fn delete_rejects_wrong_backup_path() {
+        let (fs, l) = seeded_for_delete();
+        let before = snapshot(&fs);
+        let only = DeleteParts { game: false, copy: false, backups: true };
+        for sync in ["/storage/emulated/0/Documents/../Documents/bankstander", "./bankstander", "/storage/./bankstander"] {
+            let mut odd = l.clone();
+            odd.sync_dir = PathBuf::from(sync);
+            assert_eq!(delete_account(&fs, &odd, &a(), only), Err(Refused::BadPath(odd.backup_dir_for(&a()))), "{sync:?}");
+        }
+        for id in ["", "12a", "..", "1/2"] {
+            let bad = AccountId::new(Place::U10, id);
+            assert!(matches!(delete_account(&fs, &l, &bad, only), Err(Refused::BadPath(_))), "{id:?}");
+        }
+        assert_eq!(before, snapshot(&fs));
+        assert!(fs.is_dir(&l.sync_dir.join("osrs_backups")), "osrs_backups/ itself is never deleted");
+        // No sync folder chosen: there are no backups to delete.
+        let mut none = l.clone();
+        none.sync_dir = PathBuf::new();
+        assert_eq!(delete_account(&fs, &none, &a(), only), Err(Refused::UnknownAccount(a().key())));
+        assert_eq!(before, snapshot(&fs));
+    }
+
+    #[test]
+    fn delete_drops_removed_line() {
+        let (fs, l) = seeded_for_delete();
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([a(), b()])).unwrap();
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(rep.lines.len(), 1, "{:#?}", rep.lines);
+        assert!(matches!(rep.lines[0].subject, Some(Subject::Deleted { unlisted: true, .. })), "{:#?}", rep.lines);
+        assert_eq!(crate::removed::read(&fs, &l), std::collections::BTreeSet::from([b()]), "only a's line goes");
+        // A removed account with nothing left but its line: the line goes.
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([a(), b()])).unwrap();
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        let line = ReportLine {
+            ok: true,
+            text: format!("{}: taken off the removed accounts", a().key()),
+            subject: Some(Subject::Deleted { account: a(), game: false, copy: false, backups: false, unlisted: true }),
+        };
+        assert_eq!(rep.lines[0], line, "{:#?}", rep.lines);
+        assert_eq!(crate::removed::read(&fs, &l), std::collections::BTreeSet::from([b()]));
+        // A folder delete fails: the line stays.
+        let (fs, l) = seeded_for_delete();
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([a()])).unwrap();
+        fs.fail_writes_under(&norm(&l.backup_dir_for(&a())));
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert!(crate::removed::read(&fs, &l).contains(&a()), "the line is kept");
+        // Not removed: the file is not touched.
+        let (fs, l) = seeded_for_delete();
+        delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert!(fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).is_none());
+        // The file can't be read: the folders go, a plain note (not a failure), nothing written.
+        let (fs, l) = seeded_for_delete();
+        let file = norm(&l.sync_dir.join("removed-accounts.txt"));
+        fs.put(&file, format!("{}\n", a().key()).as_bytes());
+        fs.fail_reads_under(&file);
+        let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(matches!(rep.lines[0].subject, Some(Subject::Deleted { game: true, copy: true, backups: true, unlisted: false, .. })));
+        let note = format!("Couldn't check removed-accounts.txt; if {} is listed under Removed accounts, delete again.", a().key());
+        assert_eq!(rep.lines.last().unwrap().text, note);
+        assert!(rep.lines.last().unwrap().ok);
+        assert_eq!(fs.get(&file).unwrap(), format!("{}\n", a().key()).as_bytes(), "not written");
+        assert!(!fs.is_dir(&l.backup_dir_for(&a())));
     }
 
     /// Copying the main account's swaps to an alt that never saved any: the file is

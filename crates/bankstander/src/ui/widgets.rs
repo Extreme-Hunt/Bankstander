@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
     self, pos2, vec2, Color32, FontId, Frame, Galley, Id, Margin, Painter, Popup, PopupAnchor, PopupCloseBehavior, Pos2, Rect, Response,
-    Sense, SetOpenCommand, Shadow,
+    RectAlign, Sense, SetOpenCommand, Shadow,
     Shape, Stroke, StrokeKind, TextFormat, TextStyle, Ui, WidgetInfo, WidgetType,
 };
 
@@ -46,9 +46,39 @@ fn wrapped_galley(ui: &Ui, text: &str, font: FontId, width: f32) -> Arc<Galley> 
     ui.painter().layout_job(job)
 }
 
-/// The widest a popup (menu, tooltip) gets: the screen less a small gap on each side.
+fn safe_rect_id() -> Id {
+    Id::new("widgets-safe-rect")
+}
+
+/// Sets this frame's safe area: the screen less the status bar, display cutout and
+/// navigation bar. Dialogs, menus and tooltips stay within it.
+pub fn set_safe_rect(ctx: &egui::Context, rect: Rect) {
+    ctx.data_mut(|d| d.insert_temp(safe_rect_id(), rect));
+}
+
+/// The safe area (see [`set_safe_rect`]); the whole screen if none was set.
+pub fn safe_rect(ctx: &egui::Context) -> Rect {
+    let screen = ctx.content_rect();
+    ctx.data(|d| d.get_temp::<Rect>(safe_rect_id())).map_or(screen, |r| r.intersect(screen))
+}
+
+/// The widest a popup (menu, tooltip) gets: the safe area less a small gap on each side.
 fn popup_max_width(ctx: &egui::Context) -> f32 {
-    (ctx.content_rect().width() - 16.0).max(80.0)
+    (safe_rect(ctx).width() - 16.0).max(80.0)
+}
+
+/// Where a popup of `size` (last frame's; `None` before its first frame) goes beside
+/// `anchor` so that it is within `safe`: the first of the menu placements that fits,
+/// else the first one, moved inside. Returns the anchor to use and the placement.
+fn place_popup(safe: Rect, anchor: Rect, gap: f32, size: Option<egui::Vec2>) -> (Rect, RectAlign) {
+    let Some(size) = size else { return (anchor, RectAlign::BOTTOM_START) };
+    let tries = std::iter::once(RectAlign::BOTTOM_START).chain(RectAlign::MENU_ALIGNS);
+    let align = RectAlign::find_best_align(tries, safe, anchor, gap, size).unwrap_or(RectAlign::BOTTOM_START);
+    let r = align.align_rect(&anchor, size, gap);
+    // Nowhere fits: shift it in (the top-left edge wins when it is bigger than `safe`).
+    let dx = (safe.right() - r.right()).min(0.0).max(safe.left() - r.left());
+    let dy = (safe.bottom() - r.bottom()).min(0.0).max(safe.top() - r.top());
+    (anchor.translate(vec2(dx, dy)), align)
 }
 
 /// Text with the hard `1px 1px 0 #000` shadow under it.
@@ -750,8 +780,12 @@ fn dialog_choice(
         .corner_radius(theme::RADIUS)
         .inner_margin(Margin::same(DIALOG_MARGIN))
         .shadow(ctx.global_style().visuals.window_shadow);
-    let screen = ctx.content_rect();
-    let modal = egui::Modal::new(Id::new(id)).backdrop_color(theme::BACKDROP).frame(frame).show(ctx, |ui| {
+    // Placed and sized within the safe area, clear of the system bars.
+    let screen = safe_rect(ctx);
+    let area = egui::Modal::default_area(Id::new(id)).constrain_to(screen);
+    // The modal's own backdrop is clipped to that area: dim the whole screen instead.
+    ctx.layer_painter(area.layer()).rect_filled(ctx.content_rect(), 0.0, theme::BACKDROP);
+    let modal = egui::Modal::new(Id::new(id)).area(area).backdrop_color(Color32::TRANSPARENT).frame(frame).show(ctx, |ui| {
         let width = dialog_width(screen.width());
         ui.set_max_width(width);
         let g = wrapped_galley(ui, title, font(ui, label_style()), width);
@@ -932,8 +966,17 @@ pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) 
         ctx.data_mut(|d| d.remove::<bool>(hold));
     }
     let at = ctx.data(|d| d.get_temp(menu_pos_id(popup))).unwrap_or(resp.rect.center());
+    let size = ctx.memory(|m| m.area_rect(popup)).map(|r| r.size());
+    let (at, align) = place_popup(safe_rect(ctx), Rect::from_min_size(at, egui::Vec2::ZERO), 0.0, size);
     let mut picked = None;
-    Popup::menu(resp).open_memory(cmd).close_behavior(close).anchor(PopupAnchor::Position(at)).frame(dark_box()).show(|ui| {
+    let menu = Popup::menu(resp)
+        .open_memory(cmd)
+        .close_behavior(close)
+        .anchor(PopupAnchor::Position(at.min))
+        .align(align)
+        .align_alternatives(&[])
+        .frame(dark_box());
+    menu.show(|ui| {
         let mut rows = entries();
         let n = rows.len();
         rows.push(MenuEntry::new("Cancel", None));
@@ -989,6 +1032,10 @@ pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
         // egui gives a widget's tooltip the popup id of its menu; showing (or hiding)
         // the tooltip under that id would close a Choose Option menu just opened.
         t.popup = t.popup.id(resp.id.with("tooltip")).frame(dark_box());
+        // Beside the widget, within the safe area where it fits.
+        let size = ctx.memory(|m| m.area_rect(egui::Tooltip::tooltip_id(resp.id, 0))).map(|r| r.size());
+        let (_, align) = place_popup(safe_rect(&ctx), resp.rect, 4.0, size);
+        t.popup = t.popup.align(align).align_alternatives(&[]);
         t.show(|ui| {
             // Wraps within the screen (and stays compact on a wide one).
             let max = popup_max_width(ui.ctx()).min(360.0) - 16.0;
@@ -1369,6 +1416,34 @@ mod tests {
             assert!(r.height() >= min_touch());
         }
         assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());
+    }
+
+    /// A menu opened just above the navigation bar opens upwards, within the safe area.
+    #[test]
+    fn menu_stays_within_the_safe_area() {
+        let mut h = Harness::sized(vec2(400.0, 800.0));
+        let safe = Rect::from_min_max(pos2(0.0, 24.0), pos2(400.0, 752.0));
+        let id = Cell::new(egui::Id::NULL);
+        let mut frame = |ui: &mut Ui| {
+            set_safe_rect(ui.ctx(), safe);
+            // Room below for the menu on the screen, not above the bar.
+            ui.add_space(600.0);
+            let r = ui.button("Rune pouch");
+            id.set(r.id);
+            choose_option(&r, entries);
+        };
+        h.run(vec![], 0.1, &mut frame);
+        let at = h.rect(id.get()).center();
+        assert!(at.y > 600.0, "{at:?}");
+        h.click(at, PointerButton::Secondary, &mut frame);
+        for _ in 0..3 {
+            h.run(vec![], 0.1, &mut frame);
+        }
+        assert!(is_open(&h, id.get()));
+        let menu = h.ctx.read_response(id.get().with("popup")).unwrap().rect;
+        assert!(safe.expand(0.5).contains_rect(menu), "menu {menu:?} within {safe:?}");
+        assert!(menu.bottom() <= at.y + 0.5, "opened upwards from the press: {menu:?}");
+        assert!(at.y + menu.height() < 800.0, "it would fit below on the whole screen: {at:?} {menu:?}");
     }
 
     #[test]

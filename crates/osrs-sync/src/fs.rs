@@ -165,6 +165,9 @@ mod mem {
         /// Root access is missing or refused (see `MemFs::set_root`).
         no_root: bool,
         fail_prefixes: Vec<String>,
+        /// Reads fail under these (and `info` finds nothing, as a failed `stat` under
+        /// `su` does).
+        fail_read_prefixes: Vec<String>,
     }
 
     /// In-memory `Fs` for tests. Paths are normalised to `/` separators.
@@ -248,6 +251,10 @@ mod mem {
         pub fn fail_writes_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_prefixes.push(norm(prefix));
         }
+        /// Makes `read` fail (not as "not found") under `prefix`, and `info` say missing.
+        pub fn fail_reads_under(&self, prefix: &str) {
+            self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
+        }
         pub fn get(&self, p: &str) -> Option<Vec<u8>> {
             self.state.lock().unwrap().files.get(&norm(p)).cloned()
         }
@@ -258,13 +265,12 @@ mod mem {
 
     impl Fs for MemFs {
         fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
-            self.state
-                .lock()
-                .unwrap()
-                .files
-                .get(&pnorm(p))
-                .cloned()
-                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+            let p = pnorm(p);
+            let st = self.state.lock().unwrap();
+            if under(&st.fail_read_prefixes, &p) {
+                return Err(io::Error::other("MemFs: reads blocked"));
+            }
+            st.files.get(&p).cloned().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
         fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
             let p = pnorm(p);
@@ -281,13 +287,12 @@ mod mem {
             Ok(())
         }
         fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
-            Ok(self
-                .state
-                .lock()
-                .unwrap()
-                .files
-                .get(&pnorm(p))
-                .map(|d| FileInfo { size: d.len() as u64, modified: None }))
+            let p = pnorm(p);
+            let st = self.state.lock().unwrap();
+            if under(&st.fail_read_prefixes, &p) {
+                return Ok(None);
+            }
+            Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified: None }))
         }
         fn is_dir(&self, p: &Path) -> bool {
             self.state.lock().unwrap().dirs.contains(&pnorm(p))

@@ -304,6 +304,11 @@ impl SwapsView {
     pub(crate) fn list_rect_for_test(&self) -> Rect {
         self.list_rect.unwrap_or(Rect::NOTHING)
     }
+
+    #[cfg(test)]
+    pub(crate) fn filter_for_test(&self) -> &str {
+        &self.state.filter
+    }
 }
 
 /// "+ swap": a name, then that name's whole menu in the game's order, to reorder or

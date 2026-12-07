@@ -139,6 +139,59 @@ fn screen_tabs_switch_screens() {
 }
 
 #[test]
+fn back_goes_to_sync_tab() {
+    let mut h = harness("back-tab", vec2(412.0, 915.0));
+    to_swaps(&mut h);
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).backgrounded, 0, "one step per press");
+    assert!(dirty(&h).is_empty(), "nothing changed");
+}
+
+#[test]
+fn back_on_sync_requests_background() {
+    let mut h = harness("back-background", vec2(412.0, 915.0));
+    h.run_steps(2);
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).backgrounded, 1);
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).backgrounded, 2, "each press");
+}
+
+#[test]
+fn back_ignored_while_busy() {
+    let mut h = harness("back-busy", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    let _held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).backgrounded, 0, "on Sync: stays");
+    to_swaps(&mut h);
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Swaps, "stays on Swaps");
+    assert_eq!(app(&h).backgrounded, 0);
+}
+
+/// Back closes an open Choose Option menu, and only that.
+#[test]
+fn back_closes_menu_first() {
+    let mut h = harness("back-menu", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    let name = before.lines[0].name.clone();
+    h.get_all_by_label(&name).next().unwrap().click_secondary();
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    accounts_tests::back(&mut h);
+    assert!(h.query_by_label("Choose Option").is_none(), "menu closed");
+    assert_eq!(app(&h).screen, Screen::Swaps, "still on Swaps");
+    assert_eq!(swaps(&h), before, "nothing picked");
+    assert!(dirty(&h).is_empty());
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Sync, "the next press goes to Sync");
+}
+
+#[test]
 fn secondary_click_on_line_opens_menu_and_deletes_it() {
     let mut h = harness("menu", vec2(1000.0, 720.0));
     to_swaps(&mut h);
