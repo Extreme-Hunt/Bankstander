@@ -1902,6 +1902,53 @@ Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankst
 
 ---
 
+### Task 12aa: Typing in place on the phone
+
+**Source:** the spec addendum "typing in place; add buttons; one wording" (accounts spec). It is binding for 12aa and 12ab.
+
+**Behaviour:** see the addendum.
+- `text_input::field` on Android: a tap starts inline editing.
+  - Rust sends the field's rect in physical px, the text, the hint and the look to a new JNI call `AndroidUi.showInline(Activity, long id, int l, int t, int r, int b, String text, String hint, ...look)`. Each frame while editing, it calls `moveInline(id, l, t, r, b)` when the rect changes, and `hideInline(id)` when the field is no longer drawn or is off-screen.
+  - Java shows a non-modal, focusable `PopupWindow` (or a view added over the content) holding a styled `EditText` at exactly that rect. Touches outside end editing and pass through to the app (not touch-modal; outside touches not consumed).
+  - Live text goes through the existing queue, and the end comes back as a final result.
+- The egui field draws itself as normal under the overlay, so there is no flicker at start and end. The × stays tappable: the native field leaves room for it at its right end, and the × is drawn by egui.
+- Remove `showTextInput` and the native text dialog (Clear, Cancel, OK) once nothing uses it. Keep the add dialog.
+
+**Files:** `java/.../AndroidUi.java`, `bankstander/src/{text_input.rs,android.rs}`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - The rect conversion from points to physical px within the safe area.
+  - `field` requests inline start on a tap (fake native), moves on a rect change, and hides when not drawn.
+  - Live and final events update the String.
+  - The × works while editing.
+  - The layout test passes at all 3 sizes.
+- [ ] **Step 2:** Implement.
+- [ ] **Step 3:** Run the full suite. Commit, then build the signed APK.
+- [ ] **Step 4:** Commit: `git commit -m "Phone text fields are typed in place"`
+
+---
+
+### Task 12ab: Add buttons open the add dialog; one wording
+
+**Behaviour:** see the addendum.
+- Swaps: "+ New swap" opens the add dialog directly. A pick opens New swap with the name, and the panel's Add… button goes.
+- Ground: "+ Hide items".
+- Bank: "+ Add items" with the title "Add items to <tag>"; "+ New bank swap".
+- Swaps search: "Search swaps".
+- Audit every label against the rule, and update the tests and accessible names.
+
+**Files:** `bankstander/src/ui/{swaps.rs,ground.rs,bank/*}`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - `new_swap_opens_add_dialog_in_one_tap`
+  - The labels match the table.
+  - The layout test passes at all 3 sizes.
+- [ ] **Step 2:** Implement.
+- [ ] **Step 3:** Run the full suite. Commit, then build the signed APK.
+- [ ] **Step 4:** Commit: `git commit -m "Add buttons open the add dialog; one wording for labels"`
+
+---
+
 ### Task 13: In-game verification of tag features (user checkpoint)
 
 **Files:**

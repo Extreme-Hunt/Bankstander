@@ -65,7 +65,22 @@ impl BankView {
         close
     }
 
+    /// The picker panel, scrolled as a whole: on the phone the keyboard can cover the
+    /// lower half of the screen, where the panel's fields are in portrait, so it ends
+    /// with room to scroll them up above the keyboard while typing.
     pub(super) fn picker_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, f: PickFor) -> Option<Op> {
+        egui::ScrollArea::vertical()
+            .id_salt("bank-picker-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let op = self.picker_content(ui, items, st, f);
+                ui.add_space(text_input::keyboard_room(ui.ctx()));
+                op
+            })
+            .inner
+    }
+
+    fn picker_content(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, f: PickFor) -> Option<Op> {
         let icon_of = match f {
             PickFor::Icon(i) => st.tags.get(i).map(|t| t.name.trim_end().to_owned()),
             _ => None,
@@ -82,7 +97,7 @@ impl BankView {
                 widgets::badge(ui, "experimental");
             }
             let w = ui.available_width();
-            text_input::field(ui, "bank-new-tag", "Tag name", &mut self.new_tag_name, "Tag name", w);
+            text_input::field(ui, "bank-new-tag", &mut self.new_tag_name, "Tag name", w);
             ui.label(RichText::new("Then tap an item for the tag's icon.").small().color(theme::MUTED));
         }
         let id = self.picker.ui(ui, items)?;
@@ -100,7 +115,7 @@ impl BankView {
         }
     }
 
-    /// The add dialog of "+ Add items" (titled "Add to <tag>"), while it is open: the items matching what is
+    /// The add dialog of "+ Add items" (titled "Add items to <tag>"), while it is open: the items matching what is
     /// typed, a ✓ on those added since it opened. A tapped row is added to the open tag
     /// (once: a ✓ row does nothing).
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items) -> Option<Op> {
@@ -158,7 +173,7 @@ impl BankView {
             if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
                 edit = Some(e);
             }
-            let label = if self.new_swap { "Cancel" } else { "+ bank swap" };
+            let label = if self.new_swap { "Cancel" } else { "+ New bank swap" };
             if widgets::button(ui, label).clicked() {
                 self.new_swap = !self.new_swap;
                 self.swap_text.clear();
@@ -175,13 +190,15 @@ impl BankView {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    text_input::field(ui, "bank-swap-text", "Option", &mut self.swap_text, "Other option", 160.0);
+                    text_input::field(ui, "bank-swap-text", &mut self.swap_text, "Other option", 160.0);
                     let ok = !self.swap_text.trim().is_empty() && !self.swap_text.contains(',');
                     if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
                         edit = Some(Edit::AddLine { name: name.clone(), options: vec![self.swap_text.trim().to_owned()] });
                     }
                 });
             }
+            // Room to scroll "Other option" up above the phone's keyboard while typing.
+            ui.add_space(text_input::keyboard_room(ui.ctx()));
         });
         self.lines.overlay(ui, f);
         if let Some(e) = edit {

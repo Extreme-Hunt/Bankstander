@@ -150,7 +150,7 @@ pub(super) fn assert_plain(h: &AppHarness, text: &str) {
 pub(super) fn open_bank_add(h: &mut AppHarness, text: &str) {
     tap_on(h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    let title = format!("Add to {}", bank(h).state().unwrap().open_tag().unwrap().name.trim_end());
+    let title = format!("Add items to {}", bank(h).state().unwrap().open_tag().unwrap().name.trim_end());
     super::add_tests::dialog_type(h, &title, text);
 }
 
@@ -176,9 +176,12 @@ fn bank_add_dialog_adds_and_ticks() {
     assert!(h.query_by_role(Role::TextInput).is_none(), "no search field on the screen");
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    assert!(h.query_by_label("Add to farming").is_some(), "one tap shows the dialog");
-    assert!(h.query_by_label("Done adding").is_none() && h.query_by_label("Add…").is_none(), "no panel in between");
-    dialog_type(&mut h, "Add to farming", "ranarr");
+    assert!(h.query_by_label("Add items to farming").is_some(), "one tap shows the dialog");
+    // The old "Add to <tag>" side panel had its heading, an "Add…" button and "Done adding".
+    for old in ["Add to", "Add…", "Done adding"] {
+        assert!(h.query_by_label(old).is_none(), "no panel in between: {old:?}");
+    }
+    dialog_type(&mut h, "Add items to farming", "ranarr");
     assert!(h.query_by_label("Ranarr weed").is_some(), "both results");
     assert!(!ticked(&h, "Ranarr seed"));
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
@@ -188,7 +191,7 @@ fn bank_add_dialog_adds_and_ticks() {
     let added = items.last().unwrap();
     assert_eq!((added.id, added.col, added.row), (RANARR_SEED, free.0, free.1), "in the first free cell");
     assert!(ticked(&h, "Ranarr seed"), "✓");
-    assert!(h.query_by_label("Add to farming").is_some(), "still open");
+    assert!(h.query_by_label("Add items to farming").is_some(), "still open");
     // A ✓ row does nothing.
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
     h.run_steps(2);
@@ -199,12 +202,12 @@ fn bank_add_dialog_adds_and_ticks() {
     assert!(ticked(&h, "Ranarr weed") && ticked(&h, "Ranarr seed"));
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Add to farming").is_none(), "closed");
+    assert!(h.query_by_label("Add items to farming").is_none(), "closed");
     assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
     // Opened again: no ✓ from before.
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
-    dialog_type(&mut h, "Add to farming", "ranarr");
+    dialog_type(&mut h, "Add items to farming", "ranarr");
     assert!(!ticked(&h, "Ranarr seed"), "a new dialog session");
 }
 
@@ -290,8 +293,8 @@ fn bank_hand_check() {
     assert_eq!(bank(&h).swaps_open_for_test(), Some(RANARR_SEED));
     assert!(h.query_by_label("No bank swaps for Ranarr seed yet.").is_some());
 
-    // 4. "+ bank swap", Withdraw-All first.
-    tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+    // 4. "+ New bank swap", Withdraw-All first.
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);
@@ -362,7 +365,7 @@ fn drawing_the_bank_marks_nothing_changed() {
     to_bank(&mut h);
     h.get_by_label("+ Add items").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Add to farming").is_some());
+    assert!(h.query_by_label("Add items to farming").is_some());
     assert!(dirty(&h).is_empty(), "opening the add dialog changes nothing");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
@@ -746,9 +749,39 @@ fn bank_screenshots() {
     let cell = cell_of(&h, idx);
     tap(&mut h, cell, PointerButton::Primary);
     h.run_steps(2);
-    tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     settle_icons(&mut h);
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "task-11-swaps-panel.png");
+}
+
+/// On the phone, a field in the Bank's bottom panel that the keyboard would cover is
+/// scrolled up above it, and the native field goes with it.
+#[test]
+fn bank_panel_field_is_scrolled_above_the_keyboard() {
+    use crate::text_input::fake::Call;
+    let mut h = bank_harness("bank-keyboard", vec2(412.0, 915.0));
+    let fake = crate::text_input::fake::install(&h.ctx);
+    to_bank(&mut h);
+    tap_on(&mut h, "New tag", PointerButton::Primary);
+    h.run_steps(3);
+    let search = points(&h, h.get_by_label("Search items").rect());
+    assert!(search.top() > 915.0 * 0.5, "low on the screen, in the bottom panel: {search:?}");
+    tap(&mut h, search.center(), PointerButton::Primary);
+    h.run_steps(2);
+    assert!(fake.lock().unwrap().calls.iter().any(|c| matches!(c, Call::Show(..))), "typing in place");
+    // The keyboard comes up to well above the field.
+    let ppp = h.ctx.pixels_per_point();
+    let keyboard_top = search.top() - 60.0;
+    fake.lock().unwrap().keyboard = ((915.0 - keyboard_top) * ppp).round() as i32;
+    h.run_steps(4);
+    let now = points(&h, h.get_by_label("Search items").rect());
+    assert!(now.bottom() <= keyboard_top + 0.5, "scrolled above the keyboard: {now:?}, keyboard from {keyboard_top}");
+    let last_move = fake.lock().unwrap().calls.iter().rev().find_map(|c| match c {
+        Call::Move(_, at) => Some(*at),
+        _ => None,
+    });
+    let field_px = last_move.expect("the native field moved").field;
+    assert!((field_px[3] as f32 / ppp - now.bottom()).abs() <= 1.0, "with the field: {field_px:?} vs {now:?}");
 }

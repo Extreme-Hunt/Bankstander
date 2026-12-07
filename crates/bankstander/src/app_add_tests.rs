@@ -1,5 +1,5 @@
 //! The add dialog (Task 12y) on desktop: an egui modal over the app, driven through the
-//! Ground items screen's "Add…" (Task 12z), whose rows have every kind: one that isn't
+//! Ground items screen's "+ Hide items" (Task 12z), whose rows have every kind: one that isn't
 //! an item ("Hide “<text>”"), items, and ✓ ones.
 
 use super::bank_tests::{bank_db, tap_on};
@@ -15,7 +15,7 @@ fn open_ground_add(tag: &str, size: egui::Vec2) -> AppHarness {
     let tab = points(&h, h.get_by_label("Ground items").rect());
     click(&h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
-    tap_on(&mut h, "Add…", PointerButton::Primary);
+    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
     h.run_steps(3);
     h
 }

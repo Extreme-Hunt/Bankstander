@@ -29,6 +29,11 @@ pub fn init(app: &AndroidApp) {
     match load(app) {
         Ok(b) => {
             let _ = BRIDGE.set(b);
+            // The window's keyboard mode, the keyboard's height and the lifecycle hook.
+            with_bridge("init", |env, b, class| {
+                env.call_static_method(class, "init", "(Landroid/app/Activity;)V", &[JValue::Object(b.activity.as_obj())])?;
+                Ok(())
+            });
         }
         Err(e) => log::error!("android bridge unavailable: {e}"),
     }
@@ -116,26 +121,73 @@ fn look_args(look: Option<&crate::text_input::DialogLook>) -> [JValue<'static, '
 /// The JNI signature of the look's arguments (see [`look_args`]).
 const LOOK_SIG: &str = "FFFIIIF";
 
-/// Opens the native text dialog in the app's look (`None`: no frame drawn yet, so the
-/// Java side picks its own sizes). Returns false if it could not be opened.
-pub fn show_text_input(id: u64, title: &str, initial: &str, look: Option<&crate::text_input::DialogLook>) -> bool {
-    with_bridge("showTextInput", |env, b, class| {
-        let title = env.new_string(title)?;
-        let initial = env.new_string(initial)?;
-        let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
-        let mut args = vec![
-            JValue::Object(b.activity.as_obj()),
-            JValue::Long(id as i64),
-            JValue::Object(&title),
-            JValue::Object(&initial),
+/// The rects as Java takes them: the window's `l, t, r, b`, then the field's.
+fn rect_args(at: crate::text_input::InlineRects) -> [JValue<'static, 'static>; 8] {
+    let [a, b, c, d] = at.window;
+    let [e, f, g, h] = at.field;
+    [a, b, c, d, e, f, g, h].map(JValue::Int)
+}
+
+/// Lays the phone's own text field over field `id` at `at`, with `text` and the
+/// keyboard up (see `AndroidUi.showInline`). Returns false if it could not be asked for.
+pub fn show_inline(id: u64, at: crate::text_input::InlineRects, text: &str, hint: &str, look: &crate::text_input::FieldLook) -> bool {
+    with_bridge("showInline", |env, b, class| {
+        let text = env.new_string(text)?;
+        let hint = env.new_string(hint)?;
+        let fonts_dir = env.new_string(&look.fonts_dir)?;
+        let mut args = vec![JValue::Object(b.activity.as_obj()), JValue::Long(id as i64)];
+        args.extend(rect_args(at));
+        args.extend([
+            JValue::Object(&text),
+            JValue::Object(&hint),
             JValue::Object(&fonts_dir),
-        ];
-        args.extend(look_args(look));
-        let sig = format!("(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V");
-        env.call_static_method(class, "showTextInput", sig, &args)?;
+            JValue::Float(look.px_per_point),
+            JValue::Float(look.text_px),
+            JValue::Int(look.pad_px),
+            JValue::Int(look.clear_px),
+            JValue::Int(look.fill),
+            JValue::Int(look.ink),
+            JValue::Int(look.hint_ink),
+            JValue::Int(look.edge),
+        ]);
+        let sig = "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIII)V";
+        env.call_static_method(class, "showInline", sig, &args)?;
         Ok(())
     })
     .is_some()
+}
+
+/// Moves the native field of `id` to `at`.
+pub fn move_inline(id: u64, at: crate::text_input::InlineRects) {
+    with_bridge("moveInline", |env, _, class| {
+        let mut args = vec![JValue::Long(id as i64)];
+        args.extend(rect_args(at));
+        env.call_static_method(class, "moveInline", "(JIIIIIIII)V", &args)?;
+        Ok(())
+    });
+}
+
+/// Replaces the native field's text of `id` (the "×" emptied the field).
+pub fn set_inline_text(id: u64, text: &str) {
+    with_bridge("setInlineText", |env, _, class| {
+        let text = env.new_string(text)?;
+        env.call_static_method(class, "setInlineText", "(JLjava/lang/String;)V", &[JValue::Long(id as i64), JValue::Object(&text)])?;
+        Ok(())
+    });
+}
+
+/// Ends typing in field `id`: its native field goes and sends its text as the result.
+pub fn hide_inline(id: u64) {
+    with_bridge("hideInline", |env, _, class| {
+        env.call_static_method(class, "hideInline", "(J)V", &[JValue::Long(id as i64)])?;
+        Ok(())
+    });
+}
+
+/// How far up from the bottom of the window the keyboard reaches, in pixels (0 when it
+/// is down). Java keeps it up to date on its UI thread.
+pub fn keyboard_px() -> i32 {
+    with_bridge("keyboard", |env, _, class| env.call_static_method(class, "keyboard", "()I", &[])?.i()).unwrap_or(0)
 }
 
 /// Opens the native add dialog (see `add_dialog`) with `query` in its box; its rows
@@ -221,7 +273,7 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
     });
 }
 
-/// The oldest queued dialog event (live text or result) in its wire form (see
+/// The oldest queued event of a native field or add dialog in its wire form (see
 /// `text_input::decode`).
 pub fn poll_text_input() -> Option<String> {
     with_bridge("poll", |env, _, class| {

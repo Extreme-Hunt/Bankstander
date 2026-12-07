@@ -338,7 +338,7 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
     super::swaps_tests::search(h, "Battlestaff");
     // A filled search: its "×" fits too.
-    assert!(h.query_by_label("Clear Search names").is_some());
+    assert!(h.query_by_label("Clear Search swaps").is_some());
     out.extend(overflows(h, "swaps filled search"));
     super::swaps_tests::edit_line(h, i);
     tap_on(h, "custom...", PointerButton::Primary);
@@ -347,12 +347,9 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "swaps edit mode"));
     tap_on(h, "Done", PointerButton::Primary);
     super::swaps_tests::search(h, "");
-    press_at(h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
-    h.run_steps(3);
-    out.extend(overflows(h, "swaps new swap"));
     // Its add dialog, with suggestions (one with a long name).
     with_long_item(h);
-    tap_on(h, "Add…", PointerButton::Primary);
+    press_at(h, h.get_by_label("+ New swap").rect(), PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::swaps::ADD_TITLE;
     super::add_tests::dialog_type(h, title, "ranarr");
@@ -391,7 +388,7 @@ fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     with_long_item(h);
     tap_on(h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    let title = format!("Add to {}", bank_tag(h, bank(h).state().unwrap().open));
+    let title = format!("Add items to {}", bank_tag(h, bank(h).state().unwrap().open));
     super::add_tests::dialog_type(h, &title, "ranarr");
     tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
     h.run_steps(2);
@@ -432,7 +429,7 @@ fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label("Clear Search hidden items").is_some());
     out.extend(overflows(h, "ground filled search"));
     with_long_item(h);
-    tap_on(h, "Add…", PointerButton::Primary);
+    tap_on(h, "+ Hide items", PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::ground::ADD_TITLE;
     super::add_tests::dialog_type(h, title, "ranarr");
@@ -535,7 +532,7 @@ fn wheel(h: &mut AppHarness, at: egui::Pos2, dy: f32) {
 /// has at least half the screen's height; the same once scrolled to the end.
 fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     let ht = h.ctx.content_rect().height();
-    let bar = h.query_by_label("+ swap").or_else(|| h.query_by_label("Close")).expect("the action bar's button");
+    let bar = h.query_by_label("+ New swap").expect("the action bar's button");
     let bar_top = points(h, bar.rect()).top();
     let list = app(h).swaps_view.list_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
@@ -660,9 +657,8 @@ fn fit_screenshots() {
         tap_on(&mut h, "Done", PointerButton::Primary);
         h.run_steps(2);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
-        press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
+        press_at(&h, h.get_by_label("+ New swap").rect(), PointerButton::Primary);
         h.run_steps(3);
-        tap_on(&mut h, "Add…", PointerButton::Primary);
         super::add_tests::dialog_type(&mut h, crate::ui::swaps::ADD_TITLE, "ranarr");
         h.remove_cursor();
         super::bank_tests::settle_icons(&mut h);
@@ -712,7 +708,7 @@ fn swap_editor_screenshots() {
         let cell = bank(&h).cell_center_for_test(col, row);
         tap(&mut h, cell, PointerButton::Primary);
         h.run_steps(2);
-        tap_on(&mut h, "+ bank swap", PointerButton::Primary);
+        tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
         tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
         h.run_steps(2);
         let edit = h.get_all_by_label("Edit").map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();

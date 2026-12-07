@@ -5,7 +5,7 @@
 //! A line shows its options as chips (tap deprioritises, drag reorders, hold for the
 //! line's menu). In edit mode it becomes a list with one framed row per option (drag
 //! handle, name, deprioritise toggle, remove) and the menu's unused options below it
-//! ([`OptionList`], also used by "+ swap" and the bank swaps panel).
+//! ([`OptionList`], also used by "+ New swap" and the bank swaps panel).
 
 use std::collections::HashMap;
 
@@ -88,7 +88,7 @@ const CATEGORIES: [(Option<Category>, &str); 6] = [
 
 const TABS: [(bool, &str); 2] = [(false, "Entry swaps"), (true, "Alt swaps")];
 
-/// The menus "+ swap" makes a line for.
+/// The menus "+ New swap" makes a line for.
 /// "Worn" is only offered for an item with worn options.
 const KINDS: [(OptionsKind, &str); 6] = [
     (OptionsKind::Any, "Item/NPC"),
@@ -196,7 +196,7 @@ impl SwapsView {
     }
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
-    /// `db`: the item list, for name suggestions in "+ swap".
+    /// `db`: the item list, for name suggestions in "+ New swap".
     pub fn ui(&mut self, ui: &mut egui::Ui, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
         self.lines.base = egui::Id::new(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
@@ -241,10 +241,9 @@ impl SwapsView {
         let mut edit = None;
         // First, so the list is laid out above it, never under it.
         widgets::action_bar(ui, "swaps-actions", |ui| {
-            let label = if self.new_swap.open { "Close" } else { "+ swap" };
             let w = ui.available_width();
-            if widgets::primary_button_wide(ui, label, w).clicked() {
-                self.new_swap.toggle(self.state.category);
+            if widgets::primary_button_wide(ui, "+ New swap", w).clicked() {
+                self.new_swap.begin(self.state.category);
             }
         });
         let short = ui.available_height() < SHORT_VIEW;
@@ -261,6 +260,8 @@ impl SwapsView {
                 if let Some(e) = self.lines.show(ui, f, &visible, menus, Some(&mut widgets::RowIcons { db, icons: &mut *icons })) {
                     edit = Some(e);
                 }
+                // Room to scroll an option field up above the phone's keyboard while typing.
+                ui.add_space(text_input::keyboard_room(ui.ctx()));
             });
             self.list_rect = Some(out.inner_rect);
         });
@@ -275,7 +276,7 @@ impl SwapsView {
         ui.add_space(4.0);
         // Side by side when there is room (landscape), saving a row for the lines.
         let search = |ui: &mut egui::Ui, filter: &mut String| {
-            text_input::field(ui, "swaps-search", "Search names", filter, "Search names", ui.available_width().min(320.0));
+            text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
         };
         if ui.available_width() >= WIDE_HEADER {
             ui.horizontal(|ui| {
@@ -301,7 +302,7 @@ impl SwapsView {
         visible
     }
 
-    /// The visible parts of last frame's option rows (edit mode and "+ swap") and chips.
+    /// The visible parts of last frame's option rows (edit mode and "+ New swap") and chips.
     #[cfg(test)]
     pub(crate) fn rows_for_test(&self) -> Vec<Rect> {
         let chips = self.lines.chips.values().copied();
@@ -325,7 +326,7 @@ impl SwapsView {
     }
 }
 
-/// "+ swap": a name (picked with "Add…"), then that name's whole menu in the game's
+/// "+ New swap": a name (picked in the add dialog "+ New swap" opens), then that name's whole menu in the game's
 /// order, to reorder or trim before it is added.
 #[derive(Default)]
 struct NewSwap {
@@ -348,10 +349,11 @@ struct NewSwap {
 }
 
 impl NewSwap {
-    /// Opens (for the menu the list is filtered to) or closes the panel.
-    fn toggle(&mut self, category: Option<Category>) {
-        self.open = !self.open;
-        if self.open {
+    /// "+ New swap": opens the add dialog. With the panel closed, the menu the list is
+    /// filtered to is the one preselected.
+    fn begin(&mut self, category: Option<Category>) {
+        self.add.open("swaps-add", ADD_TITLE, ADD_HINT);
+        if !self.open {
             self.kind = match category {
                 Some(c @ (Category::BankWithdraw | Category::BankDeposit | Category::Shop)) => OptionsKind::of(c),
                 _ => OptionsKind::Any,
@@ -361,11 +363,12 @@ impl NewSwap {
 
     fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Option<Edit> {
         let mut edit = None;
+        let mut close = false;
         ui.add_space(6.0);
         widgets::panel(ui, Some("New swap"), |ui| {
             ui.horizontal(|ui| {
-                if widgets::button(ui, "Add…").clicked() {
-                    self.add.open("swaps-add", ADD_TITLE, ADD_HINT);
+                if widgets::button(ui, "Close").clicked() {
+                    close = true;
                 }
                 if !self.name.is_empty() {
                     let name = RichText::new(&self.name).text_style(theme::label_style()).color(theme::GOLD_INK);
@@ -381,7 +384,6 @@ impl NewSwap {
             let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != OptionsKind::Worn || worn).collect();
             widgets::segmented(ui, &mut self.kind, &kinds);
             if name.is_empty() {
-                ui.label(RichText::new("Pick a name with Add… to see its menu.").small().color(theme::MUTED));
                 return;
             }
             let key = (st::name_key(&name), self.kind);
@@ -419,6 +421,9 @@ impl NewSwap {
                 *self = NewSwap::default();
             }
         });
+        if close {
+            *self = NewSwap::default();
+        }
         ui.add_space(6.0);
         edit
     }
@@ -470,7 +475,7 @@ impl NewSwap {
 }
 
 /// The add dialog's title and its hint with an empty box.
-pub(crate) const ADD_TITLE: &str = "Name for the new swap";
+pub(crate) const ADD_TITLE: &str = "New swap";
 const ADD_HINT: &str = "Type an item, NPC or object. Tap a result to use it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -563,7 +568,7 @@ impl OptionList {
         if self.custom {
             ui.horizontal_wrapped(|ui| {
                 let w = ui.available_width().min(220.0);
-                text_input::field(ui, salt, "Option", &mut self.text, "Option name", w);
+                text_input::field(ui, salt, &mut self.text, "Option name", w);
                 let ok = !self.text.trim().is_empty() && !self.text.contains(',');
                 if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
                     edit = Some(OptEdit::Add(self.text.trim().to_owned()));

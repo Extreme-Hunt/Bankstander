@@ -1,5 +1,5 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable list with a remove button per row, and "Add…", which opens the add dialog
+//! searchable list with a remove button per row, and "+ Hide items", which opens the add dialog
 //! (the typed name, then the matching items). Only the tail of `preferences2.dat` changes.
 //!
 //! The game matches these by name (wildcards such as `*` included), so a typed name is
@@ -23,7 +23,7 @@ use crate::ui::widgets::{self, MenuEntry};
 
 const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
 /// The add dialog's title and its hint with an empty box.
-pub(crate) const ADD_TITLE: &str = "Hide on the ground";
+pub(crate) const ADD_TITLE: &str = "Hide items";
 pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";
 
 /// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or can't be
@@ -60,7 +60,7 @@ pub struct GroundView {
     add: AddDialog,
     /// Its item matches.
     add_search: ItemSearch,
-    /// Why the last add was refused (shown under "Add…").
+    /// Why the last add was refused (shown under "+ Hide items").
     error: Option<String>,
 }
 
@@ -98,7 +98,7 @@ impl GroundView {
         });
         let margin = Margin { left: 10, right: 10, top: 8, bottom: 0 };
         Frame::new().inner_margin(margin).show(ui, |ui| {
-            text_input::field(ui, "ground-search", "Search hidden items", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
+            text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
             let needle = self.filter.trim().to_lowercase();
             let shown: Vec<usize> =
                 (0..hidden.len()).filter(|&i| needle.is_empty() || hidden[i].to_lowercase().contains(&needle)).collect();
@@ -129,13 +129,13 @@ impl GroundView {
         }
     }
 
-    /// Why the last add was refused, and "Add…".
+    /// Why the last add was refused, and "+ Hide items".
     fn add_bar(&mut self, ui: &mut Ui) {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).small().color(theme::DANGER));
         }
         let w = ui.available_width();
-        if widgets::primary_button_wide(ui, "Add…", w).clicked() {
+        if widgets::primary_button_wide(ui, "+ Hide items", w).clicked() {
             self.add.open("ground-add", ADD_TITLE, ADD_HINT);
             self.error = None;
         }

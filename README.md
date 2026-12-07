@@ -50,8 +50,9 @@ cache dir (`/data/user/0/dev.bankstander.app/cache`).
 
 Nothing here changes system settings; everything lives under `%LOCALAPPDATA%`.
 You need a JDK because `crates/bankstander/build.rs` compiles a small Java helper,
-`java/dev/bankstander/app/AndroidUi.java` (the native text dialog and the window
-insets), into a dex with `javac` and the SDK's `d8`. cargo-apk packages no Java code,
+`java/dev/bankstander/app/AndroidUi.java` (the phone's own text field laid over the
+app's text fields for typing in place, the add dialog, the keyboard's height and the
+window insets), into a dex with `javac` and the SDK's `d8`. cargo-apk packages no Java code,
 so the dex is embedded in the `.so` and loaded at run time with
 `InMemoryDexClassLoader`. Desktop builds skip this.
 

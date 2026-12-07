@@ -199,7 +199,7 @@ impl BankView {
         let i = *i;
         let (mut save, mut cancel) = (false, false);
         ui.horizontal_wrapped(|ui| {
-            text_input::field(ui, "bank-rename", "Tag name", text, "Tag name", 200.0);
+            text_input::field(ui, "bank-rename", text, "Tag name", 200.0);
             save = ui.add_enabled(!text.trim().is_empty(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Rename")).clicked();
             cancel = widgets::button(ui, "Cancel").clicked();
         });

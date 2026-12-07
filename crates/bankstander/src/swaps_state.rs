@@ -156,7 +156,7 @@ fn npc_object_menu(index: Option<&MenuIndex>, name: &str) -> Option<Vec<String>>
     Some(out)
 }
 
-/// The game's own menu `kind` for `name`, in the game's order, as "+ swap" preselects
+/// The game's own menu `kind` for `name`, in the game's order, as "+ New swap" preselects
 /// it: the inventory menu (options 1..3, "Use", options 4..5), or else the NPC's and
 /// object's options; "Remove" and the worn options; the bank's Withdraw-* or Deposit-*
 /// and the item's options 1..4; the shop's Value and Buy-* or Sell-* amounts. `None`
@@ -228,7 +228,7 @@ pub fn lines_named(f: &SwapFile, name: &str) -> usize {
     f.lines.iter().filter(|l| name_key(&l.name) == key).count()
 }
 
-/// Names for the "+ swap" name field that contain `q` (any case): the swap file's own
+/// Names for the "+ New swap" name field that contain `q` (any case): the swap file's own
 /// names first (those starting with `q` before the rest), then item names. At most
 /// `limit`, and none once `q` is one of them.
 pub fn name_suggestions(f: &SwapFile, db: &osrs_items::ItemDb, q: &str, limit: usize) -> Vec<String> {
@@ -666,7 +666,7 @@ Banker,Deposit-All
         assert_eq!(OptionsKind::of_line(&SwapLine::from_csv("Ardougne cloak 3,Ardougne Farm"), None), OptionsKind::Any, "no index");
     }
 
-    /// What "+ swap" preselects: the game's menu only, in its order.
+    /// What "+ New swap" preselects: the game's menu only, in its order.
     #[test]
     fn default_menu_is_the_game_menu() {
         let ix = menus();

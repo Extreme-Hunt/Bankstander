@@ -317,3 +317,38 @@ If the account is open with no unsaved changes, the editor closes it once its fo
 - This covers the egui modals and the phone's native text and add dialogs.
 - It reverses the earlier call to drop the dim from the text dialog. The search list behind it stays visible through the dim.
 - A tap outside a native dialog only closes it: the text dialog keeps the typed text, as now, and the add dialog closes as Done. The tap never reaches the app behind.
+
+## Addendum (2026-12-07, evening): typing in place; add buttons; one wording
+
+**Source:** the user, 2026-12-07:
+- "When I search for an item I want to type into the type box that's already present such as on swaps and ground items. Adding a new item should open a dialog with the dynamic search filter. So + swap should open that dialog instead of drawing additional buttons to choose. Also we should make our wording on the app consistent."
+- They approved the proposal below with "Yes".
+
+**Typing in place (phone):** tapping a text field never opens a popup.
+- The app lays the phone's own text field exactly over the on-screen box: same rect, same look (colours, RuneScape font, size, padding), with the cursor in it. The keyboard comes up, so suggestions and autocorrect work.
+- Every change reaches the app as you type, so lists filter live. This applies to every text field: the search boxes, tag names and option names. The add dialog is the only popup left.
+- If the box moves or is resized while typing (scrolling, the keyboard resizing the window, rotation), the native field follows it. If the box leaves the screen, typing ends.
+- **Typing ends**, keeping the text, on the keyboard's ✓, on Back, or on a tap anywhere outside the field. That tap then acts as a normal tap on what is under it. For example, tapping a list row while typing in the search box works at once.
+- The × inside the box still clears it, and keeps typing going if it was.
+- The desktop is unchanged (egui text fields).
+- The native text dialog (Clear, Cancel, OK) is removed.
+
+**Add buttons open the add dialog directly:**
+- Swaps' "+ swap" opens the add dialog straight away. Picking a name closes it and shows the New swap panel with that name and its menu. The panel no longer has an Add… button.
+- Ground items' Add… opens it the same way, under its new label.
+
+**One wording rule:**
+- Buttons that add start with "+". The add dialog's title is the button's text without the "+".
+- "…" ends only labels that open a confirmation or a choice first (Delete…, Remove…, Backups…, Push…).
+- Search boxes read "Search …".
+
+| Where | Label | Add dialog title |
+|---|---|---|
+| Bank | "+ Add items" | "Add items to <tag>" |
+| Ground items | "+ Hide items" | "Hide items" |
+| Swaps | "+ New swap" | "New swap" |
+| Bank item | "+ New bank swap" (its chooser is unchanged) | — |
+| Swaps search | "Search swaps" | — |
+| Ground search | "Search hidden items" (unchanged) | — |
+
+Accessible names follow the labels.

@@ -109,11 +109,12 @@ pub struct Picker {
 }
 
 impl Picker {
-    /// The search field and the results; returns the tapped item's id.
+    /// The search field and the results (in the caller's scroll area); returns the
+    /// tapped item's id.
     pub fn ui(&mut self, ui: &mut Ui, items: &mut Items) -> Option<i32> {
         let w = ui.available_width();
-        let search = text_input::field(ui, "picker-search", "Search items", &mut self.query, "Search items", w);
-        if std::mem::take(&mut self.focus) && !text_input::uses_dialog() {
+        let search = text_input::field(ui, "picker-search", &mut self.query, "Search items", w);
+        if std::mem::take(&mut self.focus) && !text_input::uses_native() {
             search.request_focus();
         }
         if items_missing(ui, items) {
@@ -125,14 +126,13 @@ impl Picker {
         }
         let results = self.search.ids(items.db, &self.query).to_vec();
         ui.label(RichText::new(format!("{} results", results.len())).small().color(theme::MUTED));
+        // The rows scroll with the panel around them (see `BankView::picker_ui`).
         let mut out = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for id in results {
-                if row(ui, items, id) {
-                    out = Some(id);
-                }
+        for id in results {
+            if row(ui, items, id) {
+                out = Some(id);
             }
-        });
+        }
         out
     }
 }

@@ -25,6 +25,9 @@ mod side;
 
 /// From this width the picker and swaps panel sit beside the grid, not below it.
 const WIDE: f32 = 720.0;
+/// How much of the narrow layout's bottom panel shows above the phone's keyboard while
+/// typing in it, in points.
+const KEYBOARD_GAP: f32 = 140.0;
 /// Space between grid cells.
 const GAP: f32 = 3.0;
 const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
@@ -173,7 +176,7 @@ pub struct BankView {
     state: Result<BankState, String>,
     side: Side,
     picker: Picker,
-    /// The add dialog of "Add to <tag>", while open.
+    /// The add dialog of "Add items to <tag>", while open.
     add: AddDialog,
     /// Its results.
     add_search: ItemSearch,
@@ -182,7 +185,7 @@ pub struct BankView {
     /// "+ Add items" was tapped with no item list: say why while there is none.
     items_note: bool,
     lines: LineEditor,
-    /// The "+ bank swap" chooser is open.
+    /// The "+ New bank swap" chooser is open.
     new_swap: bool,
     swap_text: String,
     drag: Option<Drag>,
@@ -374,7 +377,7 @@ impl BankView {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {
-                        self.add.open("bank-add", &format!("Add to {}", t.name.trim_end()), side::ADD_HINT);
+                        self.add.open("bank-add", &format!("Add items to {}", t.name.trim_end()), side::ADD_HINT);
                         self.added.clear();
                     }
                 }
@@ -386,7 +389,12 @@ impl BankView {
             let panel = if wide {
                 egui::Panel::right("bank-side").exact_size(340.0)
             } else {
-                egui::Panel::bottom("bank-side").exact_size((ui.available_height() * 0.45).max(200.0))
+                // While typing on the phone it reaches well above the keyboard, so its
+                // fields can be scrolled into view there.
+                let h = ui.available_height();
+                let keyboard = crate::text_input::keyboard_room(ui.ctx());
+                let size = (h * 0.45).max(200.0).max((keyboard + KEYBOARD_GAP).min(h - 100.0));
+                egui::Panel::bottom("bank-side").exact_size(size)
             };
             panel.frame(frame).resizable(false).show(ui, |ui| {
                 if let Some(o) = self.side_ui(ui, session, items, st) {

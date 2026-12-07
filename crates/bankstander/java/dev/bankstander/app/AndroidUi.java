@@ -1,19 +1,25 @@
 package dev.bankstander.app;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
@@ -27,6 +33,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -74,137 +81,371 @@ public final class AndroidUi {
     /** The dim when Rust sent none: the app's backdrop opacity (184 of 255). */
     private static final float DEFAULT_DIM = 0.72f;
 
+    /** The native field being typed in, or null; touched on the UI thread only. */
+    private static Inline INLINE;
+
+    /** A native field laid over one of the app's text fields while it is typed in. */
+    private static final class Inline {
+        final Activity act;
+        final long id;
+        final boolean[] done = {false};
+        FrameLayout root;
+        LinearLayout box;
+        EditText edit;
+        View clear;
+        WindowManager.LayoutParams lp;
+
+        Inline(Activity act, long id) {
+            this.act = act;
+            this.id = id;
+        }
+
+        /** Ends typing, once: the text goes back as the result, then the field and keyboard go. */
+        void end() {
+            finish(done, id, edit.getText().toString());
+            if (INLINE == this) {
+                INLINE = null;
+            }
+            InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(edit.getWindowToken(), 0);
+            }
+            try {
+                act.getWindowManager().removeView(root);
+            } catch (RuntimeException e) {
+                // Already gone with the activity's window.
+            }
+        }
+
+        /** Puts the window on {@code w} and the box at {@code f} within it (both in the app window's pixels). */
+        void place(int[] w, int[] f) {
+            lp.x = w[0];
+            lp.y = w[1];
+            lp.width = w[2] - w[0];
+            lp.height = w[3] - w[1];
+            FrameLayout.LayoutParams boxLp = new FrameLayout.LayoutParams(f[2] - f[0], f[3] - f[1]);
+            // The box keeps its place and size when only part of it shows; the window cuts it.
+            boxLp.leftMargin = f[0] - w[0];
+            boxLp.topMargin = f[1] - w[1];
+            box.setLayoutParams(boxLp);
+        }
+    }
+
     /**
-     * Opens a text-input dialog on the UI thread, drawn in the app's look, at the top of
-     * the screen below the status bar, dimming the app behind it like the app's own
-     * dialogs (the results behind stay readable through the dim). Events are queued for
-     * {@link #poll}: "id:2text" for every change while it is open (Clear included; a run
-     * of them not yet polled keeps only the latest), then exactly one result: "id:1text"
-     * with the box's text on OK, the keyboard's Done or a tap outside (the results behind
-     * it show the typed text, so tapping away keeps it), or with the text from before it
-     * opened on Cancel or Back; "id:0" only if it could not be opened.
+     * Lays the phone's own text field over one of the app's text fields, on the UI
+     * thread, and brings up the keyboard: typing in place. Any other field being typed in
+     * ends first. Positions are in the app window's pixels: the window {@code wl..wb} is
+     * the part of the box that shows on screen, the box {@code fl..fb} is the whole field
+     * (cut to the window). The box is drawn like the app's field (its fill, ink, text size
+     * and margin, the RuneScape font from {@code fontsDir}) with the focused edge, and
+     * with text a "×" in the last {@code clearPx} that empties it and keeps typing going.
      *
-     * Sizes are in pixels, worked out by Rust from the app's scale: {@code ppp} is one
-     * point, the text sizes are the app's, {@code widthPx} is the screen less the app's
-     * side margin, {@code dim} is the backdrop's opacity. A zero picks a default.
-     * {@code fontsDir} holds the RuneScape fonts; empty, or a missing file, uses the
-     * default typeface.
+     * Events are queued for {@link #poll}: "id:2text" for every change, then exactly one
+     * "id:1text" when typing ends: the keyboard's Done, Back, a tap anywhere outside the
+     * box (which also reaches the app: the window is not touch-modal), or
+     * {@link #hideInline}; "id:0" only if it could not be shown.
      */
-    public static void showTextInput(final Activity act, final long id, final String title, final String initial,
-            final String fontsDir, final float ppp, final float titlePx, final float textPx,
-            final int widthPx, final int padPx, final int touchPx, final float dim) {
-        act.runOnUiThread(new Runnable() {
+    public static void showInline(final Activity act, final long id, final int wl, final int wt, final int wr,
+            final int wb, final int fl, final int ft, final int fr, final int fb, final String text,
+            final String hint, final String fontsDir, final float ppp, final float textPx, final int padPx,
+            final int clearPx, final int fill, final int ink, final int hintInk, final int edge) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
-                final boolean[] done = {false};
-                final Look look = new Look(act, fontsDir, ppp, titlePx, textPx, padPx, touchPx);
-                final LinearLayout panel = look.panel(act);
-                final EditText[] box = {null};
-                final Dialog dialog = new Dialog(act) {
-                    // A tap outside keeps the typed text, like OK; Back still cancels.
-                    // The tap only closes the dialog: the app behind never gets it.
+                if (INLINE != null) {
+                    INLINE.end();
+                }
+                final Inline st = new Inline(act, id);
+                final Look look = new Look(act, fontsDir, ppp, 0, textPx, 0, 0);
+                // The window: watches for taps outside it, ends typing on Back.
+                st.root = new FrameLayout(act) {
                     @Override
-                    public boolean onTouchEvent(MotionEvent ev) {
-                        if (ev.getAction() == MotionEvent.ACTION_DOWN && outside(panel, ev) && box[0] != null) {
-                            finish(done, id, box[0].getText().toString());
-                            dismiss();
+                    public boolean dispatchTouchEvent(MotionEvent ev) {
+                        if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                            // The tap itself goes on to the app below.
+                            st.end();
                             return true;
                         }
-                        return super.onTouchEvent(ev);
+                        return super.dispatchTouchEvent(ev);
+                    }
+
+                    @Override
+                    public boolean dispatchKeyEvent(KeyEvent ev) {
+                        if (ev.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                            if (ev.getAction() == KeyEvent.ACTION_UP) {
+                                st.end();
+                            }
+                            return true;
+                        }
+                        return super.dispatchKeyEvent(ev);
                     }
                 };
-                dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
-                // Outside taps are handled above, not as a cancel.
-                dialog.setCanceledOnTouchOutside(false);
+                st.box = new LinearLayout(act);
+                st.box.setOrientation(LinearLayout.HORIZONTAL);
+                st.box.setBackground(box(fill, edge, look.line, look.corner));
+                st.root.addView(st.box);
 
-                panel.addView(look.title(act, title), new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                final EditText edit = look.field(act, initial, title);
-                box[0] = edit;
-                LinearLayout.LayoutParams editLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                editLp.topMargin = look.gap;
-                panel.addView(edit, editLp);
-
-                LinearLayout buttons = new LinearLayout(act);
-                buttons.setOrientation(LinearLayout.HORIZONTAL);
-                buttons.setGravity(Gravity.END);
-                TextView clear = look.button(act, "Clear", false);
-                TextView cancel = look.button(act, "Cancel", false);
-                TextView ok = look.button(act, "OK", true);
-                // Clear on its own at the start; Cancel and OK together at the end.
-                buttons.addView(clear);
-                buttons.addView(new View(act), new LinearLayout.LayoutParams(0, 0, 1f));
-                buttons.addView(cancel);
-                LinearLayout.LayoutParams okLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                okLp.leftMargin = Math.round(8 * look.pt);
-                buttons.addView(ok, okLp);
-                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rowLp.topMargin = look.gap;
-                panel.addView(buttons, rowLp);
-
-                dialog.setContentView(panel);
-
-                ok.setOnClickListener(new View.OnClickListener() {
+                // Back while the keyboard is up ends typing at once (not only the keyboard).
+                final EditText edit = new EditText(act) {
                     @Override
-                    public void onClick(View v) {
-                        finish(done, id, edit.getText().toString());
-                        dialog.dismiss();
+                    public boolean onKeyPreIme(int keyCode, KeyEvent ev) {
+                        if (keyCode == KeyEvent.KEYCODE_BACK) {
+                            if (ev.getAction() == KeyEvent.ACTION_UP) {
+                                st.end();
+                            }
+                            return true;
+                        }
+                        return super.onKeyPreIme(keyCode, ev);
                     }
-                });
-                clear.setOnClickListener(new View.OnClickListener() {
+                };
+                st.edit = edit;
+                edit.setSingleLine(true);
+                // No full-screen editor in landscape: the field stays in place.
+                edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                        | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                edit.setText(text);
+                edit.setSelection(edit.getText().length());
+                edit.setHint(hint);
+                edit.setTextColor(ink);
+                edit.setHintTextColor(hintInk);
+                edit.setHighlightColor(SELECTION);
+                edit.setTypeface(look.plain);
+                edit.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.bodySize);
+                edit.setIncludeFontPadding(false);
+                edit.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+                edit.setMinHeight(0);
+                edit.setMinimumHeight(0);
+                edit.setBackground(null);
+                edit.setPadding(padPx > 0 ? padPx : Math.round(12 * look.pt), 0, 0, 0);
+                look.cursor(edit);
+                st.box.addView(edit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+                // The "×", drawn like the app's: empties the box, typing goes on.
+                st.clear = new View(act) {
+                    final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+                    @Override
+                    protected void onDraw(Canvas c) {
+                        p.setColor(MUTED);
+                        p.setStrokeWidth(2 * look.pt);
+                        float x = getWidth() / 2f;
+                        float y = getHeight() / 2f;
+                        float d = 4.5f * look.pt;
+                        c.drawLine(x - d, y - d, x + d, y + d, p);
+                        c.drawLine(x - d, y + d, x + d, y - d, p);
+                    }
+                };
+                st.clear.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        // Stays open; the watcher sends the empty text.
                         edit.setText("");
                     }
                 });
-                cancel.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        dialog.dismiss();
-                    }
-                });
-                // Cancel and Back end here: put back the text from before. (OK, Done and a
-                // tap outside have already finished with the typed text.)
-                dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
-                    @Override
-                    public void onDismiss(DialogInterface d) {
-                        finish(done, id, initial);
-                    }
-                });
-                // Added after setText(initial), so only the user's changes are sent.
+                st.clear.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+                st.box.addView(st.clear, new LinearLayout.LayoutParams(
+                        clearPx > 0 ? clearPx : Math.round(32 * look.pt), ViewGroup.LayoutParams.MATCH_PARENT));
+
+                // Added after setText(text), so only the user's changes are sent.
                 edit.addTextChangedListener(new Watcher() {
                     @Override
                     public void afterTextChanged(Editable s) {
-                        live(done, id, s.toString());
+                        st.clear.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
+                        live(st.done, id, s.toString());
                     }
                 });
                 edit.setOnEditorActionListener(new TextView.OnEditorActionListener() {
                     @Override
                     public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                        finish(done, id, edit.getText().toString());
-                        dialog.dismiss();
+                        st.end();
                         return true;
                     }
                 });
-                atTop(dialog, look, dim, false);
+
+                // A panel over the app's window, in its coordinates: focusable (it takes the
+                // keyboard), not touch-modal (touches outside it reach the app), told about
+                // them, and placed exactly: not moved for the bars, the cutout or the keyboard.
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.TYPE_APPLICATION_PANEL);
+                lp.token = act.getWindow().getDecorView().getWindowToken();
+                lp.gravity = Gravity.TOP | Gravity.LEFT;
+                lp.format = PixelFormat.TRANSLUCENT;
+                lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+                lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                        | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+                lp.windowAnimations = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    lp.setFitInsetsTypes(0);
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                } else if (Build.VERSION.SDK_INT >= 28) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                }
+                st.lp = lp;
+                st.place(new int[] {wl, wt, wr, wb}, new int[] {fl, ft, fr, fb});
                 try {
-                    dialog.show();
+                    act.getWindowManager().addView(st.root, lp);
                 } catch (RuntimeException e) {
-                    // e.g. WindowManager.BadTokenException while the activity is finishing:
-                    // no dialog, so report the request as cancelled instead of leaving it open.
-                    finish(done, id, null);
+                    // e.g. WindowManager.BadTokenException while the activity is finishing.
+                    finish(st.done, id, null);
                     return;
                 }
-                if (widthPx > 0) {
-                    dialog.getWindow().setLayout(widthPx, ViewGroup.LayoutParams.WRAP_CONTENT);
-                }
+                INLINE = st;
                 edit.requestFocus();
+                edit.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+                        if (imm != null && INLINE == st) {
+                            imm.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT);
+                        }
+                    }
+                });
             }
         });
+    }
+
+    /** Moves the native field of {@code id} (see {@link #showInline} for the rects). */
+    public static void moveInline(final long id, final int wl, final int wt, final int wr, final int wb,
+            final int fl, final int ft, final int fr, final int fb) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Inline st = INLINE;
+                if (st == null || st.id != id) {
+                    return;
+                }
+                st.place(new int[] {wl, wt, wr, wb}, new int[] {fl, ft, fr, fb});
+                try {
+                    st.act.getWindowManager().updateViewLayout(st.root, st.lp);
+                } catch (RuntimeException e) {
+                    st.end();
+                }
+            }
+        });
+    }
+
+    /** Replaces the text of the native field of {@code id} (the app's "×" emptied it). */
+    public static void setInlineText(final long id, final String text) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Inline st = INLINE;
+                if (st != null && st.id == id && !st.edit.getText().toString().equals(text)) {
+                    st.edit.setText(text);
+                    st.edit.setSelection(st.edit.getText().length());
+                }
+            }
+        });
+    }
+
+    /** Ends typing in field {@code id}: its native field goes and sends its text as the result. */
+    public static void hideInline(final long id) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                Inline st = INLINE;
+                if (st != null && st.id == id) {
+                    st.end();
+                }
+            }
+        });
+    }
+
+    /** The keyboard's height over the app's window in pixels; written on the UI thread. */
+    private static volatile int KEYBOARD;
+
+    /**
+     * Once at start-up, on the UI thread: sets the app window's keyboard mode, keeps
+     * {@link #keyboard} up to date and ends typing when the activity pauses.
+     *
+     * The app's window must never be moved or resized for the keyboard: the native field
+     * is laid over a box at a place Rust worked out from it, so a shifted window would
+     * leave it beside the box. From Android 11 the window is told to do nothing
+     * (ADJUST_NOTHING) and the keyboard's height comes from its IME insets, which are
+     * reported whatever that mode. Before Android 11 the height can only be read from the
+     * window's visible frame, which ignores the keyboard under ADJUST_NOTHING, so the
+     * window pans instead (ADJUST_PAN): a pan only scrolls the window's view tree, and
+     * NativeActivity draws into its surface and reads touches from its own queue, past
+     * that tree, so nothing on screen moves.
+     */
+    public static void init(final Activity act) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                final View decor = act.getWindow().getDecorView();
+                if (Build.VERSION.SDK_INT >= 30) {
+                    act.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+                    decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                        @Override
+                        public WindowInsets onApplyWindowInsets(View v, WindowInsets wi) {
+                            KEYBOARD = wi.isVisible(WindowInsets.Type.ime())
+                                    ? wi.getInsets(WindowInsets.Type.ime()).bottom : 0;
+                            return v.onApplyWindowInsets(wi);
+                        }
+                    });
+                } else {
+                    act.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
+                    decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override
+                        public void onGlobalLayout() {
+                            Rect visible = new Rect();
+                            decor.getWindowVisibleDisplayFrame(visible);
+                            int[] at = new int[2];
+                            decor.getLocationOnScreen(at);
+                            int below = at[1] + decor.getHeight() - visible.bottom;
+                            // Less than a sixth of the window is the navigation bar, not a keyboard.
+                            KEYBOARD = below > decor.getHeight() / 6 ? below : 0;
+                        }
+                    });
+                }
+                act.getApplication().registerActivityLifecycleCallbacks(new Lifecycle());
+            }
+        });
+    }
+
+    /** Ends typing when its activity pauses or goes (the native field holds the activity). */
+    private static final class Lifecycle implements Application.ActivityLifecycleCallbacks {
+        private static void end(Activity a) {
+            if (INLINE != null && INLINE.act == a) {
+                INLINE.end();
+            }
+        }
+
+        @Override
+        public void onActivityPaused(Activity a) {
+            end(a);
+        }
+
+        @Override
+        public void onActivityStopped(Activity a) {
+            end(a);
+        }
+
+        @Override
+        public void onActivityDestroyed(Activity a) {
+            end(a);
+        }
+
+        @Override
+        public void onActivityCreated(Activity a, Bundle b) {}
+
+        @Override
+        public void onActivityStarted(Activity a) {}
+
+        @Override
+        public void onActivityResumed(Activity a) {}
+
+        @Override
+        public void onActivitySaveInstanceState(Activity a, Bundle b) {}
+    }
+
+    /**
+     * How far up from the bottom of the app's window the keyboard reaches, in pixels (0
+     * while it is down); see {@link #init}. Safe from any thread.
+     */
+    public static int keyboard() {
+        return KEYBOARD;
     }
 
     /** The id {@link #setAddRows} gets for a row that isn't an item. */
@@ -281,8 +522,13 @@ public final class AndroidUi {
      * "id:3itemId:label" when a row is tapped (itemId empty for a row without one; the
      * dialog stays open), then exactly one "id:4" when Done, Back or a tap outside closes
      * it, or "id:0" if it could not be opened. The keyboard's own Done only hides the
-     * keyboard, so more of the results show; tapping the box brings it back. The look's
-     * arguments are as for {@link #showTextInput}.
+     * keyboard, so more of the results show; tapping the box brings it back.
+     *
+     * Sizes are in pixels, worked out by Rust from the app's scale: {@code ppp} is one
+     * point, the text sizes are the app's, {@code widthPx} is the screen less the app's
+     * side margin, {@code dim} is the backdrop's opacity. A zero picks a default.
+     * {@code fontsDir} holds the RuneScape fonts; empty, or a missing file, uses the
+     * default typeface.
      */
     public static void showAddDialog(final Activity act, final long id, final String title, final String hintText,
             final String query, final String fontsDir, final float ppp, final float titlePx, final float textPx,
@@ -290,6 +536,10 @@ public final class AndroidUi {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                // Typing in a field under it ends (keeping its text).
+                if (INLINE != null) {
+                    INLINE.end();
+                }
                 final Look look = new Look(act, fontsDir, ppp, titlePx, textPx, padPx, touchPx);
                 final AddDialog st = new AddDialog(act, look, id);
                 final LinearLayout panel = look.panel(act);
@@ -407,13 +657,14 @@ public final class AndroidUi {
                         return true;
                     }
                 });
-                atTop(dialog, look, dim, true);
+                atTop(dialog, dim);
                 st.dialog = dialog;
                 ADD.put(id, st);
                 try {
                     dialog.show();
                 } catch (RuntimeException e) {
-                    // As for the text dialog: report it as never opened.
+                    // e.g. WindowManager.BadTokenException while the activity is finishing:
+                    // report it as never opened.
                     ADD.remove(id);
                     finish(st.done, id, null);
                     return;
@@ -608,30 +859,23 @@ public final class AndroidUi {
      * Places {@code d} at the top of the screen, within the system bars and the cutout,
      * in the app's look: no Material card, the keyboard up, the app behind dimmed by
      * {@code dim} (the backdrop's opacity; Android dims in black, and the backdrop is
-     * within a few levels of black). The text dialog sits a gap below the status bar and
-     * the keyboard comes up below it; with {@code fill} the window takes the whole height
-     * down to the keyboard (its content keeps the gaps).
+     * within a few levels of black). The window takes the whole height down to the
+     * keyboard (its content keeps the gaps).
      */
-    private static void atTop(Dialog d, Look look, float dim, boolean fill) {
+    private static void atTop(Dialog d, float dim) {
         Window w = d.getWindow();
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         w.setDimAmount(dim > 0 ? dim : DEFAULT_DIM);
-        int soft = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE;
-        if (fill) {
-            soft |= WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
-        }
-        w.setSoftInputMode(soft);
+        w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
+                | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         WindowManager.LayoutParams lp = w.getAttributes();
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = fill ? 0 : look.gap;
+        lp.y = 0;
         if (Build.VERSION.SDK_INT >= 30) {
-            int fit = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
-            if (fill) {
-                // Laid out above the keyboard, so the list ends where the keyboard starts.
-                fit |= WindowInsets.Type.ime();
-            }
-            lp.setFitInsetsTypes(fit);
+            // Laid out above the keyboard, so the list ends where the keyboard starts.
+            lp.setFitInsetsTypes(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout()
+                    | WindowInsets.Type.ime());
         }
         w.setAttributes(lp);
         // Before API 30 a floating window is laid out within the status bar as
@@ -664,7 +908,7 @@ public final class AndroidUi {
         public void onTextChanged(CharSequence s, int start, int before, int count) {}
     }
 
-    /** The app's look at the app's scale, in pixels (see {@link #showTextInput}). */
+    /** The app's look at the app's scale, in pixels (see {@link #showAddDialog}). */
     private static final class Look {
         final float pt;
         final int line;
@@ -735,13 +979,18 @@ public final class AndroidUi {
             well.addState(new int[] {android.R.attr.state_focused}, box(INSET, ACCENT, line, corner));
             well.addState(new int[] {}, box(INSET, BORDER, line, corner));
             edit.setBackground(well);
+            cursor(edit);
+            return edit;
+        }
+
+        /** The app's text cursor: the accent, two lines wide, as tall as the text. */
+        void cursor(EditText edit) {
             if (Build.VERSION.SDK_INT >= 29) {
                 GradientDrawable cursor = new GradientDrawable();
                 cursor.setColor(ACCENT);
                 cursor.setSize(Math.max(2, 2 * line), Math.round(bodySize));
                 edit.setTextCursorDrawable(cursor);
             }
-            return edit;
         }
 
         /** A button: plain, or {@code primary} (the accent border and ink). */
@@ -752,17 +1001,30 @@ public final class AndroidUi {
         }
     }
 
-    /** The font file {@code name} in {@code dir}, or {@code fallback} if it can't be loaded. */
+    /** The fonts read so far, by file; touched on the UI thread only. */
+    private static final HashMap<String, Typeface> FONTS = new HashMap<>();
+
+    /**
+     * The font file {@code name} in {@code dir}, or {@code fallback} if it can't be
+     * loaded. Read once: every tap on a field builds a {@link Look}.
+     */
     private static Typeface font(String dir, String name, Typeface fallback) {
         if (dir == null || dir.isEmpty()) {
             return fallback;
         }
         File f = new File(dir, name);
+        String path = f.getPath();
+        Typeface cached = FONTS.get(path);
+        if (cached != null) {
+            return cached;
+        }
         if (!f.isFile()) {
             return fallback;
         }
         try {
-            return Typeface.createFromFile(f);
+            Typeface t = Typeface.createFromFile(f);
+            FONTS.put(path, t);
+            return t;
         } catch (RuntimeException e) {
             return fallback;
         }
@@ -800,7 +1062,7 @@ public final class AndroidUi {
         return b;
     }
 
-    /** Queues the one result of dialog {@code id}: "id:1text", or "id:0" for null. */
+    /** Queues the one result of field or dialog {@code id}: "id:1text", or "id:0" for null. */
     private static void finish(boolean[] done, long id, String text) {
         if (done[0]) {
             return;
@@ -812,7 +1074,7 @@ public final class AndroidUi {
     }
 
     /**
-     * Queues "id:2text" while dialog {@code id} is open, replacing its live text still
+     * Queues "id:2text" while field or dialog {@code id} is open, replacing its live text still
      * at the end of the queue (fast typing sends only the latest).
      */
     private static void live(boolean[] done, long id, String text) {
@@ -829,7 +1091,7 @@ public final class AndroidUi {
         }
     }
 
-    /** The oldest queued dialog event, or null. */
+    /** The oldest queued event of a field or dialog, or null. */
     public static String poll() {
         synchronized (RESULTS) {
             return RESULTS.poll();

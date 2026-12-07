@@ -10,7 +10,7 @@
 //!
 //! On desktop it is an egui modal (see `widgets::modal`). On Android it is a native
 //! dialog (`AndroidUi.showAddDialog`): the rows are pushed to it whenever they change,
-//! and its typing, row taps and close come back through the text dialog's event queue
+//! and its typing, row taps and close come back through the text fields' event queue
 //! (see `text_input::decode`). A tap names its row by item id and label rather than by
 //! position, so a tap on a row list that Rust has since replaced still finds its row
 //! (or none, and is dropped) instead of hitting whatever now sits at that position.
@@ -209,7 +209,7 @@ impl AddDialog {
             ui.set_width(width);
             widgets::dialog_title(ui, &o.title, width);
             ui.add_space(6.0);
-            let field = text_input::field_in(ui, false, &o.salt, &o.title, &mut o.query, &o.title, width);
+            let field = text_input::field_in(ui, false, &o.salt, &mut o.query, &o.title, width);
             if std::mem::take(&mut o.focus) {
                 field.request_focus();
             }

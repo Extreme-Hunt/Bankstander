@@ -19,9 +19,9 @@ fn hidden(h: &AppHarness) -> Vec<String> {
     session_prefs(h).hidden_ground_items().to_vec()
 }
 
-/// Opens "Add…" and types `text` into its dialog.
+/// Opens "+ Hide items" and types `text` into its dialog.
 pub(super) fn open_ground_add(h: &mut AppHarness, text: &str) {
-    tap_on(h, "Add…", PointerButton::Primary);
+    tap_on(h, "+ Hide items", PointerButton::Primary);
     h.run_steps(3);
     super::add_tests::dialog_type(h, ADD_TITLE, text);
 }
@@ -109,7 +109,7 @@ fn ground_add_harness(tag: &str) -> AppHarness {
     h.state_mut().as_mut().unwrap().db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    tap_on(&mut h, "Add…", PointerButton::Primary);
+    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog");
     h
