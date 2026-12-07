@@ -350,11 +350,18 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     press_at(h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
     h.run_steps(3);
     out.extend(overflows(h, "swaps new swap"));
-    // The guided add with a name the menus know (`menus_scenes` installed them).
-    let name = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    retype(h, name, "Ardougne cloak 3");
-    h.remove_cursor();
+    // Its add dialog, with suggestions (one with a long name).
+    with_long_item(h);
+    tap_on(h, "Add…", PointerButton::Primary);
     h.run_steps(3);
+    let title = crate::ui::swaps::ADD_TITLE;
+    super::add_tests::dialog_type(h, title, "ranarr");
+    // The file's names come before the item list's, so only these two are in a known order.
+    add_dialog_checks(h, out, "swaps add dialog", title, &["Use “ranarr”", LONG_ITEM]);
+    tap_on(h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    // The guided add with a name the menus know (`menus_scenes` installed them).
+    super::swaps_tests::guided_add(h, "Ardougne cloak 3");
     assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
     out.extend(overflows(h, "swaps guided add"));
     press_at(h, h.get_by_label("Close").rect(), PointerButton::Primary);
@@ -375,14 +382,21 @@ fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(buttons_on_screen(h, "bank delete confirm", &["Delete", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
+    // With no item list, "+ Add items" says why instead.
+    h.state_mut().as_mut().unwrap().db = ItemDb::default();
     tap_on(h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("item list isn't loaded").is_some());
+    out.extend(overflows(h, "bank no item list"));
+    with_long_item(h);
+    tap_on(h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    let title = format!("Add to {}", bank_tag(h, bank(h).state().unwrap().open));
+    super::add_tests::dialog_type(h, &title, "ranarr");
+    tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
     h.run_steps(2);
-    let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
-    retype(h, field, "ranarr");
-    h.remove_cursor();
-    h.run_steps(2);
-    out.extend(overflows(h, "bank picker"));
-    tap_on(h, "Done adding", PointerButton::Primary);
+    add_dialog_checks(h, out, "bank add dialog", &title, &[LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
+    tap_on(h, "Done", PointerButton::Primary);
     h.remove_cursor();
     h.run_steps(2);
     let first = bank(h).cell_center_for_test(tags0_cell(h).0, tags0_cell(h).1);
@@ -411,12 +425,33 @@ fn tags0_cell(h: &AppHarness) -> (i32, i32) {
 fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Ground items", Screen::Ground);
     out.extend(overflows(h, "ground"));
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    retype(h, field, "ranarr");
+    let search = points(h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(h, search, "ranarr");
     h.remove_cursor();
     h.run_steps(2);
-    assert!(h.query_by_label("Clear Name to hide (item, or with *)").is_some());
-    out.extend(overflows(h, "ground suggestions"));
+    assert!(h.query_by_label("Clear Search hidden items").is_some());
+    out.extend(overflows(h, "ground filled search"));
+    with_long_item(h);
+    tap_on(h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    let title = crate::ui::ground::ADD_TITLE;
+    super::add_tests::dialog_type(h, title, "ranarr");
+    tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
+    h.run_steps(2);
+    add_dialog_checks(h, out, "ground add dialog", title, &["Hide “ranarr”", LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
+    tap_on(h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// An item with a name too long for its row in the add dialog.
+const LONG_ITEM: &str = "Ranarr potion (unf) with an unusually long name for its row";
+
+/// The small item list and [`LONG_ITEM`].
+fn with_long_item(h: &mut AppHarness) {
+    let mut items: Vec<osrs_items::Item> = bank_db().search("", 100).into_iter().cloned().collect();
+    items.push(osrs_items::Item { id: 99, name: LONG_ITEM.into(), variant: false });
+    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(items);
+    h.run_steps(1);
 }
 
 #[test]
@@ -431,6 +466,36 @@ fn every_screen_and_dialog_fits_the_phone_width() {
         ground_scenes(&mut h, &mut out);
     }
     assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}
+
+/// An open add dialog showing `rows` (in this order; at least one of them a ✓ or a row
+/// that isn't an item, and a long name): within the width, at the top, its rows
+/// touch-sized and its buttons on screen.
+fn add_dialog_checks(h: &mut AppHarness, out: &mut Vec<String>, scene: &str, title: &str, rows: &[&str]) {
+    h.remove_cursor();
+    h.run_steps(2);
+    let size = h.ctx.content_rect().size();
+    out.extend(overflows(h, scene));
+    out.extend(buttons_on_screen(h, scene, &["Clear", "Done"]));
+    let min = crate::ui::widgets::min_touch().max(40.0) - 0.5;
+    let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
+    let done = points(h, h.get_all_by_label("Done").last().unwrap().rect());
+    let mut last = title.bottom();
+    for r in rows {
+        let Some(n) = h.get_all_by_label(r).last() else {
+            out.push(format!("{size:?} {scene}: no row {r:?}"));
+            continue;
+        };
+        let row = points(h, n.rect());
+        if row.height() < min {
+            out.push(format!("{size:?} {scene}: row {r:?} is {:.0} high", row.height()));
+        }
+        assert!(row.top() >= last - 0.5, "{size:?} {scene}: rows in order ({r:?})");
+        last = row.bottom();
+    }
+    assert!(title.top() < size.y / 4.0, "{size:?} {scene}: at the top, title at {title:?}");
+    assert!(last <= done.top(), "{size:?} {scene}: the rows end above the buttons");
+    assert!(done.bottom() > size.y * 0.75, "{size:?} {scene}: the list fills the room down to the buttons at {done:?}");
 }
 
 /// The 7-option Battlestaff deposit line, alone in the list (search) and in edit mode.
@@ -501,12 +566,7 @@ fn landscape_list_has_room_and_bar_does_not_overlap() {
     list_clear_of_bar(&mut h, "edit mode");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
-    press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
-    h.run_steps(3);
-    let name = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    retype(&mut h, name, "Ardougne cloak 3");
-    h.remove_cursor();
-    h.run_steps(3);
+    super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
     assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
     list_clear_of_bar(&mut h, "guided add");
 }
@@ -586,19 +646,27 @@ fn fit_screenshots() {
         screen_tab(&mut h, "Bank", Screen::Bank);
         super::bank_tests::settle_icons(&mut h);
         save(&mut h, &format!("fix-layout-bank-{name}.png"));
-        tap_on(&mut h, "+ Add items", PointerButton::Primary);
-        h.run_steps(2);
-        let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
-        retype(&mut h, field, "ranarr");
+        super::bank_tests::open_bank_add(&mut h, "ranarr");
         h.remove_cursor();
         super::bank_tests::settle_icons(&mut h);
-        save(&mut h, &format!("fix-layout-bank-picker-{name}.png"));
-        screen_tab(&mut h, "Ground items", Screen::Ground);
-        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-        retype(&mut h, field, "ranarr");
-        h.remove_cursor();
+        save(&mut h, &format!("fix-layout-bank-add-{name}.png"));
+        tap_on(&mut h, "Done", PointerButton::Primary);
         h.run_steps(2);
-        save(&mut h, &format!("fix-layout-ground-{name}.png"));
+        screen_tab(&mut h, "Ground items", Screen::Ground);
+        super::ground_tests::open_ground_add(&mut h, "ranarr");
+        h.remove_cursor();
+        super::bank_tests::settle_icons(&mut h);
+        save(&mut h, &format!("fix-layout-ground-add-{name}.png"));
+        tap_on(&mut h, "Done", PointerButton::Primary);
+        h.run_steps(2);
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
+        h.run_steps(3);
+        tap_on(&mut h, "Add…", PointerButton::Primary);
+        super::add_tests::dialog_type(&mut h, crate::ui::swaps::ADD_TITLE, "ranarr");
+        h.remove_cursor();
+        super::bank_tests::settle_icons(&mut h);
+        save(&mut h, &format!("fix-layout-swaps-add-{name}.png"));
     }
 }
 
@@ -635,12 +703,7 @@ fn swap_editor_screenshots() {
         save(&mut h, &format!("task-12c-edit-mode-{name}.png"));
         tap_on(&mut h, "Done", PointerButton::Primary);
         super::swaps_tests::search(&mut h, "");
-        press_at(&h, h.get_by_label("+ swap").rect(), PointerButton::Primary);
-        h.run_steps(3);
-        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-        retype(&mut h, field, "Ardougne cloak 3");
-        h.remove_cursor();
-        h.run_steps(3);
+        super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
         save(&mut h, &format!("task-12c-guided-add-{name}.png"));
         press_at(&h, h.get_by_label("Close").rect(), PointerButton::Primary);
         h.run_steps(2);

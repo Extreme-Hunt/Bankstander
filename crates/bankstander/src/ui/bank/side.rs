@@ -1,15 +1,17 @@
-//! The side (wide) or bottom (narrow) panel: the item picker and the bank swaps panel.
+//! The side (wide) or bottom (narrow) panel: the item picker (tag icons) and the bank
+//! swaps panel; and the add dialog of "+ Add items".
 
 use eframe::egui::{self, RichText, Ui};
 use osrs_formats::{Category, SwapLine};
 use osrs_sync::FileKind;
 
-use super::{BankView, Drag, Op, PickFor, Side, Source};
+use super::{BankView, Op, PickFor, Side};
+use crate::add_dialog::{AddEvent, AddRow};
 use crate::bank_state::BankState;
 use crate::session::{Parsed, Session};
 use crate::swaps_state as st;
 use crate::text_input;
-use crate::ui::picker::{Items, Picked};
+use crate::ui::picker::Items;
 use crate::ui::swaps::{apply_edit, Edit};
 use crate::ui::theme::{self, label_style};
 use crate::ui::widgets::{self, ChipKind};
@@ -20,6 +22,9 @@ fn is_bank_line(l: &SwapLine) -> bool {
     matches!(l.category(), Category::BankWithdraw | Category::BankDeposit)
         || l.options.iter().any(|o| is_bank_option(o.trim_start_matches('-')))
 }
+
+/// The add dialog's hint, with an empty box.
+pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
 
 fn is_bank_option(o: &str) -> bool {
     o.starts_with("Withdraw-") || o.starts_with("Deposit-")
@@ -66,7 +71,6 @@ impl BankView {
             _ => None,
         };
         let closed = match f {
-            PickFor::Items => self.head(ui, "Add to", st.open_tag().map(|t| t.name.trim_end())),
             PickFor::Icon(_) => self.head(ui, "Icon for", icon_of.as_deref()),
             PickFor::NewTag => self.head(ui, "New tag", None),
         };
@@ -81,26 +85,42 @@ impl BankView {
             text_input::field(ui, "bank-new-tag", "Tag name", &mut self.new_tag_name, "Tag name", w);
             ui.label(RichText::new("Then tap an item for the tag's icon.").small().color(theme::MUTED));
         }
-        match self.picker.ui(ui, items, f == PickFor::Items)? {
-            Picked::DragStarted(id) => {
-                let pos = ui.ctx().input(|i| i.pointer.latest_pos());
-                self.drag = Some(Drag { src: Source::Picker(id), pos });
+        let id = self.picker.ui(ui, items)?;
+        match f {
+            PickFor::Icon(i) => {
+                self.side = Side::None;
+                Some(Op::SetIcon(i, id))
+            }
+            PickFor::NewTag if self.new_tag_name.trim().is_empty() => {
+                self.error = Some("Type a name for the new tag first.".into());
                 None
             }
-            Picked::Tapped(id) => match f {
-                PickFor::Items => Some(Op::AddItem(id, None)),
-                PickFor::Icon(i) => {
-                    self.side = Side::None;
-                    Some(Op::SetIcon(i, id))
-                }
-                PickFor::NewTag if self.new_tag_name.trim().is_empty() => {
-                    self.error = Some("Type a name for the new tag first.".into());
-                    None
-                }
-                // The panel closes in `commit` once the tag is added.
-                PickFor::NewTag => Some(Op::AddTag(self.new_tag_name.clone(), id)),
-            },
+            // The panel closes in `commit` once the tag is added.
+            PickFor::NewTag => Some(Op::AddTag(self.new_tag_name.clone(), id)),
         }
+    }
+
+    /// The add dialog of "+ Add items" (titled "Add to <tag>"), while it is open: the items matching what is
+    /// typed, a ✓ on those added since it opened. A tapped row is added to the open tag
+    /// (once: a ✓ row does nothing).
+    pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items) -> Option<Op> {
+        if !self.add.is_open() {
+            return None;
+        }
+        let ids = self.add_search.ids(items.db, self.add.query()).to_vec();
+        let rows: Vec<AddRow> = ids
+            .into_iter()
+            .map(|id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: self.added.contains(&id) })
+            .collect();
+        let mut op = None;
+        for e in self.add.show(ctx, &rows) {
+            if let AddEvent::Tapped(i) = e {
+                if let Some(AddRow { id: Some(id), ticked: false, .. }) = rows.get(i) {
+                    op = Some(Op::AddItem(*id));
+                }
+            }
+        }
+        op
     }
 
     pub(super) fn swaps_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, id: i32) {

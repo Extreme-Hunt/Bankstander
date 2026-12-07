@@ -4,6 +4,7 @@
 
 use super::bank_tests::{assert_plain, bank_db, retype, tap, tap_on};
 use super::*;
+use crate::ui::swaps::ADD_TITLE;
 use eframe::egui::accesskit::Role;
 use osrs_formats::SwapLine;
 
@@ -135,16 +136,47 @@ fn removing_the_last_option_deletes_the_line() {
     assert!(f.lines.iter().all(|l| l.name != "Ardougne cloak 4"));
 }
 
-/// Opens "+ swap" and types `name`.
-fn guided_add(h: &mut AppHarness, name: &str) {
+/// Opens "+ swap" and picks `name` through "Add…" (its "Use “<name>”" row).
+pub(super) fn guided_add(h: &mut AppHarness, name: &str) {
     if h.query_by_label("+ swap").is_some() {
         tap_on(h, "+ swap", PointerButton::Primary);
         h.run_steps(2);
     }
-    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    retype(h, field, name);
+    tap_on(h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    super::add_tests::dialog_type(h, ADD_TITLE, name);
+    tap_on(h, &format!("Use “{name}”"), PointerButton::Primary);
     h.remove_cursor();
+    h.run_steps(3);
+    assert!(h.query_by_label(ADD_TITLE).is_none(), "the pick closes the dialog");
+}
+
+/// "Add…" in the New swap panel: "Use “<text>”" first, then the name suggestions; a
+/// pick closes the dialog and the panel shows the name with its menu.
+#[test]
+fn swaps_add_dialog_picks_name_and_opens_new_swap() {
+    let mut h = swaps_harness("swaps-add-dialog", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    tap_on(&mut h, "+ swap", PointerButton::Primary);
     h.run_steps(2);
+    let fields = h.get_all_by_role(Role::TextInput).count();
+    assert_eq!(fields, 1, "only the search field: no name field in the panel");
+    assert!(h.query_by_label("Pick a name with Add… to see its menu.").is_some());
+    tap_on(&mut h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    super::add_tests::dialog_type(&mut h, ADD_TITLE, "ranarr");
+    let use_row = points(&h, h.get_all_by_label("Use “ranarr”").last().expect("the typed name").rect());
+    let seed = points(&h, h.get_all_by_label("Ranarr seed").last().expect("a suggestion").rect());
+    assert!(use_row.top() < seed.top(), "the typed name comes first");
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    assert!(h.query_by_label(ADD_TITLE).is_none(), "closed by the pick");
+    assert!(h.query_by_label("Ranarr seed").is_some(), "the name is filled in");
+    assert!(h.query_by_label("Add swap").is_some(), "the New swap panel is open");
+    // Another pick: a name typed in full shows its menu.
+    guided_add(&mut h, "Ardougne cloak 3");
+    assert_eq!(rows(&h), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
+    assert!(dirty(&h).is_empty(), "nothing saved yet");
 }
 
 /// The top-most button labelled `label` (the guided add's, above the lines).
@@ -211,6 +243,39 @@ fn add_swap_shows_full_menu_and_saves_order() {
     assert_eq!(f.lines.len(), n + 1);
     assert_eq!(last_named(&h, "Ardougne cloak 3"), SwapLine::from_csv("Ardougne cloak 3,Farm Teleport,Wear,Monastery Teleport,Use,Drop"));
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+/// The add dialog's suggestions come from the file on show: switching to Alt swaps
+/// forgets the kept ones (the dialog opens empty, so a stale list could only come back
+/// for the same query, line count and item list), and the alt file's names are
+/// suggested.
+#[test]
+fn swaps_add_suggestions_follow_the_entry_alt_switch() {
+    let mut h = swaps_harness("swaps-add-switch", vec2(412.0, 915.0), None);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.swaps_mut().unwrap().lines = vec![SwapLine::from_csv("Zulrah scales,Use")];
+    s.swaps_alt_mut().unwrap().lines = vec![SwapLine::from_csv("Zamorak brew,Drink")];
+    h.run_steps(2);
+    let pick = |h: &mut AppHarness| {
+        tap_on(h, "Add…", PointerButton::Primary);
+        h.run_steps(3);
+        super::add_tests::dialog_type(h, ADD_TITLE, "z");
+    };
+    tap_on(&mut h, "+ swap", PointerButton::Primary);
+    h.run_steps(2);
+    pick(&mut h);
+    // Each name is listed behind the dialog too.
+    let count = |h: &AppHarness, l: &str| h.query_all_by_label(l).count();
+    assert_eq!(count(&h, "Zulrah scales"), 2, "the entry file's name is suggested");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(app(&h).swaps_view.suggestions_cached_for_test());
+    tap_on(&mut h, "Alt swaps", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!app(&h).swaps_view.suggestions_cached_for_test(), "forgotten on the switch");
+    pick(&mut h);
+    assert_eq!(count(&h, "Zamorak brew"), 2, "the alt file's name is suggested");
+    assert_eq!(count(&h, "Zulrah scales"), 0, "nothing from the entry file");
 }
 
 /// The worn menu is a choice of its own: "Remove", then the worn options.

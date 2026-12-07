@@ -1,7 +1,7 @@
-//! Item search over the Wiki item list: tap a result to pick it, or drag its icon
-//! (into the bank grid). Used to add items to a tag, for "Change icon" and for the
-//! icon of a new tag. Also the shared item painting (icon, or a placeholder box with
-//! the id when there is no icon).
+//! Item search over the Wiki item list: tap a result to pick it. Used for "Change icon"
+//! and for the icon of a new tag (adding items goes through the add dialog). Also the
+//! shared item painting (icon, or a placeholder box with the id when there is no icon)
+//! and the cached item search the add dialogs use.
 
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
 use osrs_items::ItemDb;
@@ -13,7 +13,8 @@ use crate::text_input;
 use crate::ui::theme;
 use crate::ui::widgets;
 
-const LIMIT: usize = 50;
+/// Most results a search shows (the add dialog's limit too).
+pub const LIMIT: usize = 50;
 
 /// The item list and icons, as far as they have loaded.
 pub struct Items<'a> {
@@ -63,67 +64,72 @@ impl Items<'_> {
     }
 }
 
-/// What happened in the picker this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Picked {
-    Tapped(i32),
-    /// A result's icon started being dragged; the drag ends when the pointer is released.
-    DragStarted(i32),
+/// `ItemDb::search` for a query, kept until the query or the item list changes (a
+/// search walks the whole list, too slow for every frame on a phone).
+#[derive(Default)]
+pub struct ItemSearch {
+    ids: Vec<i32>,
+    /// The query and item count `ids` were found for.
+    found_for: Option<(String, usize)>,
+}
+
+impl ItemSearch {
+    /// The ids of the items matching `query` (trimmed, any case), at most [`LIMIT`];
+    /// none for a blank query.
+    pub fn ids(&mut self, db: &ItemDb, query: &str) -> &[i32] {
+        let key = (query.trim().to_lowercase(), db.len());
+        if self.found_for.as_ref() != Some(&key) {
+            self.ids = if key.0.is_empty() { Vec::new() } else { db.search(&key.0, LIMIT).iter().map(|i| i.id).collect() };
+            self.found_for = Some(key);
+        }
+        &self.ids
+    }
+}
+
+/// When the item list isn't there (loading, failed or empty), says so and returns true.
+pub fn items_missing(ui: &mut Ui, items: &Items) -> bool {
+    if !items.db.is_empty() {
+        return false;
+    }
+    let (text, color) = match (items.loading, items.error) {
+        (true, _) => ("The item list is still loading…".to_owned(), theme::MUTED),
+        (false, Some(e)) => (format!("The item list isn't loaded ({e}). Refresh it on the Sync screen."), theme::DANGER),
+        (false, None) => ("The item list isn't loaded. Refresh it on the Sync screen.".to_owned(), theme::MUTED),
+    };
+    ui.label(RichText::new(text).color(color));
+    true
 }
 
 #[derive(Default)]
 pub struct Picker {
     pub query: String,
-    results: Vec<i32>,
-    /// The query and item count `results` were found for.
-    results_for: Option<(String, usize)>,
+    search: ItemSearch,
     /// Focus the search field next frame (desktop only).
     pub focus: bool,
 }
 
-/// The id of result row `id`'s icon (the part that drags).
-pub fn icon_id(id: i32) -> egui::Id {
-    egui::Id::new(("picker-icon", id))
-}
-
 impl Picker {
-    fn refresh(&mut self, db: &ItemDb) {
-        let key = (self.query.trim().to_lowercase(), db.len());
-        if self.results_for.as_ref() == Some(&key) {
-            return;
-        }
-        self.results = if key.0.is_empty() { Vec::new() } else { db.search(&key.0, LIMIT).iter().map(|i| i.id).collect() };
-        self.results_for = Some(key);
-    }
-
-    /// The search field and the results. `draggable`: result icons can be dragged.
-    pub fn ui(&mut self, ui: &mut Ui, items: &mut Items, draggable: bool) -> Option<Picked> {
+    /// The search field and the results; returns the tapped item's id.
+    pub fn ui(&mut self, ui: &mut Ui, items: &mut Items) -> Option<i32> {
         let w = ui.available_width();
         let search = text_input::field(ui, "picker-search", "Search items", &mut self.query, "Search items", w);
         if std::mem::take(&mut self.focus) && !text_input::uses_dialog() {
             search.request_focus();
         }
-        if items.db.is_empty() {
-            let (text, color) = match (items.loading, items.error) {
-                (true, _) => ("The item list is still loading…".to_owned(), theme::MUTED),
-                (false, Some(e)) => (format!("The item list isn't loaded ({e}). Refresh it on the Sync screen."), theme::DANGER),
-                (false, None) => ("The item list isn't loaded. Refresh it on the Sync screen.".to_owned(), theme::MUTED),
-            };
-            ui.label(RichText::new(text).color(color));
+        if items_missing(ui, items) {
             return None;
         }
-        self.refresh(items.db);
         if self.query.trim().is_empty() {
-            let hint = if draggable { "Type a name. Tap a result to add it, or drag its icon into the grid." } else { "Type a name, then tap a result." };
-            ui.label(RichText::new(hint).small().color(theme::MUTED));
+            ui.label(RichText::new("Type a name, then tap a result.").small().color(theme::MUTED));
             return None;
         }
-        ui.label(RichText::new(format!("{} results", self.results.len())).small().color(theme::MUTED));
+        let results = self.search.ids(items.db, &self.query).to_vec();
+        ui.label(RichText::new(format!("{} results", results.len())).small().color(theme::MUTED));
         let mut out = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for id in self.results.clone() {
-                if let Some(p) = row(ui, items, id, draggable) {
-                    out = Some(p);
+            for id in results {
+                if row(ui, items, id) {
+                    out = Some(id);
                 }
             }
         });
@@ -131,39 +137,44 @@ impl Picker {
     }
 }
 
-/// One result: the icon slot (drags), then the name and id (tap anywhere).
-fn row(ui: &mut Ui, items: &mut Items, id: i32, draggable: bool) -> Option<Picked> {
+/// A result row's text: `name` from `text_x` and `right` (the id) muted at the right
+/// end, with a ✓ before it when `ticked`. A long name ends in "…" before them rather
+/// than running under them.
+pub(crate) fn paint_row_text(ui: &Ui, rect: Rect, text_x: f32, name: &str, right: &str, ticked: bool) {
+    let small = egui::TextStyle::Small.resolve(ui.style());
+    let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, right, small, theme::MUTED);
+    let mut end = if right.is_empty() { rect.right() - 6.0 } else { id_rect.left() - 8.0 };
+    if ticked {
+        // Painted, so it shows in any font.
+        let c = pos2(end - 7.0, rect.center().y);
+        let s = egui::Stroke::new(2.0, theme::SUCCESS);
+        ui.painter().line_segment([c + vec2(-5.0, 0.0), c + vec2(-1.5, 4.0)], s);
+        ui.painter().line_segment([c + vec2(-1.5, 4.0), c + vec2(5.0, -4.5)], s);
+        end -= 20.0;
+    }
+    // The plain body face, as every list of names.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::single_section(name.to_owned(), egui::TextFormat::simple(font, theme::TEXT));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((end - text_x).max(1.0));
+    let g = ui.painter().layout_job(job);
+    let pos = pos2(text_x, rect.center().y - g.size().y / 2.0);
+    ui.painter().galley(pos, g, theme::TEXT);
+}
+
+/// One result: the icon slot, then the name and id (tap anywhere); true if tapped.
+fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
     let h = widgets::min_touch().max(40.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let name = items.label(id);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
     let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(2.0);
-    let sense = if draggable { Sense::click_and_drag() } else { Sense::click() };
-    let icon = ui.interact(slot, icon_id(id), sense);
-    if !ui.is_rect_visible(rect) {
-        return None;
+    if ui.is_rect_visible(rect) {
+        let hovered = resp.hovered();
+        if hovered {
+            ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+        }
+        widgets::paint_item_slot(ui, slot, hovered, None, false, |p, r| items.paint(ui.ctx(), p, r, id));
+        paint_row_text(ui, rect, slot.right() + 10.0, &name, &id.to_string(), false);
     }
-    let hovered = resp.hovered() || icon.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
-    }
-    widgets::paint_item_slot(ui, slot, hovered, None, false, |p, r| items.paint(ui.ctx(), p, r, id));
-    let small = egui::TextStyle::Small.resolve(ui.style());
-    let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, id.to_string(), small, theme::MUTED);
-    // A long name is cut off before the id rather than running under it.
-    // The plain body face, as every list of names.
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let text_x = slot.right() + 10.0;
-    let g = ui.painter().layout_no_wrap(name, font, theme::TEXT);
-    let pos = pos2(text_x, rect.center().y - g.size().y / 2.0);
-    let clip = Rect::from_min_max(pos2(text_x, rect.top()), pos2(id_rect.left() - 8.0, rect.bottom()));
-    let painter = ui.painter().with_clip_rect(clip.intersect(ui.clip_rect()));
-    painter.galley(pos, g, theme::TEXT);
-    if icon.drag_started() {
-        Some(Picked::DragStarted(id))
-    } else if resp.clicked() || icon.clicked() {
-        Some(Picked::Tapped(id))
-    } else {
-        None
-    }
+    resp.clicked()
 }

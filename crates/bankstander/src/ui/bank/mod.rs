@@ -1,5 +1,6 @@
 //! The bank editor: a vertical tag strip beside an 8-column grid of the open tag,
-//! the item picker, and the bank swaps panel of the tapped item.
+//! "+ Add items" (the add dialog), the item picker (tag icons) and the bank swaps
+//! panel of the tapped item.
 //!
 //! `BankState` is view state derived from the session's prefs (see [`BankView::reload`]).
 //! Drawing works out at most one [`Op`]; it is tried on copies and only written through
@@ -9,11 +10,12 @@ use eframe::egui::{self, vec2, Frame, Id, Margin, Pos2, Rect, RichText, Ui};
 use osrs_formats::BankTag;
 use osrs_sync::FileKind;
 
+use crate::add_dialog::AddDialog;
 use crate::app::count_label;
 use crate::bank_state::{BankState, GRID_COLS};
 use crate::experimental::Experimental;
 use crate::session::{Parsed, Session};
-use crate::ui::picker::{Items, Picker};
+use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
 use crate::ui::theme;
 use crate::ui::widgets::{self, MenuEntry};
@@ -46,8 +48,8 @@ pub enum Op {
     Rename(usize, String),
     SetIcon(usize, i32),
     Place(usize, i32, i32),
-    /// Into the open tag, at a cell or (`None`) the first free one.
-    AddItem(i32, Option<(i32, i32)>),
+    /// Into the open tag, at its first free cell.
+    AddItem(i32),
     RemoveItem(usize),
 }
 
@@ -60,8 +62,8 @@ impl Op {
             Op::Rename(i, name) => s.rename(i, name),
             Op::SetIcon(i, id) => s.set_icon(i, id),
             Op::Place(i, c, r) => s.place(i, c, r),
-            Op::AddItem(id, at) => {
-                let (c, r) = at.unwrap_or_else(|| s.first_free_cell());
+            Op::AddItem(id) => {
+                let (c, r) = s.first_free_cell();
                 return s.add_item(id, c, r);
             }
             Op::RemoveItem(i) => s.remove_item(i),
@@ -73,7 +75,6 @@ impl Op {
 /// What the picker is picking for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickFor {
-    Items,
     Icon(usize),
     NewTag,
 }
@@ -99,8 +100,6 @@ enum Source {
     /// Item index in the open tag.
     Item(usize),
     Tag(usize),
-    /// A picker result's item id.
-    Picker(i32),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -174,6 +173,14 @@ pub struct BankView {
     state: Result<BankState, String>,
     side: Side,
     picker: Picker,
+    /// The add dialog of "Add to <tag>", while open.
+    add: AddDialog,
+    /// Its results.
+    add_search: ItemSearch,
+    /// The items added since it opened (shown with a ✓).
+    added: Vec<i32>,
+    /// "+ Add items" was tapped with no item list: say why while there is none.
+    items_note: bool,
     lines: LineEditor,
     /// The "+ bank swap" chooser is open.
     new_swap: bool,
@@ -198,6 +205,10 @@ impl Default for BankView {
             state: Err(NO_SESSION.into()),
             side: Side::None,
             picker: Picker::default(),
+            add: AddDialog::default(),
+            add_search: ItemSearch::default(),
+            added: Vec::new(),
+            items_note: false,
             lines: LineEditor::new(Id::new("bank-swap-lines")),
             new_swap: false,
             swap_text: String::new(),
@@ -234,6 +245,10 @@ impl BankView {
         self.selected = None;
         self.new_swap = false;
         self.lines.reset();
+        // Another file (or account): an open add dialog goes, as if dropped.
+        self.add = AddDialog::default();
+        self.added.clear();
+        self.items_note = false;
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
             self.side = Side::None;
         }
@@ -278,7 +293,10 @@ impl BankView {
     fn commit(&mut self, session: &mut Session, op: Op) {
         let Ok(cur) = &self.state else { return };
         let mut next = cur.clone();
-        let added = matches!(op, Op::AddItem(..));
+        let added = match op {
+            Op::AddItem(id) => Some(id),
+            _ => None,
+        };
         // The rename row and the new tag's panel stay open (text kept) if the name is refused.
         let renamed = matches!(op, Op::Rename(..));
         let new_tag = matches!(op, Op::AddTag(..));
@@ -328,7 +346,10 @@ impl BankView {
                 self.side = Side::None;
             }
         }
-        if added {
+        if let Some(id) = added {
+            if self.add.is_open() {
+                self.added.push(id);
+            }
             // The new item is appended: show it gold.
             self.selected = self.state.as_ref().ok().and_then(|s| s.open_tag()).and_then(|t| t.items.len().checked_sub(1));
         }
@@ -343,13 +364,21 @@ impl BankView {
         }
         let can_add = st.open_tag().is_some();
         widgets::action_bar(ui, "bank-actions", |ui| {
-            let adding = self.side == Side::Picker(PickFor::Items);
-            let label = if adding { "Done adding" } else { "+ Add items" };
-            let w = ui.available_width();
-            if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, label, w)).clicked() {
-                self.side = if adding { Side::None } else { Side::Picker(PickFor::Items) };
-                self.picker.focus = true;
-            }
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                if self.items_note && items_missing(ui, items) {
+                    ui.add_space(4.0);
+                }
+                let w = ui.available_width();
+                if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "+ Add items", w)).clicked() {
+                    if items.db.is_empty() {
+                        self.items_note = true;
+                    } else if let Some(t) = st.open_tag() {
+                        self.add.open("bank-add", &format!("Add to {}", t.name.trim_end()), side::ADD_HINT);
+                        self.added.clear();
+                    }
+                }
+            });
         });
         if self.side != Side::None {
             let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(10));
@@ -378,6 +407,9 @@ impl BankView {
             }
         });
         if let Some(o) = self.finish_drag(ui.ctx(), st) {
+            op = Some(o);
+        }
+        if let Some(o) = self.add_dialog(ui.ctx(), items) {
             op = Some(o);
         }
         self.drag_overlay(ui.ctx(), items, st);
@@ -510,7 +542,7 @@ mod tests {
         v.commit(&mut s, Op::AddTag("herbs".into(), 257));
         let st = v.state().unwrap();
         assert_eq!((st.open, st.tags[6].slot), (6, Some(6)), "read back from the written prefs");
-        v.commit(&mut s, Op::AddItem(257, None));
+        v.commit(&mut s, Op::AddItem(257));
         assert_eq!(v.selected, Some(0));
         v.commit(&mut s, Op::DeleteTag(6));
         assert_eq!(v.state().unwrap().tags.len(), 6);
@@ -545,9 +577,9 @@ mod tests {
         v.side = Side::Swaps(7409);
         v.reload(Some(&s));
         assert_eq!((v.selected, v.side), (None, Side::None));
-        v.side = Side::Picker(PickFor::Items);
+        v.side = Side::Picker(PickFor::NewTag);
         v.reload(Some(&s));
-        assert_eq!(v.side, Side::Picker(PickFor::Items), "the picker stays");
+        assert_eq!(v.side, Side::Picker(PickFor::NewTag), "the new tag's picker stays");
     }
 
     #[test]
@@ -568,7 +600,7 @@ mod tests {
         v.reload(Some(&s));
         let n = v.state().unwrap().tags[0].items.len();
         let free = v.state().unwrap().first_free_cell();
-        v.commit(&mut s, Op::AddItem(7409, None));
+        v.commit(&mut s, Op::AddItem(7409));
         assert!(v.error.is_none(), "{:?}", v.error);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);
         let items = &v.state().unwrap().tags[0].items;

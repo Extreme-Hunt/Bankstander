@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "android")]
 mod android;
+pub mod add_dialog;
 pub mod app;
 pub mod bank_state;
 pub mod experimental;

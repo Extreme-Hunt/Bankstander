@@ -282,3 +282,38 @@ If the account is open with no unsaved changes, the editor closes it once its fo
 - Back never discards unsaved edits and never confirms a dialog.
 - While a run is in progress, Back does nothing.
 - In the native text dialog, Back cancels it.
+
+## Addendum (2026-12-07, later): search vs add; the add dialog; backdrops
+
+**Source:** the user, 2026-12-07, with four phone screenshots:
+- "for ground items, probably a separate search to search current items is fine, but also a add button, and the add button dynamically searches like how the search in bank works, e.g. I type bands and it shows all those relevant item IDs matching that. Do the same for menu swaps."
+- The user approved the proposal: "Add should just open a dialog with dynamic search of to be added items. Should give enough space since it's always displayed at the top like how it does right now."
+- "if a dialog is open, drawn above other elements, it should do a backdrop and those elements behind it shouldn't be clickable"
+
+**Search and Add are separate.** The Bank picker, Ground items and Swaps each keep their search field, which filters what is already listed, live, with the ×. Adding goes through an **Add…** button that opens the add dialog.
+- Ground items: the "Name to hide" field and the Hide button are replaced by "Add…".
+- Swaps: the New swap panel's name field and suggestion chips are replaced by "Add…".
+- Bank: the picker's "Search items" field and result list are replaced by "Add…". It is shown where the picker's field was, under "Add to <tag>".
+
+**The add dialog:**
+- It sits at the top, like the text dialog: below the status bar, inside the safe area, above the keyboard.
+- It has a title, a text box with live typing, and under it a scrolling result list filling the room down to the buttons.
+- The buttons are "Clear" and "Done". Back, and a tap outside the dialog, close it like Done. What was already added stays added.
+- Each result row shows the item's sprite (36×32, from the RuneLite icon cache when it has one), its name, and its id in muted text on the right. A row is at least 40 px tall.
+- The results update with every keystroke, at most 50. The matching is done by the app, as now (`ItemDb::search` for items, `name_suggestions` for swaps).
+- With an empty box it shows a one-line hint instead of results.
+- **Tapping a row:**
+  - **Bank** "Add to <tag>": adds the item to the tag. The dialog stays open, the row shows a ✓, and tapping a ✓ row again does nothing. Duplicates are allowed, as elsewhere, by adding again from the grid menu.
+  - **Ground items:** hides that item's name. The dialog stays open with a ✓ on the row.
+    - The list's first row is always "Hide “<typed text>”" when the box isn't empty, so wildcards like `Bandos*` and names that aren't items still work.
+    - Adding a name that is already hidden shows a ✓ and changes nothing.
+  - **Swaps:** picks that name and closes the dialog. The New swap panel opens with the name filled in, showing its menu as now.
+    - The first row is "Use “<typed text>”" when the box isn't empty, for NPCs and objects that aren't suggested.
+- **On the desktop**, the same dialog is an egui modal, with the field focused, the same rows and the same buttons.
+- **On the phone** it is a native dialog in the same look as the text dialog. The app sends each update's rows (label, id, sprite file path or none, ticked) and receives row taps through the same event queue.
+
+**Backdrops:**
+- Every dialog dims what is behind it with the app's backdrop colour, and nothing behind it can be tapped while it is open.
+- This covers the egui modals and the phone's native text and add dialogs.
+- It reverses the earlier call to drop the dim from the text dialog. The search list behind it stays visible through the dim.
+- A tap outside a native dialog only closes it: the text dialog keeps the typed text, as now, and the add dialog closes as Done. The tap never reaches the app behind.

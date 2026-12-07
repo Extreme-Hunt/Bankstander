@@ -257,6 +257,7 @@ impl App {
     fn session_changed(&mut self) {
         self.bank.reload(self.ws.as_ref().map(|w| &w.session));
         self.swaps_view.reset();
+        self.ground.reset();
     }
 
     fn poll(&mut self) {

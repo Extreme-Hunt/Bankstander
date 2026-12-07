@@ -1,6 +1,6 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable list with a remove button per row, and an add field with item-name
-//! suggestions. Only the tail of `preferences2.dat` changes.
+//! searchable list with a remove button per row, and "Add…", which opens the add dialog
+//! (the typed name, then the matching items). Only the tail of `preferences2.dat` changes.
 //!
 //! The game matches these by name (wildcards such as `*` included), so a typed name is
 //! never checked against the item list; the list only offers suggestions. Edits are
@@ -12,16 +12,19 @@ use osrs_formats::Prefs;
 use osrs_items::ItemDb;
 use osrs_sync::FileKind;
 
+use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::app::count_label;
 use crate::icons::Icons;
 use crate::session::{Parsed, Session};
 use crate::text_input;
+use crate::ui::picker::{ItemSearch, LIMIT};
 use crate::ui::theme;
-use crate::ui::widgets::{self, ChipKind, MenuEntry};
+use crate::ui::widgets::{self, MenuEntry};
 
 const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
-/// Most item-name suggestions shown under the add field.
-const SUGGESTIONS: usize = 5;
+/// The add dialog's title and its hint with an empty box.
+pub(crate) const ADD_TITLE: &str = "Hide on the ground";
+pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";
 
 /// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or can't be
 /// written as Windows-1252; `p` is left as it was then.
@@ -53,8 +56,11 @@ pub fn remove_ground_item(p: &mut Prefs, idx: usize) {
 #[derive(Default)]
 pub struct GroundView {
     filter: String,
-    new_name: String,
-    /// Why the last add was refused (the typed text stays).
+    /// The add dialog, while open.
+    add: AddDialog,
+    /// Its item matches.
+    add_search: ItemSearch,
+    /// Why the last add was refused (shown under "Add…").
     error: Option<String>,
 }
 
@@ -64,6 +70,12 @@ enum Op {
 }
 
 impl GroundView {
+    /// Another file (or account) was opened: an open add dialog goes, as if dropped.
+    pub fn reset(&mut self) {
+        self.add = AddDialog::default();
+        self.error = None;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
         let Some(session) = session else { return note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
@@ -81,9 +93,7 @@ impl GroundView {
         widgets::action_bar(ui, "ground-actions", |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if let Some(o) = self.add_bar(ui, hidden, db) {
-                    op = Some(o);
-                }
+                self.add_bar(ui);
             });
         });
         let margin = Margin { left: 10, right: 10, top: 8, bottom: 0 };
@@ -111,51 +121,54 @@ impl GroundView {
                 }
             });
         });
+        if let Some(o) = self.add_dialog(ui.ctx(), hidden, db, icons) {
+            op = Some(o);
+        }
         if let Some(op) = op {
             self.commit(session, op);
         }
     }
 
-    /// The add field with its button, and name suggestions above them.
-    fn add_bar(&mut self, ui: &mut Ui, hidden: &[String], db: &ItemDb) -> Option<Op> {
-        let q = self.new_name.trim();
-        if !q.is_empty() && !db.is_empty() {
-            let names: Vec<&str> = db
-                .search(q, SUGGESTIONS + hidden.len().min(SUGGESTIONS))
-                .into_iter()
-                .map(|i| i.name.as_str())
-                .filter(|n| *n != q && !hidden.iter().any(|h| h == n))
-                .take(SUGGESTIONS)
-                .collect();
-            if !names.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    for n in names {
-                        if widgets::chip(ui, n, ChipKind::Normal, false).clicked() {
-                            self.new_name = n.to_owned();
-                            self.error = None;
-                        }
-                    }
-                });
-            }
-        }
+    /// Why the last add was refused, and "Add…".
+    fn add_bar(&mut self, ui: &mut Ui) {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).small().color(theme::DANGER));
         }
+        let w = ui.available_width();
+        if widgets::primary_button_wide(ui, "Add…", w).clicked() {
+            self.add.open("ground-add", ADD_TITLE, ADD_HINT);
+            self.error = None;
+        }
+    }
+
+    /// The add dialog, while it is open: "Hide “<typed text>”", then the matching items,
+    /// a ✓ on each name already hidden. A tapped row hides its name (a ✓ row does
+    /// nothing); the dialog stays open.
+    fn add_dialog(&mut self, ctx: &egui::Context, hidden: &[String], db: &ItemDb, icons: &mut Icons) -> Option<Op> {
+        if !self.add.is_open() {
+            return None;
+        }
+        let is_hidden = |n: &str| hidden.iter().any(|h| h == n);
+        let typed = self.add.query().trim().to_owned();
+        let mut names = Vec::new();
+        let mut rows = Vec::new();
+        if !typed.is_empty() {
+            rows.push(AddRow { label: format!("Hide “{typed}”"), id: None, icon: None, ticked: is_hidden(&typed) });
+            names.push(typed.clone());
+        }
+        for &id in self.add_search.ids(db, &typed).iter().take(LIMIT - rows.len()) {
+            let Some(item) = db.get(id) else { continue };
+            rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name) });
+            names.push(item.name.clone());
+        }
         let mut op = None;
-        ui.horizontal(|ui| {
-            let button = ui.available_width().min(96.0);
-            let w = (ui.available_width() - button - ui.spacing().item_spacing.x).max(80.0);
-            let field = text_input::field(ui, "ground-add", "Name to hide", &mut self.new_name, "Name to hide (item, or with *)", w);
-            if field.changed() {
-                self.error = None;
+        for e in self.add.show(ctx, &rows) {
+            if let AddEvent::Tapped(i) = e {
+                if rows.get(i).is_some_and(|r| !r.ticked) {
+                    op = Some(Op::Add(names[i].clone()));
+                }
             }
-            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let ready = !self.new_name.trim().is_empty();
-            let clicked = ui.add_enabled(ready, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "Hide", button)).clicked();
-            if (clicked || enter) && ready {
-                op = Some(Op::Add(self.new_name.trim().to_owned()));
-            }
-        });
+        }
         op
     }
 
@@ -176,9 +189,6 @@ impl GroundView {
         if &trial != p {
             if let Some(m) = session.prefs_mut() {
                 *m = trial;
-            }
-            if matches!(op, Op::Add(_)) {
-                self.new_name.clear();
             }
         }
     }

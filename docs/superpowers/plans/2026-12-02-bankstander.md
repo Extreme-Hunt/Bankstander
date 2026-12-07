@@ -1849,6 +1849,59 @@ Add `ttf-parser` as a dev-dependency. The `failed_refresh` test lives in `bankst
 
 ---
 
+### Task 12y: The add dialog; backdrops on native dialogs
+
+**Source:** the spec addendum "search vs add; the add dialog; backdrops" (accounts spec). It is binding for 12y and 12z.
+
+**Behaviour:**
+- Build the reusable add dialog: Rust API in `text_input.rs` (or a new `add_dialog.rs` beside it), one call per frame while open:
+  - It takes an id salt, a title, the current query (`&mut String`), the rows to show (`&[AddRow { label, id: Option<i32>, icon: Option<PathBuf>, ticked: bool }]`) and the hint.
+  - It returns events: the query changed, row `i` tapped, closed.
+  - On Android it is a native dialog in `AndroidUi.java` with the text dialog's look: an `EditText`, a `ListView` (or a `LinearLayout` in a `ScrollView`) of rows (sprite `ImageView` from the file, name, muted id, ✓), then Clear and Done.
+    - Rows are pushed from Rust whenever they change, through a JNI call `setAddRows(id, String[] labels, int[] ids, String[] iconPaths, boolean[] ticked)`.
+    - Taps and text come back through the existing queue, as new event kinds.
+  - On desktop it is an egui modal with the same parts.
+- Restore the dim behind the native text dialog, and give the add dialog the same dim, using the backdrop colour token. Taps outside close it as the spec says and never reach the app.
+
+**Files:** `java/.../AndroidUi.java`, `bankstander/src/{text_input.rs or add_dialog.rs, android.rs}`, plus tests
+
+- [ ] **Step 1:** Write the failing tests:
+  - Wire-form decode of the new events (row tap, close).
+  - The desktop modal shows its rows, and tapping a row reports its index.
+  - Clear empties the query.
+  - Back closes it as Done.
+  - The empty query shows the hint.
+  - Each new test is seen failing first.
+- [ ] **Step 2:** Implement.
+- [ ] **Step 3:** Run the full suite. Commit, then build the signed APK.
+- [ ] **Step 4:** Commit: `git commit -m "An add dialog with live results; native dialogs dim what is behind them"`
+
+---
+
+### Task 12z: Search vs Add on Bank, Ground items and Swaps
+
+**Behaviour:** see the addendum.
+- Each screen keeps its search, and gains "Add…", which opens the 12y dialog wired as the spec says:
+  - Bank: multi-add, ✓.
+  - Ground: "Hide “<text>”" first, multi-add, ✓.
+  - Swaps: "Use “<text>”" first, single pick, opens New swap with the name.
+- Remove the replaced fields and chips (ground "Name to hide" with Hide; the swaps new-name field and chips; the picker's field and results). Keep the picker's drag-to-grid only if it still has a home; otherwise drop it and its tests.
+
+**Files:** `bankstander/src/ui/{picker.rs,ground.rs,swaps.rs,bank/*}`, plus tests
+
+- [ ] **Step 1:** Write the failing tests (harness):
+  - `bank_add_dialog_adds_and_ticks`
+  - `ground_add_dialog_hides_item_and_wildcard`
+  - `ground_add_existing_name_ticks_without_change`
+  - `swaps_add_dialog_picks_name_and_opens_new_swap`
+  - `search_fields_still_filter`
+  - The layout test passes at all 3 sizes, with each add dialog open and results showing.
+- [ ] **Step 2:** Implement.
+- [ ] **Step 3:** Run the full suite. Commit, then build the signed APK.
+- [ ] **Step 4:** Commit: `git commit -m "Add… opens a live add dialog on Bank, Ground items and Swaps"`
+
+---
+
 ### Task 13: In-game verification of tag features (user checkpoint)
 
 **Files:**

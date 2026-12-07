@@ -21,9 +21,12 @@ type Fetch = fn(i32) -> Result<Vec<u8>, IconError>;
 struct Job {
     id: i32,
     ctx: egui::Context,
+    /// Decode it for a texture; else only make sure the file is cached.
+    decode: bool,
 }
 
-type Loaded = (i32, Result<egui::ColorImage, IconError>);
+/// A finished job: the decoded image, or `None` for a file-only job (cached).
+type Loaded = (i32, Result<Option<egui::ColorImage>, IconError>);
 
 pub struct Icons {
     jobs: Sender<Job>,
@@ -34,6 +37,10 @@ pub struct Icons {
     failed: HashMap<i32, Instant>,
     /// Ids RuneLite has no icon for (404): never asked again this run.
     missing: HashSet<i32>,
+    /// Where the icons are cached (`<dir>/item-icons/<id>.png`).
+    dir: PathBuf,
+    /// Ids whose cached file is known to be there.
+    files: HashSet<i32>,
 }
 
 impl Icons {
@@ -67,7 +74,15 @@ impl Icons {
                     },
                     Err(_) => return,
                 };
-                let result = load_or_fetch(&cache_dir, job.id, fetch).and_then(|png| decode(&png).map_err(IconError::Failed));
+                let result = load_or_fetch(&cache_dir, job.id, fetch).and_then(|png| {
+                    if job.decode {
+                        decode(&png).map(Some).map_err(IconError::Failed)
+                    } else if cache_path(&cache_dir, job.id).is_file() {
+                        Ok(None)
+                    } else {
+                        Err(IconError::Failed("not cached".into()))
+                    }
+                });
                 if done_tx.send((job.id, result)).is_err() {
                     return;
                 }
@@ -81,7 +96,30 @@ impl Icons {
             pending: HashSet::new(),
             failed: HashMap::new(),
             missing: HashSet::new(),
+            dir: cache_dir.to_path_buf(),
+            files: HashSet::new(),
         }
+    }
+
+    /// The cached file of `id`'s icon (for the native add dialog), if it is on disk;
+    /// otherwise it is fetched (no texture is made) and `None` is returned meanwhile,
+    /// and also when RuneLite has none, it failed or `db` doesn't know the item, as for
+    /// [`Icons::texture`]. Never blocks but for a look at the disk.
+    pub fn file(&mut self, ctx: &egui::Context, db: &ItemDb, id: i32) -> Option<PathBuf> {
+        self.collect(ctx);
+        let path = cache_path(&self.dir, id);
+        if self.files.contains(&id) {
+            return Some(path);
+        }
+        if !self.may_ask(id) {
+            return None;
+        }
+        if path.is_file() {
+            self.files.insert(id);
+            return Some(path);
+        }
+        self.ask(ctx, db, id, false);
+        None
     }
 
     /// The icon for `id`, or `None` while it loads, if RuneLite has none, if it failed
@@ -92,20 +130,32 @@ impl Icons {
         if let Some(t) = self.textures.get(&id) {
             return Some(t.clone());
         }
+        if self.may_ask(id) {
+            self.ask(ctx, db, id, true);
+        }
+        None
+    }
+
+    /// Whether `id` may be asked for now: not loading, not missing at RuneLite, and
+    /// not failed within [`RETRY_AFTER`].
+    fn may_ask(&mut self, id: i32) -> bool {
         if self.pending.contains(&id) || self.missing.contains(&id) {
-            return None;
+            return false;
         }
         if let Some(at) = self.failed.get(&id) {
             if at.elapsed() < RETRY_AFTER {
-                return None;
+                return false;
             }
             self.failed.remove(&id);
         }
-        db.get(id)?;
-        if self.jobs.send(Job { id, ctx: ctx.clone() }).is_ok() {
+        true
+    }
+
+    /// Starts loading `id` (an item `db` knows), decoded for a texture or only cached.
+    fn ask(&mut self, ctx: &egui::Context, db: &ItemDb, id: i32, decode: bool) {
+        if db.get(id).is_some() && self.jobs.send(Job { id, ctx: ctx.clone(), decode }).is_ok() {
             self.pending.insert(id);
         }
-        None
     }
 
     /// Puts a ready icon in the cache, so a test needs no network.
@@ -124,9 +174,12 @@ impl Icons {
         while let Ok((id, result)) = self.done.try_recv() {
             self.pending.remove(&id);
             match result {
-                Ok(img) => {
+                Ok(Some(img)) => {
                     let tex = ctx.load_texture(format!("item-{id}"), img, egui::TextureOptions::NEAREST);
                     self.textures.insert(id, tex);
+                }
+                Ok(None) => {
+                    self.files.insert(id);
                 }
                 Err(IconError::NotFound) => {
                     log::info!("icon {id}: RuneLite has none");
@@ -180,7 +233,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
+pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
         .map_err(|e| format!("bad png: {e}"))?
         .to_rgba8();
@@ -293,6 +346,40 @@ mod tests {
         assert!(icons.pending.contains(&5295) && !icons.failed.contains_key(&5295), "asked again");
         settle(&mut icons, &ctx);
         assert!(icons.texture(&ctx, &db, 5295).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn icon_file_once_loaded() {
+        fn png(_: i32) -> Result<Vec<u8>, IconError> {
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(36, 32, image::Rgba([1, 2, 3, 255]))
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            Ok(png)
+        }
+        let dir = tmp_dir("icons-file");
+        let mut icons = Icons::with_fetch(&dir, png);
+        let ctx = egui::Context::default();
+        let db = db_of(5295);
+        assert_eq!(icons.file(&ctx, &db, 5295), None, "loading");
+        assert!(icons.busy(), "asked for");
+        settle(&mut icons, &ctx);
+        let path = icons.file(&ctx, &db, 5295).expect("loaded");
+        assert_eq!(path, cache_path(&dir, 5295));
+        assert!(path.is_file());
+        assert!(icons.textures.is_empty(), "no texture just for the path");
+        assert_eq!(icons.file(&ctx, &db, 1), None, "an item the list doesn't know");
+        // A file already cached is given at once, without asking for it.
+        let db = db_of(4151);
+        write_atomic(&cache_path(&dir, 4151), &png(4151).unwrap()).unwrap();
+        assert_eq!(icons.file(&ctx, &db, 4151), Some(cache_path(&dir, 4151)));
+        assert!(!icons.busy(), "not fetched");
+        // A texture loaded earlier is no proof of a file (the cache write may have failed).
+        icons.insert_for_test(&ctx, 952);
+        assert_eq!(icons.file(&ctx, &db_of(952), 952), None);
+        settle(&mut icons, &ctx);
+        assert_eq!(icons.file(&ctx, &db_of(952), 952), Some(cache_path(&dir, 952)), "fetched and cached");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,0 +1,161 @@
+//! The add dialog (Task 12y) on desktop: an egui modal over the app, driven through the
+//! Ground items screen's "Add…" (Task 12z), whose rows have every kind: one that isn't
+//! an item ("Hide “<text>”"), items, and ✓ ones.
+
+use super::bank_tests::{bank_db, tap_on};
+use super::*;
+use crate::ui::ground::{ADD_HINT, ADD_TITLE};
+use eframe::egui::accesskit::Role;
+
+/// The Ground screen at `size` with the small item list and its add dialog open.
+fn open_ground_add(tag: &str, size: egui::Vec2) -> AppHarness {
+    let mut h = harness(tag, size);
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    super::bank_tests::wait_sync_idle(&mut h);
+    let tab = points(&h, h.get_by_label("Ground items").rect());
+    click(&h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    tap_on(&mut h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    h
+}
+
+fn hidden(h: &AppHarness) -> Vec<String> {
+    super::bank_tests::session_prefs(h).hidden_ground_items().to_vec()
+}
+
+fn is_open(h: &AppHarness) -> bool {
+    h.query_by_label(ADD_TITLE).is_some()
+}
+
+/// Types `text` into the dialog's box (focused when it opens).
+fn type_text(h: &mut AppHarness, text: &str) {
+    h.event(Event::Text(text.into()));
+    h.run_steps(3);
+}
+
+/// Which of `labels` are listed.
+fn rows_shown(h: &AppHarness, labels: &[&str]) -> Vec<String> {
+    labels.iter().filter(|l| h.query_by_label(l).is_some()).map(|l| l.to_string()).collect()
+}
+
+const RAN: [&str; 3] = ["Hide “ran”", "Ranarr seed", "Ranarr weed"];
+
+#[test]
+fn add_dialog_shows_its_rows_and_a_tap_adds() {
+    let mut h = open_ground_add("add-rows", vec2(412.0, 915.0));
+    let n = hidden(&h).len();
+    type_text(&mut h, "ran");
+    assert_eq!(rows_shown(&h, &RAN), RAN, "every row is listed");
+    assert!(h.query_by_label("257").is_none(), "the id is painted, not a widget of its own");
+    tap_on(&mut h, "Ranarr weed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h).last().unwrap(), "Ranarr weed");
+    assert!(is_open(&h), "stays open after a tap");
+    tap_on(&mut h, "Hide “ran”", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h)[n..], ["Ranarr weed", "ran"]);
+}
+
+#[test]
+fn add_dialog_clear_empties_the_query() {
+    let mut h = open_ground_add("add-clear", vec2(412.0, 915.0));
+    type_text(&mut h, "ran");
+    let clear = h.query_all_by_role_and_label(Role::Button, "Clear").last().unwrap().rect();
+    click(&h, points(&h, clear).center(), PointerButton::Primary);
+    h.run_steps(3);
+    assert!(is_open(&h), "Clear keeps it open");
+    assert!(h.query_by_label(ADD_HINT).is_some(), "the hint again");
+    assert_eq!(rows_shown(&h, &RAN), Vec::<String>::new(), "no rows");
+    assert!(h.query_all_by_role(Role::TextInput).all(|n| n.value().unwrap_or_default().is_empty()), "the box is empty");
+}
+
+#[test]
+fn back_closes_the_add_dialog_as_done() {
+    let mut h = open_ground_add("add-back", vec2(412.0, 915.0));
+    type_text(&mut h, "ran");
+    tap_on(&mut h, "Ranarr weed", PointerButton::Primary);
+    h.run_steps(2);
+    accounts_tests::back(&mut h);
+    assert!(!is_open(&h), "closed");
+    assert_eq!(hidden(&h).last().unwrap(), "Ranarr weed", "what was added stays");
+    assert_eq!(app(&h).screen, Screen::Ground);
+    assert_eq!(app(&h).backgrounded, 0, "the press only closed the dialog");
+}
+
+/// Back while the box still has the keyboard focus (straight after typing).
+#[test]
+fn back_while_typing_closes_the_add_dialog_as_done() {
+    let mut h = open_ground_add("add-back-typing", vec2(412.0, 915.0));
+    let before = hidden(&h);
+    type_text(&mut h, "ran");
+    accounts_tests::back(&mut h);
+    assert!(!is_open(&h), "closed");
+    assert_eq!(hidden(&h), before, "nothing added");
+    assert_eq!(app(&h).screen, Screen::Ground);
+    assert_eq!(app(&h).backgrounded, 0, "the press only closed the dialog");
+}
+
+#[test]
+fn add_dialog_done_closes_it() {
+    let mut h = open_ground_add("add-done", vec2(412.0, 915.0));
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!is_open(&h));
+    assert!(dirty(&h).is_empty());
+}
+
+/// A tap on the backdrop, over a tab behind the dialog, closes the dialog as Done and
+/// never reaches the tab.
+#[test]
+fn a_tap_outside_the_add_dialog_closes_it_and_reaches_nothing_behind() {
+    let mut h = open_ground_add("add-outside", vec2(1000.0, 720.0));
+    let tab = points(&h, h.get_by_label("Swaps").rect());
+    let title = points(&h, h.get_by_label(ADD_TITLE).rect());
+    // The dialog's panel reaches its margin past the title's left edge.
+    assert!(tab.right() < title.left() - 2.0 * crate::ui::widgets::DIALOG_PAD, "the tab {tab:?} is beside the dialog");
+    super::bank_tests::tap(&mut h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    assert!(!is_open(&h));
+    assert_eq!(app(&h).screen, Screen::Ground, "the tab behind never got the tap");
+    // The same tap with no dialog does switch tabs.
+    super::bank_tests::tap(&mut h, tab.center(), PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(&h).screen, Screen::Swaps);
+}
+
+#[test]
+fn empty_add_dialog_shows_the_hint() {
+    let mut h = open_ground_add("add-hint", vec2(412.0, 915.0));
+    assert!(is_open(&h));
+    assert!(h.query_by_label(ADD_HINT).is_some(), "the hint");
+    type_text(&mut h, "  ");
+    assert!(h.query_by_label(ADD_HINT).is_some(), "blank counts as empty");
+    assert!(h.query_by_label_contains("Hide “").is_none(), "no rows for a blank box");
+    type_text(&mut h, "r");
+    assert!(h.query_by_label(ADD_HINT).is_none(), "results instead");
+}
+
+// ---- The screens' add dialogs (Task 12z) ----------------------------------------------
+
+/// Retypes the add dialog's box (the text field under the title `title`, aligned with
+/// it; the screen's own fields are behind the dialog) with `text`.
+pub(super) fn dialog_type(h: &mut AppHarness, title: &str, text: &str) {
+    h.run_steps(3);
+    let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
+    let field = h
+        .get_all_by_role(Role::TextInput)
+        .map(|n| points(h, n.rect()))
+        .filter(|r| r.top() > title.bottom() && (r.left() - title.left()).abs() < 1.0)
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the dialog's box");
+    super::bank_tests::retype(h, field.center(), text);
+    h.run_steps(2);
+}
+
+/// Whether the add dialog's row `label` shows a ✓ (egui gives a selected widget the
+/// accessible "toggled" state).
+pub(super) fn ticked(h: &AppHarness, label: &str) -> bool {
+    let n = h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no row {label:?}"));
+    n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+}

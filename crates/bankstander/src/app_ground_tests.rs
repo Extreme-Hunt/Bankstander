@@ -3,6 +3,7 @@
 
 use super::bank_tests::{assert_plain, bank_db, centre_of, retype, scratch_dir, session_prefs, tap, tap_on, wait_sync_idle};
 use super::*;
+use crate::ui::ground::ADD_TITLE;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Prefs;
 
@@ -18,9 +19,11 @@ fn hidden(h: &AppHarness) -> Vec<String> {
     session_prefs(h).hidden_ground_items().to_vec()
 }
 
-/// The add field (the lower of the two text fields).
-fn add_field(h: &AppHarness) -> egui::Pos2 {
-    h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap()
+/// Opens "Add…" and types `text` into its dialog.
+pub(super) fn open_ground_add(h: &mut AppHarness, text: &str) {
+    tap_on(h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    super::add_tests::dialog_type(h, ADD_TITLE, text);
 }
 
 #[test]
@@ -34,34 +37,26 @@ fn ground_hand_check() {
     assert!(h.query_by_label_contains("96\u{a0}hidden names").is_some(), "count shown");
     assert!(dirty(&h).is_empty(), "drawing marks nothing");
 
-    // 1. Add: type, take a suggestion from the item list, Hide.
-    let field = add_field(&h);
-    retype(&mut h, field, "ranarr s");
-    assert!(h.query_by_label("Ranarr seed").is_some(), "suggestion");
+    // 1. Add: type, take an item from the item list.
+    open_ground_add(&mut h, "ranarr s");
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
-    h.run_steps(2);
-    tap_on(&mut h, "Hide", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Ranarr seed");
     assert_eq!(hidden(&h).len(), 97);
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
 
-    // 2. A duplicate is refused: nothing changes, the reason and the text stay.
-    let field = add_field(&h);
-    retype(&mut h, field, "Gold ring");
-    tap_on(&mut h, "Hide", PointerButton::Primary);
+    // 2. A duplicate changes nothing; a free-typed name not in the item list (a
+    // wildcard) is fine.
+    super::add_tests::dialog_type(&mut h, ADD_TITLE, "Gold ring");
+    tap_on(&mut h, "Hide “Gold ring”", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).len(), 97);
-    assert!(h.query_by_label_contains("already hidden").is_some());
-    assert_eq!(h.get_all_by_role(Role::TextInput).map(|n| n.value().unwrap_or_default()).filter(|v| v == "Gold ring").count(), 1, "text kept");
-    // A free-typed name not in the item list (a wildcard) is fine.
-    h.run_steps(5); // the bar grew by the error line: let its panel settle
-    let field = add_field(&h);
-    retype(&mut h, field, "Rune *");
-    tap_on(&mut h, "Hide", PointerButton::Primary);
+    super::add_tests::dialog_type(&mut h, ADD_TITLE, "Rune *");
+    tap_on(&mut h, "Hide “Rune *”", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Rune *");
-    assert!(h.query_by_label_contains("already hidden").is_none(), "error cleared");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
 
     // 3. Remove the first row with its button, and another through its menu.
     let first = before[0].clone();
@@ -108,6 +103,98 @@ fn ground_hand_check() {
     assert_eq!(raw[..head_len], orig[..head_len]);
 }
 
+/// The Ground screen with the small item list, the add dialog open.
+fn ground_add_harness(tag: &str) -> AppHarness {
+    let mut h = harness(tag, vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    tap_on(&mut h, "Add…", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog");
+    h
+}
+
+/// The add dialog's rows, top to bottom (the screen's own rows are behind it).
+fn dialog_rows(h: &AppHarness, labels: &[&str]) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> =
+        labels.iter().filter_map(|l| h.query_all_by_label(l).last().map(|n| (points(h, n.rect()).top(), l.to_string()))).collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|r| r.1).collect()
+}
+
+/// "Hide “<text>”" first, then the matching items; a tap hides that name with a ✓ and
+/// the dialog stays open; a wildcard goes through the first row.
+#[test]
+fn ground_add_dialog_hides_item_and_wildcard() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = ground_add_harness("ground-add-dialog");
+    let n = hidden(&h).len();
+    dialog_type(&mut h, ADD_TITLE, "ranarr");
+    assert_eq!(dialog_rows(&h, &["Hide “ranarr”", "Ranarr seed", "Ranarr weed"]), ["Hide “ranarr”", "Ranarr seed", "Ranarr weed"]);
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h).last().unwrap(), "Ranarr seed");
+    assert_eq!(hidden(&h).len(), n + 1);
+    assert!(ticked(&h, "Ranarr seed") && !ticked(&h, "Ranarr weed"));
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "still open");
+    dialog_type(&mut h, ADD_TITLE, "Rune *");
+    assert!(!ticked(&h, "Hide “Rune *”"));
+    tap_on(&mut h, "Hide “Rune *”", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h).last().unwrap(), "Rune *");
+    assert!(ticked(&h, "Hide “Rune *”"));
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(ADD_TITLE).is_none(), "closed");
+    assert_eq!(hidden(&h).len(), n + 2, "what was hidden stays");
+    assert_eq!(h.get_all_by_role(Role::TextInput).count(), 1, "only the search field: no \"Name to hide\"");
+    assert!(h.query_by_label("Hide").is_none(), "no Hide button");
+}
+
+/// A name already hidden shows a ✓ at once; tapping it changes nothing and says nothing.
+#[test]
+fn ground_add_existing_name_ticks_without_change() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = ground_add_harness("ground-add-existing");
+    let before = hidden(&h);
+    assert_eq!(before[0], "Gold ring");
+    dialog_type(&mut h, ADD_TITLE, "Gold ring");
+    assert!(ticked(&h, "Hide “Gold ring”"), "already hidden");
+    tap_on(&mut h, "Hide “Gold ring”", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h), before, "unchanged");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label_contains("already hidden").is_none(), "no error");
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "still open");
+}
+
+/// The search fields filter what is listed, live, as before.
+#[test]
+fn search_fields_still_filter() {
+    let mut h = harness("search-still-filters", vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    let n = hidden(&h).len();
+    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(&mut h, field, "gold");
+    let shown = hidden(&h).iter().filter(|x| x.to_lowercase().contains("gold")).count();
+    assert!(shown > 0 && shown < n);
+    assert!(h.query_by_label_contains(&format!("{shown} of {n}")).is_some(), "the ground list is filtered");
+    assert!(h.query_by_label("Clear Search hidden items").is_some());
+    // Swaps: the name search.
+    let tab = centre_of(&h, "Swaps");
+    tap(&mut h, tab, PointerButton::Primary);
+    h.run_steps(3);
+    let lines = swaps(&h).lines.len();
+    super::swaps_tests::search(&mut h, "Battlestaff");
+    let matching = swaps(&h).lines.iter().filter(|l| l.name.to_lowercase().contains("battlestaff")).count();
+    assert!(h.query_by_label_contains(&format!("{matching} of {lines} lines.")).is_some(), "the swaps list is filtered");
+    assert!(dirty(&h).is_empty(), "searching edits nothing");
+}
+
 #[test]
 fn locked_prefs_show_the_reason_instead_of_the_editor() {
     let mut h = harness("ground-locked", vec2(420.0, 900.0));
@@ -145,8 +232,7 @@ fn ground_screenshots() {
     save(&mut h, "task-12-ground.png");
 
     let mut h = ground_shot_harness("ground-shot-narrow", vec2(420.0, 900.0), 2.0);
-    let field = add_field(&h);
-    retype(&mut h, field, "ranarr");
+    open_ground_add(&mut h, "ranarr");
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "task-12-ground-narrow.png");

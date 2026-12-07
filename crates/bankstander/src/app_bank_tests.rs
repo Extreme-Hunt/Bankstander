@@ -82,14 +82,6 @@ fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
     h.run_steps(2);
 }
 
-fn type_into_search(h: &mut AppHarness, text: &str) {
-    let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
-    tap(h, field, PointerButton::Primary);
-    h.run_steps(1);
-    h.event(Event::Text(text.into()));
-    h.run_steps(2);
-}
-
 /// Steps until the Sync screen is idle (a job runs on a real thread).
 pub(super) fn wait_sync_idle(h: &mut AppHarness) {
     for _ in 0..200 {
@@ -154,16 +146,66 @@ pub(super) fn assert_plain(h: &AppHarness, text: &str) {
     assert!(fams.iter().all(|f| *f == body), "{text:?} in {fams:?}");
 }
 
+/// Opens the add dialog with "+ Add items" and types `text` into it.
+pub(super) fn open_bank_add(h: &mut AppHarness, text: &str) {
+    tap_on(h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    let title = format!("Add to {}", bank(h).state().unwrap().open_tag().unwrap().name.trim_end());
+    super::add_tests::dialog_type(h, &title, text);
+}
+
 #[test]
-fn picker_names_use_plain_font() {
-    let mut h = bank_harness("bank-picker-font", vec2(412.0, 915.0));
+fn add_dialog_names_use_plain_font() {
+    let mut h = bank_harness("bank-add-font", vec2(412.0, 915.0));
     to_bank(&mut h);
-    h.get_by_label("+ Add items").click();
-    h.run_steps(2);
-    type_into_search(&mut h, "ranarr");
+    open_bank_add(&mut h, "ranarr");
     h.run_steps(2);
     assert_plain(&h, "Ranarr seed");
     assert_plain(&h, "Ranarr weed");
+}
+
+/// One tap on "+ Add items" opens the add dialog; it adds each tapped item to the tag
+/// once, marks it ✓ and stays open.
+#[test]
+fn bank_add_dialog_adds_and_ticks() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = bank_harness("bank-add-dialog", vec2(412.0, 915.0));
+    to_bank(&mut h);
+    let before = tags(&h)[0].items.clone();
+    let free = bank(&h).state().unwrap().first_free_cell();
+    assert!(h.query_by_role(Role::TextInput).is_none(), "no search field on the screen");
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("Add to farming").is_some(), "one tap shows the dialog");
+    assert!(h.query_by_label("Done adding").is_none() && h.query_by_label("Add…").is_none(), "no panel in between");
+    dialog_type(&mut h, "Add to farming", "ranarr");
+    assert!(h.query_by_label("Ranarr weed").is_some(), "both results");
+    assert!(!ticked(&h, "Ranarr seed"));
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    let items = &tags(&h)[0].items;
+    assert_eq!(items.len(), before.len() + 1);
+    let added = items.last().unwrap();
+    assert_eq!((added.id, added.col, added.row), (RANARR_SEED, free.0, free.1), "in the first free cell");
+    assert!(ticked(&h, "Ranarr seed"), "✓");
+    assert!(h.query_by_label("Add to farming").is_some(), "still open");
+    // A ✓ row does nothing.
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tags(&h)[0].items.len(), before.len() + 1);
+    tap_on(&mut h, "Ranarr weed", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(tags(&h)[0].items.last().unwrap().id, 257);
+    assert!(ticked(&h, "Ranarr weed") && ticked(&h, "Ranarr seed"));
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Add to farming").is_none(), "closed");
+    assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    // Opened again: no ✓ from before.
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    dialog_type(&mut h, "Add to farming", "ranarr");
+    assert!(!ticked(&h, "Ranarr seed"), "a new dialog session");
 }
 
 #[test]
@@ -229,13 +271,13 @@ fn bank_hand_check() {
     assert_eq!((tags(&h)[0].items[idx].col, tags(&h)[0].items[idx].row), target, "moved");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
 
-    // 2. Add Ranarr seed through the picker (tap a result: first free cell).
+    // 2. Add Ranarr seed through the add dialog (tap a result: first free cell).
     let free = bank(&h).state().unwrap().first_free_cell();
-    h.get_by_label("+ Add items").click();
-    h.run_steps(2);
-    type_into_search(&mut h, "ranarr");
+    open_bank_add(&mut h, "ranarr");
     assert!(h.query_by_label("Ranarr weed").is_some(), "both results shown");
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
     let farming = &tags(&h)[0];
     let added = farming.items.last().unwrap();
@@ -243,8 +285,6 @@ fn bank_hand_check() {
     assert_eq!(farming.items.len(), before[0].items.len() + 1);
 
     // 3. Tap it in the grid: its bank swaps panel opens.
-    h.get_by_label("Done adding").click();
-    h.run_steps(2);
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(bank(&h).swaps_open_for_test(), Some(RANARR_SEED));
@@ -322,6 +362,10 @@ fn drawing_the_bank_marks_nothing_changed() {
     to_bank(&mut h);
     h.get_by_label("+ Add items").click();
     h.run_steps(3);
+    assert!(h.query_by_label("Add to farming").is_some());
+    assert!(dirty(&h).is_empty(), "opening the add dialog changes nothing");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
     let fishing = tag_centre(&h, "fishing");
     tap(&mut h, fishing, PointerButton::Primary);
     h.run_steps(3);
@@ -568,9 +612,11 @@ fn unknown_item_has_no_swap_data() {
     tap_on(&mut h, &label, PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label("No swap data: this item isn't in the item list, so its name is unknown.").is_some());
+    assert!(h.query_by_label_contains("item list isn't loaded").is_none(), "said only once asked");
     h.get_by_label("+ Add items").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some() || h.query_by_label_contains("still loading").is_some());
+    assert!(h.query_by_label_contains("Add to").is_none(), "no dialog without an item list");
 }
 
 #[test]
@@ -688,14 +734,12 @@ fn bank_screenshots() {
     h.run_steps(2);
     save(&mut h, "task-11-bank-narrow.png");
 
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
-    h.run_steps(2);
-    type_into_search(&mut h, "ranarr");
+    open_bank_add(&mut h, "ranarr");
     settle_icons(&mut h);
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "task-11-picker.png");
-    tap_on(&mut h, "Done adding", PointerButton::Primary);
+    tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
 
     let (idx, _) = item_with_bank_swaps(&h);

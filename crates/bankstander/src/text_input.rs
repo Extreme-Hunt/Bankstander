@@ -30,6 +30,8 @@ pub struct Requests {
     pending: HashSet<u64>,
     /// The latest live text per waiting id (rapid typing coalesces).
     live: HashMap<u64, String>,
+    /// An add dialog's row taps not yet taken, oldest first.
+    taps: HashMap<u64, Vec<(Option<i32>, String)>>,
     done: HashMap<u64, Option<String>>,
 }
 
@@ -61,6 +63,17 @@ impl Requests {
         match decode(wire) {
             Some((id, Event::Live(t))) => self.update(id, t),
             Some((id, Event::Done(r))) => self.finish(id, r),
+            Some((id, Event::Tap { id: item, label })) => {
+                if self.pending.contains(&id) {
+                    self.taps.entry(id).or_default().push((item, label));
+                }
+            }
+            // An add dialog's close carries no text: the live text before it still counts.
+            Some((id, Event::Closed)) => {
+                if self.pending.remove(&id) {
+                    self.done.insert(id, None);
+                }
+            }
             None => return false,
         }
         true
@@ -76,6 +89,18 @@ impl Requests {
         let changed = *text != new;
         *text = new;
         changed
+    }
+    /// Drops everything about `id`: no longer waiting, and its live text, taps and
+    /// result are gone (events arriving later are ignored).
+    pub fn forget(&mut self, id: u64) {
+        self.pending.remove(&id);
+        self.live.remove(&id);
+        self.taps.remove(&id);
+        self.done.remove(&id);
+    }
+    /// The add dialog row taps for `id` not yet taken, oldest first.
+    pub fn take_taps(&mut self, id: u64) -> Vec<(Option<i32>, String)> {
+        self.taps.remove(&id).unwrap_or_default()
     }
     /// The outcome for `id`, once: `Some(Some(text))`, `Some(None)` if cancelled,
     /// `None` if there is none (yet).
@@ -98,11 +123,16 @@ pub enum Event {
     /// The dialog closed: `Some(text)` to put in the field (OK's text, or on Cancel the
     /// text from before it opened), `None` if it never opened.
     Done(Option<String>),
+    /// An add dialog's row was tapped: the row's item id (if it has one) and label.
+    Tap { id: Option<i32>, label: String },
+    /// An add dialog closed (Done, Back or a tap outside).
+    Closed,
 }
 
 /// Parses a Java-side event: `"<id>:2<text>"` (live), `"<id>:1<text>"` (closed, put
-/// `text` in the field) or `"<id>:0"` (never opened). Java prints the id as a signed
-/// `long`.
+/// `text` in the field) or `"<id>:0"` (never opened); from an add dialog also
+/// `"<id>:3<item id or nothing>:<label>"` (a row tapped) and `"<id>:4"` (closed). Java
+/// prints the id as a signed `long`.
 pub fn decode(s: &str) -> Option<(u64, Event)> {
     let (id, rest) = s.split_once(':')?;
     let id = id.parse::<i64>().ok()? as u64;
@@ -110,6 +140,12 @@ pub fn decode(s: &str) -> Option<(u64, Event)> {
         b'0' if rest.len() == 1 => Some((id, Event::Done(None))),
         b'1' => Some((id, Event::Done(Some(rest[1..].to_string())))),
         b'2' => Some((id, Event::Live(rest[1..].to_string()))),
+        b'3' => {
+            let (item, label) = rest[1..].split_once(':')?;
+            let item = if item.is_empty() { None } else { Some(item.parse::<i32>().ok()?) };
+            Some((id, Event::Tap { id: item, label: label.to_string() }))
+        }
+        b'4' if rest.len() == 1 => Some((id, Event::Closed)),
         _ => None,
     }
 }
@@ -132,6 +168,8 @@ pub struct DialogLook {
     pub pad_px: i32,
     /// The smallest tappable height.
     pub touch_px: i32,
+    /// How strongly the app behind is dimmed, 0 to 1: the backdrop's opacity.
+    pub dim: f32,
 }
 
 impl DialogLook {
@@ -147,6 +185,7 @@ impl DialogLook {
             width_px: px(crate::ui::widgets::dialog_panel_width(screen_w)),
             pad_px: px(crate::ui::widgets::DIALOG_PAD),
             touch_px: px(crate::ui::widgets::min_touch()),
+            dim: crate::ui::theme::BACKDROP.a() as f32 / 255.0,
         }
     }
 }
@@ -180,7 +219,7 @@ pub fn look() -> Option<DialogLook> {
 
 static REQUESTS: LazyLock<Mutex<Requests>> = LazyLock::new(Default::default);
 
-fn requests() -> std::sync::MutexGuard<'static, Requests> {
+pub(crate) fn requests() -> std::sync::MutexGuard<'static, Requests> {
     REQUESTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -254,8 +293,9 @@ pub fn field(ui: &mut egui::Ui, id_salt: &str, title: &str, text: &mut String, h
     field_in(ui, uses_dialog(), id_salt, title, text, hint, width)
 }
 
-/// [`field`], with `dialog` choosing the platform's form (tests use either).
-fn field_in(ui: &mut egui::Ui, dialog: bool, id_salt: &str, title: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
+/// [`field`], with `dialog` choosing the platform's form (tests and the desktop add
+/// dialog use either).
+pub(crate) fn field_in(ui: &mut egui::Ui, dialog: bool, id_salt: &str, title: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
     // Not tied to the parent `Ui`: a field that moves (e.g. the swaps header scrolling
     // with the list once the screen is rotated) still gets its dialog's events. Each
     // `id_salt` is unique on its screen.
@@ -365,6 +405,11 @@ mod tests {
         assert!((l.text_px - 48.0).abs() < 1e-3, "body text in px");
         assert!((l.title_px - 32.0).abs() < 1e-3);
         assert_eq!(l.touch_px, (crate::ui::widgets::min_touch() * ppp).round() as i32);
+        // The dim behind it is the app's backdrop: Android dims in black, and the
+        // backdrop is within a few levels of black, so only its strength is passed.
+        let b = crate::ui::theme::BACKDROP;
+        assert!((l.dim - b.a() as f32 / 255.0).abs() < 1e-6, "dim {}", l.dim);
+        assert!(b.r().max(b.g()).max(b.b()) <= 8, "the backdrop is near black: {b:?}");
         // Wide screens cap it like the app's dialogs.
         assert_eq!(DialogLook::new("", 1.0, 915.0, 16.0, 16.0).width_px, 528 + 32);
     }
@@ -427,6 +472,30 @@ mod tests {
         assert!(r.deliver("42:2late"));
         assert!(!r.apply(42, &mut text));
         assert!(!r.deliver("42:9"));
+    }
+
+    #[test]
+    fn decode_add_dialog_events() {
+        let tap = |id: Option<i32>, label: &str| Event::Tap { id, label: label.into() };
+        assert_eq!(decode("42:35295:Ranarr seed"), Some((42, tap(Some(5295), "Ranarr seed"))));
+        assert_eq!(decode("42:3:Hide “Bandos*”"), Some((42, tap(None, "Hide “Bandos*”"))), "a row without an id");
+        assert_eq!(decode("42:3-7:a:b"), Some((42, tap(Some(-7), "a:b"))), "the label keeps its colons");
+        assert_eq!(decode("-1:4"), Some((u64::MAX, Event::Closed)));
+        assert_eq!(decode("42:4x"), None);
+        assert_eq!(decode("42:3x:Ranarr"), None, "a bad id");
+        assert_eq!(decode("42:35295"), None, "no label part");
+        // Taps and the close reach a waiting add dialog; live text before the close is kept.
+        let mut r = Requests::default();
+        assert!(r.start(42));
+        assert!(r.deliver("42:2ran") && r.deliver("42:35295:Ranarr seed") && r.deliver("42:4"));
+        assert_eq!(r.take_taps(42), vec![(Some(5295), "Ranarr seed".to_owned())]);
+        assert_eq!(r.take_taps(42), vec![]);
+        assert_eq!(r.take_live(42).as_deref(), Some("ran"), "typed just before the close");
+        assert_eq!(r.take(42), Some(None), "closed");
+        assert!(!r.any_pending());
+        // Not waiting: ignored.
+        assert!(r.deliver("42:35295:Ranarr seed"));
+        assert_eq!(r.take_taps(42), vec![]);
     }
 
     #[test]

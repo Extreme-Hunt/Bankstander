@@ -356,7 +356,7 @@ fn button_size(g: &Galley, min_width: f32) -> egui::Vec2 {
 }
 
 /// The height of a wrapped row of buttons labelled `labels` in `width`.
-fn button_row_height(ui: &Ui, labels: &[&str], width: f32) -> f32 {
+pub(crate) fn button_row_height(ui: &Ui, labels: &[&str], width: f32) -> f32 {
     let gap = ui.spacing().item_spacing;
     let (mut x, mut rows, mut h) = (0.0, 1.0, 0.0f32);
     for l in labels {
@@ -690,7 +690,7 @@ pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Space kept clear around a dialog, and its inner margin.
-const DIALOG_GAP: f32 = 12.0;
+pub(crate) const DIALOG_GAP: f32 = 12.0;
 const DIALOG_MARGIN: i8 = 16;
 
 /// The widest a [`confirm`] dialog's content gets on a screen `screen_w` wide: the
@@ -774,29 +774,15 @@ fn dialog_choice(
     body: impl FnOnce(&mut Ui),
 ) -> Option<Option<usize>> {
     let mut choice = None;
-    let frame = Frame::new()
-        .fill(theme::PANEL)
-        .stroke(edge(theme::BORDER))
-        .corner_radius(theme::RADIUS)
-        .inner_margin(Margin::same(DIALOG_MARGIN))
-        .shadow(ctx.global_style().visuals.window_shadow);
-    // Placed and sized within the safe area, clear of the system bars.
-    let screen = safe_rect(ctx);
-    let area = egui::Modal::default_area(Id::new(id)).constrain_to(screen);
-    // The modal's own backdrop is clipped to that area: dim the whole screen instead.
-    ctx.layer_painter(area.layer()).rect_filled(ctx.content_rect(), 0.0, theme::BACKDROP);
-    let modal = egui::Modal::new(Id::new(id)).area(area).backdrop_color(Color32::TRANSPARENT).frame(frame).show(ctx, |ui| {
+    let modal = modal(ctx, Id::new(id), false, |ui, screen| {
         let width = dialog_width(screen.width());
         ui.set_max_width(width);
-        let g = wrapped_galley(ui, title, font(ui, label_style()), width);
-        let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
-        shadowed(ui.painter(), r.min, g.clone(), theme::HEADING);
+        let title_h = dialog_title(ui, title, width);
         ui.add_space(6.0);
         // What the body may use: the screen less the gaps, margins, title and buttons.
         let labels: Vec<&str> = actions.iter().copied().chain(["Cancel"]).collect();
         let buttons = button_row_height(ui, &labels, width);
-        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + g.size().y + 6.0 + 10.0 + buttons;
+        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + title_h + 6.0 + 10.0 + buttons;
         let max_h = (screen.height() - chrome).max(48.0);
         // The modal's own Ui is only as big as last frame's dialog: give the body all the
         // height it may use, so a tall dialog has its size at once instead of growing
@@ -840,6 +826,38 @@ fn dialog_choice(
         choice = Some(None);
     }
     choice
+}
+
+/// The modal every dialog is shown in: the panel's frame, placed within the safe area
+/// (clear of the system bars; centred, or `at_top` a gap below its top), with the
+/// whole screen dimmed by [`theme::BACKDROP`] so nothing behind it takes a tap. `add`
+/// gets the safe area. It closes (see `should_close`) on Escape (Back) and on a tap
+/// on the backdrop.
+pub(crate) fn modal<R>(ctx: &egui::Context, id: Id, at_top: bool, add: impl FnOnce(&mut Ui, Rect) -> R) -> egui::ModalResponse<R> {
+    let frame = Frame::new()
+        .fill(theme::PANEL)
+        .stroke(edge(theme::BORDER))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(Margin::same(DIALOG_MARGIN))
+        .shadow(ctx.global_style().visuals.window_shadow);
+    let screen = safe_rect(ctx);
+    let mut area = egui::Modal::default_area(id).constrain_to(screen);
+    if at_top {
+        area = area.anchor(egui::Align2::CENTER_TOP, vec2(0.0, DIALOG_GAP));
+    }
+    // The modal's own backdrop is clipped to that area: dim the whole screen instead.
+    ctx.layer_painter(area.layer()).rect_filled(ctx.content_rect(), 0.0, theme::BACKDROP);
+    egui::Modal::new(id).area(area).backdrop_color(Color32::TRANSPARENT).frame(frame).show(ctx, |ui| add(ui, screen))
+}
+
+/// A dialog's title, wrapped to `width`, in the heading colour; returns its height.
+pub(crate) fn dialog_title(ui: &mut Ui, title: &str, width: f32) -> f32 {
+    let g = wrapped_galley(ui, title, font(ui, label_style()), width);
+    let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
+    let h = g.size().y;
+    shadowed(ui.painter(), r.min, g, theme::HEADING);
+    h
 }
 
 /// One Choose Option line: a white verb and a gold target.

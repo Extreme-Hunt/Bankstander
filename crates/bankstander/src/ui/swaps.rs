@@ -15,10 +15,12 @@ use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 use osrs_sync::FileKind;
 
+use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::icons::Icons;
 use crate::session::{Parsed, Session};
 use crate::swaps_state::{self as st, OptionsKind, SwapsState};
 use crate::text_input;
+use crate::ui::picker::LIMIT;
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, MenuEntry};
 
@@ -185,9 +187,12 @@ pub struct SwapsView {
 
 impl SwapsView {
     /// Forgets per-line state, as after a reload (the session's lines may have changed).
+    /// An open add dialog goes, as if dropped.
     pub fn reset(&mut self) {
         self.lines.reset();
         self.new_swap.list.reset();
+        self.new_swap.add = AddDialog::default();
+        self.new_swap.suggested_for = None;
     }
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
@@ -227,6 +232,8 @@ impl SwapsView {
         if widgets::underline_tabs(ui, &mut alt, &TABS) {
             self.alt = alt;
             self.lines.reset();
+            // The other file's names.
+            self.new_swap.suggested_for = None;
         }
     }
 
@@ -247,7 +254,7 @@ impl SwapsView {
             let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let visible = visible.take().unwrap_or_else(|| self.header(ui, f));
                 if self.new_swap.open {
-                    if let Some(e) = self.new_swap.ui(ui, f, menus, db) {
+                    if let Some(e) = self.new_swap.ui(ui, f, menus) {
                         edit = Some(e);
                     }
                 }
@@ -258,6 +265,7 @@ impl SwapsView {
             self.list_rect = Some(out.inner_rect);
         });
         self.lines.overlay(ui, f);
+        self.new_swap.add_dialog(ui.ctx(), f, db, icons);
         edit
     }
 
@@ -305,18 +313,30 @@ impl SwapsView {
         self.list_rect.unwrap_or(Rect::NOTHING)
     }
 
+    /// Whether the add dialog's suggestions are kept for a query.
+    #[cfg(test)]
+    pub(crate) fn suggestions_cached_for_test(&self) -> bool {
+        self.new_swap.suggested_for.is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn filter_for_test(&self) -> &str {
         &self.state.filter
     }
 }
 
-/// "+ swap": a name, then that name's whole menu in the game's order, to reorder or
-/// trim before it is added.
+/// "+ swap": a name (picked with "Add…"), then that name's whole menu in the game's
+/// order, to reorder or trim before it is added.
 #[derive(Default)]
 struct NewSwap {
     open: bool,
     name: String,
+    /// The add dialog that picks the name, while open.
+    add: AddDialog,
+    /// Its name suggestions and their item ids, and the query, item count and line
+    /// count they were found for.
+    suggested: Vec<(String, Option<i32>)>,
+    suggested_for: Option<(String, usize, usize)>,
     kind: OptionsKind,
     /// The name (as the index keys it) and menu that `menu` and `order` are for.
     made_for: Option<(String, OptionsKind)>,
@@ -339,22 +359,19 @@ impl NewSwap {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb) -> Option<Edit> {
+    fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Option<Edit> {
         let mut edit = None;
         ui.add_space(6.0);
         widgets::panel(ui, Some("New swap"), |ui| {
-            let w = ui.available_width().min(320.0);
-            text_input::field(ui, "swaps-new-name", "Name", &mut self.name, "Name (item, NPC or object)", w);
-            let suggestions = st::name_suggestions(f, db, &self.name, 6);
-            if !suggestions.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    for s in suggestions {
-                        if widgets::chip(ui, &s, ChipKind::Normal, false).clicked() {
-                            self.name = s;
-                        }
-                    }
-                });
-            }
+            ui.horizontal(|ui| {
+                if widgets::button(ui, "Add…").clicked() {
+                    self.add.open("swaps-add", ADD_TITLE, ADD_HINT);
+                }
+                if !self.name.is_empty() {
+                    let name = RichText::new(&self.name).text_style(theme::label_style()).color(theme::GOLD_INK);
+                    ui.add(egui::Label::new(name).truncate());
+                }
+            });
             ui.add_space(4.0);
             let name = self.name.trim().to_owned();
             let worn = st::default_menu(menus, &name, OptionsKind::Worn).is_some();
@@ -364,7 +381,7 @@ impl NewSwap {
             let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != OptionsKind::Worn || worn).collect();
             widgets::segmented(ui, &mut self.kind, &kinds);
             if name.is_empty() {
-                ui.label(RichText::new("Type a name to see its menu.").small().color(theme::MUTED));
+                ui.label(RichText::new("Pick a name with Add… to see its menu.").small().color(theme::MUTED));
                 return;
             }
             let key = (st::name_key(&name), self.kind);
@@ -405,7 +422,56 @@ impl NewSwap {
         ui.add_space(6.0);
         edit
     }
+
+    /// The add dialog, while it is open: "Use “<typed text>”", then the name
+    /// suggestions (with the item's sprite when the name is an item). A tapped row
+    /// becomes the name and the dialog closes.
+    fn add_dialog(&mut self, ctx: &egui::Context, f: &SwapFile, db: &ItemDb, icons: &mut Icons) {
+        if !self.add.is_open() {
+            return;
+        }
+        let typed = self.add.query().trim().to_owned();
+        let key = (typed.clone(), db.len(), f.lines.len());
+        if self.suggested_for.as_ref() != Some(&key) {
+            let names = st::name_suggestions(f, db, &typed, LIMIT);
+            self.suggested = names
+                .into_iter()
+                .map(|n| {
+                    let id = db.id_for_name_folded(&n);
+                    (n, id)
+                })
+                .collect();
+            self.suggested_for = Some(key);
+        }
+        let mut names = Vec::new();
+        let mut rows = Vec::new();
+        if !typed.is_empty() {
+            rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false });
+            names.push(typed.clone());
+        }
+        for (n, id) in self.suggested.iter().take(LIMIT - rows.len()) {
+            let icon = id.and_then(|id| icons.file(ctx, db, id));
+            rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false });
+            names.push(n.clone());
+        }
+        let mut picked = None;
+        for e in self.add.show(ctx, &rows) {
+            if let AddEvent::Tapped(i) = e {
+                picked = names.get(i).cloned();
+            }
+        }
+        if let Some(name) = picked {
+            // Dropping the dialog closes it.
+            self.add = AddDialog::default();
+            self.name = name;
+            self.open = true;
+        }
+    }
 }
+
+/// The add dialog's title and its hint with an empty box.
+pub(crate) const ADD_TITLE: &str = "Name for the new swap";
+const ADD_HINT: &str = "Type an item, NPC or object. Tap a result to use it.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListDrag {

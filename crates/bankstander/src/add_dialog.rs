@@ -1,0 +1,427 @@
+//! The add dialog: a title, a text box with live typing, the results for what is typed
+//! (a sprite, the name, the id in muted text, a ✓ once added), then Clear and Done.
+//! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
+//! close it (what was added stays added). With an empty box it shows a one-line hint.
+//!
+//! The caller holds an [`AddDialog`], calls [`AddDialog::open`], then [`AddDialog::show`]
+//! every frame while it is open with the rows for the current [`AddDialog::query`]
+//! (worked out by the caller: `ItemDb::search`, name suggestions...), and acts on the
+//! [`AddEvent`]s it returns.
+//!
+//! On desktop it is an egui modal (see `widgets::modal`). On Android it is a native
+//! dialog (`AndroidUi.showAddDialog`): the rows are pushed to it whenever they change,
+//! and its typing, row taps and close come back through the text dialog's event queue
+//! (see `text_input::decode`). A tap names its row by item id and label rather than by
+//! position, so a tap on a row list that Rust has since replaced still finds its row
+//! (or none, and is dropped) instead of hitting whatever now sits at that position.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+
+use crate::text_input;
+use crate::ui::{picker, theme, widgets};
+
+/// One result row.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AddRow {
+    pub label: String,
+    /// The item id, shown muted on the right (`None`: a row that isn't an item, such as
+    /// "Hide “Bandos*”").
+    pub id: Option<i32>,
+    /// The sprite's file (the RuneLite icon cache), if it has one yet.
+    pub icon: Option<PathBuf>,
+    /// Already added: shows a ✓.
+    pub ticked: bool,
+}
+
+/// What happened in the dialog this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddEvent {
+    /// The text box changed; this is its text now.
+    Query(String),
+    /// Row `i` of this frame's rows was tapped.
+    Tapped(usize),
+    /// The dialog closed (Done, Back or a tap outside). Nothing is undone.
+    Closed,
+}
+
+/// An add dialog the caller keeps while it is open.
+#[derive(Default)]
+pub struct AddDialog {
+    open: Option<Open>,
+}
+
+struct Open {
+    salt: String,
+    /// The key its native events carry: new for every opening, so events from an
+    /// earlier dialog (dropped before its close came back) never reach this one.
+    key: u64,
+    title: String,
+    hint: String,
+    query: String,
+    /// Native: the dialog was asked for.
+    started: bool,
+    /// Native: the hash of the rows last sent.
+    pushed: Option<u64>,
+    /// Desktop: scroll the list back to the top (the query changed).
+    scroll_top: bool,
+    /// Desktop: focus the text box on the next frame.
+    focus: bool,
+    /// Desktop: the sprites read so far, by file (`None`: unreadable).
+    sprites: HashMap<PathBuf, Option<egui::TextureHandle>>,
+}
+
+/// The native dialog, as [`AddDialog::show`] drives it (tests use their own).
+trait Native {
+    /// Opens it; false if it could not be opened.
+    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
+    /// Replaces its rows.
+    fn set_rows(&mut self, key: u64, rows: &[AddRow]);
+    /// Closes it without reporting back (its owner is gone).
+    #[allow(dead_code)]
+    fn close(&mut self, key: u64);
+}
+
+#[cfg(target_os = "android")]
+struct Android;
+
+#[cfg(target_os = "android")]
+impl Native for Android {
+    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
+        crate::android::show_add_dialog(key, title, hint, query, text_input::look().as_ref())
+    }
+    fn set_rows(&mut self, key: u64, rows: &[AddRow]) {
+        crate::android::set_add_rows(key, rows);
+    }
+    fn close(&mut self, key: u64) {
+        crate::android::close_add_dialog(key);
+    }
+}
+
+impl AddDialog {
+    /// Opens the dialog with an empty box. `salt` must be unique among the dialogs and
+    /// text fields on screen.
+    pub fn open(&mut self, salt: &str, title: &str, hint: &str) {
+        static OPENINGS: AtomicU64 = AtomicU64::new(0);
+        let n = OPENINGS.fetch_add(1, Ordering::Relaxed);
+        // Replacing an open one drops it as `Drop` does.
+        self.forget();
+        self.open = Some(Open {
+            key: egui::Id::new(("add-dialog", salt, n)).value(),
+            salt: salt.to_owned(),
+            title: title.to_owned(),
+            hint: hint.to_owned(),
+            query: String::new(),
+            started: false,
+            pushed: None,
+            scroll_top: false,
+            focus: true,
+            sprites: HashMap::new(),
+        });
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// What is typed in the box ("" when closed).
+    pub fn query(&self) -> &str {
+        self.open.as_ref().map_or("", |o| o.query.as_str())
+    }
+
+    /// Shows the dialog with `rows` (the results for [`Self::query`]); call every frame
+    /// while it is open, after `text_input::poll`. Returns this frame's events; after
+    /// [`AddEvent::Closed`] it is closed.
+    pub fn show(&mut self, ctx: &egui::Context, rows: &[AddRow]) -> Vec<AddEvent> {
+        #[cfg(target_os = "android")]
+        {
+            let _ = ctx;
+            self.show_native(&mut Android, rows)
+        }
+        #[cfg(not(target_os = "android"))]
+        self.show_modal(ctx, rows)
+    }
+
+    /// Forgets an open dialog that is going away without its close: its request and
+    /// queued events are dropped (late ones then reach nothing), and the native dialog
+    /// is dismissed without reporting back.
+    fn forget(&mut self) {
+        let Some(o) = self.open.take() else { return };
+        if o.started {
+            text_input::requests().forget(o.key);
+            #[cfg(target_os = "android")]
+            Android.close(o.key);
+        }
+    }
+
+    /// The native dialog: opens it on the first frame, turns its queued events into
+    /// [`AddEvent`]s and sends the rows when they changed.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn show_native(&mut self, native: &mut dyn Native, rows: &[AddRow]) -> Vec<AddEvent> {
+        let Some(o) = self.open.as_mut() else { return Vec::new() };
+        let key = o.key;
+        let mut events = Vec::new();
+        if !o.started {
+            o.started = true;
+            if text_input::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query) {
+                text_input::requests().finish(key, None);
+            }
+        }
+        let mut reqs = text_input::requests();
+        for (id, label) in reqs.take_taps(key) {
+            if let Some(i) = rows.iter().position(|r| r.id == id && r.label == label) {
+                events.push(AddEvent::Tapped(i));
+            }
+        }
+        if let Some(t) = reqs.take_live(key) {
+            if t != o.query {
+                o.query.clone_from(&t);
+                events.push(AddEvent::Query(t));
+            }
+        }
+        if reqs.take(key).is_some() {
+            self.open = None;
+            events.push(AddEvent::Closed);
+            return events;
+        }
+        drop(reqs);
+        let hash = rows_hash(rows);
+        if o.pushed != Some(hash) {
+            native.set_rows(key, rows);
+            o.pushed = Some(hash);
+        }
+        events
+    }
+
+    /// The egui modal, at the top of the safe area and as tall as it, so the list fills
+    /// the room down to the buttons and nothing moves as the results change.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow]) -> Vec<AddEvent> {
+        let Some(o) = self.open.as_mut() else { return Vec::new() };
+        let mut events = Vec::new();
+        let id = egui::Id::new(("add-dialog", o.salt.as_str()));
+        let modal = widgets::modal(ctx, id, true, |ui, screen| {
+            let width = widgets::dialog_width(screen.width());
+            ui.set_width(width);
+            widgets::dialog_title(ui, &o.title, width);
+            ui.add_space(6.0);
+            let field = text_input::field_in(ui, false, &o.salt, &o.title, &mut o.query, &o.title, width);
+            if std::mem::take(&mut o.focus) {
+                field.request_focus();
+            }
+            if field.changed() {
+                events.push(AddEvent::Query(o.query.clone()));
+                o.scroll_top = true;
+            }
+            ui.add_space(8.0);
+            let buttons = widgets::button_row_height(ui, &["Clear", "Done"], width);
+            let bottom = screen.bottom() - widgets::DIALOG_GAP - widgets::DIALOG_PAD - buttons - 10.0;
+            let list_h = (bottom - ui.cursor().top()).max(48.0);
+            let room = Rect::from_min_size(ui.cursor().min, vec2(width, list_h));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
+                ui.set_min_size(room.size());
+                if o.query.trim().is_empty() {
+                    ui.add(egui::Label::new(RichText::new(&o.hint).small().color(theme::MUTED)).truncate());
+                    return;
+                }
+                let mut list = egui::ScrollArea::vertical().id_salt(id.with("list")).auto_shrink([false, false]);
+                if std::mem::take(&mut o.scroll_top) {
+                    list = list.vertical_scroll_offset(0.0);
+                }
+                list.show(ui, |ui| {
+                    for (i, r) in rows.iter().enumerate() {
+                        if row(ui, &mut o.sprites, r).clicked() {
+                            events.push(AddEvent::Tapped(i));
+                        }
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if widgets::button(ui, "Clear").clicked() && !o.query.is_empty() {
+                    o.query.clear();
+                    o.scroll_top = true;
+                    events.push(AddEvent::Query(String::new()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::primary_button(ui, "Done").clicked() {
+                        events.push(AddEvent::Closed);
+                    }
+                });
+            });
+        });
+        if modal.should_close() && !events.contains(&AddEvent::Closed) {
+            events.push(AddEvent::Closed);
+        }
+        if events.contains(&AddEvent::Closed) {
+            self.open = None;
+        }
+        events
+    }
+}
+
+/// An open dialog dropped by its owner (e.g. the screen went away) is closed with it.
+impl Drop for AddDialog {
+    fn drop(&mut self) {
+        self.forget();
+    }
+}
+
+fn rows_hash(rows: &[AddRow]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    rows.hash(&mut h);
+    h.finish()
+}
+
+/// One result row in the picker's look: the sprite's slot, the name, a ✓ when added
+/// and the id. Its accessible name is the label (selected when ticked).
+fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>, r: &AddRow) -> egui::Response {
+    let h = widgets::min_touch().max(40.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, r.ticked, &r.label));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+    }
+    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(2.0);
+    if r.id.is_some() {
+        let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));
+        widgets::paint_item_slot(ui, slot, hovered, None, false, |p, s| {
+            if let Some(tex) = tex {
+                // The sprite's 36x32 box, at whole-pixel scale when it fits.
+                let size = tex.size_vec2();
+                let fit = (s.width() / size.x).min(s.height() / size.y);
+                let scale = if fit >= 1.0 { fit.floor() } else { fit };
+                let at = Rect::from_center_size(s.center(), size * scale);
+                p.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            }
+        });
+    }
+    let right = r.id.map(|i| i.to_string()).unwrap_or_default();
+    picker::paint_row_text(ui, rect, slot.right() + 10.0, &r.label, &right, r.ticked);
+    resp
+}
+
+/// The sprite in file `path`, read once.
+fn sprite(ctx: &egui::Context, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>, path: &PathBuf) -> Option<egui::TextureHandle> {
+    sprites
+        .entry(path.clone())
+        .or_insert_with(|| {
+            let png = std::fs::read(path).ok()?;
+            let img = crate::icons::decode(&png).ok()?;
+            Some(ctx.load_texture(format!("add-sprite-{}", path.display()), img, egui::TextureOptions::NEAREST))
+        })
+        .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        shown: Vec<(u64, String, String, String)>,
+        pushes: Vec<Vec<AddRow>>,
+        opens: bool,
+    }
+
+    impl Native for Fake {
+        fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
+            self.shown.push((key, title.into(), hint.into(), query.into()));
+            self.opens
+        }
+        fn set_rows(&mut self, _key: u64, rows: &[AddRow]) {
+            self.pushes.push(rows.to_vec());
+        }
+        fn close(&mut self, _key: u64) {}
+    }
+
+    fn rows(labels: &[(&str, Option<i32>)]) -> Vec<AddRow> {
+        labels.iter().map(|&(l, id)| AddRow { label: l.into(), id, icon: None, ticked: false }).collect()
+    }
+
+    #[test]
+    fn native_dialog_routes_events_and_pushes_changed_rows() {
+        let mut native = Fake { opens: true, ..Default::default() };
+        let mut d = AddDialog::default();
+        d.open("native-route-test", "Add to farming", "Type a name.");
+        let first = rows(&[("Ranarr seed", Some(5295)), ("Ranarr weed", Some(257))]);
+        assert_eq!(d.show_native(&mut native, &first), vec![]);
+        let key = native.shown[0].0;
+        assert_eq!(native.shown, vec![(key, "Add to farming".into(), "Type a name.".into(), String::new())]);
+        let wire = |s: &str| assert!(text_input::requests().deliver(&format!("{}:{s}", key as i64)));
+        assert_eq!(native.pushes, vec![first.clone()]);
+        // The same rows again are not sent again; changed ones are.
+        d.show_native(&mut native, &first);
+        assert_eq!(native.pushes.len(), 1);
+        let mut ticked = first.clone();
+        ticked[1].ticked = true;
+        d.show_native(&mut native, &ticked);
+        assert_eq!(native.pushes.len(), 2, "a ✓ is a change");
+        // Typing, and taps that name their row: one still listed (now at another
+        // position) and one no longer listed.
+        wire("2ran");
+        wire("3257:Ranarr weed");
+        wire("399:Gone");
+        let now = rows(&[("Hide “ran”", None), ("Ranarr weed", Some(257))]);
+        assert_eq!(d.show_native(&mut native, &now), vec![AddEvent::Tapped(1), AddEvent::Query("ran".into())]);
+        assert_eq!(d.query(), "ran");
+        wire("3:Hide “ran”");
+        wire("4");
+        assert_eq!(d.show_native(&mut native, &now), vec![AddEvent::Tapped(0), AddEvent::Closed]);
+        assert!(!d.is_open());
+        assert!(!text_input::requests().is_pending(key));
+        assert_eq!(native.shown.len(), 1, "opened once");
+    }
+
+    #[test]
+    fn dropping_an_open_dialog_forgets_it_and_a_reopen_shows_a_new_one() {
+        let mut native = Fake { opens: true, ..Default::default() };
+        let mut d = AddDialog::default();
+        d.open("native-drop-test", "Add", "Hint");
+        d.show_native(&mut native, &[]);
+        let old = native.shown[0].0;
+        assert!(text_input::requests().is_pending(old));
+        // Typing and a tap that were queued but never shown.
+        let wire = |key: u64, s: &str| text_input::requests().deliver(&format!("{}:{s}", key as i64));
+        wire(old, "2ran");
+        wire(old, "3:Hide “ran”");
+        drop(d);
+        assert!(!text_input::requests().is_pending(old), "forgotten");
+        assert_eq!(text_input::requests().take_live(old), None);
+        assert_eq!(text_input::requests().take_taps(old), vec![]);
+        // The old dialog's close arriving late reaches nothing.
+        wire(old, "4");
+        let mut d = AddDialog::default();
+        d.open("native-drop-test", "Add", "Hint");
+        assert_eq!(d.show_native(&mut native, &[]), vec![], "no Closed at once");
+        assert_eq!(native.shown.len(), 2, "a new dialog shows");
+        let new = native.shown[1].0;
+        assert_ne!(new, old, "each opening has its own key");
+        wire(old, "4");
+        wire(old, "2late");
+        assert_eq!(d.show_native(&mut native, &[]), vec![], "the old dialog's events reach nothing");
+        assert!(d.is_open());
+        wire(new, "4");
+        assert_eq!(d.show_native(&mut native, &[]), vec![AddEvent::Closed]);
+        // A closed dialog dropped has nothing to forget.
+        drop(d);
+        assert!(!text_input::requests().is_pending(new));
+    }
+
+    #[test]
+    fn native_dialog_that_cannot_open_closes() {
+        let mut native = Fake::default();
+        let mut d = AddDialog::default();
+        d.open("native-fail-test", "Add", "Hint");
+        assert_eq!(d.show_native(&mut native, &[]), vec![AddEvent::Closed]);
+        assert!(!d.is_open());
+    }
+}

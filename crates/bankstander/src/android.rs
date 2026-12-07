@@ -6,7 +6,7 @@
 
 use std::sync::OnceLock;
 
-use jni::objects::{GlobalRef, JClass, JIntArray, JObject, JString, JValue};
+use jni::objects::{GlobalRef, JClass, JIntArray, JObject, JObjectArray, JString, JValue};
 use jni::{JNIEnv, JavaVM};
 use winit::platform::android::activity::AndroidApp;
 
@@ -96,6 +96,26 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> j
     }
 }
 
+/// The look's arguments as Java takes them after the fonts folder: `ppp, titlePx,
+/// textPx, widthPx, padPx, touchPx, dim` (`None`: zeros, so Java picks its defaults).
+fn look_args(look: Option<&crate::text_input::DialogLook>) -> [JValue<'static, 'static>; 7] {
+    let (ppp, title_px, text_px, width, pad, touch, dim) = look.map_or((0.0, 0.0, 0.0, 0, 0, 0, 0.0), |l| {
+        (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px, l.dim)
+    });
+    [
+        JValue::Float(ppp),
+        JValue::Float(title_px),
+        JValue::Float(text_px),
+        JValue::Int(width),
+        JValue::Int(pad),
+        JValue::Int(touch),
+        JValue::Float(dim),
+    ]
+}
+
+/// The JNI signature of the look's arguments (see [`look_args`]).
+const LOOK_SIG: &str = "FFFIIIF";
+
 /// Opens the native text dialog in the app's look (`None`: no frame drawn yet, so the
 /// Java side picks its own sizes). Returns false if it could not be opened.
 pub fn show_text_input(id: u64, title: &str, initial: &str, look: Option<&crate::text_input::DialogLook>) -> bool {
@@ -103,30 +123,102 @@ pub fn show_text_input(id: u64, title: &str, initial: &str, look: Option<&crate:
         let title = env.new_string(title)?;
         let initial = env.new_string(initial)?;
         let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
-        // Zeros tell Java to use its own defaults.
-        let (ppp, title_px, text_px, width, pad, touch) =
-            look.map_or((0.0, 0.0, 0.0, 0, 0, 0), |l| (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px));
-        env.call_static_method(
-            class,
-            "showTextInput",
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFFIII)V",
-            &[
-                JValue::Object(b.activity.as_obj()),
-                JValue::Long(id as i64),
-                JValue::Object(&title),
-                JValue::Object(&initial),
-                JValue::Object(&fonts_dir),
-                JValue::Float(ppp),
-                JValue::Float(title_px),
-                JValue::Float(text_px),
-                JValue::Int(width),
-                JValue::Int(pad),
-                JValue::Int(touch),
-            ],
-        )?;
+        let mut args = vec![
+            JValue::Object(b.activity.as_obj()),
+            JValue::Long(id as i64),
+            JValue::Object(&title),
+            JValue::Object(&initial),
+            JValue::Object(&fonts_dir),
+        ];
+        args.extend(look_args(look));
+        let sig = format!("(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V");
+        env.call_static_method(class, "showTextInput", sig, &args)?;
         Ok(())
     })
     .is_some()
+}
+
+/// Opens the native add dialog (see `add_dialog`) with `query` in its box; its rows
+/// come with [`set_add_rows`]. Returns false if it could not be opened.
+pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Option<&crate::text_input::DialogLook>) -> bool {
+    with_bridge("showAddDialog", |env, b, class| {
+        let title = env.new_string(title)?;
+        let hint = env.new_string(hint)?;
+        let query = env.new_string(query)?;
+        let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
+        let mut args = vec![
+            JValue::Object(b.activity.as_obj()),
+            JValue::Long(id as i64),
+            JValue::Object(&title),
+            JValue::Object(&hint),
+            JValue::Object(&query),
+            JValue::Object(&fonts_dir),
+        ];
+        args.extend(look_args(look));
+        let sig = format!(
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V"
+        );
+        env.call_static_method(class, "showAddDialog", sig, &args)?;
+        Ok(())
+    })
+    .is_some()
+}
+
+/// Closes add dialog `id` without it reporting back (its owner dropped it).
+pub fn close_add_dialog(id: u64) {
+    with_bridge("closeAddDialog", |env, _, class| {
+        env.call_static_method(class, "closeAddDialog", "(J)V", &[JValue::Long(id as i64)])?;
+        Ok(())
+    });
+}
+
+/// A `String[]` of `each` row's string (`None`: a null element).
+fn string_array<'l>(
+    env: &mut JNIEnv<'l>,
+    rows: &[crate::add_dialog::AddRow],
+    each: impl Fn(&crate::add_dialog::AddRow) -> Option<String>,
+) -> jni::errors::Result<JObjectArray<'l>> {
+    let arr = env.new_object_array(rows.len() as i32, "java/lang/String", JObject::null())?;
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(s) = each(r) {
+            let s = env.new_string(s)?;
+            env.set_object_array_element(&arr, i as i32, &s)?;
+            // Freed at once: up to 50 rows, and the call's frame holds only a handful.
+            env.delete_local_ref(s)?;
+        }
+    }
+    Ok(arr)
+}
+
+/// The id Java is sent for a row without one (`AndroidUi.NO_ID`).
+const NO_ID: i32 = i32::MIN;
+
+/// Replaces the rows of add dialog `id`.
+pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
+    with_bridge("setAddRows", |env, _, class| {
+        let n = rows.len() as i32;
+        let labels = string_array(env, rows, |r| Some(r.label.clone()))?;
+        let icons = string_array(env, rows, |r| r.icon.as_ref().map(|p| p.to_string_lossy().into_owned()))?;
+        let ids = env.new_int_array(n)?;
+        let id_vals: Vec<i32> = rows.iter().map(|r| r.id.unwrap_or(NO_ID)).collect();
+        env.set_int_array_region(&ids, 0, &id_vals)?;
+        let ticked = env.new_boolean_array(n)?;
+        let tick_vals: Vec<u8> = rows.iter().map(|r| r.ticked as u8).collect();
+        env.set_boolean_array_region(&ticked, 0, &tick_vals)?;
+        env.call_static_method(
+            class,
+            "setAddRows",
+            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Z)V",
+            &[
+                JValue::Long(id as i64),
+                JValue::Object(&labels),
+                JValue::Object(&ids),
+                JValue::Object(&icons),
+                JValue::Object(&ticked),
+            ],
+        )?;
+        Ok(())
+    });
 }
 
 /// The oldest queued dialog event (live text or result) in its wire form (see

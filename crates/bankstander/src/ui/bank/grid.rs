@@ -1,4 +1,4 @@
-//! The tag strip, the grid, and dragging between them and the picker.
+//! The tag strip, the grid, and dragging in them.
 
 use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
 use osrs_formats::MAX_TAGS;
@@ -120,7 +120,7 @@ impl BankView {
         let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 60.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
-            Some(Drag { src: Source::Item(_) | Source::Picker(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
+            Some(Drag { src: Source::Item(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
             _ => None,
         };
         let dragged = match self.drag {
@@ -162,7 +162,7 @@ impl BankView {
                         ItemAction::Swaps => self.open_swaps(idx, it.id),
                         ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
                         // A copy in the first free cell (selected once added).
-                        ItemAction::Duplicate => op = Some(Op::AddItem(it.id, None)),
+                        ItemAction::Duplicate => op = Some(Op::AddItem(it.id)),
                         ItemAction::Remove => {
                             op = Some(Op::RemoveItem(idx));
                             self.selected = None; // indices after it shift
@@ -230,10 +230,6 @@ impl BankView {
                 let (c, r) = self.grid?.cell_at(d.pos?)?;
                 Some(Op::Place(idx, c, r))
             }
-            Source::Picker(id) => {
-                let cell = self.grid?.cell_at(d.pos?)?;
-                Some(Op::AddItem(id, Some(cell)))
-            }
             Source::Tag(i) => {
                 self.drag = Some(d); // tag_drop_index reads it
                 let to = self.tag_drop_index();
@@ -249,7 +245,6 @@ impl BankView {
         let id = match src {
             Source::Item(i) => st.open_tag().and_then(|t| t.items.get(i)).map(|it| it.id),
             Source::Tag(i) => st.tags.get(i).map(|t| t.icon),
-            Source::Picker(id) => Some(id),
         };
         let Some(id) = id else { return };
         let size = self.grid.map_or(theme::TOUCH, |g| g.cell).max(36.0);

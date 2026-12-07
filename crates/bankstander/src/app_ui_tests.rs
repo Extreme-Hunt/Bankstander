@@ -672,6 +672,9 @@ mod swaps_tests;
 #[path = "app_accounts_tests.rs"]
 mod accounts_tests;
 
+#[path = "app_add_tests.rs"]
+mod add_tests;
+
 /// A line's "Edit" button is on its own row below the option chips, left-aligned.
 #[test]
 fn edit_button_on_its_own_row() {
