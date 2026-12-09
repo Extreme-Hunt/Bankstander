@@ -541,6 +541,22 @@ fn delete_refused_with_unsaved_edits() {
     assert!(h.query_by_label("Delete for good").is_some());
 }
 
+/// Without root, "Delete…" itself is refused: Results says so, no dialog opens and
+/// nothing is touched.
+#[test]
+fn delete_refused_at_the_tap_without_root() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-delete-no-root", fs.clone(), l.clone());
+    let before = game_files(&fs, &l, &main);
+    fs.set_root(false);
+    ask_delete(&mut h, "Test Main · u0");
+    assert!(h.query_by_label("Delete for good").is_none(), "no dialog");
+    assert_eq!(results(&h)[0], "Delete Test Main · u0");
+    assert!(shown(&h, "Refused: No root access"));
+    assert_eq!(game_files(&fs, &l, &main), before);
+}
+
 #[test]
 fn refused_delete_keeps_open_session() {
     let (fs, l) = accounts_fs();
@@ -1509,4 +1525,163 @@ fn no_accounts_with_removed_elsewhere_says_none_found() {
     assert!(shown(&h, "No accounts found yet: log in to the game once, then Refresh."));
     assert!(!shown(&h, "All accounts are removed (see Removed accounts)."));
     assert!(shown(&h, "No accounts found on u0") && shown(&h, "No accounts found on u10"));
+}
+
+// ---- Session safety: Save, Open, Pull and Push never lose edits (review R3) ---------
+
+/// The open session's hidden ground items.
+fn hidden(h: &AppHarness) -> Vec<String> {
+    app(h).ws.as_ref().unwrap().session.prefs().ok().unwrap().hidden_ground_items().to_vec()
+}
+
+fn hides(h: &AppHarness, name: &str) -> bool {
+    hidden(h).iter().any(|n| n == name)
+}
+
+/// Hides one more ground item in the open session, as an edit on the Ground screen does.
+fn hide_in_session(h: &mut AppHarness, name: &str) {
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push(name.into());
+}
+
+/// `bytes` (a preferences2.dat) with `name` hidden too.
+fn with_hidden(bytes: &[u8], name: &str) -> Vec<u8> {
+    let mut p = Prefs::parse(bytes).unwrap();
+    p.hidden_ground_items_mut().push(name.into());
+    p.to_bytes().unwrap()
+}
+
+fn session_clean(h: &AppHarness) -> bool {
+    app(h).ws.as_ref().unwrap().session.dirty().is_empty()
+}
+
+const EDITED_WHILE_SAVING: &str =
+    "Test Main · u0 copy: edits made while saving are kept and not saved yet; Save again to write them.";
+
+/// A save finishing while the user edits on another screen keeps those edits (and is
+/// taken in there, so Back works again at once); Results says to save again.
+#[test]
+fn save_keeps_edits_made_meanwhile_on_another_screen() {
+    let (mut h, fs, l) = dirty_main_copy("acct-save-meanwhile");
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.screen = Screen::Ground;
+    a.sync.save_for_test(&ctx, &a.ws);
+    hide_in_session(&mut h, "Meanwhile");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).screen, Screen::Ground, "taken in on the Ground screen");
+    assert!(hides_unsaved(&main_copy(&fs, &l)), "the save wrote its snapshot");
+    assert!(hides(&h, "Meanwhile"), "the edit made meanwhile is kept");
+    assert!(!session_clean(&h), "and still unsaved");
+    assert!(newest_run(&h).iter().any(|t| t == EDITED_WHILE_SAVING), "{:?}", newest_run(&h));
+    // Saving again writes it.
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.save_for_test(&ctx, &a.ws);
+    wait_idle(&mut h);
+    let copy = Prefs::parse(&main_copy(&fs, &l)).unwrap();
+    assert!(copy.hidden_ground_items().iter().any(|n| n == "Meanwhile"));
+    assert!(session_clean(&h), "read back after a save with no edits meanwhile");
+}
+
+/// An open finishing after the open session was edited meanwhile keeps that session.
+#[test]
+fn open_keeps_edits_made_meanwhile() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-open-meanwhile", fs, l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    press_label(&mut h, "Open Test Main · u0 copy");
+    wait_idle(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.open_for_test(&ctx, &a.ws, SaveTarget::Game(main.clone()), l.clone());
+    hide_in_session(&mut h, "Meanwhile");
+    wait_idle(&mut h);
+    assert!(source(&h).is_current_of(&l, &main), "still the copy");
+    assert!(hides(&h, "Meanwhile"), "its edit is kept");
+    assert_eq!(results(&h)[0], "Open Test Main · u0 game");
+    let refused = "Refused: Test Main · u0 copy was edited meanwhile; its edits are kept. Save or Discard them, then try again";
+    assert!(shown(&h, refused));
+}
+
+/// The main account's game preferences2.dat with "From game" hidden too, as if changed
+/// in the game since the last pull.
+fn changed_in_game(fs: &MemFs, l: &Layout) {
+    let path = game_file(l, &AccountId::fixture(Place::U0), FileKind::Preferences2);
+    fs.put(&path, &with_hidden(&fs.get(&path).unwrap(), "From game"));
+}
+
+/// A pull rewriting the open copy reads it again when it has no unsaved edits.
+#[test]
+fn pull_reloads_a_clean_open_copy() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-pull-reload", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    press_label(&mut h, "Open Test Main · u0 copy");
+    wait_idle(&mut h);
+    changed_in_game(&fs, &l);
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(hides(&h, "From game"), "{:?}", hidden(&h));
+    assert!(session_clean(&h));
+}
+
+/// A pull rewriting the open copy keeps its unsaved edits and says so; Discard then
+/// shows the pulled files (it reads them again).
+#[test]
+fn pull_keeps_a_dirty_open_copy_and_discard_shows_the_new_files() {
+    let (mut h, fs, l) = dirty_main_copy("acct-pull-dirty");
+    changed_in_game(&fs, &l);
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
+    let note = "Test Main · u0 copy: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+    assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
+    press_label(&mut h, "Discard");
+    h.run_steps(3);
+    assert!(shown(&h, "Discard unsaved changes to Test Main · u0 copy?"));
+    press_last(&mut h, "Discard");
+    wait_idle(&mut h);
+    assert!(hides(&h, "From game") && !hides(&h, "Unsaved test"), "read again: {:?}", hidden(&h));
+    assert!(session_clean(&h));
+}
+
+/// A push rewriting the open game folder reads it again when it has no unsaved edits.
+#[test]
+fn push_reloads_a_clean_open_game_folder() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut h = phone_on("acct-push-reload", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    let alt_copy = norm(&l.current_path(&alt_u0(), FileKind::Preferences2));
+    fs.put(&alt_copy, &with_hidden(&fs.get(&alt_copy).unwrap(), "From alt"));
+    press_label(&mut h, "Open Test Main · u0 game folder");
+    wait_idle(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.push_for_test(&ctx, &a.ws, osrs_sync::PushSource::From(alt_u0()), vec![main.clone()]);
+    wait_idle(&mut h);
+    assert!(matches!(source(&h), SaveTarget::Game(a) if a == main));
+    assert!(hides(&h, "From alt"), "{:?}", hidden(&h));
+    assert!(session_clean(&h));
+}
+
+/// A Discard whose re-read fails for every file (root refused for a moment) keeps the
+/// discarded session as it is, rather than locking every file, and says so.
+#[test]
+fn discard_keeps_the_session_when_nothing_can_be_read_again() {
+    let (mut h, fs, l) = dirty_main_copy("acct-discard-unreadable");
+    fs.fail_reads_under(&norm(&l.current_copies(&AccountId::fixture(Place::U0))));
+    press_label(&mut h, "Discard");
+    h.run_steps(3);
+    press_last(&mut h, "Discard");
+    wait_idle(&mut h);
+    assert!(!hides(&h, "Unsaved test"), "the edits are gone");
+    assert!(session_clean(&h));
+    assert_eq!(results(&h)[0], "Discard changes to Test Main · u0 copy");
+    let note = "Test Main · u0 copy: its files could not be read again, so what is open is kept";
+    assert!(newest_run(&h)[0].starts_with(note), "{:?}", newest_run(&h));
 }

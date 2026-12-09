@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::io;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::NaiveDateTime;
 use osrs_formats::{FormatError, Prefs, SwapFile};
@@ -59,6 +60,16 @@ pub struct Session {
     baseline: HashMap<FileKind, Vec<u8>>,
     /// Files edited since load; see `mark_changed`.
     changed: HashSet<FileKind>,
+    /// See [`Session::revision`].
+    revision: u64,
+    /// Files whose read failed (not "missing": su refused, say).
+    unread: HashSet<FileKind>,
+}
+
+/// A new revision, never given out before in this run.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Where `kind` lives for `source`; `None` when the layout has no such folder
@@ -120,6 +131,7 @@ impl Session {
                 _ => None,
             })
             .collect();
+        let unread = reads.iter().filter(|(_, r)| r.is_err()).map(|(k, _)| *k).collect();
         let mut s = Session {
             swaps: parse(&reads[&FileKind::EntrySwaps], parse_sorted),
             swaps_alt: parse(&reads[&FileKind::EntrySwapsAlt], parse_sorted),
@@ -128,6 +140,8 @@ impl Session {
             original,
             baseline: HashMap::new(),
             changed: HashSet::new(),
+            revision: next_revision(),
+            unread,
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -139,6 +153,41 @@ impl Session {
         s
     }
 
+    /// Whether `other` is the same source and reads the same: every file encodes to the
+    /// same bytes and is locked (or missing) alike. Swapping one for the other changes
+    /// nothing the screens show.
+    pub fn same_as(&self, other: &Session) -> bool {
+        self.source == other.source
+            && FileKind::ALL.into_iter().all(|k| self.encoded(k) == other.encoded(k) && self.locked_reason(k) == other.locked_reason(k))
+    }
+
+    /// No file could be read, and at least one read failed: a reading of this source
+    /// that says nothing about its files (root was refused for a moment, say).
+    pub fn nothing_read(&self) -> bool {
+        self.original.is_empty() && !self.unread.is_empty()
+    }
+
+    /// After `saved` (this session's files read back from disk once a save wrote a
+    /// snapshot of it) while this session was edited further. What is on disk now is
+    /// every read-back file's baseline, so each parsed file takes its saved bytes as
+    /// baseline and original: one that still reads as saved is no longer unsaved; one
+    /// edited since stays unsaved against the saved bytes, so even an edit back to the
+    /// bytes from before the save is written. A file the read-back couldn't parse is
+    /// left as it was.
+    pub fn adopt_saved(&mut self, saved: &Session) {
+        for k in FileKind::ALL {
+            let (Some(Ok(mine)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
+            if mine == *theirs {
+                self.changed.remove(&k);
+            }
+            self.baseline.insert(k, theirs.clone());
+            match saved.original.get(&k) {
+                Some(b) => self.original.insert(k, b.clone()),
+                None => self.original.remove(&k),
+            };
+        }
+    }
+
     /// Records that `kind`'s parsed model was edited. This is the one way to mark a
     /// file changed: `dirty()` is a cheap lookup of these marks (it runs every frame),
     /// so anything that mutates a model must go through `swaps_mut` / `swaps_alt_mut` /
@@ -146,6 +195,15 @@ impl Session {
     /// new `Session`, which clears the marks.
     pub fn mark_changed(&mut self, kind: FileKind) {
         self.changed.insert(kind);
+        self.revision = next_revision();
+    }
+
+    /// Changes on every load, edit and discard, and is unique in this run: a session
+    /// with the revision of an earlier snapshot (its clone) is that same session with
+    /// no edit since. A job that started from a snapshot checks it before replacing the
+    /// session, so edits made meanwhile (on another screen) are never lost.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Resets every file to what was loaded, writing nothing: afterwards nothing is
@@ -162,6 +220,7 @@ impl Session {
             }
         }
         self.changed.clear();
+        self.revision = next_revision();
     }
 
     pub fn swaps(&self) -> &Parsed<SwapFile> {
@@ -189,19 +248,19 @@ impl Session {
 
     /// The entryswaps model for editing; marks it changed.
     pub fn swaps_mut(&mut self) -> Option<&mut SwapFile> {
-        self.changed.insert(FileKind::EntrySwaps);
+        self.mark_changed(FileKind::EntrySwaps);
         self.swaps.ok_mut()
     }
 
     /// The entryswapsalt model for editing; marks it changed. Call only when editing.
     pub fn swaps_alt_mut(&mut self) -> Option<&mut SwapFile> {
-        self.changed.insert(FileKind::EntrySwapsAlt);
+        self.mark_changed(FileKind::EntrySwapsAlt);
         self.swaps_alt.ok_mut()
     }
 
     /// The preferences2 model for editing; marks it changed. Call only when editing.
     pub fn prefs_mut(&mut self) -> Option<&mut Prefs> {
-        self.changed.insert(FileKind::Preferences2);
+        self.mark_changed(FileKind::Preferences2);
         self.prefs.ok_mut()
     }
 
@@ -263,10 +322,15 @@ impl Session {
         let files = match self.encode() {
             Ok(f) => f,
             Err(e) => {
-                return Ok(Report {
-                    lines: vec![ReportLine { ok: false, text: format!("Nothing saved: {e}"), subject: None }],
-                    failures: 1,
-                })
+                // The error quotes the user's text: the log only says what kind it is.
+                let kind = match e {
+                    FormatError::Unencodable { .. } => "text that can't be written as Windows-1252",
+                    FormatError::Malformed { .. } => "a name or option with a comma or line break",
+                    _ => "a file that can't be written",
+                };
+                let mut rep = Report::default();
+                rep.fail_private(format!("Nothing saved: {e}"), &format!("Nothing saved: {kind}"));
+                return Ok(rep);
             }
         };
         let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now)? };
@@ -482,6 +546,80 @@ mod tests {
         assert!(s.encode().unwrap().is_empty());
         assert_eq!(fs.paths(), before, "nothing is written");
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), SWAPS);
+    }
+
+    /// A session that can't be encoded saves nothing, says why in one short line, and
+    /// logs it like every other failure.
+    #[test]
+    fn unencodable_session_saves_nothing_and_logs_it() {
+        crate::test_log::init();
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        s.swaps_mut().unwrap().upsert(SwapLine::from_csv("Zz unsaveable,Wield\u{2192}"));
+        let before = fs.paths();
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert_eq!(fs.paths(), before, "nothing written");
+        assert_eq!(rep.failures, 1);
+        let line = "Nothing saved: text cannot be written as Windows-1252: \"Wield\u{2192}\"";
+        assert_eq!(rep.lines[0].text, line);
+        let logged = crate::test_log::lines();
+        assert!(logged.iter().any(|l| l == "Nothing saved: text that can't be written as Windows-1252"), "logged");
+        assert!(!logged.iter().any(|l| l.contains("Wield")), "without the user's text");
+    }
+
+    /// A save's read-back clears the unsaved mark of each file not edited since the
+    /// snapshot it wrote; a file edited meanwhile stays unsaved.
+    #[test]
+    fn adopt_saved_keeps_only_files_edited_since() {
+        let (fs, l) = seeded(PREFS);
+        let src = SaveTarget::Game(AccountId::fixture(Place::U0));
+        let mut s = Session::load(&fs, &l, src.clone());
+        s.swaps_mut().unwrap().upsert(new_line());
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Saved".into());
+        let snapshot = s.clone();
+        // Edited further while the snapshot is saved: entryswaps only.
+        s.swaps_mut().unwrap().upsert(SwapLine::from_csv("Zz later,Eat"));
+        assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
+        let saved = Session::load(&fs, &l, src);
+        s.adopt_saved(&saved);
+        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.encode().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![FileKind::EntrySwaps]);
+        assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Saved"));
+    }
+
+    /// A file edited before the save's snapshot and again after it is measured against
+    /// the saved bytes: edited back to how it was before the save, it is still written.
+    #[test]
+    fn adopt_saved_then_edit_back_is_written() {
+        let (fs, l) = seeded(PREFS);
+        let src = SaveTarget::Game(AccountId::fixture(Place::U0));
+        let mut s = Session::load(&fs, &l, src.clone());
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Saved".into());
+        let snapshot = s.clone();
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Later".into());
+        assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
+        s.adopt_saved(&Session::load(&fs, &l, src.clone()));
+        assert_eq!(s.dirty(), vec![FileKind::Preferences2], "edited since the snapshot");
+        // Back to the bytes from before the save.
+        let items = s.prefs_mut().unwrap().hidden_ground_items_mut();
+        items.retain(|n| n != "Saved" && n != "Later");
+        assert_eq!(s.encode().unwrap().iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![FileKind::Preferences2], "differs from the disk");
+        assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), PREFS, "the disk is back too");
+    }
+
+    /// A reading where every read failed says nothing about the files.
+    #[test]
+    fn nothing_read_only_when_every_read_failed() {
+        let (fs, l) = seeded(PREFS);
+        let src = SaveTarget::Game(AccountId::fixture(Place::U0));
+        assert!(!Session::load(&fs, &l, src.clone()).nothing_read());
+        let base = AccountId::fixture(Place::U0).base(&l).unwrap().to_string_lossy().replace('\\', "/");
+        fs.fail_reads_under(&format!("{base}/entryswaps.dat"));
+        assert!(!Session::load(&fs, &l, src.clone()).nothing_read(), "one failed, the others read");
+        fs.fail_reads_under(&base);
+        assert!(Session::load(&fs, &l, src).nothing_read());
+        assert!(!Session::load(&MemFs::new(), &l, SaveTarget::Game(AccountId::fixture(Place::U10))).nothing_read(), "all missing");
     }
 
     #[test]

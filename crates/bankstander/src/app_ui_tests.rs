@@ -172,6 +172,21 @@ fn back_ignored_while_busy() {
     assert_eq!(app(&h).backgrounded, 0);
 }
 
+/// A job that finishes while another screen is shown is taken in there: the app is not
+/// left busy, so Back works again without a visit to Sync.
+#[test]
+fn job_finishing_on_another_screen_frees_back() {
+    let mut h = harness("job-other-screen", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().sync.refresh_status(&ctx);
+    wait_idle(&mut h);
+    assert_eq!(app(&h).screen, Screen::Swaps, "never shown Sync");
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Sync, "Back works");
+}
+
 /// Back closes an open Choose Option menu, and only that.
 #[test]
 fn back_closes_menu_first() {

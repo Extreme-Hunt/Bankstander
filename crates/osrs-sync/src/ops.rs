@@ -85,8 +85,15 @@ impl Report {
         self.lines.push(ReportLine { ok: true, text, subject: None });
     }
     /// A failed item; it is logged too.
-    pub(crate) fn fail(&mut self, text: String) {
+    pub fn fail(&mut self, text: String) {
         log::warn!("{text}");
+        self.failures += 1;
+        self.lines.push(ReportLine { ok: false, text, subject: None });
+    }
+    /// A failed item whose text holds what the user typed: `logged`, without it, is
+    /// logged instead.
+    pub fn fail_private(&mut self, text: String, logged: &str) {
+        log::warn!("{logged}");
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
     }
@@ -133,7 +140,7 @@ pub struct StatusRow {
     pub dir_found: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveTarget {
     /// The account's game folder; a save also updates its `current/<key>/` copy.
     Game(AccountId),

@@ -191,11 +191,13 @@ impl BankView {
                 });
                 ui.horizontal_wrapped(|ui| {
                     text_input::field(ui, "bank-swap-text", &mut self.swap_text, "Other option", 160.0);
-                    let ok = !self.swap_text.trim().is_empty() && !self.swap_text.contains(',');
+                    let text = &self.swap_text;
+                    let ok = !text.trim().is_empty() && !text.contains(',') && osrs_formats::encodable(text);
                     if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
                         edit = Some(Edit::AddLine { name: name.clone(), options: vec![self.swap_text.trim().to_owned()] });
                     }
                 });
+                crate::ui::swaps::show_note(ui, st::unencodable_note(&self.swap_text).as_deref());
             }
             // Room to scroll "Other option" up above the phone's keyboard while typing.
             ui.add_space(text_input::keyboard_room(ui.ctx()));

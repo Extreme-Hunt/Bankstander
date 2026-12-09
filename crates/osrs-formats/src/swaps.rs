@@ -151,16 +151,22 @@ impl SwapFile {
         text.push_str(&self.header);
         text.push('\n');
         for l in &self.lines {
-            if let Some(bad) = std::iter::once(&l.name).chain(&l.options).find(|f| f.contains(',') || breaks(f)) {
+            let fields = || std::iter::once(&l.name).chain(&l.options);
+            if let Some(bad) = fields().find(|f| f.contains(',') || breaks(f)) {
                 let what = format!("a name or option has a comma or line break: {bad:?}");
                 return Err(FormatError::Malformed { offset: text.len(), what });
+            }
+            // Named alone: the whole file's text would be an unreadable error.
+            if let Some(bad) = fields().find(|f| !crate::encodable(f)) {
+                return Err(FormatError::Unencodable { text: bad.clone() });
             }
             text.push_str(&l.to_csv());
             text.push('\n');
         }
         let (bytes, _, had_errors) = WINDOWS_1252.encode(&text);
         if had_errors {
-            return Err(FormatError::Unencodable { text });
+            // Every name and option was checked above: only the header is left.
+            return Err(FormatError::Unencodable { text: self.header.clone() });
         }
         Ok(bytes.into_owned())
     }
@@ -264,5 +270,18 @@ mod tests {
     #[test] fn cp1252_roundtrip() {
         let b = b"1\nCaf\xe9,Use\n";
         assert_eq!(SwapFile::parse(b).unwrap().to_bytes().unwrap(), b.to_vec());
+    }
+    /// Text Windows-1252 can't hold fails with just that name or option, never the
+    /// whole file.
+    #[test] fn unencodable_names_only_the_bad_text() {
+        let mut f = SwapFile::parse(b"1\nBanker,Bank\nZaff,Trade\n").unwrap();
+        f.lines[1].options.push("Wield\u{2192}".into());
+        assert_eq!(f.to_bytes(), Err(FormatError::Unencodable { text: "Wield\u{2192}".into() }));
+        f.lines[1].options.pop();
+        f.lines[0].name = "\u{1f600}".into();
+        assert_eq!(f.to_bytes(), Err(FormatError::Unencodable { text: "\u{1f600}".into() }));
+        f.lines[0].name = "Banker".into();
+        f.header = "1\u{2192}".into();
+        assert_eq!(f.to_bytes(), Err(FormatError::Unencodable { text: "1\u{2192}".into() }), "the header alone");
     }
 }

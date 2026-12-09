@@ -74,15 +74,21 @@ impl Icons {
                     },
                     Err(_) => return,
                 };
-                let result = load_or_fetch(&cache_dir, job.id, fetch).and_then(|png| {
-                    if job.decode {
-                        decode(&png).map(Some).map_err(IconError::Failed)
-                    } else if cache_path(&cache_dir, job.id).is_file() {
-                        Ok(None)
-                    } else {
-                        Err(IconError::Failed("not cached".into()))
-                    }
-                });
+                // A panic (a bad PNG in the decoder, say) fails this icon only: the
+                // worker lives on, and the id is never left loading.
+                let load = || {
+                    load_or_fetch(&cache_dir, job.id, fetch).and_then(|png| {
+                        if job.decode {
+                            decode(&png).map(Some).map_err(IconError::Failed)
+                        } else if cache_path(&cache_dir, job.id).is_file() {
+                            Ok(None)
+                        } else {
+                            Err(IconError::Failed("not cached".into()))
+                        }
+                    })
+                };
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
+                    .unwrap_or_else(|p| Err(IconError::Failed(format!("stopped with an error: {}", crate::app::panic_message(p.as_ref())))));
                 if done_tx.send((job.id, result)).is_err() {
                     return;
                 }
@@ -323,6 +329,37 @@ mod tests {
         assert!(icons.texture(&ctx, &db, 1004).is_none());
         assert!(!icons.busy(), "not asked again");
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A panic while loading marks that icon failed (to be retried later), and the
+    /// workers keep loading others.
+    #[test]
+    fn panicking_load_fails_that_icon_only() {
+        fn bad(id: i32) -> Result<Vec<u8>, IconError> {
+            if id < 100 {
+                panic!("bad icon {id}");
+            }
+            let mut png = Vec::new();
+            image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+                .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                .unwrap();
+            Ok(png)
+        }
+        let dir = tmp_dir("icons-panic");
+        let mut icons = Icons::with_fetch(&dir, bad);
+        let ctx = egui::Context::default();
+        // More panics than workers.
+        let ids: Vec<i32> = (1..=WORKERS as i32 + 2).collect();
+        let db = ItemDb::from_items(ids.iter().chain(&[995]).map(|&id| osrs_items::Item { id, name: format!("Item {id}"), variant: false }).collect());
+        for &id in &ids {
+            assert!(icons.texture(&ctx, &db, id).is_none());
+        }
+        settle(&mut icons, &ctx);
+        assert!(ids.iter().all(|id| icons.failed.contains_key(id)), "each marked failed");
+        assert!(icons.texture(&ctx, &db, 995).is_none());
+        settle(&mut icons, &ctx);
+        assert!(icons.texture(&ctx, &db, 995).is_some(), "the workers still load icons");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

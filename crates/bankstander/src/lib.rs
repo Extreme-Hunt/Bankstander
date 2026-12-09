@@ -24,9 +24,20 @@ const TITLE: &str = "Bankstander";
 /// "v0.1.0 · 672e980", shown on the Sync screen so builds can be told apart.
 pub const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " · ", env!("BANKSTANDER_GIT"));
 
+/// Logs every panic, with where it happened, before the usual report (which it keeps).
+/// On Android stderr goes nowhere, so this line in logcat is the only trace of a crash.
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("panic: {info}");
+        previous(info);
+    }));
+}
+
 /// Desktop entry point. An optional first argument opens that folder.
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result<()> {
+    install_panic_hook();
     let start = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let cache = std::env::var_os("LOCALAPPDATA")
         .map(|d| std::path::PathBuf::from(d).join("bankstander").join("cache"))
@@ -59,6 +70,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("bankstander"),
     );
+    install_panic_hook();
     android::init(&app);
     // internal_data_path is <app data>/files; the cache dir is its sibling.
     let cache = app
@@ -73,5 +85,54 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     );
     if let Err(e) = result {
         log::error!("eframe failed: {e}");
+    }
+}
+
+/// A logger for tests that keeps every line, so a test can check what was logged.
+#[cfg(test)]
+pub(crate) mod test_log {
+    use std::sync::{Mutex, Once};
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    struct Capture;
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            LINES.lock().unwrap().push(record.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
+    /// Makes it the logger of this test run (once).
+    pub fn init() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            log::set_logger(&Capture).expect("no other logger in tests");
+            log::set_max_level(log::LevelFilter::Trace);
+        });
+    }
+
+    /// Every line logged so far, by any test.
+    pub fn lines() -> Vec<String> {
+        LINES.lock().unwrap().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// A panic on any thread is logged with where it happened (on Android this goes to
+    /// logcat), and the usual report still follows.
+    #[test]
+    fn panics_are_logged_with_their_place() {
+        crate::test_log::init();
+        super::install_panic_hook();
+        let _ = std::thread::spawn(|| panic!("test panic 4711")).join();
+        let lines = crate::test_log::lines();
+        let line = lines.iter().find(|l| l.contains("test panic 4711")).expect("logged");
+        assert!(line.starts_with("panic: ") && line.contains("lib.rs"), "{line}");
     }
 }

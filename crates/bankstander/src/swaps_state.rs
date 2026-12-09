@@ -303,10 +303,18 @@ pub fn toggle_dash(f: &mut SwapFile, line: usize, opt: usize) {
     drop_duplicate(f, line);
 }
 
-/// Appends an option, ignoring blanks, commas and options the line already has (with or without a `-`).
+/// Why `text` can't be a swap's name or option: it has a character the game's files
+/// can't hold (they are Windows-1252). `None` if it can.
+pub fn unencodable_note(text: &str) -> Option<String> {
+    let c = osrs_formats::first_unencodable(text)?;
+    Some(format!("\u{201c}{c}\u{201d} can't be used: the game's files only hold Windows-1252 text."))
+}
+
+/// Appends an option, ignoring blanks, commas, text the file can't hold and options the
+/// line already has (with or without a `-`).
 pub fn add_option(f: &mut SwapFile, line: usize, opt: String) {
     let opt = opt.trim().to_owned();
-    if opt.is_empty() || opt.contains(',') {
+    if opt.is_empty() || opt.contains(',') || !osrs_formats::encodable(&opt) {
         return;
     }
     let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
@@ -335,12 +343,13 @@ pub fn delete_line(f: &mut SwapFile, line: usize) {
 
 /// Adds a line naming only some options (the game puts those first), replacing an
 /// existing line with the same menu in its place. A new line goes in its A-Z place
-/// ([`sort_lines`]), after the name's other lines. Blank or comma-containing input is
-/// ignored.
+/// ([`sort_lines`]), after the name's other lines. Blank or comma-containing input, and
+/// text the file can't hold, is ignored.
 pub fn add_short_line(f: &mut SwapFile, name: &str, options: Vec<String>) {
     let name = name.trim();
     let options: Vec<String> = options.into_iter().map(|o| o.trim().to_owned()).filter(|o| !o.is_empty()).collect();
-    if name.is_empty() || name.contains(',') || options.is_empty() || options.iter().any(|o| o.contains(',')) {
+    let bad = |s: &str| s.contains(',') || !osrs_formats::encodable(s);
+    if name.is_empty() || bad(name) || options.is_empty() || options.iter().any(|o| bad(o)) {
         return;
     }
     let line = SwapLine { name: name.to_owned(), options };
@@ -417,6 +426,18 @@ mod tests {
         let mut f = file("Avantoe,Deposit-All\n");
         add_short_line(&mut f, "Avantoe", vec!["Deposit-All".into()]);
         assert_eq!(f.lines.len(), 1);
+    }
+
+    /// Text the game's files can't hold never gets in, so it can't block a save.
+    #[test]
+    fn unencodable_text_is_not_added() {
+        let mut f = file("Zaff,Trade\n");
+        add_option(&mut f, 0, "Wield\u{2192}".into());
+        add_short_line(&mut f, "Zaff \u{1f600}", vec!["Trade".into()]);
+        add_short_line(&mut f, "Zaff", vec!["\u{416}".into()]);
+        assert_eq!(csv(&f), "1\nZaff,Trade\n");
+        assert_eq!(unencodable_note("Wield\u{2192}").unwrap(), "\u{201c}\u{2192}\u{201d} can't be used: the game's files only hold Windows-1252 text.");
+        assert_eq!(unencodable_note("Caf\u{e9}"), None, "Windows-1252 letters are fine");
     }
 
     #[test]

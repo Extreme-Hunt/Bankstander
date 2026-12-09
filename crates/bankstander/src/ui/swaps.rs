@@ -415,7 +415,9 @@ impl NewSwap {
                 e.apply_to(&mut self.order);
             }
             ui.add_space(6.0);
-            let ok = !name.contains(',') && !self.order.is_empty();
+            let note = st::unencodable_note(&name);
+            show_note(ui, note.as_deref());
+            let ok = !name.contains(',') && note.is_none() && !self.order.is_empty();
             if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::primary_button(ui, "Add swap")).clicked() {
                 edit = Some(Edit::AddLine { name, options: self.order.clone() });
                 *self = NewSwap::default();
@@ -569,13 +571,14 @@ impl OptionList {
             ui.horizontal_wrapped(|ui| {
                 let w = ui.available_width().min(220.0);
                 text_input::field(ui, salt, &mut self.text, "Option name", w);
-                let ok = !self.text.trim().is_empty() && !self.text.contains(',');
+                let ok = !self.text.trim().is_empty() && !self.text.contains(',') && osrs_formats::encodable(&self.text);
                 if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
                     edit = Some(OptEdit::Add(self.text.trim().to_owned()));
                     self.text.clear();
                     self.custom = false;
                 }
             });
+            show_note(ui, st::unencodable_note(&self.text).as_deref());
         }
         if let Some(text) = self.drag.and_then(|d| options.get(d.opt)) {
             if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag.and_then(|d| d.pos)) {
@@ -591,6 +594,13 @@ impl OptionList {
         let p = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag?.pos)?;
         let last = self.rows.len().checked_sub(1)?;
         Some(self.rows.iter().position(|r| p.y < r.bottom() + 2.0).unwrap_or(last))
+    }
+}
+
+/// Why typed swap text can't be added (see [`st::unencodable_note`]), if it can't.
+pub(crate) fn show_note(ui: &mut egui::Ui, note: Option<&str>) {
+    if let Some(n) = note {
+        ui.label(RichText::new(n).small().color(theme::DANGER));
     }
 }
 

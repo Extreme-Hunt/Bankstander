@@ -10,6 +10,16 @@ pub use prefs::{Prefs, Record, TailSection, Value, HIDDEN_GROUND_ITEMS};
 pub use swaps::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
 pub use tags::{read_tags, write_tags, BankTag, TagItem, MAX_TAGS};
 
+/// Whether the game's files can hold `s`: they are Windows-1252 text.
+pub fn encodable(s: &str) -> bool {
+    first_unencodable(s).is_none()
+}
+
+/// The first character of `s` that Windows-1252 can't hold, if any.
+pub fn first_unencodable(s: &str) -> Option<char> {
+    s.chars().find(|c| encoding_rs::WINDOWS_1252.encode(c.encode_utf8(&mut [0; 4])).2)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
     UnknownVersion { found: String },

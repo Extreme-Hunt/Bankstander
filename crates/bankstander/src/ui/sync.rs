@@ -80,7 +80,8 @@ enum Action {
     #[cfg_attr(target_os = "android", allow(dead_code))]
     PullPc,
     Save,
-    /// Reset the open session to what was loaded (writes nothing).
+    /// Drop the open session's unsaved changes (writes nothing), then read its files
+    /// again: a run may have written them since they were loaded.
     Discard,
     /// Save the open session, then (only if every write succeeded) run the push.
     SaveThen(Box<Action>),
@@ -218,6 +219,11 @@ fn set_file(kind: FileKind, size: u64) -> String {
 
 /// After a restore, when the copy open in the editor was edited while it ran.
 const NOT_RELOADED: &str = "your open copy has unsaved edits and was not reloaded; Discard to see the restored files.";
+/// After a pull or push wrote files of the open session, which has unsaved edits.
+const NOT_RELOADED_RUN: &str =
+    "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+/// After a save, when the session was edited while it ran (on another screen).
+const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
 const RESTORE_BACKS_UP: &str = "The copy's current files are backed up first.";
 const RESTORE_NOT_GAME: &str = "Nothing is written to the game: push afterwards to put them there.";
 
@@ -245,6 +251,8 @@ enum Refusal {
     NothingToDelete(String),
     /// Removing the account (named so) while it is open with unsaved changes.
     UnsavedRemove(String),
+    /// The open session (named so) was edited while an open ran, so it was kept.
+    EditedMeanwhile(String),
 }
 
 impl From<Refused> for Refusal {
@@ -294,13 +302,16 @@ enum Job {
         names: Option<Vec<(AccountId, Option<String>)>>,
         root: bool,
     },
-    Ran(Run),
+    /// A run, and the open session read again if the run wrote its files.
+    Ran(Run, Option<Reread>),
     /// A delete of this account's folders: its run (refused, failed or done).
     Deleted(Run, AccountId),
-    /// A save, the session read back from disk if every write succeeded, and the push
-    /// run after it ("Save and push").
-    Saved(Run, Option<Box<Workspace>>, Option<Run>),
-    Opened(Box<Workspace>),
+    /// A save, the session read back from disk if every write succeeded, the push run
+    /// after it ("Save and push"), and the saved session's revision.
+    Saved { run: Run, reloaded: Option<Box<Workspace>>, pushed: Option<Run>, revision: u64 },
+    /// A session read: the open session's revision when the read started (`None`: none
+    /// was open), and the run's title, should it not replace that session.
+    Opened { ws: Box<Workspace>, revision: Option<u64>, title: String },
     /// "Refresh fonts": the run, and the fonts if they were built and saved.
     Fonts(Run, Option<Vec<(Face, Vec<u8>)>>),
     /// What deleting an account would remove, found afresh (or why it is refused), with
@@ -314,6 +325,54 @@ enum Job {
     /// Removing this account from the app (or bringing it back): its run, and whether
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
+}
+
+/// The open session after a run that wrote some of its files.
+struct Reread {
+    /// Its revision when the run started.
+    revision: u64,
+    /// Its files read again, if it had no unsaved changes then.
+    ws: Option<Box<Workspace>>,
+}
+
+/// The open session as a pull or push starts, to read it again afterwards if the run
+/// writes its files.
+struct OpenAtStart {
+    source: SaveTarget,
+    layout: Layout,
+    revision: u64,
+    clean: bool,
+}
+
+impl OpenAtStart {
+    fn of(ws: &Option<Workspace>) -> Option<OpenAtStart> {
+        let w = ws.as_ref()?;
+        let s = &w.session;
+        Some(OpenAtStart { source: s.source.clone(), layout: w.layout.clone(), revision: s.revision(), clean: s.dirty().is_empty() })
+    }
+
+    /// After the run: `None` if it wrote none of the session's files.
+    fn after(self, fs: &dyn Fs, result: &Result<Report, Refusal>) -> Option<Reread> {
+        if !result.as_ref().is_ok_and(|r| wrote_to(r, &self.source, &self.layout)) {
+            return None;
+        }
+        let ws = self.clean.then(|| Box::new(Workspace { session: Session::load(fs, &self.layout, self.source), layout: self.layout }));
+        Some(Reread { revision: self.revision, ws })
+    }
+}
+
+/// Whether `rep` says it wrote a file of `source`: its game folder, or the folder
+/// (such as a copy in `current/`) it was opened from.
+fn wrote_to(rep: &Report, source: &SaveTarget, l: &Layout) -> bool {
+    rep.lines.iter().any(|x| {
+        let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { return false };
+        match (to, source) {
+            (End::Game { account, .. }, SaveTarget::Game(g)) => account == g,
+            (End::Game { account, .. }, SaveTarget::Folder { dir, .. }) => account.base(l).as_deref() == Some(dir.as_path()),
+            (End::Copy { path, .. } | End::File(path), SaveTarget::Folder { dir, .. }) => path.parent() == Some(dir.as_path()),
+            _ => false,
+        }
+    })
 }
 
 /// What changed this frame, for the rest of the app.
@@ -415,10 +474,18 @@ pub fn folder_target(dir: &Path, sync_dir: Option<&Path>) -> Option<(SaveTarget,
     Some((SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir }, l))
 }
 
+/// Adds the failed line `text` to `run`'s report.
+fn fail_in(run: &mut Run, text: String) {
+    if let Ok(rep) = &mut run.result {
+        rep.fail(text);
+    }
+}
+
 /// A run that failed without a report of its own (the job panicked or vanished).
 /// `label` is the job's busy label, e.g. "Saving…".
 fn failed_run(label: &str, text: String) -> Run {
-    let report = Report { lines: vec![ReportLine { ok: false, text, subject: None }], failures: 1 };
+    let mut report = Report::default();
+    report.fail(text);
     let title = label.trim_end_matches('…').to_string();
     Run { title, at: stamp(), base: PathBuf::new(), result: Ok(report) }
 }
@@ -428,14 +495,16 @@ fn stamp() -> String {
     now().format("%H:%M:%S").to_string()
 }
 
+/// `w`'s files read again from disk.
+fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
+    Box::new(Workspace { session: Session::load(fs, &w.layout, w.session.source.clone()), layout: w.layout.clone() })
+}
+
 /// Saves `w`, and reads it back from disk if every write succeeded.
 fn save_run(fs: &dyn Fs, w: &Workspace, title: String) -> (Run, Option<Box<Workspace>>) {
     let result = w.session.save(fs, &w.layout, now()).map_err(Refusal::from);
     let reloaded = match &result {
-        Ok(r) if r.failures == 0 => Some(Box::new(Workspace {
-            session: Session::load(fs, &w.layout, w.session.source.clone()),
-            layout: w.layout.clone(),
-        })),
+        Ok(r) if r.failures == 0 => Some(reread(fs, w)),
         _ => None,
     };
     (Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded)
@@ -466,14 +535,13 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
             }
         }
         Err(e) => {
-            report.lines.push(ReportLine { ok: false, text: e.message.clone(), subject: None });
+            report.fail(e.message.clone());
             let after = if e.kept {
                 "The current fonts are kept."
             } else {
                 "Some font files were already replaced; the fonts in use are unchanged until a restart. Refresh again."
             };
             report.lines.push(ReportLine { ok: true, text: after.into(), subject: None });
-            report.failures = 1;
         }
     }
     let at = now().format("%H:%M:%S").to_string();
@@ -598,7 +666,7 @@ impl SyncScreen {
         let maker = self.fs.clone();
         self.error = None;
         let title = label.to_string();
-        let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")));
+        let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
         self.job = Some((label.to_string(), spawn(ctx, move || f(maker.make().as_ref()), on_panic)));
     }
 
@@ -708,17 +776,15 @@ impl SyncScreen {
     fn run(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, action: Action) {
         match action {
             Action::Open(target, layout) => {
-                let label = format!("Opening {}…", self.describe(&target, &layout, true));
-                self.start(ctx, &label, move |fs| {
-                    Job::Opened(Box::new(Workspace { session: Session::load(fs, &layout, target), layout }))
-                });
+                let shown = self.describe(&target, &layout, true);
+                self.start_open(ctx, ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"));
             }
             Action::Save => {
                 let Some(w) = ws.clone() else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
                 self.start(ctx, "Saving…", move |fs| {
                     let (run, reloaded) = save_run(fs, &w, title);
-                    Job::Saved(run, reloaded, None)
+                    Job::Saved { run, reloaded, pushed: None, revision: w.session.revision() }
                 });
             }
             // Needs the workspace itself: `confirm_dialog` does it.
@@ -730,13 +796,18 @@ impl SyncScreen {
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
                 let (_, next_title) = self.op_titles(&next);
                 self.start(ctx, "Saving, then pushing…", move |fs| {
+                    let revision = w.session.revision();
                     let (mut run, reloaded) = save_run(fs, &w, title);
                     if reloaded.is_none() {
                         run.title.push_str("; nothing pushed");
-                        return Job::Saved(run, None, None);
+                        return Job::Saved { run, reloaded: None, pushed: None, revision };
                     }
-                    let pushed = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result: sync_op(fs, &l, *next).map_err(Refusal::from) };
-                    Job::Saved(run, reloaded, Some(pushed))
+                    let result = sync_op(fs, &l, *next).map_err(Refusal::from);
+                    // The push may write the saved session's files (its game folder).
+                    let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
+                    let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
+                    let pushed = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
+                    Job::Saved { run, reloaded, pushed: Some(pushed), revision }
                 });
             }
             other => {
@@ -744,11 +815,26 @@ impl SyncScreen {
                 let (label, title) = self.op_titles(&other);
                 // A pull may bring new accounts and names: read the names again after it.
                 self.names_next = matches!(other, Action::Pull | Action::PullPc);
+                // A pull writes copies and a push game folders: the open session's files
+                // may be among them.
+                let open = OpenAtStart::of(ws);
                 self.start(ctx, label, move |fs| {
-                    Job::Ran(Run { title, at: stamp(), base: l.sync_dir.clone(), result: sync_op(fs, &l, other).map_err(Refusal::from) })
+                    let result = sync_op(fs, &l, other).map_err(Refusal::from);
+                    let reread = open.and_then(|o| o.after(fs, &result));
+                    Job::Ran(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread)
                 });
             }
         }
+    }
+
+    /// Reads `target` in a job (`label` while it runs). It replaces the open session
+    /// only if that has not been edited since (else Results says so, under `title`).
+    fn start_open(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, target: SaveTarget, layout: Layout, label: &str, title: String) {
+        let revision = ws.as_ref().map(|w| w.session.revision());
+        self.start(ctx, label, move |fs| {
+            let ws = Box::new(Workspace { session: Session::load(fs, &layout, target), layout });
+            Job::Opened { ws, revision, title }
+        });
     }
 
     /// The busy label and the Results title of a pull or push.
@@ -1155,7 +1241,11 @@ impl SyncScreen {
             let report = match result {
                 Ok(()) if remove => Report { lines: vec![line(true, format!("{name} is removed. Nothing was deleted."))], failures: 0 },
                 Ok(()) => Report { lines: vec![line(true, format!("{name} is back."))], failures: 0 },
-                Err(text) => Report { lines: vec![line(false, text)], failures: 1 },
+                Err(text) => {
+                    let mut r = Report::default();
+                    r.fail(text);
+                    r
+                }
             };
             Job::Removed(Run { title, at: stamp(), base: l.sync_dir.clone(), result: Ok(report) }, a, now_removed)
         });
@@ -1206,13 +1296,13 @@ impl SyncScreen {
         });
     }
 
-    fn poll(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
+    fn poll_job(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
         let job = match self.job.as_ref().map(|(_, rx)| rx.try_recv()) {
             Some(Ok(job)) => job,
             // The thread ended without sending: never leave the screen busy.
             Some(Err(TryRecvError::Disconnected)) => {
                 let label = &self.job.as_ref().unwrap().0;
-                Job::Ran(failed_run(label, "Stopped without a result.".into()))
+                Job::Ran(failed_run(label, "Stopped without a result.".into()), None)
             }
             _ => return,
         };
@@ -1234,7 +1324,10 @@ impl SyncScreen {
                 self.accounts.relabel();
                 refresh = false;
             }
-            Job::Ran(run) => {
+            Job::Ran(mut run, reread) => {
+                if let Some(r) = reread {
+                    self.apply_reread(ws, out, &mut run, r);
+                }
                 self.log.insert(0, run);
                 self.show_result = true;
             }
@@ -1265,21 +1358,49 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
-            Job::Saved(run, reloaded, pushed) => {
+            Job::Saved { mut run, reloaded, pushed, revision } => {
+                if let Some(new) = reloaded {
+                    match ws.as_mut() {
+                        // Edited while it saved (on another screen): the edits stay, and
+                        // only the files edited since the snapshot are still unsaved.
+                        Some(w) if w.session.revision() != revision => {
+                            w.session.adopt_saved(&new.session);
+                            if !w.session.dirty().is_empty() {
+                                let text = format!("{}: {EDITED_WHILE_SAVING}", self.describe(&w.session.source, &w.layout, true));
+                                if let Ok(rep) = &mut run.result {
+                                    rep.lines.push(ReportLine { ok: true, text, subject: None });
+                                }
+                            }
+                        }
+                        _ => {
+                            if let Some(note) = self.replace(ws, *new, out) {
+                                fail_in(&mut run, note);
+                            }
+                        }
+                    }
+                }
                 self.log.insert(0, run);
                 if let Some(p) = pushed {
                     self.log.insert(0, p);
                 }
                 self.show_result = true;
-                if let Some(w) = reloaded {
-                    *ws = Some(*w);
-                    out.opened = true;
+            }
+            Job::Opened { ws: new, revision, title } => match ws.as_ref() {
+                // Edited while it was read (on another screen): the edits stay.
+                Some(w) if Some(w.session.revision()) != revision => {
+                    let name = self.describe(&w.session.source, &w.layout, true);
+                    self.refuse(title, Refusal::EditedMeanwhile(name));
                 }
-            }
-            Job::Opened(w) => {
-                *ws = Some(*w);
-                out.opened = true;
-            }
+                _ => {
+                    if let Some(note) = self.replace(ws, *new, out) {
+                        let mut report = Report::default();
+                        report.fail(note);
+                        let base = self.delete_layout().sync_dir;
+                        self.log.insert(0, Run { title, at: stamp(), base, result: Ok(report) });
+                        self.show_result = true;
+                    }
+                }
+            },
             Job::Fonts(run, built) => {
                 self.log.insert(0, run);
                 self.show_result = true;
@@ -1296,8 +1417,9 @@ impl SyncScreen {
                 let still_clean = open.is_some_and(|w| w.session.dirty().is_empty());
                 match reloaded {
                     Some(w) if still_clean => {
-                        *ws = Some(*w);
-                        out.opened = true;
+                        if let Some(note) = self.replace(ws, *w, out) {
+                            fail_in(&mut run, note);
+                        }
                     }
                     // Edited while the restore ran: the edits stay, and Results says so.
                     Some(_) if open.is_some() => {
@@ -1346,11 +1468,53 @@ impl SyncScreen {
         }
     }
 
+    /// Puts `new` in place of the open session. The other screens keep their view state
+    /// (an open dialog, typing in progress) when it is the same source and reads the
+    /// same; otherwise they start afresh (`out.opened`). A reading of the open source in
+    /// which every read failed is not used: the open session stays, and the returned
+    /// line says so.
+    fn replace(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<String> {
+        if let Some(w) = ws.as_ref().filter(|w| w.session.source == new.session.source && new.session.nothing_read()) {
+            let why = FileKind::ALL.into_iter().find_map(|k| new.session.locked_reason(k)).unwrap_or_default();
+            let name = self.describe(&w.session.source, &w.layout, true);
+            return Some(format!("{name}: its files could not be read again, so what is open is kept ({why})"));
+        }
+        let same = ws.as_ref().is_some_and(|w| w.session.same_as(&new.session));
+        *ws = Some(new);
+        out.opened |= !same;
+        None
+    }
+
+    /// After a run wrote files of the open session: it is replaced by them if it has
+    /// not been edited since the run started; else its edits stay and `run` says so.
+    fn apply_reread(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: &mut Run, r: Reread) {
+        let Some(w) = ws.as_ref() else { return };
+        match r.ws {
+            Some(new) if w.session.revision() == r.revision => {
+                if let Some(note) = self.replace(ws, *new, out) {
+                    fail_in(run, note);
+                }
+            }
+            _ => {
+                if let Ok(rep) = &mut run.result {
+                    let text = format!("{}: {NOT_RELOADED_RUN}", self.describe(&w.session.source, &w.layout, true));
+                    rep.lines.push(ReportLine { ok: true, text, subject: None });
+                }
+            }
+        }
+    }
+
+    /// Applies a finished job, if there is one. The app calls this every frame on every
+    /// screen, so a job never stays "busy" while another screen is shown.
+    pub fn poll(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
+        let mut out = Outcome::default();
+        self.poll_job(ctx, ws, &mut out);
+        out
+    }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         let ctx = ui.ctx().clone();
-        self.poll(&ctx, ws, &mut out);
         let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && self.backups.is_none() && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1370,7 +1534,7 @@ impl SyncScreen {
             }
             self.editing_section(ui, ws, idle);
             ui.add_space(GAP);
-            self.actions_section(ui, idle);
+            self.actions_section(ui, ws, idle);
             ui.add_space(GAP);
             self.status_section(ui, idle);
             ui.add_space(GAP);
@@ -1682,11 +1846,11 @@ impl SyncScreen {
         });
     }
 
-    fn actions_section(&mut self, ui: &mut egui::Ui, idle: bool) {
+    fn actions_section(&mut self, ui: &mut egui::Ui, ws: &Option<Workspace>, idle: bool) {
         let ctx = ui.ctx().clone();
         widgets::panel(ui, Some("Sync"), |ui| {
             if self.phone {
-                self.phone_sync_buttons(ui, &ctx, idle);
+                self.phone_sync_buttons(ui, &ctx, ws, idle);
                 return;
             }
             #[cfg(not(target_os = "android"))]
@@ -1704,7 +1868,7 @@ impl SyncScreen {
                 });
                 ui.horizontal_wrapped(|ui| {
                     if big(ui, idle, "Pull PC") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
-                        self.run(&ctx, &None, Action::PullPc);
+                        self.run(&ctx, ws, Action::PullPc);
                     }
                     if big(ui, idle, "Push PC…") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
                         self.open_push(true);
@@ -1719,10 +1883,10 @@ impl SyncScreen {
     }
 
     /// Pull and Push… (the phone).
-    fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idle: bool) {
+    fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ws: &Option<Workspace>, idle: bool) {
         ui.horizontal_wrapped(|ui| {
             if big(ui, idle, "Pull") {
-                self.run(ctx, &None, Action::Pull);
+                self.run(ctx, ws, Action::Pull);
             }
             if big(ui, idle, "Push…") {
                 self.open_push(false);
@@ -1794,7 +1958,7 @@ impl SyncScreen {
             self.names_next = false;
             self.start(ctx, "Closing the game…", |fs| {
                 let report = osrs_sync::force_close_game(fs);
-                Job::Ran(Run { title: "Force close game".into(), at: stamp(), base: PathBuf::new(), result: Ok(report) })
+                Job::Ran(Run { title: "Force close game".into(), at: stamp(), base: PathBuf::new(), result: Ok(report) }, None)
             });
         }
     }
@@ -1809,6 +1973,11 @@ impl SyncScreen {
                     if let Some(w) = ws {
                         w.session.discard();
                         out.opened = true;
+                        // A run may have written its files since they were loaded.
+                        let (target, layout) = (w.session.source.clone(), w.layout.clone());
+                        let shown = self.describe(&target, &layout, true);
+                        let label = format!("Reading {shown} again…");
+                        self.start_open(ctx, ws, target, layout, &label, format!("Discard changes to {shown}"));
                     }
                 }
                 Some(0) => self.run(ctx, ws, c.action),
@@ -1872,6 +2041,22 @@ impl SyncScreen {
         let run = Run { title: format!("Restore {}", self.accounts.label(&a)), at: stamp(), base: reloaded.layout.sync_dir.clone(), result: Ok(report) };
         tx.send(Job::Restored(run, a, Some(Box::new(reloaded)))).unwrap();
         self.job = Some(("Restoring…".into(), rx));
+    }
+
+    /// Starts saving `ws` as the confirm's Save does (the job's result is taken in by a
+    /// later frame, so a test can edit the session meanwhile).
+    pub(crate) fn save_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
+        self.run(ctx, ws, Action::Save);
+    }
+
+    /// Starts opening `target` as an Open button does (with no unsaved changes to ask about).
+    pub(crate) fn open_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, target: SaveTarget, layout: Layout) {
+        self.run(ctx, ws, Action::Open(target, layout));
+    }
+
+    /// Starts pushing `src` to the phone accounts `to`, as a confirmed push does.
+    pub(crate) fn push_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, src: PushSource, to: Vec<AccountId>) {
+        self.run(ctx, ws, Action::Push { pc: false, src, to });
     }
 
     /// Shows the phone's controls (Android's) on desktop.
@@ -1964,6 +2149,9 @@ fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
         Refusal::Unsaved(name) => format!("{name} is open with unsaved changes; Save or Discard them first"),
         Refusal::NothingToDelete(name) => format!("{name}: nothing to delete"),
         Refusal::UnsavedRemove(name) => format!("Save or discard {name}'s changes first."),
+        Refusal::EditedMeanwhile(name) => {
+            format!("{name} was edited meanwhile; its edits are kept. Save or Discard them, then try again")
+        }
     }
 }
 

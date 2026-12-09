@@ -18,16 +18,24 @@ const SIZES: [(f32, f32); 3] = [(360.0, 800.0), (412.0, 915.0), (915.0, 412.0)];
 /// The u0 fixtures as the main account's copy at the Android sync folder, with one
 /// real edit so that Save lists a file.
 fn phone_workspace() -> Workspace {
+    let fs = phone_fs();
+    let l = Layout::android_default();
+    let main = AccountId::fixture(Place::U0);
+    let target = SaveTarget::current(&l, &main);
+    let mut session = Session::load(&fs, &l, target);
+    session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
+    Workspace { session, layout: l }
+}
+
+/// The u0 fixtures as the main account's copy at the Android sync folder.
+fn phone_fs() -> MemFs {
     let fs = MemFs::new();
     let l = Layout::android_default();
     let main = AccountId::fixture(Place::U0);
     for k in FileKind::ALL {
         fs.put(&l.current_path(&main, k).to_string_lossy(), &super::fixture(k.file_name()));
     }
-    let target = SaveTarget::current(&l, &main);
-    let mut session = Session::load(&fs, &l, target);
-    session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
-    Workspace { session, layout: l }
+    fs
 }
 
 /// The phone's Sync screen: both profiles' status (with dates) and a finished Pull.
@@ -773,13 +781,16 @@ fn discard_needs_confirm() {
     press_at(&h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
     h.run_steps(3);
     assert!(dirty_now(&h));
-    // Discard reverts them.
+    // Discard reverts them, then reads the files again (from where they were opened).
+    h.state_mut().as_mut().unwrap().sync.use_fs_only_for_test(std::sync::Arc::new(phone_fs()));
     let at = bring_into_view(&mut h, "Discard");
     click(&h, at.center(), PointerButton::Primary);
     h.run_steps(4);
     let confirm = h.query_all_by_role_and_label(Role::Button, "Discard").last().unwrap().rect();
     press_at(&h, confirm, PointerButton::Primary);
     h.run_steps(4);
+    assert!(!dirty_now(&h));
+    super::wait_idle(&mut h);
     assert!(!dirty_now(&h));
     let ws = app(&h).ws.as_ref().unwrap();
     assert!(!ws.session.prefs().ok().unwrap().hidden_ground_items().contains(&"Layout test".to_string()), "the edit is gone");

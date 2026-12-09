@@ -301,3 +301,21 @@ fn ground_names_use_plain_font() {
     let first = hidden(&h)[0].clone();
     assert_plain(&h, &first);
 }
+
+/// A save finishing while the add dialog is open (typing in progress) leaves it open
+/// with its text: the read-back reads the same, so nothing on screen starts afresh.
+#[test]
+fn save_finishing_keeps_the_open_add_dialog() {
+    let mut h = ground_add_harness("ground-add-save");
+    super::add_tests::dialog_type(&mut h, ADD_TITLE, "ranarr");
+    let typed = |h: &AppHarness| h.query_all_by(|n| n.role() == Role::TextInput && n.value().as_deref() == Some("ranarr")).count();
+    assert_eq!(typed(&h), 1);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Saved meanwhile".into());
+    a.sync.save_for_test(&ctx, &a.ws);
+    wait_sync_idle(&mut h);
+    assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved and read back");
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog is still open");
+    assert_eq!(typed(&h), 1, "with its text");
+}

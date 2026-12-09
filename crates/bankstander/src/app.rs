@@ -18,7 +18,7 @@ use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::picker::Items;
 use crate::ui::swaps::SwapsView;
-use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, SyncScreen, Workspace};
+use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, Outcome, SyncScreen, Workspace};
 use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.
@@ -260,8 +260,11 @@ impl App {
         self.ground.reset();
     }
 
-    fn poll(&mut self) {
+    /// Takes in what finished in the background: every frame, whichever screen is shown.
+    fn poll(&mut self, ctx: &egui::Context) {
         self.poll_menus();
+        let out = self.sync.poll(ctx, &mut self.ws);
+        self.apply(ctx, out);
         let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
             Some(Err(TryRecvError::Disconnected)) => Some(Err("loading stopped without a result".to_string())),
@@ -273,6 +276,30 @@ impl App {
                 Ok(db) => self.db = db,
                 Err(e) => self.db_error = Some(e),
             }
+        }
+    }
+
+    /// Acts on what the Sync screen reports changed (by a finished job or a button).
+    fn apply(&mut self, ctx: &egui::Context, out: Outcome) {
+        if let Some(rs) = out.fonts {
+            theme::install_fonts(ctx, &rs);
+            self.fonts = rs;
+            self.fonts_ppp = ctx.pixels_per_point();
+        }
+        if let Some(s) = out.labels {
+            self.labels = s;
+            if let Err(e) = herb_labels::save(&crate::fonts::fonts_dir(&self.cache_dir), &s) {
+                log::warn!("saving the display settings failed: {e}");
+            }
+        }
+        if out.opened {
+            self.session_changed();
+        }
+        if out.refresh_items && !self.items_busy() {
+            self.load_db(ctx, true);
+        }
+        if out.refresh_menus && self.menus_rx.is_none() {
+            self.refresh_menus(ctx, true);
         }
     }
 
@@ -312,7 +339,7 @@ impl eframe::App for App {
 impl App {
     /// One frame of the whole app (no `eframe::Frame` needed, so tests can drive it).
     fn frame_ui(&mut self, ui: &mut egui::Ui) {
-        self.poll();
+        self.poll(ui.ctx());
         // Crisp RuneScape text depends on the scale: re-pick the sizes when it changes.
         let ppp = ui.ctx().pixels_per_point();
         if ppp != self.fonts_ppp {
@@ -438,28 +465,7 @@ impl App {
                         },
                     };
                     let out = self.sync.ui(ui, &mut self.ws, items);
-                    if let Some(rs) = out.fonts {
-                        theme::install_fonts(ui.ctx(), &rs);
-                        self.fonts = rs;
-                        self.fonts_ppp = ui.ctx().pixels_per_point();
-                    }
-                    if let Some(s) = out.labels {
-                        self.labels = s;
-                        if let Err(e) = herb_labels::save(&crate::fonts::fonts_dir(&self.cache_dir), &s) {
-                            log::warn!("saving the display settings failed: {e}");
-                        }
-                    }
-                    if out.opened {
-                        self.session_changed();
-                    }
-                    if out.refresh_items && !self.items_busy() {
-                        let ctx = ui.ctx().clone();
-                        self.load_db(&ctx, true);
-                    }
-                    if out.refresh_menus && self.menus_rx.is_none() {
-                        let ctx = ui.ctx().clone();
-                        self.refresh_menus(&ctx, true);
-                    }
+                    self.apply(ui.ctx(), out);
                 });
             }
             Screen::Bank => {

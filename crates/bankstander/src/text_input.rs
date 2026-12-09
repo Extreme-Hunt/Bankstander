@@ -81,6 +81,14 @@ impl Requests {
         }
         true
     }
+    /// [`Requests::deliver`], logging a malformed event by its length only: its text is
+    /// what the user typed.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn deliver_or_log(&mut self, wire: &str) {
+        if !self.deliver(wire) {
+            log::warn!("bad text input event ({} bytes)", wire.len());
+        }
+    }
     /// Applies `id`'s live text and result to `text`; true if `text` changed.
     pub fn apply(&mut self, id: u64, text: &mut String) -> bool {
         // Live text is drained first, so a result arriving with it wins.
@@ -593,9 +601,7 @@ pub fn poll(ctx: &egui::Context) {
         let mut any = false;
         while let Some(s) = crate::android::poll_text_input() {
             any = true;
-            if !requests().deliver(&s) {
-                log::warn!("bad text input event {s:?}");
-            }
+            requests().deliver_or_log(&s);
         }
         if any {
             ctx.request_repaint();
@@ -775,6 +781,17 @@ mod tests {
         assert_eq!(r.take(7), Some(Some("ranarr".into())));
         assert_eq!(r.take(7), None);
         assert!(r.start(7), "free again");
+    }
+
+    /// A malformed event is logged by its size only, never with what the user typed.
+    #[test]
+    fn bad_event_is_logged_without_its_text() {
+        crate::test_log::init();
+        let mut r = Requests::default();
+        r.deliver_or_log("not an event: secret tag name 9183");
+        let lines = crate::test_log::lines();
+        assert!(lines.iter().any(|l| l == "bad text input event (34 bytes)"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("secret tag name 9183")));
     }
 
     #[test]
