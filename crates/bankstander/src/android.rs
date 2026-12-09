@@ -1,13 +1,14 @@
 //! JNI bridge to `java/dev/bankstander/app/AndroidUi.java`.
 //!
 //! cargo-apk packages no Java code, so `build.rs` compiles that class into a dex that
-//! is embedded here and loaded with `InMemoryDexClassLoader` (API 26+). Rust only calls
-//! static methods and polls for results; Java never calls back into native code.
+//! is embedded here and loaded with `InMemoryDexClassLoader` (API 26+). Rust calls
+//! static methods and polls for results; Java calls back only to write the draft of
+//! unsaved edits when an activity pauses or stops ([`flush_draft`]).
 
 use std::sync::OnceLock;
 
 use jni::objects::{GlobalRef, JClass, JIntArray, JObject, JObjectArray, JString, JValue};
-use jni::{JNIEnv, JavaVM};
+use jni::{JNIEnv, JavaVM, NativeMethod};
 use winit::platform::android::activity::AndroidApp;
 
 static DEX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/dex/classes.dex"));
@@ -29,6 +30,11 @@ pub fn init(app: &AndroidApp) {
     match load(app) {
         Ok(b) => {
             let _ = BRIDGE.set(b);
+            // Before the lifecycle hook that calls it is installed.
+            with_bridge("registerNatives", |env, _, class| {
+                let flush = NativeMethod { name: "flushDraft".into(), sig: "()V".into(), fn_ptr: flush_draft as *mut std::ffi::c_void };
+                env.register_native_methods(class, &[flush])
+            });
             // The window's keyboard mode, the keyboard's height and the lifecycle hook.
             with_bridge("init", |env, b, class| {
                 env.call_static_method(class, "init", "(Landroid/app/Activity;)V", &[JValue::Object(b.activity.as_obj())])?;
@@ -36,6 +42,15 @@ pub fn init(app: &AndroidApp) {
             });
         }
         Err(e) => log::error!("android bridge unavailable: {e}"),
+    }
+}
+
+/// `AndroidUi.flushDraft`: an activity pauses or stops, so the app may lose its process;
+/// writes the draft of unsaved edits (on Java's main thread; the draft is small).
+extern "system" fn flush_draft(_env: JNIEnv, _class: JClass) {
+    // A panic must not cross into Java.
+    if let Err(p) = std::panic::catch_unwind(crate::drafts::flush_installed) {
+        log::error!("writing the draft stopped with an error: {}", crate::app::panic_message(p.as_ref()));
     }
 }
 

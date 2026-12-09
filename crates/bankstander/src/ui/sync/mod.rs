@@ -7,14 +7,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
-#[cfg(test)]
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
 use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
+use crate::drafts::{self, Draft, Found, Keeper};
 use crate::fonts;
 use crate::herb_labels::{LabelLength, LabelSettings};
 use crate::session::{file_path, Session};
@@ -31,6 +32,31 @@ use report::{refusal_line, rel_to};
 
 /// Runs kept in the log, newest first.
 const LOG_LEN: usize = 12;
+
+/// File operations running now (each job counts from its start until its thread ends).
+static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many file operations run now; a restart waits for them (see `drafts`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn jobs_running() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// Counts one running job while it lives (dropped when the job's thread ends, panic or not).
+struct Running;
+
+impl Running {
+    fn start() -> Running {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// An open session and the layout its save uses (where `current/` and the backups are).
 #[derive(Debug, Clone)]
@@ -169,6 +195,11 @@ impl Accounts {
     }
 }
 
+/// The start-up question's note when the draft's source changed since it was written.
+pub(crate) const DRAFT_CHANGED: &str =
+    "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual.";
+/// The start-up question's last line when none of the draft's files can be restored.
+pub(crate) const DRAFT_NOTHING: &str = "None of them can be restored.";
 /// After a restore, when the copy open in the editor was edited while it ran.
 const NOT_RELOADED: &str = "your open copy has unsaved edits and was not reloaded; Discard to see the restored files.";
 /// After a pull or push wrote files of the open session, which has unsaved edits.
@@ -277,6 +308,16 @@ enum Job {
     /// Removing this account from the app (or bringing it back): its run, and whether
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
+    /// The draft found at start-up, and its source read afresh.
+    DraftChecked { draft: Box<Draft>, ws: Box<Workspace> },
+}
+
+/// The start-up question about a draft: the draft, its source as read now, and what
+/// that holds.
+struct DraftAsk {
+    draft: Box<Draft>,
+    ws: Box<Workspace>,
+    found: Found,
 }
 
 /// The open session after a run that wrote some of its files.
@@ -397,6 +438,13 @@ pub struct SyncScreen {
     phone: bool,
     /// The last account read found that root access is missing or refused (Android).
     no_root: bool,
+    /// The draft of unsaved edits.
+    drafts: Arc<Keeper>,
+    /// The start-up question about a draft, while it is asked.
+    draft_ask: Option<DraftAsk>,
+    /// The folder to open once the start-up question is answered (desktop).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    start_dir: Option<PathBuf>,
 }
 
 /// A folder, e.g. "current/u0-1/": relative to `base` (the sync folder) when it is
@@ -434,11 +482,15 @@ fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
     Box::new(Workspace { session: Session::load(fs, &w.layout, w.session.source.clone()), layout: w.layout.clone() })
 }
 
-/// Saves `w`, and reads it back from disk if every write succeeded.
-fn save_run(fs: &dyn Fs, w: &Workspace, title: String) -> (Run, Option<Box<Workspace>>) {
+/// Saves `w`, and reads it back from disk if every write succeeded. Then its edits are
+/// on disk, so their draft goes (here, so it goes even if the app never sees the result).
+fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper) -> (Run, Option<Box<Workspace>>) {
     let result = w.session.save(fs, &w.layout, now()).map_err(Refusal::from);
     let reloaded = match &result {
-        Ok(r) if r.failures == 0 => Some(reread(fs, w)),
+        Ok(r) if r.failures == 0 => {
+            drafts.saved(&w.session.source, w.session.revision());
+            Some(reread(fs, w))
+        }
         _ => None,
     };
     (Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded)
@@ -514,6 +566,7 @@ impl SyncScreen {
         fs: FsMaker,
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
+        drafts: Arc<Keeper>,
     ) -> SyncScreen {
         SyncScreen {
             fs,
@@ -537,6 +590,9 @@ impl SyncScreen {
             fonts_dir,
             phone: cfg!(target_os = "android"),
             no_root: false,
+            drafts,
+            draft_ask: None,
+            start_dir: None,
         }
     }
 
@@ -594,12 +650,60 @@ impl SyncScreen {
         self.job.is_some()
     }
 
+    /// The start: a draft of unsaved edits is asked about before anything else (its
+    /// source is read first, to tell whether it changed or is gone); then `start_dir`
+    /// (desktop: a folder from the command line) is opened, and the accounts read.
+    pub fn begin(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, start_dir: Option<PathBuf>) {
+        self.start_dir = start_dir;
+        match self.drafts.load() {
+            Some(d) => {
+                let draft = Box::new(d);
+                self.start(ctx, "Checking the unsaved edits…", move |fs| {
+                    let ws = Box::new(Workspace { session: Session::load(fs, &draft.layout, draft.source.clone()), layout: draft.layout.clone() });
+                    Job::DraftChecked { draft, ws }
+                });
+            }
+            None => self.after_draft(ctx, ws),
+        }
+    }
+
+    /// What the start does once there is no draft question (left): open the start
+    /// folder, and read the accounts.
+    fn after_draft(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = self.start_dir.take() {
+            self.open_folder(ctx, ws, &dir);
+        }
+        let _ = ws;
+        if !self.busy() {
+            self.refresh_accounts(ctx);
+        }
+    }
+
+    /// How a draft of `w` names its source: "<name>'s game folder", "<name>'s copy", or
+    /// the folder's path.
+    pub fn draft_title(&self, w: &Workspace) -> String {
+        let t = &w.session.source;
+        match t {
+            SaveTarget::Game(a) => format!("{}'s game folder", self.accounts.label(a)),
+            SaveTarget::Folder { dir, .. } => match self.accounts.all().iter().find(|a| t.is_current_of(&w.layout, a)) {
+                Some(a) => format!("{}'s copy", self.accounts.label(a)),
+                None => dir.display().to_string(),
+            },
+        }
+    }
+
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
         let maker = self.fs.clone();
         self.error = None;
         let title = label.to_string();
         let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
-        self.job = Some((label.to_string(), spawn(ctx, move || f(maker.make().as_ref()), on_panic)));
+        let running = Running::start();
+        let job = move || {
+            let _running = running;
+            f(maker.make().as_ref())
+        };
+        self.job = Some((label.to_string(), spawn(ctx, job, on_panic)));
     }
 
     /// Finds the accounts again and reads their files; the names stay as last read.
@@ -715,8 +819,9 @@ impl SyncScreen {
             Action::Save => {
                 let Some(w) = ws.clone() else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+                let drafts = self.drafts.clone();
                 self.start(ctx, "Saving…", move |fs| {
-                    let (run, reloaded) = save_run(fs, &w, title);
+                    let (run, reloaded) = save_run(fs, &w, title, &drafts);
                     Job::Saved { run, reloaded, pushed: None, revision: w.session.revision() }
                 });
             }
@@ -728,9 +833,10 @@ impl SyncScreen {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
                 let (_, next_title) = self.op_titles(&next);
+                let drafts = self.drafts.clone();
                 self.start(ctx, "Saving, then pushing…", move |fs| {
                     let revision = w.session.revision();
-                    let (mut run, reloaded) = save_run(fs, &w, title);
+                    let (mut run, reloaded) = save_run(fs, &w, title, &drafts);
                     if reloaded.is_none() {
                         run.title.push_str("; nothing pushed");
                         return Job::Saved { run, reloaded: None, pushed: None, revision };
@@ -1168,6 +1274,8 @@ impl SyncScreen {
                         Some(w) if w.session.revision() != revision => {
                             w.session.adopt_saved(&new.session);
                             if !w.session.dirty().is_empty() {
+                                // Its draft holds the hashes of the files before the save.
+                                self.drafts.refresh();
                                 let text = format!("{}: {EDITED_WHILE_SAVING}", self.describe(&w.session.source, &w.layout, true));
                                 if let Ok(rep) = &mut run.result {
                                     rep.lines.push(ReportLine { ok: true, text, subject: None });
@@ -1194,7 +1302,14 @@ impl SyncScreen {
                     self.refuse(title, Refusal::EditedMeanwhile(name));
                 }
                 _ => {
-                    if let Some(note) = self.replace(ws, *new, out) {
+                    // Unsaved edits it replaces were discarded (the user confirmed it):
+                    // their draft goes, once they are really gone.
+                    let dropped = ws.as_ref().filter(|w| !w.session.dirty().is_empty()).map(|w| (w.session.source.clone(), w.session.revision()));
+                    let note = self.replace(ws, *new, out);
+                    if let (None, Some((source, revision))) = (&note, dropped) {
+                        self.drafts.discarded(&source, revision);
+                    }
+                    if let Some(note) = note {
                         let mut report = Report::default();
                         report.fail(note);
                         let base = self.delete_layout().sync_dir;
@@ -1244,6 +1359,12 @@ impl SyncScreen {
                 }
                 self.log.insert(0, run);
                 self.show_result = true;
+            }
+            Job::DraftChecked { draft, ws: read } => {
+                let found = drafts::check(&draft, &read.session);
+                self.draft_ask = Some(DraftAsk { draft, ws: read, found });
+                // The accounts are read once the question is answered.
+                refresh = false;
             }
             Job::DeleteAsk { account, plan } => {
                 match plan {
@@ -1317,7 +1438,7 @@ impl SyncScreen {
     pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         let ctx = ui.ctx().clone();
-        let idle = self.job.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && self.backups.is_none() && !self.force_close;
+        let idle = self.job.is_none() && self.draft_ask.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && self.backups.is_none() && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some((label, _)) = &self.job {

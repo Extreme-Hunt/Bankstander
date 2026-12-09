@@ -9,6 +9,7 @@ use eframe::egui;
 use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 
+use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels::{self, LabelSettings};
 use crate::icons::Icons;
 use crate::menus::{self, MenusJob, Refreshed};
@@ -150,6 +151,8 @@ pub struct App {
     menus_source: menus::Source,
     /// How often Back sent the app to the background (see [`App::send_to_background`]).
     backgrounded: u32,
+    /// The draft of unsaved edits (see `drafts`).
+    drafts: Arc<Keeper>,
 }
 
 impl App {
@@ -159,15 +162,9 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
-        #[cfg(not(target_os = "android"))]
-        if let Some(dir) = start_dir {
-            app.sync.open_folder(&cc.egui_ctx, &None, &dir);
-        }
-        #[cfg(target_os = "android")]
-        let _ = start_dir;
-        if !app.sync.busy() {
-            app.sync.refresh_accounts(&cc.egui_ctx);
-        }
+        // The Android lifecycle hook and the restart path write this app's draft.
+        drafts::install(app.drafts.clone());
+        app.begin(&cc.egui_ctx, start_dir);
         app
     }
 
@@ -179,9 +176,11 @@ impl App {
         crate::native_bus::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
         theme::install_fonts(ctx, &fonts);
+        let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir),
+            sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),
+            drafts,
             screen: Screen::Sync,
             swaps_view: SwapsView::default(),
             bank: BankView::default(),
@@ -302,6 +301,26 @@ impl App {
         self.db_rx.is_some()
     }
 
+    /// The start's file work: a draft of unsaved edits is asked about first, then
+    /// `start_dir` is opened and the accounts read (see [`SyncScreen::begin`]).
+    fn begin(&mut self, ctx: &egui::Context, start_dir: Option<PathBuf>) {
+        self.sync.begin(ctx, &self.ws, start_dir);
+    }
+
+    /// Keeps the draft of unsaved edits: the session is offered every frame, and written
+    /// off the UI thread at most every 30 s while it has edits not drafted yet.
+    fn keep_draft(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        match self.drafts.offer(self.ws.as_ref(), |w| self.sync.draft_title(w), now) {
+            Offer::Idle => {}
+            Offer::Wait(secs) => ctx.request_repaint_after_secs(secs as f32),
+            Offer::Due => {
+                let k = self.drafts.clone();
+                std::thread::spawn(move || k.flush());
+            }
+        }
+    }
+
     /// Re-reads the tags after a session was opened, saved or reloaded.
     fn session_changed(&mut self) {
         self.bank.reload(self.ws.as_ref().map(|w| &w.session));
@@ -383,6 +402,13 @@ impl eframe::App for App {
         }
         let _ = storage;
     }
+
+    /// The desktop window closes: unsaved edits are drafted.
+    fn on_exit(&mut self) {
+        if self.drafts.flush() {
+            log::info!("draft written");
+        }
+    }
 }
 
 impl App {
@@ -406,6 +432,9 @@ impl App {
         let back = self.begin_back(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
+        self.apply(ui.ctx(), out);
+        self.keep_draft(ui.ctx());
         if back == Back::Unclaimed {
             self.back_fallback(ui.ctx());
         }

@@ -56,7 +56,7 @@ fn game_file(l: &Layout, a: &AccountId, k: FileKind) -> String {
 
 /// The four accounts' game folders on the phone layout: named prefs and the fixture
 /// swaps; only the main u0 account has entryswapsalt.dat.
-fn accounts_fs() -> (Arc<MemFs>, Layout) {
+pub(super) fn accounts_fs() -> (Arc<MemFs>, Layout) {
     let fs = MemFs::new();
     let l = Layout::android_default();
     for (a, name) in four() {
@@ -68,7 +68,7 @@ fn accounts_fs() -> (Arc<MemFs>, Layout) {
 }
 
 /// The phone's Sync screen (412x915) on `fs`, after its first account read.
-fn phone_on(tag: &str, fs: Arc<MemFs>, l: Layout) -> AppHarness {
+pub(super) fn phone_on(tag: &str, fs: Arc<MemFs>, l: Layout) -> AppHarness {
     let mut h = harness(tag, vec2(412.0, 915.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
@@ -294,7 +294,7 @@ const UNSAVED: &str = "Unsaved changes in Test Main · u0 copy are not included.
 
 /// After a Pull, opens the main account's copy and hides one more ground item in it
 /// without saving.
-fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
+pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     let (fs, l) = accounts_fs();
     let mut h = phone_on(tag, fs.clone(), l.clone());
     press_label(&mut h, "Pull");
@@ -447,7 +447,7 @@ fn delete_enabled(h: &AppHarness) -> bool {
 }
 
 /// Clicks the last button labelled `label` (a dialog's, over the screen's).
-fn press_last(h: &mut AppHarness, label: &str) {
+pub(super) fn press_last(h: &mut AppHarness, label: &str) {
     let n = h.query_all_by_role_and_label(Role::Button, label).last().unwrap_or_else(|| panic!("no {label:?} button"));
     let at = points(h, n.rect()).center();
     click(h, at, PointerButton::Primary);

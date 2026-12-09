@@ -5,6 +5,7 @@ mod android;
 pub(crate) mod add_dialog;
 pub(crate) mod app;
 pub(crate) mod bank_state;
+pub(crate) mod drafts;
 pub(crate) mod fonts;
 pub(crate) mod herb_labels;
 pub(crate) mod icons;
@@ -82,6 +83,12 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         log::warn!("a new activity in a running process: restarting the app");
+        // Unsaved edits are drafted, and a running file operation (a save, say) may end.
+        drafts::before_restart_installed(|d| {
+            // Answers Android's lifecycle calls; nothing is drawn, and nothing of the
+            // half-started app is touched.
+            app.poll_events(Some(d), |_| {});
+        });
         android::restart(&app);
         std::process::exit(0);
     }

@@ -55,13 +55,19 @@ import java.util.HashMap;
 
 /**
  * Small native UI helpers for the Rust app (NativeActivity), loaded from an in-memory dex.
- * Rust calls the static methods through JNI and polls for results; nothing calls back
- * into native code.
+ * Rust calls the static methods through JNI and polls for results. The one call back into
+ * native code is {@link #flushDraft}, when an activity pauses or stops.
  */
 public final class AndroidUi {
     private static final ArrayDeque<String> RESULTS = new ArrayDeque<>();
 
     private AndroidUi() {}
+
+    /**
+     * Writes the draft of the app's unsaved edits (Rust registers it at start-up), so a
+     * process the system ends while the app is in the background keeps them.
+     */
+    private static native void flushDraft();
 
     // The app's colours (docs/superpowers/specs/references/scim-design-tokens.md).
     private static final int PANEL = 0xff221c14;
@@ -432,14 +438,25 @@ public final class AndroidUi {
             }
         }
 
+        /** Drafts the unsaved edits; the app may lose its process from here on. */
+        private static void draft() {
+            try {
+                flushDraft();
+            } catch (UnsatisfiedLinkError e) {
+                // Not registered (the bridge failed to load): nothing to write with.
+            }
+        }
+
         @Override
         public void onActivityPaused(Activity a) {
             end(a);
+            draft();
         }
 
         @Override
         public void onActivityStopped(Activity a) {
             end(a);
+            draft();
         }
 
         @Override

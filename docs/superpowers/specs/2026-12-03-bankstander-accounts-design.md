@@ -384,7 +384,7 @@ Accessible names follow the labels.
 
 ## Addendum (2026-12-09): wording added by the review fixes
 
-**Source:** the review fixes (tasks R2, R3, R5 and R7 of `plans/2026-12-09-review-fixes.md`). This lists the user-facing strings those tasks added or changed, so later changes keep them. Text in `<…>` is filled in: `<name>` a file name, `<key>` an account folder (`<place>-<id>`), `<label>` an account as the Sync screen shows it, `<open>` what is open in the editor (`<label> copy`, `<label> game`, or a folder), `<path>` and `<dir>` paths, `<why>` and `<how>` the reason.
+**Source:** the review fixes (tasks R2, R3, R5, R7 and R8 of `plans/2026-12-09-review-fixes.md`). This lists the user-facing strings those tasks added or changed, so later changes keep them. Text in `<…>` is filled in: `<name>` a file name, `<key>` an account folder (`<place>-<id>`), `<label>` an account as the Sync screen shows it, `<open>` what is open in the editor (`<label> copy`, `<label> game`, or a folder), `<path>` and `<dir>` paths, `<why>` and `<how>` the reason.
 
 **Saving and the open copy (R3):**
 - A save while the session was edited on another screen: "<open>: edits made while saving are kept and not saved yet; Save again to write them."
@@ -411,3 +411,10 @@ Accessible names follow the labels.
 - A game file with no copy to push over it: "<key>: <name> not pushed: its game folder has it but there is no copy <path>; Pull first to make one".
 
 **Swaps (R7):** the free-text option chip reads "+ custom" (it adds an option).
+
+**Drafts (R8):** `<source>` is "<label>'s game folder", "<label>'s copy", or a folder's path, as the draft recorded it; `<time>` is "YYYY-MM-DD HH:MM".
+- The start-up question: "Restore unsaved edits to <source> from <time>?", listing "Unsaved: <name>, …", with "Restore", "Discard draft" and Cancel (which keeps the draft). While the source is read first: "Checking the unsaved edits…".
+- The source changed since: "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual."
+- The source is gone: the title "Unsaved edits to <source> from <time>", the line "<source> is no longer there, so they can't be restored.", and only "Discard draft" and Cancel.
+- Its files could not be read: the same title, "<source> could not be read (<why>), so they can't be restored now. Cancel keeps them for later.", and only "Discard draft" and Cancel.
+- A drafted file is restored only where it is read and understood now (or missing then and now). The others are named before the choice: "<name> is not restored: it can't be edited now (<why>).", "<name> is not restored: the file is no longer there." or "<name> is not restored: its draft is damaged.". If none is left: the title "Unsaved edits to <source> from <time>", the line "None of them can be restored.", and only "Discard draft" and Cancel.

@@ -223,6 +223,32 @@ impl Session {
         self.revision = next_revision();
     }
 
+    /// Applies a draft's edited bytes as unsaved edits (see `drafts`): each file's model
+    /// becomes what its bytes parse to, marked changed, over the file read now. A locked
+    /// file is never made an edit (it is never written), and bytes that don't parse are
+    /// left out; their kinds are returned. The caller decides whether a missing file may
+    /// take a draft (`drafts::check`).
+    pub fn apply_edits<'a>(&mut self, files: impl IntoIterator<Item = (FileKind, &'a [u8])>) -> Vec<FileKind> {
+        let mut bad = Vec::new();
+        for (kind, b) in files {
+            if self.locked_reason(kind).is_some() {
+                bad.push(kind);
+                continue;
+            }
+            let ok = match kind {
+                FileKind::EntrySwaps => parse_sorted(b).map(|f| self.swaps = Parsed::Ok(f)).is_ok(),
+                FileKind::EntrySwapsAlt => parse_sorted(b).map(|f| self.swaps_alt = Parsed::Ok(f)).is_ok(),
+                FileKind::Preferences2 => Prefs::parse(b).map(|p| self.prefs = Parsed::Ok(p)).is_ok(),
+            };
+            if ok {
+                self.mark_changed(kind);
+            } else {
+                bad.push(kind);
+            }
+        }
+        bad
+    }
+
     pub fn swaps(&self) -> &Parsed<SwapFile> {
         &self.swaps
     }
@@ -336,12 +362,13 @@ impl Session {
         let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now)? };
         for kind in FileKind::ALL {
             let name = kind.file_name();
-            let text = if let Some(reason) = self.locked_reason(kind) {
+            let text = if files.iter().any(|(k, _)| *k == kind) {
+                // Its own line came from the write (a file missing on disk too).
+                continue;
+            } else if let Some(reason) = self.locked_reason(kind) {
                 format!("Left as is (not understood): {name}: {reason}")
             } else if !self.original.contains_key(&kind) {
                 format!("Missing, not written: {name}")
-            } else if files.iter().any(|(k, _)| *k == kind) {
-                continue;
             } else {
                 format!("Unchanged: {name}")
             };
@@ -633,6 +660,22 @@ mod tests {
         fs.fail_reads_under(&base);
         assert!(Session::load(&fs, &l, src).nothing_read());
         assert!(!Session::load(&MemFs::new(), &l, SaveTarget::Game(AccountId::fixture(Place::U10))).nothing_read(), "all missing");
+    }
+
+    /// A draft's bytes become unsaved edits over the files as read now; bytes that don't
+    /// parse are left out.
+    #[test]
+    fn apply_edits_makes_unsaved_edits() {
+        let (fs, l) = seeded(PREFS);
+        let src = SaveTarget::Game(AccountId::fixture(Place::U0));
+        let mut edited = Session::load(&fs, &l, src.clone());
+        edited.swaps_mut().unwrap().upsert(new_line());
+        let files = edited.encode().unwrap();
+        let mut s = Session::load(&fs, &l, src);
+        let bad = s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice())).chain([(FileKind::Preferences2, &b"\x06junk"[..])]));
+        assert_eq!(bad, vec![FileKind::Preferences2]);
+        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert_eq!(s.encode().unwrap(), files, "saved as the draft holds them");
     }
 
     #[test]
