@@ -191,6 +191,13 @@ pub fn remove_dir_script(p: &Path) -> String {
     format!("{}rm -rf -- {}", guard(p), q(p))
 }
 
+/// Removes the plain file `p`: refused (exit 1) unless it is a regular file and not a
+/// link, checked in the same script as the `rm`.
+pub fn remove_file_script(p: &Path) -> String {
+    let f = q(p);
+    format!("{}{{ [ -f {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a plain file' >&2; exit 1; }}; rm -f -- {f}", guard(p))
+}
+
 /// Force-stops the game on every profile (u0 and u10), like Force stop in app info.
 pub fn stop_game_script() -> String {
     "am force-stop --user all com.jagex.oldscape.android".to_string()
@@ -770,6 +777,16 @@ impl Fs for RootFs {
         self.run_ok(&remove_dir_script(p)).map(|_| ())
     }
 
+    fn remove_file(&self, p: &Path) -> std::io::Result<()> {
+        if shell_path(p).is_err() || !plain_abs_path(p) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("not removing {}: not a plain absolute path", path_str(p)),
+            ));
+        }
+        self.run_ok(&remove_file_script(p)).map(|_| ())
+    }
+
     /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
     /// trivial command all mean no root.
     fn root_ok(&self) -> bool {
@@ -858,8 +875,9 @@ mod tests {
         assert_eq!(no_symlinks(GAME_FILE), guard);
         let p = Path::new(GAME_FILE);
         type Builder = (&'static str, fn(&Path) -> String);
-        let builders: [Builder; 7] = [
+        let builders: [Builder; 8] = [
             ("read", read_script),
+            ("rm file", remove_file_script),
             ("info", info_script),
             ("list", list_dir_script),
             ("rm", remove_dir_script),
@@ -978,6 +996,18 @@ mod tests {
         assert_eq!(parse_ls(&out), vec!["f.dat"]);
         let (ok, out, err) = sh(&info_script(&p(&file)));
         assert_eq!(interpret_info(ok, out.as_bytes(), &err).unwrap().unwrap().size, 3);
+        // Removing a file: never a folder, never what a link names; the file goes.
+        assert!(!sh(&remove_file_script(&p(&dir))).0, "a folder");
+        assert!(sh(&is_dir_script(&p(&dir))).0);
+        let link = format!("{dir}/link.dat");
+        if sh(&format!("ln -s {} {}", sh_quote(&file), sh_quote(&link))).0 && sh(&format!("[ -L {} ]", sh_quote(&link))).0 {
+            assert!(!sh(&remove_file_script(&p(&link))).0, "a link");
+            assert!(sh(&format!("rm -f -- {}", sh_quote(&link))).0);
+        }
+        assert!(sh(&remove_file_script(&p(&file))).0);
+        let (ok, out, err) = sh(&info_script(&p(&file)));
+        assert!(interpret_info(ok, out.as_bytes(), &err).unwrap().is_none(), "gone");
+        assert!(!sh(&remove_file_script(&p(&file))).0, "a missing file is an error");
         assert!(sh(&remove_dir_script(&p(&root))).0);
         assert!(!sh(&is_dir_script(&p(&root))).0);
         // The namespace probe runs and says one or the other.

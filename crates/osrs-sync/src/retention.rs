@@ -1,0 +1,854 @@
+//! Backup retention: keep every backup ("Forever", the default) or only the last N of
+//! each account's file kind. The choice is `<sync folder>/backup-retention.txt`, so the
+//! phone and the PC share it.
+//!
+//! Pruning deletes only files whose names parse as backups (`backup::parse_backup_name`),
+//! directly in an account's `osrs_backups/<key>/` folder: never a folder, a temporary
+//! file, another name, or anything elsewhere. A backup made by the running operation is
+//! never deleted, and when its name is not among the newest N (a clock set back) none of
+//! its account's backups of that kind are. Removed accounts (`removed-accounts.txt`) are left alone: their backups
+//! are neither counted nor deleted while they are removed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use chrono::NaiveDateTime;
+
+use crate::fs::Fs;
+use crate::layout::{AccountId, FileKind, Layout};
+use crate::ops::{why, Report, ReportLine, Subject};
+
+/// The fewest backups "The last N" keeps.
+pub const MIN_KEEP: u32 = 5;
+/// What "The last N" starts at.
+pub const DEFAULT_LAST: u32 = 20;
+/// The setting's file name in the sync folder.
+pub const FILE: &str = "backup-retention.txt";
+
+/// How many backups of each account's file kind are kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Keep {
+    /// Every backup (the default).
+    #[default]
+    Forever,
+    /// The newest N (at least [`MIN_KEEP`]).
+    Last(u32),
+}
+
+impl Keep {
+    /// The last `n`, or `None` below [`MIN_KEEP`].
+    pub fn last(n: u32) -> Option<Keep> {
+        (n >= MIN_KEEP).then_some(Keep::Last(n))
+    }
+
+    /// What the file says: `forever`, or `last <N>` with N at least [`MIN_KEEP`]. Case,
+    /// surrounding blanks and a byte order mark don't matter; anything else is `None`.
+    pub fn parse(text: &str) -> Option<Keep> {
+        let t = text.trim_start_matches('\u{feff}').trim().to_ascii_lowercase();
+        if t == "forever" {
+            return Some(Keep::Forever);
+        }
+        let n = t.strip_prefix("last")?.trim();
+        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        Keep::last(n.parse().ok()?)
+    }
+
+    /// The file's text: `forever` or `last <N>`, and a newline.
+    pub fn text(&self) -> String {
+        match self {
+            Keep::Forever => "forever\n".into(),
+            Keep::Last(n) => format!("last {n}\n"),
+        }
+    }
+}
+
+/// Where the setting is kept, or `None` when no sync folder is known (then: Forever).
+fn file(l: &Layout) -> Option<PathBuf> {
+    (!l.sync_dir.as_os_str().is_empty()).then(|| l.sync_dir.join(FILE))
+}
+
+/// Why [`try_read`] refuses a file that doesn't say a valid setting.
+pub const NOT_A_SETTING: &str = "it doesn't say forever or last N (N at least 5)";
+
+/// The setting, strictly: a missing file (or no sync folder) is Forever, but a file that
+/// can't be read or doesn't say a valid setting (an N below [`MIN_KEEP`] included) is an
+/// error ([`NOT_A_SETTING`] for the latter). For a step that must not go ahead on a
+/// guess, such as bringing back a removed account, whose confirm depends on it.
+pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<Keep> {
+    let Some(p) = file(l) else { return Ok(Keep::Forever) };
+    match fs.read(&p) {
+        Ok(bytes) => Keep::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, NOT_A_SETTING)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Keep::Forever),
+        Err(e) => Err(e),
+    }
+}
+
+/// The setting. A missing file is Forever. So is one that can't be read or doesn't say
+/// a valid setting (an N below [`MIN_KEEP`] included): that is logged, and nothing is
+/// pruned until a valid setting is saved.
+pub fn read(fs: &dyn Fs, l: &Layout) -> Keep {
+    match try_read(fs, l) {
+        Ok(keep) => keep,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            log::warn!("{FILE} doesn't say a valid setting; keeping every backup");
+            Keep::Forever
+        }
+        Err(e) => {
+            log::warn!("{FILE} could not be read ({e}); keeping every backup");
+            Keep::Forever
+        }
+    }
+}
+
+/// Saves `keep` (atomically, as every write). Refused below [`MIN_KEEP`], and without a
+/// sync folder.
+pub fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
+    if let Keep::Last(n) = keep {
+        if n < MIN_KEEP {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("at least {MIN_KEEP} backups are kept")));
+        }
+    }
+    let p = file(l).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no sync folder chosen"))?;
+    fs.create_dir_all(&l.sync_dir)?;
+    fs.write(&p, keep.text().as_bytes())
+}
+
+/// One backup file: whose, of which file, when (and its `_N` round), and where.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backup {
+    pub account: AccountId,
+    pub kind: FileKind,
+    pub at: NaiveDateTime,
+    pub round: u32,
+    pub path: PathBuf,
+}
+
+/// The backups of `accounts`: every file in their `osrs_backups/<key>/` whose name parses
+/// as a backup (folders so named, temporary files and other names left out).
+pub fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
+    let mut out = Vec::new();
+    for a in accounts {
+        for set in crate::backup::list_backups(fs, l, a) {
+            for (kind, path, _) in set.files {
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path });
+            }
+        }
+    }
+    out
+}
+
+fn kind_order(k: FileKind) -> usize {
+    FileKind::ALL.iter().position(|x| *x == k).unwrap_or(usize::MAX)
+}
+
+/// What keeping `keep` deletes of `backups` (pure: nothing is read or written). For each
+/// account and file kind, the newest N stay (by time, then round, then path, so ties
+/// can't change the answer) and the older ones go, except any in `protected` (the
+/// backups the running operation made or named). Forever deletes none. The result is by
+/// account key, then kind (`FileKind::ALL` order), newest first.
+pub fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
+    let Keep::Last(n) = keep else { return Vec::new() };
+    // Never below the minimum, whatever the caller built.
+    let n = n.max(MIN_KEEP) as usize;
+    let mut groups: BTreeMap<(String, usize), Vec<&Backup>> = BTreeMap::new();
+    for b in backups {
+        groups.entry((b.account.key(), kind_order(b.kind))).or_default().push(b);
+    }
+    let mut doomed = Vec::new();
+    for (_, mut g) in groups {
+        g.sort_by(|x, y| (y.at, y.round, &y.path).cmp(&(x.at, x.round, &x.path)));
+        g.dedup_by(|x, y| x.path == y.path);
+        doomed.extend(g.into_iter().skip(n).filter(|b| !protected.contains(&b.path)).cloned());
+    }
+    doomed
+}
+
+/// Whether `b` may be deleted: a file directly in its account's `osrs_backups/<key>/`,
+/// in a known sync folder, whose name parses as exactly this backup.
+fn deletable(l: &Layout, b: &Backup) -> bool {
+    if l.sync_dir.as_os_str().is_empty() {
+        return false;
+    }
+    let dir = l.backup_dir_for(&b.account);
+    let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    b.path.parent() == Some(dir.as_path())
+        && dir.parent() == Some(l.backups_root().as_path())
+        && crate::backup::parse_backup_name(&name) == Some((b.kind, b.at, b.round))
+}
+
+/// Deletes `doomed` (each checked again: see `deletable`, and not a folder), and says so
+/// in `rep`: a line per account and kind naming the files deleted, a failed line per
+/// file that could not be (counted in `prune_failures` too, so that it never makes the
+/// operation before the prune fail).
+pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
+    let mut gone: Vec<(AccountId, FileKind, Vec<String>)> = Vec::new();
+    for b in doomed {
+        if !deletable(l, b) || fs.is_dir(&b.path) {
+            rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
+            continue;
+        }
+        if let Err(e) = fs.remove_file(&b.path) {
+            rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
+            continue;
+        }
+        log::info!("deleted the old backup {}", b.path.display());
+        let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match gone.iter_mut().find(|g| g.0 == b.account && g.1 == b.kind) {
+            Some(g) => g.2.push(name),
+            None => gone.push((b.account.clone(), b.kind, vec![name])),
+        }
+    }
+    for (account, kind, files) in gone {
+        let text = format!("{}: deleted old backups of {}: {}", account.key(), kind.file_name(), files.join(", "));
+        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Pruned { account, kind, files }) });
+    }
+}
+
+/// The account whose backup folder `dir` is (`osrs_backups/<key>`), if it is one.
+fn account_of(l: &Layout, dir: &Path) -> Option<AccountId> {
+    if dir.parent() != Some(l.backups_root().as_path()) {
+        return None;
+    }
+    let a = AccountId::from_key(&dir.file_name()?.to_string_lossy())?;
+    (l.backup_dir_for(&a) == dir).then_some(a)
+}
+
+/// After an operation that reported `rep`: if it made backups and the setting is "The
+/// last N", deletes the oldest backups beyond N of each account it backed up (removed
+/// ones left alone), never one it made or named, and adds what it deleted to `rep`. An
+/// account's kind in which a backup it made is not among the newest N by name (a clock
+/// set back) is left alone, with a note in `rep`.
+pub fn after(fs: &dyn Fs, l: &Layout, rep: &mut Report) {
+    after_keeping(fs, l, rep, &[]);
+}
+
+/// [`after`], keeping `also` too (a restore's own source set).
+pub fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[PathBuf]) {
+    let mut made = Vec::new();
+    let mut protected: BTreeSet<PathBuf> = also.iter().cloned().collect();
+    for line in &rep.lines {
+        match &line.subject {
+            Some(Subject::Backup(p)) | Some(Subject::BackedUp { to: p, made: true, .. }) => {
+                made.push(p.clone());
+                protected.insert(p.clone());
+            }
+            Some(Subject::BackupThere(p)) | Some(Subject::BackedUp { to: p, made: false, .. }) => {
+                protected.insert(p.clone());
+            }
+            _ => {}
+        }
+    }
+    if made.is_empty() {
+        return;
+    }
+    let keep = read(fs, l);
+    if keep == Keep::Forever {
+        return;
+    }
+    let removed = match crate::removed::try_read(fs, l) {
+        Ok(r) => r,
+        Err(e) => {
+            log::warn!("removed-accounts.txt could not be read ({e}); no old backups deleted");
+            return;
+        }
+    };
+    let mut touched: Vec<AccountId> = Vec::new();
+    for a in made.iter().filter_map(|p| p.parent().and_then(|d| account_of(l, d))) {
+        if !removed.contains(&a) && !touched.contains(&a) {
+            touched.push(a);
+        }
+    }
+    let backups = list(fs, l, &touched);
+    let mut doomed = plan(&backups, keep, &protected);
+    // A clock set back names a fresh backup older than the ones kept: pruning its group
+    // would make the next run delete it. Such a group is left alone, and Results says so.
+    let set_back = made_but_not_newest(&backups, keep, &made);
+    doomed.retain(|b| !set_back.contains(&(b.account.clone(), b.kind)));
+    for (account, kind) in set_back {
+        let text = format!(
+            "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
+            account.key(),
+            kind.file_name()
+        );
+        log::warn!("{text}");
+        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::PruneSkipped { account, kind }) });
+    }
+    delete(fs, l, &doomed, rep);
+    for a in &touched {
+        remove_stale_temps(fs, l, a, SystemTime::now());
+    }
+}
+
+/// How old a backup's leftover temporary file must be before a prune removes it: a write
+/// in progress finishes (or removes its own) well within this.
+pub const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// Removes, from `a`'s `osrs_backups/<key>/`, the temporary files a crash left there mid
+/// backup: plain files named exactly `<a parsed backup name>.osrs-tmp` (see
+/// `fs::TMP_SUFFIX`) last modified at least [`STALE_TMP_AGE`] before `now`. One whose
+/// age can't be told is kept. Only logged: they are in no listing the user sees.
+pub fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
+    let dir = l.backup_dir_for(a);
+    if l.sync_dir.as_os_str().is_empty() || dir.parent() != Some(l.backups_root().as_path()) {
+        return;
+    }
+    let names = match fs.list_dir(&dir) {
+        Ok(n) => n,
+        Err(e) => {
+            log::warn!("could not list {} for leftover temporary files: {e}", dir.display());
+            return;
+        }
+    };
+    for name in names {
+        let leftover = name.strip_suffix(crate::fs::TMP_SUFFIX).is_some_and(|b| crate::backup::parse_backup_name(b).is_some());
+        let path = dir.join(&name);
+        if !leftover || fs.is_dir(&path) {
+            continue;
+        }
+        let stale = match fs.info(&path) {
+            Ok(Some(info)) => info.modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= STALE_TMP_AGE),
+            _ => false,
+        };
+        if !stale {
+            continue;
+        }
+        match fs.remove_file(&path) {
+            Ok(()) => log::info!("removed the leftover temporary file {}", path.display()),
+            Err(e) => log::warn!("could not remove the leftover temporary file {}: {e}", path.display()),
+        }
+    }
+}
+
+/// The accounts and kinds of `backups` in which a backup in `made` (the running
+/// operation's) is not among the newest N by name: the device clock must be set back.
+/// For Forever, none.
+fn made_but_not_newest(backups: &[Backup], keep: Keep, made: &[PathBuf]) -> Vec<(AccountId, FileKind)> {
+    let Keep::Last(n) = keep else { return Vec::new() };
+    let n = n.max(MIN_KEEP) as usize;
+    let mut out: Vec<(AccountId, FileKind)> = Vec::new();
+    for m in backups.iter().filter(|b| made.contains(&b.path)) {
+        let newer = backups
+            .iter()
+            .filter(|x| x.account == m.account && x.kind == m.kind && (x.at, x.round, &x.path) > (m.at, m.round, &m.path))
+            .count();
+        let group = (m.account.clone(), m.kind);
+        if newer >= n && !out.contains(&group) {
+            out.push(group);
+        }
+    }
+    out
+}
+
+/// Whose backups a preview lists.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// Every account that isn't removed.
+    All,
+    /// This one account, removed or not (it is being brought back).
+    Account(&'a AccountId),
+}
+
+/// Whether the folder `dir` is there, told by `info` (which says "missing" only when it
+/// surely is: on the phone, by the script's marker), never by a failed listing or
+/// `is_dir` alone. Something there that isn't a folder, or a check that fails, is an
+/// error.
+fn folder_there(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
+    match fs.info(dir)? {
+        None => Ok(false),
+        Some(_) if fs.is_dir(dir) => Ok(true),
+        Some(_) => Err(io::Error::other(format!("{} is not a folder, or could not be checked", dir.display()))),
+    }
+}
+
+/// The backups of `scope`, like [`list`] but strict: a listing or a check that fails is
+/// an error ("Could not read …: <why>"), never "nothing there", so a preview can't
+/// miss backups it would then delete unasked. A missing `osrs_backups/` or account
+/// folder (see `folder_there`) has none.
+fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, String> {
+    let unreadable = |e: io::Error| format!("Could not read the backups: {}", why(&e));
+    let removed = match scope {
+        Scope::All => crate::removed::try_read(fs, l).map_err(|e| format!("Could not read removed-accounts.txt: {}", why(&e)))?,
+        Scope::Account(_) => BTreeSet::new(),
+    };
+    let root = l.backups_root();
+    if !folder_there(fs, &root).map_err(unreadable)? {
+        return Ok(Vec::new());
+    }
+    let keys = fs.list_dir(&root).map_err(unreadable)?;
+    let mut out = Vec::new();
+    for key in keys {
+        let Some(a) = AccountId::from_key(&key) else { continue };
+        let wanted = match scope {
+            Scope::All => !removed.contains(&a),
+            Scope::Account(only) => *only == a,
+        };
+        let dir = l.backup_dir_for(&a);
+        if !wanted || !folder_there(fs, &dir).map_err(unreadable)? {
+            continue;
+        }
+        let names = fs.list_dir(&dir).map_err(unreadable)?;
+        for name in names {
+            let Some((kind, at, round)) = crate::backup::parse_backup_name(&name) else { continue };
+            let path = dir.join(&name);
+            if fs.is_dir(&path) {
+                continue;
+            }
+            match fs.info(&path) {
+                Ok(Some(_)) => out.push(Backup { account: a.clone(), kind, at, round, path }),
+                Ok(None) => {}
+                Err(e) => return Err(unreadable(e)),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What keeping `keep` would delete now, across every account that counts (removed ones
+/// left out); nothing for Forever. An error says what could not be read: then nothing
+/// may be saved or deleted on its word.
+pub fn preview(fs: &dyn Fs, l: &Layout, keep: Keep) -> Result<Vec<Backup>, String> {
+    preview_in(fs, l, keep, Scope::All)
+}
+
+/// [`preview`] of `scope` only.
+pub fn preview_in(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope) -> Result<Vec<Backup>, String> {
+    if keep == Keep::Forever {
+        return Ok(Vec::new());
+    }
+    Ok(plan(&list_strict(fs, l, scope)?, keep, &BTreeSet::new()))
+}
+
+/// Deletes the backups in `shown` (what a confirm listed) that keeping `keep` still
+/// deletes in `scope` now, and says so in `rep`: never one the user wasn't shown.
+pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &[PathBuf], rep: &mut Report) {
+    if shown.is_empty() {
+        return;
+    }
+    match preview_in(fs, l, keep, scope) {
+        Ok(now) => {
+            let doomed: Vec<Backup> = now.into_iter().filter(|b| shown.contains(&b.path)).collect();
+            delete(fs, l, &doomed, rep);
+        }
+        Err(e) => rep.fail(format!("{e}; no old backups deleted")),
+    }
+}
+
+/// Saves `keep` and then deletes the backups it no longer keeps, but only those in
+/// `shown` (what the confirm listed) that it still would delete now: never one the user
+/// wasn't shown. Nothing is deleted if the setting can't be saved.
+pub fn apply(fs: &dyn Fs, l: &Layout, keep: Keep, shown: &[PathBuf]) -> Report {
+    let mut rep = Report::default();
+    if !fs.root_ok() {
+        rep.fail(crate::ops::NO_ROOT.into());
+        return rep;
+    }
+    if let Err(e) = write(fs, l, keep) {
+        rep.fail(format!("Could not save the setting: {}; nothing deleted", why(&e)));
+        return rep;
+    }
+    rep.ok(match keep {
+        Keep::Forever => "Keep backups: Forever".into(),
+        Keep::Last(n) => format!("Keep backups: the last {n}"),
+    });
+    delete_listed(fs, l, keep, Scope::All, shown, &mut rep);
+    rep
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::tests::{a, b, c, layout, norm};
+    use crate::fs::MemFs;
+    use chrono::NaiveDate;
+
+    fn at(day: u32, h: u32) -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, 0, 0).unwrap()
+    }
+
+    fn name(kind: FileKind, t: NaiveDateTime, round: u32) -> String {
+        let stem = kind.file_name().strip_suffix(".dat").unwrap();
+        let r = if round > 1 { format!("_{round}") } else { String::new() };
+        format!("{stem}_{}{r}.dat", t.format("%Y%m%d_%H%M%S"))
+    }
+
+    fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: NaiveDateTime, round: u32) -> Backup {
+        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(name(kind, t, round)) }
+    }
+
+    /// `n` backups of `kind` for `acct`, one a day from 1 November, put in `fs`.
+    fn seed(fs: &MemFs, l: &Layout, acct: &AccountId, kind: FileKind, n: u32) -> Vec<Backup> {
+        (1..=n)
+            .map(|d| {
+                let b = backup(l, acct, kind, at(d, 10), 1);
+                fs.put(&norm(&b.path), format!("{d}").as_bytes());
+                b
+            })
+            .collect()
+    }
+
+    fn put_setting(fs: &MemFs, l: &Layout, text: &str) {
+        fs.put(&norm(&l.sync_dir.join(FILE)), text.as_bytes());
+    }
+
+    #[test]
+    fn the_setting_reads_and_writes_with_a_minimum_of_5() {
+        assert_eq!(Keep::parse("forever"), Some(Keep::Forever));
+        assert_eq!(Keep::parse("\u{feff}  Last 20 \r\n"), Some(Keep::Last(20)));
+        assert_eq!(Keep::parse("last 5"), Some(Keep::Last(5)));
+        for bad in ["last 4", "last 0", "last", "last -6", "last 5x", "20", "", "keep all", "last 99999999999"] {
+            assert_eq!(Keep::parse(bad), None, "{bad:?}");
+        }
+        assert_eq!(Keep::last(4), None);
+        assert_eq!(Keep::last(5), Some(Keep::Last(5)));
+        assert_eq!(Keep::Last(20).text(), "last 20\n");
+        let fs = MemFs::new();
+        let l = layout();
+        assert_eq!(read(&fs, &l), Keep::Forever, "missing: Forever");
+        write(&fs, &l, Keep::Last(7)).unwrap();
+        assert_eq!(fs.get(&norm(&l.sync_dir.join(FILE))).unwrap(), b"last 7\n");
+        assert_eq!(read(&fs, &l), Keep::Last(7));
+        // Below 5 is refused, and the file stays as it was.
+        assert_eq!(write(&fs, &l, Keep::Last(4)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(read(&fs, &l), Keep::Last(7));
+        write(&fs, &l, Keep::Forever).unwrap();
+        assert_eq!(read(&fs, &l), Keep::Forever);
+        // No sync folder: Forever, and nothing can be saved.
+        let none = Layout::windows_default(PathBuf::new());
+        assert_eq!(read(&fs, &none), Keep::Forever);
+        assert!(write(&fs, &none, Keep::Last(9)).is_err());
+    }
+
+    /// A file that says nothing valid (a hand edit to 3, junk) or can't be read is
+    /// Forever, so nothing is pruned on its word.
+    #[test]
+    fn a_corrupt_or_unreadable_setting_is_forever() {
+        let fs = MemFs::new();
+        let l = layout();
+        for junk in ["last 3", "keep 20", "\u{0}\u{1}"] {
+            put_setting(&fs, &l, junk);
+            assert_eq!(read(&fs, &l), Keep::Forever, "{junk:?}");
+            // Read strictly, it is an error, never a guess.
+            let e = try_read(&fs, &l).unwrap_err();
+            assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, NOT_A_SETTING.to_string()), "{junk:?}");
+        }
+        seed(&fs, &l, &a(), FileKind::EntrySwaps, 9);
+        put_setting(&fs, &l, "last 3");
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(l.backup_dir_for(&a()).join("x"))) });
+        after(&fs, &l, &mut rep);
+        assert_eq!(list(&fs, &l, &[a()]).len(), 9, "nothing deleted");
+        put_setting(&fs, &l, "last 5");
+        assert_eq!(try_read(&fs, &l).unwrap(), Keep::Last(5));
+        fs.fail_reads_under(&norm(&l.sync_dir.join(FILE)));
+        assert_eq!(read(&fs, &l), Keep::Forever);
+        assert!(try_read(&fs, &l).is_err(), "unreadable: an error");
+        // Missing, or no sync folder: Forever either way.
+        assert_eq!(try_read(&MemFs::new(), &l).unwrap(), Keep::Forever);
+        assert_eq!(try_read(&fs, &Layout::windows_default(PathBuf::new())).unwrap(), Keep::Forever);
+    }
+
+    /// A prune also removes a backup's temporary file that a crash left in the account's
+    /// folder, once it is old enough to be no write in progress; nothing else.
+    #[test]
+    fn a_prune_removes_stale_leftover_temporary_files_only() {
+        let fs = MemFs::new();
+        let l = layout();
+        put_setting(&fs, &l, "last 5");
+        seed(&fs, &l, &a(), FileKind::EntrySwaps, 3);
+        let dir = norm(&l.backup_dir_for(&a()));
+        let now = SystemTime::now();
+        let hour_ago = now - Duration::from_secs(3600);
+        let put = |p: &str, t: Option<SystemTime>| {
+            fs.put(p, b"part");
+            if let Some(t) = t {
+                fs.set_modified(p, t);
+            }
+            p.to_string()
+        };
+        let stale = put(&format!("{dir}/entryswaps_20261101_100000.dat.osrs-tmp"), Some(hour_ago));
+        let stale_round = put(&format!("{dir}/preferences2_20261101_100000_2.dat.osrs-tmp"), Some(hour_ago));
+        let fresh = put(&format!("{dir}/entryswaps_20261102_100000.dat.osrs-tmp"), Some(now - Duration::from_secs(60)));
+        let ageless = put(&format!("{dir}/entryswaps_20261103_100000.dat.osrs-tmp"), None);
+        let kept_names = [
+            put(&format!("{dir}/notes.txt.osrs-tmp"), Some(hour_ago)),
+            put(&format!("{dir}/entryswaps_20261104_100000.dat.osrs-tmp.bak"), Some(hour_ago)),
+            put(&format!("{dir}/entryswaps_20261104_100000.dat.OSRS-TMP"), Some(hour_ago)),
+            put(&format!("{dir}/entryswaps.dat.osrs-tmp"), Some(hour_ago)),
+        ];
+        let folder = format!("{dir}/entryswaps_20261105_100000.dat.osrs-tmp");
+        fs.mkdir(&folder);
+        let other = put(&format!("{}/entryswaps_20261101_100000.dat.osrs-tmp", norm(&l.backup_dir_for(&b()))), Some(hour_ago));
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(l.backup_dir_for(&a()).join("x"))) });
+        after(&fs, &l, &mut rep);
+        assert!(fs.get(&stale).is_none() && fs.get(&stale_round).is_none(), "stale leftovers removed");
+        assert!(fs.get(&fresh).is_some(), "maybe a write in progress");
+        assert!(fs.get(&ageless).is_some(), "age unknown: kept");
+        assert!(kept_names.iter().all(|p| fs.get(p).is_some()), "other names kept");
+        assert!(fs.is_dir(Path::new(&folder)), "a folder is kept");
+        assert!(fs.get(&other).is_some(), "an account the run didn't back up is left alone");
+        assert_eq!(list(&fs, &l, &[a()]).len(), 3, "no backup deleted");
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+        // One that can't be removed is only logged.
+        let locked = put(&format!("{dir}/entryswaps_20261106_100000.dat.osrs-tmp"), Some(hour_ago));
+        fs.fail_writes_under(&locked);
+        after(&fs, &l, &mut rep);
+        assert!(fs.get(&locked).is_some());
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+    }
+
+    /// N counts per account and per kind: each keeps its own newest N.
+    #[test]
+    fn plan_counts_per_account_and_kind() {
+        let fs = MemFs::new();
+        let l = layout();
+        let a_swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 8);
+        let a_prefs = seed(&fs, &l, &a(), FileKind::Preferences2, 5);
+        let b_swaps = seed(&fs, &l, &b(), FileKind::EntrySwaps, 6);
+        let c_alt = seed(&fs, &l, &c(), FileKind::EntrySwapsAlt, 3);
+        let all = list(&fs, &l, &[a(), b(), c()]);
+        assert_eq!(all.len(), 8 + 5 + 6 + 3);
+        let doomed = plan(&all, Keep::Last(5), &BTreeSet::new());
+        // a: the 3 oldest entryswaps (newest first); its 5 preferences2 stay; b: its oldest.
+        let mut want = vec![a_swaps[2].clone(), a_swaps[1].clone(), a_swaps[0].clone(), b_swaps[0].clone()];
+        // b's key sorts before a's ("u0-1…" before "u0-8…"), whatever the order.
+        want.sort_by_key(|x| x.account.key());
+        assert_eq!(doomed, want);
+        assert!(!doomed.iter().any(|d| a_prefs.contains(d) || c_alt.contains(d)));
+        assert!(plan(&all, Keep::Forever, &BTreeSet::new()).is_empty(), "Forever deletes none");
+        assert!(plan(&all, Keep::Last(8), &BTreeSet::new()).is_empty());
+        // A Last below the minimum from a caller still keeps 5.
+        assert_eq!(plan(&all, Keep::Last(1), &BTreeSet::new()), want);
+        // The same answer in any input order.
+        let mut shuffled = all.clone();
+        shuffled.reverse();
+        assert_eq!(plan(&shuffled, Keep::Last(5), &BTreeSet::new()), want);
+    }
+
+    /// Two backups in the same second: the round decides (round 2 is newer).
+    #[test]
+    fn plan_breaks_ties_by_round() {
+        let l = layout();
+        let mut all: Vec<Backup> = (1..=5).map(|d| backup(&l, &a(), FileKind::EntrySwaps, at(d + 1, 10), 1)).collect();
+        all.push(backup(&l, &a(), FileKind::EntrySwaps, at(1, 10), 2));
+        all.push(backup(&l, &a(), FileKind::EntrySwaps, at(1, 10), 1));
+        let doomed = plan(&all, Keep::Last(6), &BTreeSet::new());
+        assert_eq!(doomed, vec![backup(&l, &a(), FileKind::EntrySwaps, at(1, 10), 1)]);
+    }
+
+    /// A backup in `protected` (made or named by the running operation) is never
+    /// deleted, even when it is among the oldest.
+    #[test]
+    fn plan_never_deletes_a_protected_backup() {
+        let fs = MemFs::new();
+        let l = layout();
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 7);
+        let protected = BTreeSet::from([swaps[0].path.clone()]);
+        let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &protected);
+        assert_eq!(doomed, vec![swaps[1].clone()]);
+    }
+
+    /// Only names that parse as backups count, and only they are deleted: other names,
+    /// temporary files, folders named like backups and other folders stay.
+    #[test]
+    fn only_parsed_backup_files_count_or_go() {
+        let fs = MemFs::new();
+        let l = layout();
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 6);
+        let dir = norm(&l.backup_dir_for(&a()));
+        let others = [
+            format!("{dir}/notes.txt"),
+            format!("{dir}/entryswaps_u0_20261101_100000.dat"),
+            format!("{dir}/entryswaps_20261001_100000.dat.osrs-tmp"),
+            format!("{dir}/entryswaps.dat"),
+            format!("{}/osrs_backups/stuff/entryswaps_20261001_100000.dat", norm(&l.sync_dir)),
+            format!("{}/entryswaps_20261001_100000.dat", norm(&l.backups_root())),
+        ];
+        for o in &others {
+            fs.put(o, b"keep me");
+        }
+        fs.mkdir(&format!("{dir}/entryswaps_20261002_100000.dat"));
+        put_setting(&fs, &l, "last 5");
+        let shown: Vec<PathBuf> = preview(&fs, &l, Keep::Last(5)).unwrap().into_iter().map(|b| b.path).collect();
+        assert_eq!(shown, vec![swaps[0].path.clone()], "6 parsed files: only the oldest");
+        let rep = apply(&fs, &l, Keep::Last(5), &shown);
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(fs.get(&norm(&swaps[0].path)).is_none());
+        for o in &others {
+            assert_eq!(fs.get(o).unwrap(), b"keep me", "{o}");
+        }
+        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000.dat"))));
+        // A path that isn't in an account's own folder is refused even if asked.
+        let stray = Backup { path: PathBuf::from(&others[4]), ..swaps[1].clone() };
+        let mut rep = Report::default();
+        delete(&fs, &l, &[stray], &mut rep);
+        assert_eq!(rep.failures, 1);
+        assert_eq!(fs.get(&others[4]).unwrap(), b"keep me");
+    }
+
+    /// Applying a smaller N saves it first, then deletes only what the confirm listed and
+    /// is still to go; removed accounts are left alone.
+    #[test]
+    fn apply_saves_then_deletes_only_what_was_shown() {
+        let fs = MemFs::new();
+        let l = layout();
+        let a_swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 8);
+        let c_swaps = seed(&fs, &l, &c(), FileKind::EntrySwaps, 9);
+        crate::removed::set_removed(&fs, &l, &c(), true).unwrap();
+        let doomed = preview(&fs, &l, Keep::Last(5)).unwrap();
+        assert_eq!(doomed, vec![a_swaps[2].clone(), a_swaps[1].clone(), a_swaps[0].clone()], "removed account not counted");
+        // Only two of them were shown.
+        let shown = vec![a_swaps[2].path.clone(), a_swaps[1].path.clone()];
+        let rep = apply(&fs, &l, Keep::Last(5), &shown);
+        assert_eq!(read(&fs, &l), Keep::Last(5));
+        assert!(fs.get(&norm(&a_swaps[0].path)).is_some(), "not shown: kept");
+        assert!(fs.get(&norm(&a_swaps[1].path)).is_none() && fs.get(&norm(&a_swaps[2].path)).is_none());
+        assert!(c_swaps.iter().all(|x| fs.get(&norm(&x.path)).is_some()), "removed account untouched");
+        let files = vec![name(FileKind::EntrySwaps, at(3, 10), 1), name(FileKind::EntrySwaps, at(2, 10), 1)];
+        assert_eq!(rep.lines.last().unwrap().subject, Some(Subject::Pruned { account: a(), kind: FileKind::EntrySwaps, files }));
+        // The setting can't be saved: nothing deleted.
+        fs.fail_writes_under(&norm(&l.sync_dir.join(FILE)));
+        let rep = apply(&fs, &l, Keep::Last(6), &[a_swaps[0].path.clone()]);
+        assert_eq!(rep.failures, 1);
+        assert!(rep.lines[0].text.starts_with("Could not save the setting: "), "{:?}", rep.lines);
+        assert!(fs.get(&norm(&a_swaps[0].path)).is_some());
+        // Without root nothing is done.
+        fs.set_root(false);
+        assert_eq!(apply(&fs, &l, Keep::Forever, &[]).lines[0].text, crate::ops::NO_ROOT);
+    }
+
+    /// A file that won't go is a failed line; the others still go.
+    #[test]
+    fn a_failed_delete_is_reported() {
+        let fs = MemFs::new();
+        let l = layout();
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 7);
+        fs.fail_writes_under(&norm(&swaps[0].path));
+        let mut rep = Report::default();
+        delete(&fs, &l, &plan(&list(&fs, &l, &[a()]), Keep::Last(5), &BTreeSet::new()), &mut rep);
+        assert_eq!(rep.failures, 1);
+        assert_eq!((rep.prune_failures, rep.op_failures()), (1, 0), "a prune failure, not the operation's");
+        assert!(rep.lines[0].text.starts_with(&format!("Could not delete the old backup {}: ", swaps[0].path.display())));
+        assert!(fs.get(&norm(&swaps[0].path)).is_some() && fs.get(&norm(&swaps[1].path)).is_none());
+    }
+
+    /// A preview never reads a failed listing or check as "no backups": the backups
+    /// folder, an account's folder or one file's check failing is an error, and `apply`
+    /// with a listed backup then deletes nothing.
+    #[test]
+    fn a_preview_reports_what_it_could_not_read() {
+        let l = layout();
+        let blocked = |prefix: &str| {
+            let fs = MemFs::new();
+            seed(&fs, &l, &a(), FileKind::EntrySwaps, 8);
+            fs.fail_reads_under(prefix);
+            preview(&fs, &l, Keep::Last(5))
+        };
+        let dir = norm(&l.backup_dir_for(&a()));
+        let file = format!("{dir}/{}", name(FileKind::EntrySwaps, at(4, 10), 1));
+        for prefix in [norm(&l.backups_root()), dir.clone(), file] {
+            let e = blocked(&prefix).unwrap_err();
+            assert!(e.starts_with("Could not read the backups: MemFs: "), "{prefix}: {e}");
+        }
+        // Nothing there at all is no error.
+        assert_eq!(preview(&MemFs::new(), &l, Keep::Last(5)), Ok(Vec::new()));
+        // A bring-back preview sees the removed account, and only it.
+        let fs = MemFs::new();
+        let a_swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 7);
+        seed(&fs, &l, &c(), FileKind::EntrySwaps, 7);
+        crate::removed::set_removed(&fs, &l, &a(), true).unwrap();
+        let only_a = preview_in(&fs, &l, Keep::Last(5), Scope::Account(&a())).unwrap();
+        assert_eq!(only_a, vec![a_swaps[1].clone(), a_swaps[0].clone()]);
+        // A listing that fails between the confirm and the delete deletes nothing.
+        fs.fail_reads_under(&dir);
+        let mut rep = Report::default();
+        delete_listed(&fs, &l, Keep::Last(5), Scope::Account(&a()), &[a_swaps[0].path.clone()], &mut rep);
+        assert_eq!(rep.failures, 1);
+        assert!(rep.lines[0].text.ends_with("; no old backups deleted"), "{:?}", rep.lines);
+        assert!(fs.get(&norm(&a_swaps[0].path)).is_some());
+    }
+
+    /// A `MemFs` that answers as `RootFs` does: a missing folder's listing fails as a
+    /// plain error (su's), not `NotFound`; and a check of `flaky` fails (`info` an
+    /// error, `is_dir` false), as a refused or timed-out `su` does.
+    struct RootLike {
+        fs: MemFs,
+        flaky: Option<PathBuf>,
+    }
+
+    impl Fs for RootLike {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+            self.fs.read(p)
+        }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+            self.fs.write(p, d)
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> {
+            if self.flaky.as_deref() == Some(p) {
+                return Err(io::Error::other("su: timed out"));
+            }
+            self.fs.info(p)
+        }
+        fn is_dir(&self, p: &Path) -> bool {
+            self.flaky.as_deref() != Some(p) && self.fs.is_dir(p)
+        }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.fs.create_dir_all(p)
+        }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
+            self.fs.fix_app_perms(p)
+        }
+        fn game_running(&self) -> io::Result<bool> {
+            self.fs.game_running()
+        }
+        fn stop_game(&self) -> io::Result<()> {
+            self.fs.stop_game()
+        }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+            self.fs.list_dir(p).map_err(|e| if e.kind() == io::ErrorKind::NotFound { io::Error::other("su command failed: ls: No such file or directory") } else { e })
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.fs.remove_dir_all(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            self.fs.remove_file(p)
+        }
+    }
+
+    /// No `osrs_backups/` yet (on the phone its listing fails as a plain error): no
+    /// backups, so "The last N" can be saved.
+    #[test]
+    fn a_missing_backups_folder_is_no_backups_on_the_phone_too() {
+        let l = layout();
+        let fs = RootLike { fs: MemFs::new(), flaky: None };
+        assert!(fs.list_dir(&l.backups_root()).is_err_and(|e| e.kind() != io::ErrorKind::NotFound), "as RootFs");
+        assert_eq!(preview(&fs, &l, Keep::Last(5)), Ok(Vec::new()));
+        let rep = apply(&fs, &l, Keep::Last(5), &[]);
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+        assert_eq!(read(&fs, &l), Keep::Last(5));
+        assert_eq!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&a())), Ok(Vec::new()));
+    }
+
+    /// An account folder whose check fails is an error, never "no folder": the account
+    /// isn't left out of the confirm (and pruned later unasked), and nothing is deleted.
+    #[test]
+    fn a_failed_check_of_an_account_folder_is_an_error() {
+        let l = layout();
+        let mem = MemFs::new();
+        let a_swaps = seed(&mem, &l, &a(), FileKind::EntrySwaps, 8);
+        seed(&mem, &l, &c(), FileKind::EntrySwaps, 8);
+        let fs = RootLike { fs: mem, flaky: Some(l.backup_dir_for(&c())) };
+        let e = preview(&fs, &l, Keep::Last(5)).unwrap_err();
+        assert!(e.starts_with("Could not read the backups: su: timed out"), "{e}");
+        assert!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&c())).is_err(), "bring-back too");
+        // The account checked fine still previews alone.
+        assert_eq!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&a())).unwrap().len(), 3);
+        let rep = apply(&fs, &l, Keep::Last(5), &[a_swaps[0].path.clone()]);
+        assert!(rep.lines.iter().any(|x| !x.ok && x.text.ends_with("; no old backups deleted")), "{:?}", rep.lines);
+        assert!(fs.fs.get(&norm(&a_swaps[0].path)).is_some(), "nothing deleted");
+    }
+}

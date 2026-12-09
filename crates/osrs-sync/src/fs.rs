@@ -27,6 +27,14 @@ pub trait Fs {
     /// after checking that `p` is exactly an account's `users/<id>` folder, its
     /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
+    /// Removes the plain file `p` (never a folder or a link). Only backup retention calls
+    /// this: `retention::delete`, after checking that `p` is a parsed backup directly in
+    /// an account's `osrs_backups/<key>` folder, and `retention::remove_stale_temps`, for a
+    /// backup's leftover temporary file (`<parsed backup name>.osrs-tmp`) there. An `Fs` that can't remove
+    /// files refuses (the default).
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))
+    }
     /// Whether the root access this `Fs` needs works: `su` runs and is allowed. Plain file
     /// access needs none (`true`). Root access asks once and remembers the answer.
     fn root_ok(&self) -> bool {
@@ -73,6 +81,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         (**self).remove_dir_all(p)
+    }
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        (**self).remove_file(p)
     }
     fn root_ok(&self) -> bool {
         (**self).root_ok()
@@ -192,6 +203,13 @@ impl Fs for LocalFs {
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         std::fs::remove_dir_all(p)
     }
+    fn remove_file(&self, p: &Path) -> io::Result<()> {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_file() => std::fs::remove_file(p),
+            Ok(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a plain file: {}", p.display()))),
+            Err(e) => Err(e),
+        }
+    }
 
     #[cfg(windows)]
     fn game_running(&self) -> io::Result<bool> {
@@ -240,6 +258,8 @@ mod mem {
         fail_read_prefixes: Vec<String>,
         /// Read as missing although `info` still sees them (see `MemFs::vanish_on_read`).
         vanish_on_read: Vec<String>,
+        /// What `info` says a file was last modified (see `MemFs::set_modified`).
+        modified: BTreeMap<String, std::time::SystemTime>,
     }
 
     /// In-memory `Fs` for tests. Paths are normalised to `/` separators.
@@ -327,7 +347,8 @@ mod mem {
         pub fn fail_writes_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_prefixes.push(norm(prefix));
         }
-        /// Makes `read` and `info` fail (not as "not found") under `prefix`.
+        /// Makes `read`, `info` and `list_dir` fail (not as "not found") under `prefix`,
+        /// and `is_dir` say no.
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
@@ -336,8 +357,12 @@ mod mem {
         pub fn vanish_on_read(&self, p: &str) {
             self.state.lock().unwrap().vanish_on_read.push(norm(p));
         }
-        /// Deletes the file `p`, if there.
-        pub fn remove_file(&self, p: &str) {
+        /// Makes `info` say `p` was last modified at `t` (else it says nothing).
+        pub fn set_modified(&self, p: &str, t: std::time::SystemTime) {
+            self.state.lock().unwrap().modified.insert(norm(p), t);
+        }
+        /// Deletes the file `p`, if there (a test's own change, not through `Fs`).
+        pub fn remove(&self, p: &str) {
             self.state.lock().unwrap().files.remove(&norm(p));
         }
         pub fn get(&self, p: &str) -> Option<Vec<u8>> {
@@ -380,10 +405,16 @@ mod mem {
             if under(&st.fail_read_prefixes, &p) {
                 return Err(io::Error::other("MemFs: stat blocked"));
             }
-            Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified: None }))
+            // A folder is there too, as `stat` says (size 0 here).
+            let folder = st.dirs.contains(&p).then_some(FileInfo { size: 0, modified: None });
+            let modified = st.modified.get(&p).copied();
+            Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified }).or(folder))
         }
+        /// False under `fail_reads_under` too, as a failed check through `su` is.
         fn is_dir(&self, p: &Path) -> bool {
-            self.state.lock().unwrap().dirs.contains(&pnorm(p))
+            let p = pnorm(p);
+            let st = self.state.lock().unwrap();
+            !under(&st.fail_read_prefixes, &p) && st.dirs.contains(&p)
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
             let p = pnorm(p);
@@ -415,6 +446,9 @@ mod mem {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
             let p = pnorm(p);
             let st = self.state.lock().unwrap();
+            if under(&st.fail_read_prefixes, &p) {
+                return Err(io::Error::other("MemFs: listing blocked"));
+            }
             if !st.dirs.contains(&p) {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
             }
@@ -440,6 +474,17 @@ mod mem {
             st.files.retain(|c, _| !gone(c));
             st.dirs.retain(|c| !gone(c));
             Ok(())
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            let p = pnorm(p);
+            let mut st = self.state.lock().unwrap();
+            if blocked(&st, &p) {
+                return Err(denied());
+            }
+            if st.dirs.contains(&p) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "MemFs: a folder"));
+            }
+            st.files.remove(&p).map(|_| ()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
     }
 }

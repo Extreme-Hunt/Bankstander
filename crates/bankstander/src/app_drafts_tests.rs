@@ -194,7 +194,7 @@ fn a_gone_source_offers_only_discard_draft() {
     let (mut h, _fs, _l, d) = restart_with_draft("draft-gone", |fs, l| {
         let dir = l.current_copies(&AccountId::fixture(Place::U0)).to_string_lossy().replace('\\', "/");
         for k in FileKind::ALL {
-            fs.remove_file(&format!("{dir}/{}", k.file_name()));
+            fs.remove(&format!("{dir}/{}", k.file_name()));
         }
     });
     let title = format!("Unsaved edits to Test Main · u0's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
@@ -257,7 +257,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
 /// again; with nothing left to restore, only "Discard draft" is offered.
 #[test]
 fn a_file_gone_since_is_not_restored() {
-    let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove_file(&copy_file(l, FileKind::Preferences2)));
+    let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&copy_file(l, FileKind::Preferences2)));
     let title = format!("Unsaved edits to Test Main · u0's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());

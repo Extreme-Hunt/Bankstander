@@ -1,5 +1,5 @@
-//! The Sync screen's dialogs: Push, Delete, Backups, Licences, Force close and the
-//! confirmations.
+//! The Sync screen's dialogs: Push, Delete, Backups, Keep backups, Licences, Force close
+//! and the confirmations.
 
 use super::*;
 
@@ -47,6 +47,38 @@ pub(super) struct BackupsDialog {
     /// The backup folder, as shown.
     pub(super) folder: String,
     pub(super) sets: Vec<BackupSet>,
+}
+
+/// The confirm before backups are deleted for the setting: the setting, the backups it
+/// would delete (what a confirm deletes, at most), and the removed account being brought
+/// back, if that is what asks.
+pub(super) struct RetentionAsk {
+    pub(super) keep: Keep,
+    pub(super) doomed: Vec<retention::Backup>,
+    pub(super) back: Option<AccountId>,
+}
+
+/// What would be deleted, as the confirm lists it: a line per account and file kind,
+/// "<account>, <file>: <n> files, from <date> and older" (the date of the newest of
+/// them), in the order planned.
+pub(super) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&AccountId) -> String) -> Vec<String> {
+    let mut groups: Vec<(&AccountId, FileKind, usize, chrono::NaiveDateTime)> = Vec::new();
+    for b in doomed {
+        match groups.iter_mut().find(|g| *g.0 == b.account && g.1 == b.kind) {
+            Some(g) => {
+                g.2 += 1;
+                g.3 = g.3.max(b.at);
+            }
+            None => groups.push((&b.account, b.kind, 1, b.at)),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(a, k, n, newest)| {
+            let s = if n == 1 { "" } else { "s" };
+            format!("{}, {}: {n} file{s}, from {} and older", label(a), k.file_name(), newest.format("%Y-%m-%d %H:%M:%S"))
+        })
+        .collect()
 }
 
 /// When a backup set was made, as shown: "2026-12-07 18:52:04", with " (2)" for a second
@@ -168,6 +200,52 @@ impl SyncScreen {
             });
         } else if closed {
             self.backups = None;
+        }
+    }
+
+    /// The confirm before a smaller N deletes backups: per account and file kind how many
+    /// files, and from when. "Delete old backups" saves the setting and deletes them;
+    /// Cancel keeps the old setting and every backup.
+    pub(super) fn retention_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.retention_ask else { return };
+        let n = match ask.keep {
+            Keep::Last(n) => n,
+            Keep::Forever => {
+                self.retention_ask = None;
+                return;
+            }
+        };
+        let accounts = &self.accounts;
+        let rows = retention_rows(&ask.doomed, &|a| accounts.label(a));
+        let (title, intro) = match &ask.back {
+            Some(a) => (
+                format!("Bring back {}?", accounts.label(a)),
+                format!("Keep backups is the last {n}: bringing it back deletes these backups."),
+            ),
+            None => (format!("Keep only the last {n} backups?"), "Backups that will be deleted:".to_string()),
+        };
+        let back = ask.back.is_some();
+        let choice = widgets::danger_dialog(ctx, "sync-retention", &title, "Delete old backups", true, |ui| {
+            if back {
+                ui.label(RichText::new(&intro).color(FAIL));
+            } else {
+                widgets::muted(ui, &intro);
+            }
+            for r in &rows {
+                ui.label(RichText::new(r).color(theme::TEXT));
+            }
+        });
+        match choice {
+            Some(true) => {
+                let ask = self.retention_ask.take().unwrap();
+                let shown = ask.doomed.into_iter().map(|b| b.path).collect();
+                match ask.back {
+                    Some(a) => self.start_removal(ctx, &None, a, false, Some(shown)),
+                    None => self.start_retention(ctx, ask.keep, shown),
+                }
+            }
+            Some(false) => self.retention_ask = None,
+            None => {}
         }
     }
 

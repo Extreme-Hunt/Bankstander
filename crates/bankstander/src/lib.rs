@@ -84,12 +84,28 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
     if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         log::warn!("a new activity in a running process: restarting the app");
         // Unsaved edits are drafted, and a running file operation (a save, say) may end.
-        drafts::before_restart_installed(|d| {
+        // The user leaving (Destroy) meanwhile means no restart: the app just ends.
+        let restart = drafts::before_restart_installed(|d| {
+            use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
             // Answers Android's lifecycle calls; nothing is drawn, and nothing of the
-            // half-started app is touched.
-            app.poll_events(Some(d), |_| {});
+            // half-started app is touched. Taps meanwhile are read and left unhandled,
+            // so Android never waits on them (an "app not responding").
+            let (mut input, mut gone) = (false, false);
+            app.poll_events(Some(d), |event| match event {
+                PollEvent::Main(MainEvent::InputAvailable) => input = true,
+                PollEvent::Main(MainEvent::Destroy) => gone = true,
+                _ => {}
+            });
+            if input {
+                if let Ok(mut events) = app.input_events_iter() {
+                    while events.next(|_| InputStatus::Unhandled) {}
+                }
+            }
+            gone
         });
-        android::restart(&app);
+        if restart {
+            android::restart(&app);
+        }
         std::process::exit(0);
     }
     // A write to a pipe whose reader is gone (the stdin of an `su` that refused) must

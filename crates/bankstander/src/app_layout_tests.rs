@@ -80,7 +80,7 @@ fn phone_setup(h: &mut AppHarness) {
             line(osrs_sync::Subject::Backup(PathBuf::from(long))),
             line(osrs_sync::Subject::Backup(l.sync_dir.join("osrs_backups/u0-5555555555555555555/entryswapsalt_20261202_224505.dat"))),
         ],
-        failures: 0,
+        ..Default::default()
     };
     a.sync.show_for_test(status, "Push the Test Main · u0 copy to 4 accounts", "22:45:05", l.sync_dir, report);
     a.sync.set_names_for_test(names);
@@ -316,7 +316,7 @@ fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     a.menus_forced = true;
     let e = "Could not build the menus: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
-    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1 };
+    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0 };
     a.sync.add_result("Refresh menus", report, false);
     h.run_steps(2);
     assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");

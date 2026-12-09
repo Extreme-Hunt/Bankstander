@@ -67,6 +67,13 @@ pub enum Subject {
     /// A restore into `account`'s copy stopped when writing `file` failed, after writing
     /// `done`; `backups` are the names of the backups it made of the copy's files first.
     RestoreStopped { account: AccountId, file: String, done: Vec<String>, backups: Vec<String> },
+    /// Backup retention deleted these old backups (file names) of `account`'s `kind`
+    /// file from `osrs_backups/<key>/` (see `retention`).
+    Pruned { account: AccountId, kind: FileKind, files: Vec<String> },
+    /// Backup retention deleted none of `account`'s `kind` backups: the one this
+    /// operation made is not among the newest N by name, so the clock looks set back
+    /// (pruning would delete it next time).
+    PruneSkipped { account: AccountId, kind: FileKind },
 }
 
 /// One line of a [`Report`]. A line with a `subject` is worded by the UI from it (the
@@ -82,8 +89,13 @@ pub struct ReportLine {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Report {
     pub lines: Vec<ReportLine>,
-    /// Missing or failed items.
+    /// Missing or failed items. Old backups that
+    /// backup retention could not delete are counted here too (they are failed lines),
+    /// and also in `prune_failures`.
     pub failures: usize,
+    /// How many of `failures` are old backups that retention could not delete after the
+    /// operation. They don't make the operation itself fail (see [`Report::op_failures`]).
+    pub prune_failures: usize,
 }
 
 impl Report {
@@ -95,6 +107,18 @@ impl Report {
         log::warn!("{text}");
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
+    }
+    /// An old backup that retention could not delete: a failed line, but not a failure
+    /// of the operation that ran before the prune (see [`Report::op_failures`]).
+    pub(crate) fn fail_prune(&mut self, text: String) {
+        self.fail(text);
+        self.prune_failures += 1;
+    }
+    /// The operation's own failures: every failed item except old backups that
+    /// retention could not delete afterwards. Whether a Save, Pull, Push or Restore
+    /// succeeded is decided by these alone.
+    pub fn op_failures(&self) -> usize {
+        self.failures - self.prune_failures
     }
     /// A failed item whose text holds what the user typed: `logged`, without it, is
     /// logged instead.
@@ -203,7 +227,7 @@ fn shown(p: &Path) -> String {
 
 /// Why an `Fs` call failed, for a report line: the error's own text (an OS error, or what
 /// `su` said), except for the causes people can act on, said plainly.
-fn why(e: &io::Error) -> String {
+pub(crate) fn why(e: &io::Error) -> String {
     let text = e.to_string();
     match e.kind() {
         io::ErrorKind::TimedOut => "root access did not answer in time; tap Check again".into(),
@@ -490,6 +514,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, sid
 pub fn pull(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
     let mut rep = Report::default();
     pull_accounts(fs, l, |a| a.place.is_phone(), "this phone", now, &mut rep);
+    crate::retention::after(fs, l, &mut rep);
     Ok(rep)
 }
 
@@ -499,6 +524,7 @@ pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Re
     l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
     let mut rep = Report::default();
     pull_accounts(fs, l, |a| a.place == Place::Pc, "this PC", now, &mut rep);
+    crate::retention::after(fs, l, &mut rep);
     Ok(rep)
 }
 
@@ -643,21 +669,41 @@ fn push_to(
 
 /// Pushes working copies to the phone accounts `to` (see `PushSource`).
 pub fn push(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: NaiveDateTime) -> Result<Report, Refused> {
-    push_to(fs, l, src, to, |p| p.is_phone(), now)
+    with_retention(fs, l, push_to(fs, l, src, to, |p| p.is_phone(), now))
+}
+
+/// `result`, after backup retention pruned what its backups put beyond the setting
+/// (see `retention::after`).
+fn with_retention(fs: &dyn Fs, l: &Layout, result: Result<Report, Refused>) -> Result<Report, Refused> {
+    let mut rep = result?;
+    crate::retention::after(fs, l, &mut rep);
+    Ok(rep)
 }
 
 /// Pushes working copies to the PC accounts `to`.
 pub fn push_pc(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: NaiveDateTime) -> Result<Report, Refused> {
     l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
-    push_to(fs, l, src, to, |p| p == Place::Pc, now)
+    with_retention(fs, l, push_to(fs, l, src, to, |p| p == Place::Pc, now))
 }
 
 /// Writes the edited `files` to `target`, backing up each file it overwrites; a file that
 /// already holds its bytes is left alone ("Unchanged"). A game target also brings its
 /// copy in `current/<key>/` in line. Refused, with nothing written, without root
 /// (`NoRoot`) and while the game runs (`GameRunning`) for a game target or a folder that
-/// is a PC client account folder (see `Layout::is_pc_account_dir`).
+/// is a PC client account folder (see `Layout::is_pc_account_dir`). Backup retention
+/// prunes afterwards (see `retention::after`).
 pub fn save_profile(
+    fs: &dyn Fs,
+    l: &Layout,
+    target: &SaveTarget,
+    files: &[(FileKind, Vec<u8>)],
+    now: NaiveDateTime,
+) -> Result<Report, Refused> {
+    with_retention(fs, l, save_files(fs, l, target, files, now))
+}
+
+/// [`save_profile`]'s writes.
+fn save_files(
     fs: &dyn Fs,
     l: &Layout,
     target: &SaveTarget,
@@ -999,8 +1045,17 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// So a failed read or backup writes nothing. Refused, with nothing done, when `set` isn't
 /// `a`'s own backups (see `check_set`) or the copy folder isn't exactly
 /// `<sync folder>/current/<key>`. Whether the copy is open with unsaved changes is the
-/// editor's check.
+/// editor's check. Backup retention prunes afterwards (see `retention::after`).
 pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: NaiveDateTime) -> Result<Report, Refused> {
+    let mut rep = restore_files(fs, l, a, set, now)?;
+    // The set it restored from is kept, however old.
+    let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
+    crate::retention::after_keeping(fs, l, &mut rep, &source);
+    Ok(rep)
+}
+
+/// [`restore`]'s reads, backups and writes.
+fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: NaiveDateTime) -> Result<Report, Refused> {
     let dir = copy_dir_to_delete(l, a)?.ok_or_else(|| Refused::BadPath(l.current_copies(a)))?;
     check_set(l, a, set)?;
     let mut rep = Report::default();
@@ -1325,7 +1380,7 @@ mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         let copy = l.current_path(&a(), FileKind::EntrySwapsAlt);
-        fs.remove_file(&copy.to_string_lossy());
+        fs.remove(&copy.to_string_lossy());
         let before = fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
         assert_eq!(
@@ -2776,5 +2831,169 @@ mod tests {
         let set = |r: u32| crate::backup::list_backups(&fs, &l, &b()).into_iter().find(|s| s.round == r).unwrap();
         assert_eq!(fs.get(&norm(&set(2).files[0].1)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "round 2: the game's");
         assert_eq!(fs.get(&norm(&set(3).files[0].1)).unwrap(), bytes("cur", &b(), FileKind::EntrySwaps), "round 3: the copy's");
+    }
+
+    /// `n` old backups of `a`'s entryswaps.dat, one a day from 1 November 2026 (10:00).
+    fn old_backups(fs: &MemFs, acct: &AccountId, n: u32) -> Vec<String> {
+        (1..=n)
+            .map(|d| {
+                let p = format!("{}entryswaps_202611{d:02}_100000.dat", backups(acct));
+                fs.put(&p, format!("old {d}").as_bytes());
+                p
+            })
+            .collect()
+    }
+
+    /// `acct`'s entryswaps.dat backups, oldest first.
+    fn swaps_backups(fs: &MemFs, acct: &AccountId) -> Vec<String> {
+        fs.paths().into_iter().filter(|p| p.starts_with(&backups(acct)) && p.contains("/entryswaps_")).collect()
+    }
+
+    fn pruned(rep: &Report) -> Vec<(AccountId, FileKind, Vec<String>)> {
+        rep.lines
+            .iter()
+            .filter_map(|x| match &x.subject {
+                Some(Subject::Pruned { account, kind, files }) => Some((account.clone(), *kind, files.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn keep_last(fs: &MemFs, l: &Layout, n: u32) {
+        crate::retention::write(fs, l, crate::retention::Keep::Last(n)).unwrap();
+    }
+
+    /// After a pull, a push, a save and a restore, each account they backed up keeps
+    /// only the newest N backups of each file; the run's own backups stay, and its report
+    /// lists what was deleted. Other accounts are not touched.
+    #[test]
+    fn every_operation_that_backs_up_prunes_to_the_setting() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let old = old_backups(&fs, &a(), 6);
+        let b_old = old_backups(&fs, &b(), 7);
+        keep_last(&fs, &l, 5);
+        // Pull: every copy differs from its game file, so every account gets a backup;
+        // a and b each have more entryswaps.dat backups than N.
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let made = format!("{}entryswaps_20261203_100000.dat", backups(&a()));
+        assert_eq!(swaps_backups(&fs, &a()), [&old[2..], std::slice::from_ref(&made)].concat(), "the 2 oldest went");
+        assert_eq!(swaps_backups(&fs, &b()).len(), 5);
+        let name = |p: &String| p.rsplit('/').next().unwrap().to_string();
+        let got = pruned(&rep);
+        assert!(got.contains(&(a(), FileKind::EntrySwaps, vec![name(&old[1]), name(&old[0])])), "{got:#?}");
+        assert!(got.contains(&(b(), FileKind::EntrySwaps, b_old[..3].iter().rev().map(name).collect())), "{got:#?}");
+        // Push (changed copies): a gets a game backup in the same second, round 2.
+        seed_current(&fs, &l, "next");
+        let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(swaps_backups(&fs, &a()).len(), 5);
+        assert!(!fs.paths().contains(&old[2]), "the oldest went");
+        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, vec![name(&old[2])])]);
+        // A game save backs up the game file; the copy holds the same bytes, so its
+        // backup is that one (C9): one more, the oldest goes.
+        let files = vec![(FileKind::EntrySwaps, b"saved".to_vec())];
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &files, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let left = swaps_backups(&fs, &a());
+        assert_eq!(left.len(), 5);
+        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, vec![name(&old[3])])]);
+        // A restore backs up the copy first: one more, the oldest goes.
+        let set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.round == 1).unwrap();
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(swaps_backups(&fs, &a()).len(), 5);
+        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, vec![name(&old[4])])]);
+        // c had only its own new backups: nothing of it went.
+        assert!(!rep.lines.iter().any(|x| matches!(&x.subject, Some(Subject::Pruned { account, .. }) if *account == c())));
+    }
+
+    /// Forever (the default, or no setting at all) never deletes a backup.
+    #[test]
+    fn forever_never_prunes() {
+        for setting in [None, Some(crate::retention::Keep::Forever)] {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "old");
+            if let Some(k) = setting {
+                crate::retention::write(&fs, &l, k).unwrap();
+            }
+            old_backups(&fs, &a(), 30);
+            let rep = pull(&fs, &l, now()).unwrap();
+            assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            assert_eq!(swaps_backups(&fs, &a()).len(), 31);
+            assert!(pruned(&rep).is_empty());
+        }
+    }
+
+    /// A backup the running operation made is never deleted, even when its name is the
+    /// oldest (a clock set back). Nor is any other of its kind: pruning them would make
+    /// the next run delete the fresh one, so that kind is left alone and Results says so.
+    #[test]
+    fn a_backup_just_made_is_never_pruned() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let later: Vec<String> = (1..=6)
+            .map(|d| {
+                let p = format!("{}entryswaps_202701{d:02}_100000.dat", backups(&a()));
+                fs.put(&p, b"later");
+                p
+            })
+            .collect();
+        keep_last(&fs, &l, 5);
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let made = format!("{}entryswaps_20261203_100000.dat", backups(&a()));
+        assert_eq!(swaps_backups(&fs, &a()), [&[made][..], &later[..]].concat(), "none deleted");
+        let skipped: Vec<&ReportLine> = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::PruneSkipped { .. }))).collect();
+        assert_eq!(skipped.len(), 1, "{:#?}", rep.lines);
+        assert_eq!(skipped[0].subject, Some(Subject::PruneSkipped { account: a(), kind: FileKind::EntrySwaps }));
+        assert!(skipped[0].ok);
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Pruned { .. }))), "{:#?}", rep.lines);
+        // With the clock right again, the next run's backup is the newest: the oldest go.
+        seed_current(&fs, &l, "newer");
+        let rep = pull(&fs, &l, chrono::NaiveDate::from_ymd_opt(2027, 2, 1).unwrap().and_hms_opt(9, 0, 0).unwrap()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(swaps_backups(&fs, &a()).len(), 5);
+        assert!(!swaps_backups(&fs, &a()).contains(&later[0]));
+    }
+
+    /// C9 makes partial sets: a file whose newest backup already holds its bytes isn't
+    /// backed up again, so that run's set lists only the files that changed, and
+    /// restoring it restores only those.
+    #[test]
+    fn a_set_lists_only_the_files_that_changed() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        // entryswaps.dat's newest backup is the copy as it is.
+        fs.put(&format!("{}entryswaps_20261201_120000.dat", backups(&a())), &bytes("old", &a(), FileKind::EntrySwaps));
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        let sets = crate::backup::list_backups(&fs, &l, &a());
+        let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();
+        assert_eq!(kinds, [FileKind::EntrySwapsAlt, FileKind::Preferences2], "the pull's set");
+        seed_current(&fs, &l, "edited");
+        let rep = restore(&fs, &l, &a(), &sets[0], now() + chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("old", &a(), FileKind::EntrySwapsAlt));
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("old", &a(), FileKind::Preferences2));
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("edited", &a(), FileKind::EntrySwaps), "not in the set");
+    }
+
+    /// A restore keeps the set it restored from, however old, through the prune of the
+    /// same run.
+    #[test]
+    fn restore_keeps_its_own_set() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let old = old_backups(&fs, &a(), 5);
+        keep_last(&fs, &l, 5);
+        let oldest = crate::backup::list_backups(&fs, &l, &a()).pop().unwrap();
+        assert_eq!(norm(&oldest.files[0].1), old[0]);
+        let rep = restore(&fs, &l, &a(), &oldest, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(fs.get(&old[0]).is_some(), "its own set stays");
+        // The copy's backup made it 6; the one beyond 5 is that set, so none went.
+        assert_eq!(swaps_backups(&fs, &a()).len(), 6);
+        assert!(pruned(&rep).is_empty());
     }
 }

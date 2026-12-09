@@ -413,6 +413,43 @@ fn save_and_push_pushes_nothing_when_the_save_fails() {
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the edits are still there");
 }
 
+/// An old backup that retention can't delete after the save (a locked file) is a failed
+/// line in Results, but the save itself succeeded: the session is read back, its draft
+/// goes, and the push still runs.
+#[test]
+fn a_failed_prune_does_not_fail_save_and_push() {
+    let (mut h, fs, l) = dirty_main_copy("acct-unsaved-prune-fails");
+    let main = AccountId::fixture(Place::U0);
+    let dir = norm(&l.backup_dir_for(&main));
+    let old: Vec<String> = (1..=6).map(|d| format!("{dir}/preferences2_202001{d:02}_100000.dat")).collect();
+    for (i, p) in old.iter().enumerate() {
+        fs.put(p, format!("old {i}").as_bytes());
+    }
+    fs.put(&format!("{}/backup-retention.txt", norm(&l.sync_dir)), b"last 5\n");
+    fs.fail_writes_under(&old[0]);
+    eframe::App::on_exit(h.state_mut().as_mut().unwrap());
+    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join("draft.bin");
+    assert!(draft.exists(), "a draft of the unsaved edits");
+    main_to_all(&mut h);
+    press_label(&mut h, "Save and push");
+    wait_idle(&mut h);
+    let copy = main_copy(&fs, &l);
+    assert!(hides_unsaved(&copy), "saved");
+    for (a, name) in four() {
+        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&copy, &a, name), "{a:?}: pushed");
+    }
+    assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "read back as saved");
+    assert!(!draft.exists(), "the draft is gone");
+    assert_eq!(results(&h)[..2], ["Push the Test Main · u0 copy to 4 accounts", "Save to Test Main · u0 copy"]);
+    let saved = app(&h).sync.run_lines_for_test(1);
+    assert!(
+        saved.iter().any(|x| x.starts_with("Could not delete the old backup ") && x.contains("preferences2_20200101_100000.dat")),
+        "{saved:#?}"
+    );
+    assert!(fs.get(&old[0]).is_some(), "the locked one stays");
+    assert!(fs.get(&old[1]).is_none(), "the next oldest went");
+}
+
 /// The main account's `copy` as pushed over account `a` (named `name`): it keeps its
 /// own name, except the main account itself, which gets its copy unchanged.
 fn pushed_prefs(copy: &[u8], a: &AccountId, name: &str) -> Vec<u8> {

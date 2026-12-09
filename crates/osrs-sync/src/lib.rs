@@ -4,6 +4,7 @@ pub mod fs;
 pub mod layout;
 pub mod ops;
 pub mod removed;
+pub mod retention;
 pub mod rootfs;
 pub mod rootshell;
 

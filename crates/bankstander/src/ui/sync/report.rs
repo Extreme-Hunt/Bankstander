@@ -100,6 +100,14 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
         Some(Subject::RestoreStopped { account, file, done, backups }) => restore_stopped_text(&label(account), account, file, done, backups),
         Some(Subject::BackedUp { name, to, made: true }) => format!("backed up {name} -> {}", rel_to(base, to)),
         Some(Subject::BackedUp { name, to, made: false }) => format!("{name} already backed up: {}", rel_to(base, to)),
+        Some(Subject::Pruned { account, kind, files }) => {
+            format!("{}: deleted old backups of {}: {}", label(account), kind.file_name(), files.join(", "))
+        }
+        Some(Subject::PruneSkipped { account, kind }) => format!(
+            "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
+            label(account),
+            kind.file_name()
+        ),
         Some(Subject::Restored { account, files, at }) => format!(
             "{}: restored {} from {} to current/{}/. Push to put them in the game.",
             label(account),
@@ -167,6 +175,24 @@ mod tests {
         let backed = |made| Subject::BackedUp { name: "entryswaps.dat".into(), to: p.clone(), made };
         assert_eq!(text(backed(true)), "backed up entryswaps.dat -> osrs_backups/u0-42/entryswaps_20261201_120000.dat");
         assert_eq!(text(backed(false)), "entryswaps.dat already backed up: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
+    }
+
+    #[test]
+    fn prune_skipped_line_names_the_account_and_file() {
+        let subject = Subject::PruneSkipped { account: AccountId::new(Place::U0, "42"), kind: FileKind::EntrySwaps };
+        let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
+        assert_eq!(text, "N: no old backups of entryswaps.dat deleted: the backup just made is older than the ones kept (is the clock right?)");
+    }
+
+    #[test]
+    fn pruned_line_names_the_account_and_files() {
+        let subject = Subject::Pruned {
+            account: AccountId::new(Place::U0, "42"),
+            kind: FileKind::EntrySwaps,
+            files: vec!["entryswaps_20261102_100000.dat".into(), "entryswaps_20261101_100000.dat".into()],
+        };
+        let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
+        assert_eq!(text, "N: deleted old backups of entryswaps.dat: entryswaps_20261102_100000.dat, entryswaps_20261101_100000.dat");
     }
 
     #[test]

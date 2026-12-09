@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
+use osrs_sync::retention::{self, Keep};
 use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
@@ -26,7 +27,7 @@ use crate::ui::widgets;
 mod dialogs;
 mod report;
 
-use dialogs::{delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog};
+use dialogs::{delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
 pub(crate) use report::line_text;
 use report::{refusal_line, rel_to};
 
@@ -224,6 +225,37 @@ const REMOVE_HIDDEN: &str =
     "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
+/// Under "Keep backups": what N counts.
+const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). Pull, Push, Save and Restore delete the oldest beyond N.";
+/// The Results title of a change to "Keep backups".
+const KEEP_TITLE: &str = "Keep backups";
+
+/// "Keep backups" as it is being changed: "The last N" (`last`) or Forever, and N as
+/// typed (digits only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeepEdit {
+    last: bool,
+    n: String,
+}
+
+impl KeepEdit {
+    /// The saved setting, as the controls show it (Forever offers N at its default).
+    fn of(k: Keep) -> KeepEdit {
+        match k {
+            Keep::Forever => KeepEdit { last: false, n: retention::DEFAULT_LAST.to_string() },
+            Keep::Last(n) => KeepEdit { last: true, n: n.to_string() },
+        }
+    }
+
+    /// The setting chosen, if it is one: N must be a number of at least 5.
+    fn keep(&self) -> Option<Keep> {
+        if !self.last {
+            return Some(Keep::Forever);
+        }
+        self.n.parse().ok().and_then(Keep::last)
+    }
+}
+
 /// Why a run did nothing: osrs-sync refused, or the editor itself did.
 enum Refusal {
     Sync(Refused),
@@ -284,7 +316,12 @@ enum Job {
         removed_found: Vec<AccountId>,
         names: Option<Vec<(AccountId, Option<String>)>>,
         root: bool,
+        /// "Keep backups" as saved in the sync folder (`None`: no sync folder, or no root).
+        keep: Option<Keep>,
     },
+    /// A smaller N, or bringing back the removed account `back`, would delete these
+    /// backups: the confirm asks first.
+    RetentionAsk { keep: Keep, doomed: Vec<retention::Backup>, back: Option<AccountId> },
     /// A run, and the open session read again if the run wrote its files.
     Ran(Run, Option<Reread>),
     /// A delete of this account's folders: its run (refused, failed or done).
@@ -442,6 +479,12 @@ pub struct SyncScreen {
     drafts: Arc<Keeper>,
     /// The start-up question about a draft, while it is asked.
     draft_ask: Option<DraftAsk>,
+    /// "Keep backups" as last read (`None`: not read, or no sync folder).
+    keep: Option<Keep>,
+    /// "Keep backups" being changed, when it differs from `keep`.
+    keep_edit: Option<KeepEdit>,
+    /// The confirm before a smaller N deletes backups.
+    retention_ask: Option<RetentionAsk>,
     /// The folder to open once the start-up question is answered (desktop).
     #[cfg_attr(target_os = "android", allow(dead_code))]
     start_dir: Option<PathBuf>,
@@ -482,12 +525,14 @@ fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
     Box::new(Workspace { session: Session::load(fs, &w.layout, w.session.source.clone()), layout: w.layout.clone() })
 }
 
-/// Saves `w`, and reads it back from disk if every write succeeded. Then its edits are
-/// on disk, so their draft goes (here, so it goes even if the app never sees the result).
+/// Saves `w`, and reads it back from disk if every write succeeded (an old backup that
+/// retention could not delete afterwards is a failed line, not a failed save). Then its
+/// edits are on disk, so their draft goes (here, so it goes even if the app never sees
+/// the result).
 fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper) -> (Run, Option<Box<Workspace>>) {
     let result = w.session.save(fs, &w.layout, now()).map_err(Refusal::from);
     let reloaded = match &result {
-        Ok(r) if r.failures == 0 => {
+        Ok(r) if r.op_failures() == 0 => {
             drafts.saved(&w.session.source, w.session.revision());
             Some(reread(fs, w))
         }
@@ -592,6 +637,9 @@ impl SyncScreen {
             no_root: false,
             drafts,
             draft_ask: None,
+            keep: None,
+            keep_edit: None,
+            retention_ask: None,
             start_dir: None,
         }
     }
@@ -746,6 +794,7 @@ impl SyncScreen {
                     removed_found: Vec::new(),
                     names: None,
                     root: false,
+                    keep: None,
                 };
             }
             // Removed accounts are left out of every list, and read again with them.
@@ -768,7 +817,8 @@ impl SyncScreen {
                 }
                 osrs_sync::read_names(fs, &l, &all)
             });
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true }
+            let keep = has_sync_dir.then(|| retention::read(fs, &l));
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep }
         });
     }
 
@@ -828,7 +878,7 @@ impl SyncScreen {
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
-            Action::Remove(a) => self.start_removal(ctx, ws, a, true),
+            Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
@@ -1129,7 +1179,13 @@ impl SyncScreen {
     /// `removed-accounts.txt` in the sync folder is written (through root on the phone).
     /// Every outcome is shown in Results and the accounts are read again; a clean open
     /// session on a removed account is closed (see `poll`).
-    fn start_removal(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, remove: bool) {
+    ///
+    /// Bringing one back under "The last N" first checks its backups: if N would delete
+    /// some, the retention confirm asks (`RetentionAsk` with `back`), and only its
+    /// "Delete old backups" brings it back, with `confirmed` the backups it listed, which
+    /// are then deleted. Cancel leaves it removed. A setting that can't be read or says
+    /// nothing valid leaves it removed too, and Results says why.
+    fn start_removal(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, remove: bool, confirmed: Option<Vec<PathBuf>>) {
         if remove && self.refuse_remove_if_unsaved(ws, &a) {
             return;
         }
@@ -1140,6 +1196,33 @@ impl SyncScreen {
         self.names_next = false;
         self.start(ctx, busy, move |fs| {
             let line = |ok: bool, text: String| ReportLine { ok, text, subject: None };
+            let run = |report: Report| Run { title: title.clone(), at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
+            // Bringing back reads the setting strictly, for its check and its confirm alike: a
+            // setting that can't be read is no reason to skip the confirm (the next run might
+            // read it and prune).
+            let keep = if remove || !fs.root_ok() {
+                retention::read(fs, &l)
+            } else {
+                match retention::try_read(fs, &l) {
+                    Ok(keep) => keep,
+                    Err(e) => {
+                        let mut r = Report::default();
+                        r.fail(format!("Could not read {}: {e}; {name} is still removed", retention::FILE));
+                        return Job::Removed(run(r), a, false);
+                    }
+                }
+            };
+            if !remove && confirmed.is_none() && fs.root_ok() {
+                match retention::preview_in(fs, &l, keep, retention::Scope::Account(&a)) {
+                    Ok(doomed) if doomed.is_empty() => {}
+                    Ok(doomed) => return Job::RetentionAsk { keep, doomed, back: Some(a) },
+                    Err(e) => {
+                        let mut r = Report::default();
+                        r.fail(format!("{e}; {name} is still removed"));
+                        return Job::Removed(run(r), a, false);
+                    }
+                }
+            }
             let result = if !fs.root_ok() {
                 Err(osrs_sync::NO_ROOT.to_string())
             } else {
@@ -1147,15 +1230,20 @@ impl SyncScreen {
             };
             let now_removed = remove && result.is_ok();
             let report = match result {
-                Ok(()) if remove => Report { lines: vec![line(true, format!("{name} is removed. Nothing was deleted."))], failures: 0 },
-                Ok(()) => Report { lines: vec![line(true, format!("{name} is back."))], failures: 0 },
+                Ok(()) if remove => Report { lines: vec![line(true, format!("{name} is removed. Nothing was deleted."))], ..Default::default() },
+                Ok(()) => {
+                    let mut r = Report { lines: vec![line(true, format!("{name} is back."))], ..Default::default() };
+                    let shown = confirmed.unwrap_or_default();
+                    retention::delete_listed(fs, &l, keep, retention::Scope::Account(&a), &shown, &mut r);
+                    r
+                }
                 Err(text) => {
                     let mut r = Report::default();
                     r.fail(text);
                     r
                 }
             };
-            Job::Removed(Run { title, at: stamp(), base: l.sync_dir.clone(), result: Ok(report) }, a, now_removed)
+            Job::Removed(run(report), a, now_removed)
         });
     }
 
@@ -1217,8 +1305,9 @@ impl SyncScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root } => {
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep } => {
                 self.no_root = !root;
+                self.keep = keep;
                 self.status = rows;
                 self.accounts.found = found;
                 self.accounts.copies = copies;
@@ -1360,6 +1449,10 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
+            Job::RetentionAsk { keep, doomed, back } => {
+                self.retention_ask = Some(RetentionAsk { keep, doomed, back });
+                refresh = false;
+            }
             Job::DraftChecked { draft, ws: read } => {
                 let found = drafts::check(&draft, &read.session);
                 self.draft_ask = Some(DraftAsk { draft, ws: read, found });
@@ -1438,7 +1531,14 @@ impl SyncScreen {
     pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         let ctx = ui.ctx().clone();
-        let idle = self.job.is_none() && self.draft_ask.is_none() && self.confirm.is_none() && self.push.is_none() && self.delete.is_none() && self.backups.is_none() && !self.force_close;
+        let idle = self.job.is_none()
+            && self.draft_ask.is_none()
+            && self.confirm.is_none()
+            && self.push.is_none()
+            && self.delete.is_none()
+            && self.backups.is_none()
+            && self.retention_ask.is_none()
+            && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if let Some((label, _)) = &self.job {
@@ -1528,6 +1628,8 @@ impl SyncScreen {
                     }
                 });
             });
+            ui.add_space(GAP);
+            self.retention_section(ui, idle);
             self.log_section(ui);
             self.removed_section(ui, ws, idle);
             ui.add_space(GAP);
@@ -1541,6 +1643,7 @@ impl SyncScreen {
         self.push_dialog(&ctx, ws);
         self.delete_dialog(&ctx, ws);
         self.backups_dialog(&ctx);
+        self.retention_dialog(&ctx);
         self.licences_dialog(&ctx);
         self.force_close_dialog(&ctx);
         self.confirm_dialog(&ctx, ws, &mut out);
@@ -1701,7 +1804,7 @@ impl SyncScreen {
             });
         });
         if let Some(a) = back {
-            self.start_removal(&ctx, ws, a, false);
+            self.start_removal(&ctx, ws, a, false, None);
         } else if let Some(a) = delete {
             self.ask_delete(&ctx, ws, a);
         }
@@ -1830,6 +1933,88 @@ impl SyncScreen {
             }
         });
         widgets::muted(ui, "Pull: every account on both profiles -> its copy in current/. Push: choose a copy and the accounts to write it to (close the game first).");
+    }
+
+    /// "Keep backups": Forever or the last N (at least 5), and Apply. A setting that
+    /// would delete backups asks first (see `ask_retention`).
+    fn retention_section(&mut self, ui: &mut egui::Ui, idle: bool) {
+        let ctx = ui.ctx().clone();
+        let no_folder = self.layout().is_none();
+        let mut apply = None;
+        widgets::panel(ui, None, |ui| {
+            widgets::collapsible(ui, "sync-retention", "Keep backups", true, |ui| {
+                let Some(saved) = self.keep else {
+                    let text = if no_folder {
+                        "Choose the bankstander folder first: the setting is kept there."
+                    } else {
+                        "Not read yet: Refresh reads it."
+                    };
+                    widgets::muted(ui, text);
+                    return;
+                };
+                widgets::muted(ui, KEEP_NOTE);
+                let mut edit = self.keep_edit.clone().unwrap_or_else(|| KeepEdit::of(saved));
+                widgets::segmented(ui, &mut edit.last, &[(false, "Forever"), (true, "The last N")]);
+                if edit.last {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("N").color(theme::LABEL));
+                        crate::text_input::field(ui, "sync-keep-n", &mut edit.n, "N", 90.0);
+                    });
+                    edit.n.retain(|c| c.is_ascii_digit());
+                    if edit.keep().is_none() {
+                        // Only digits are kept: a number that doesn't parse is too big.
+                        let note = if !edit.n.is_empty() && edit.n.parse::<u32>().is_err() {
+                            "N is too large.".to_string()
+                        } else {
+                            format!("N is at least {}.", retention::MIN_KEEP)
+                        };
+                        ui.label(RichText::new(note).color(FAIL));
+                    }
+                }
+                let chosen = edit.keep();
+                if big(ui, idle && chosen.is_some_and(|k| k != saved), "Apply") {
+                    apply = chosen;
+                }
+                self.keep_edit = (edit != KeepEdit::of(saved)).then_some(edit);
+            });
+        });
+        if let Some(k) = apply {
+            self.ask_retention(&ctx, k);
+        }
+    }
+
+    /// Saves `keep` as "Keep backups" in a job. If it would delete backups now, it asks
+    /// first (`RetentionAsk`); else it is saved at once. Results shows the outcome.
+    fn ask_retention(&mut self, ctx: &egui::Context, keep: Keep) {
+        let Some(l) = self.known_layout() else { return };
+        self.keep_edit = None;
+        self.names_next = false;
+        self.start(ctx, "Checking the backups…", move |fs| {
+            let run = |result: Report| Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result: Ok(result) }, None);
+            let mut rep = Report::default();
+            if !fs.root_ok() {
+                rep.fail(osrs_sync::NO_ROOT.into());
+                return run(rep);
+            }
+            match retention::preview(fs, &l, keep) {
+                Ok(doomed) if doomed.is_empty() => run(retention::apply(fs, &l, keep, &[])),
+                Ok(doomed) => Job::RetentionAsk { keep, doomed, back: None },
+                Err(e) => {
+                    rep.fail(format!("{e}; the setting is not changed"));
+                    run(rep)
+                }
+            }
+        });
+    }
+
+    /// Saves `keep` and deletes the backups the confirm listed (`shown`), in a job.
+    fn start_retention(&mut self, ctx: &egui::Context, keep: Keep, shown: Vec<PathBuf>) {
+        let Some(l) = self.known_layout() else { return };
+        self.names_next = false;
+        self.start(ctx, "Deleting old backups…", move |fs| {
+            let result = Ok(retention::apply(fs, &l, keep, &shown));
+            Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result }, None)
+        });
     }
 
     fn log_section(&mut self, ui: &mut egui::Ui) {
@@ -1993,6 +2178,11 @@ impl SyncScreen {
             Ok(rep) => rep.lines.iter().map(|l| line_text(l, &run.base, &label)).collect(),
             Err(r) => vec![refusal_line(r, &label)],
         }
+    }
+
+    /// "Keep backups" as last read.
+    pub(crate) fn keep_for_test(&self) -> Option<Keep> {
+        self.keep
     }
 
     pub(crate) fn busy_for_test(&self) -> bool {
