@@ -470,7 +470,7 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
         Err(e) => {
             report.fail(e.message.clone());
             let after = if e.kept {
-                "The current fonts are kept."
+                "The current fonts are kept; Refresh fonts tries again."
             } else {
                 "Some font files were already replaced; the fonts in use are unchanged until a restart. Refresh again."
             };
@@ -1037,7 +1037,7 @@ impl SyncScreen {
             let result = if !fs.root_ok() {
                 Err(osrs_sync::NO_ROOT.to_string())
             } else {
-                osrs_sync::removed::set_removed(fs, &l, &a, remove).map_err(|e| format!("FAILED to write removed-accounts.txt: {e}"))
+                osrs_sync::removed::set_removed(fs, &l, &a, remove).map_err(|e| format!("Could not write removed-accounts.txt: {e}"))
             };
             let now_removed = remove && result.is_ok();
             let report = match result {
@@ -1355,7 +1355,7 @@ impl SyncScreen {
                     }
                     let fonts = match items.fonts {
                         4 => "RuneScape fonts in use".to_string(),
-                        0 => "RuneScape fonts not built yet (fallback fonts in use)".to_string(),
+                        0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, fallback fonts are used)".to_string(),
                         n => format!("{n} of 4 RuneScape fonts in use"),
                     };
                     ui.label(RichText::new(fonts).color(theme::TEXT));
@@ -1739,7 +1739,7 @@ impl SyncScreen {
                             // Backups and skips are the quieter lines; copies and failures stand out.
                             let color = match (&l.subject, l.ok) {
                                 (_, false) => FAIL,
-                                (Some(Subject::Backup(_) | Subject::BackedUp { .. } | Subject::Skipped { .. }), true) => theme::MUTED,
+                                (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::BackedUp { .. } | Subject::Skipped { .. }), true) => theme::MUTED,
                                 _ => theme::TEXT,
                             };
                             ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));

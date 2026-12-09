@@ -314,9 +314,9 @@ fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let (tx, rx) = std::sync::mpsc::channel();
     a.menus_rx = Some(rx);
     a.menus_forced = true;
-    let e = "Building the menus failed: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
+    let e = "Could not build the menus: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
-    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept.")], failures: 1 };
+    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1 };
     a.sync.add_result("Refresh menus", report, false);
     h.run_steps(2);
     assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");
@@ -342,14 +342,14 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(8);
     out.extend(overflows(h, "swaps tooltip"));
     h.remove_cursor();
-    // Edit mode on the 7-option Battlestaff line, with "custom..." open.
+    // Edit mode on the 7-option Battlestaff line, with "+ custom" open.
     let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
     super::swaps_tests::search(h, "Battlestaff");
     // A filled search: its "×" fits too.
     assert!(h.query_by_label("Clear Search swaps").is_some());
     out.extend(overflows(h, "swaps filled search"));
     super::swaps_tests::edit_line(h, i);
-    tap_on(h, "custom...", PointerButton::Primary);
+    tap_on(h, "+ custom", PointerButton::Primary);
     h.remove_cursor();
     h.run_steps(3);
     out.extend(overflows(h, "swaps edit mode"));

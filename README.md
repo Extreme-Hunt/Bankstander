@@ -6,17 +6,28 @@ The sync folder holds one folder per Jagex account, `current/<place>-<id>/` and
 Crates:
 
 - `osrs-formats`: readers/writers for `preferences2.dat`, `entryswaps*.dat`.
-- `osrs-sync`: file layout, pull/push/save, root (`su`) file access on Android.
+- `osrs-sync`: file layout, pull/push/save, backups and restore, remove and delete,
+  root (`su`) file access on Android.
 - `osrs-items`: OSRS Wiki item list, and item icons from RuneLite.
+- `osrs-js5`: reads the game's JS5 cache from OpenRS2 (containers, reference tables).
+- `osrs-menus`: the game menus (item, NPC and object options) built from that cache.
+- `osrs-fonts`: the RuneScape fonts built from that cache, as TTFs.
 - `bankstander`: the egui app (desktop binary + Android `cdylib`).
 
 ## Desktop (Windows)
 
+From Git Bash, put rustup's tools first on `PATH`: this PC also has a standalone GNU
+Rust in `C:\Program Files`, and its `cargo` fails to link the workspace (`-lgcc`).
+`rust-toolchain.toml` picks rustup's stable MSVC toolchain, but only rustup's `cargo`
+reads it.
+
 ```sh
-cargo test                      # whole workspace
-cargo run -p bankstander        # starts on the Sync screen
-cargo run -p bankstander -- current/u0-<id>   # or open a folder directly
+PATH="$HOME/.cargo/bin:$PATH" cargo test --workspace     # about a minute warm
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p bankstander   # starts on the Sync screen
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p bankstander -- current/<place>-<id>   # or open a folder
 ```
+
+There is no CI (the repo has no remote): run the whole suite before each commit.
 
 The app starts on the **Sync** screen: every account's game folder and its copy in
 `current/`, Pull PC / Push PC (asks for the sync folder once and remembers it),
@@ -26,6 +37,29 @@ write and backs each one up first: an account's `current/<place>-<id>/` into
 `osrs_backups/<place>-<id>/`, a game folder `users/<id>/` into `osrs_backups/pc-<id>/`,
 any other folder into `osrs_backups/<folder name>/` of the sync folder.
 
+### Sync screen actions
+
+- **Pull** / **Push…** (phone), **Pull PC** / **Push PC…** (desktop): game folders to
+  their copies in `current/<place>-<id>/` and back. Push asks which accounts get which
+  copies, refuses while the game runs (offering **Force close game** on the phone) and
+  refuses an account whose copy is empty, damaged or can't be read.
+- **Open folder…** / **Edit**: opens an account's copy or game folder for the editors;
+  **Save** writes it back, **Discard** drops the edits.
+- **Backups…**: an account's backup sets in `osrs_backups/<place>-<id>/`, newest first;
+  tapping one restores it into the copy (the copy's own files are backed up first).
+  Nothing is written to the game until a push. A backup is skipped when the newest one
+  already holds the same bytes; backups are never deleted automatically.
+- **Remove…**: hides an account from the app (listed in the sync folder's
+  `removed-accounts.txt`); Pull and Push skip it. **Bring back** under Removed accounts
+  undoes it. Nothing is deleted.
+- **Delete…**: deletes the account's game folder on this device, its copy and its
+  backups, after listing exactly those folders and a tick.
+- **Refresh item list** (OSRS Wiki), **Refresh fonts** (the RuneScape fonts) and
+  **Refresh menus** (the game menus, from the newest OpenRS2 cache; **Update menus**
+  appears when a newer cache is out). The menus load at start-up and are checked
+  against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
+- **Licences**: the third-party notices (see below), beside the build label.
+
 UI tests drive the real screens headless with `egui_kittest` (synthetic input in the
 app's own event queue, on the `osrs-formats` test fixtures; no test reads the repo's
 `current/`). Review screenshots are
@@ -33,8 +67,11 @@ rendered with wgpu by an ignored test:
 `cargo test -p bankstander screenshots -- --ignored` (writes
 `.superpowers/sdd/2026-12-02-bankstander/task-10b-*.png`).
 
-It caches the Wiki item list and icons in `%LOCALAPPDATA%\bankstander\cache\`
-(`items.json`, `icons/<id>.png`); "Refresh item list" downloads the list again.
+It caches in `%LOCALAPPDATA%\bankstander\cache\` (on the phone, the app's cache dir):
+the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and `<id>.none`
+for an item RuneLite has no icon for, kept a week), and in `fonts/` the built
+RuneScape fonts and the game menus index. Deleting the folder is safe: each is
+fetched or built again.
 
 ## Android
 
@@ -42,7 +79,8 @@ Packaging: **cargo-apk** (NativeActivity, no Gradle). The APK holds one
 `arm64-v8a` library, `libbankstander_app.so`. The Sync screen shows the status and runs
 Pull and Push for every account on both profiles, and
 opens an account's game folder or its `current/<place>-<id>/` copy for editing; all
-file access goes through `su --mount-master` (grant the root prompt). Saving into a
+file access goes through `su` (grant the root prompt), one root shell per job, in the
+global mount namespace (`su --mount-master` where the root manager has it). Saving into a
 game folder also updates that account's copy in `current/`. The item list and icons are cached in the app's
 cache dir (`/data/user/0/dev.bankstander.app/cache`).
 
@@ -128,6 +166,14 @@ command again; the crates build fine on retry.
 ```
 
 Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
+
+### Known limits
+
+- No screen reader on the phone: accesskit's Android adapter needs Java classes
+  cargo-apk can't package, so TalkBack sees only the native text fields and the add
+  dialog. The accessible names in the UI serve desktop screen readers.
+- The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
+  only by the APK build; desktop tests cover its pure parts (scripts, parsing).
 
 ## Third-party notes
 

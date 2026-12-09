@@ -250,7 +250,7 @@ impl SwapsView {
         let margin = Margin { left: 10, right: 10, top: 4, bottom: 0 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             let mut visible = (!short).then(|| self.header(ui, f));
-            let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let visible = visible.take().unwrap_or_else(|| self.header(ui, f));
                 if self.new_swap.open {
                     if let Some(e) = self.new_swap.ui(ui, f, menus) {
@@ -265,10 +265,8 @@ impl SwapsView {
             });
             #[cfg(test)]
             {
-                self.list_rect = Some(out.inner_rect);
+                self.list_rect = Some(_shown.inner_rect);
             }
-            #[cfg(not(test))]
-            let _ = out;
         });
         self.lines.overlay(ui, f);
         self.new_swap.add_dialog(ui.ctx(), f, db, icons);
@@ -496,7 +494,7 @@ struct ListDrag {
 
 /// An option list in edit mode: one framed row per option (drag handle, name,
 /// deprioritise toggle, remove), then "Available options" (tap to append) and
-/// "custom..." for free text.
+/// "+ custom" for free text.
 #[derive(Default)]
 pub struct OptionList {
     drag: Option<ListDrag>,
@@ -504,7 +502,7 @@ pub struct OptionList {
     rows: Vec<Rect>,
     /// The rows' visible parts last frame.
     shown: Vec<Rect>,
-    /// The "custom..." field is open.
+    /// The "+ custom" field is open.
     custom: bool,
     text: String,
 }
@@ -569,7 +567,7 @@ impl OptionList {
                     edit = Some(OptEdit::Add(s.clone()));
                 }
             }
-            if widgets::chip(ui, "custom...", ChipKind::Normal, self.custom).clicked() {
+            if widgets::chip(ui, "+ custom", ChipKind::Normal, self.custom).clicked() {
                 self.custom = !self.custom;
                 self.text.clear();
             }

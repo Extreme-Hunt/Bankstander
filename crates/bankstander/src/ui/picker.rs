@@ -138,11 +138,12 @@ impl Picker {
 }
 
 /// A result row's text: `name` from `text_x` and `right` (the id) muted at the right
-/// end, with a ✓ before it when `ticked`. A long name ends in "…" before them rather
-/// than running under them.
-pub(crate) fn paint_row_text(ui: &Ui, rect: Rect, text_x: f32, name: &str, right: &str, ticked: bool) {
+/// end (lighter on a `hovered` row), with a ✓ before it when `ticked`. A long name ends
+/// in "…" before them rather than running under them.
+pub(crate) fn paint_row_text(ui: &Ui, rect: Rect, text_x: f32, name: &str, right: &str, ticked: bool, hovered: bool) {
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, right, small, theme::MUTED);
+    let ink = theme::muted_on(hovered);
+    let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, right, small, ink);
     let mut end = if right.is_empty() { rect.right() - 6.0 } else { id_rect.left() - 8.0 };
     if ticked {
         // Painted, so it shows in any font.
@@ -174,7 +175,7 @@ fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
         widgets::paint_item_slot(ui, slot, hovered, None, false, |p, r| items.paint(ui.ctx(), p, r, id));
-        paint_row_text(ui, rect, slot.right() + 10.0, &name, &id.to_string(), false);
+        paint_row_text(ui, rect, slot.right() + 10.0, &name, &id.to_string(), false, hovered);
     }
     resp.clicked()
 }

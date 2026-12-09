@@ -8,7 +8,9 @@ pub mod rootfs;
 pub mod rootshell;
 
 pub use accounts::{account_name, accounts_with_backups, accounts_with_copies, discover, display_names, read_names};
-pub use backup::{backup, list_backups, parse_backup_name, BackupSet};
+#[cfg(any(test, feature = "testing"))]
+pub use backup::backup;
+pub use backup::{list_backups, parse_backup_name, BackupSet};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
 pub use fs::{FileInfo, Fs, LocalFs};

@@ -79,6 +79,7 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
         Some(Subject::Created { from, to }) => format!("{} (new file)", copy(from, to)),
         Some(Subject::Skipped { account, name }) => format!("{}: no {name} (skipped)", label(account)),
         Some(Subject::Backup(p)) => format!("Backup: {}", rel_to(base, p)),
+        Some(Subject::BackupThere(p)) => format!("Backup already there: {}", rel_to(base, p)),
         Some(Subject::Deleted { account: a, game, copy, backups, .. }) => {
             let mut parts = Vec::new();
             if *game {
@@ -97,7 +98,8 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
             }
         }
         Some(Subject::RestoreStopped { account, file, done, backups }) => restore_stopped_text(&label(account), account, file, done, backups),
-        Some(Subject::BackedUp { name, to }) => format!("backed up {name} -> {}", rel_to(base, to)),
+        Some(Subject::BackedUp { name, to, made: true }) => format!("backed up {name} -> {}", rel_to(base, to)),
+        Some(Subject::BackedUp { name, to, made: false }) => format!("{name} already backed up: {}", rel_to(base, to)),
         Some(Subject::Restored { account, files, at }) => format!(
             "{}: restored {} from {} to current/{}/. Push to put them in the game.",
             label(account),
@@ -154,6 +156,17 @@ mod tests {
             restore_stopped_text("X", &a, "entryswaps.dat", &[], &[]),
             "X: restore stopped at entryswaps.dat. The copy had none of these files before. Don't push until this is fixed."
         );
+    }
+
+    #[test]
+    fn a_backup_already_there_says_so() {
+        let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("entryswaps_20261201_120000.dat");
+        let text = |subject| line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
+        assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
+        assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
+        let backed = |made| Subject::BackedUp { name: "entryswaps.dat".into(), to: p.clone(), made };
+        assert_eq!(text(backed(true)), "backed up entryswaps.dat -> osrs_backups/u0-42/entryswaps_20261201_120000.dat");
+        assert_eq!(text(backed(false)), "entryswaps.dat already backed up: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
     }
 
     #[test]

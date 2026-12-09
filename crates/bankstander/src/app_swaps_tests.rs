@@ -111,7 +111,7 @@ fn available_options_append() {
     assert!(!has_button(&h, "Monastery Teleport"), "now a row, no longer offered");
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
     // Free text as a last resort.
-    tap_on(&mut h, "custom...", PointerButton::Primary);
+    tap_on(&mut h, "+ custom", PointerButton::Primary);
     h.run_steps(2);
     let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     // Text the game's files can't hold is refused at once, and says why.

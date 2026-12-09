@@ -84,15 +84,11 @@ fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
 
 /// Steps until the Sync screen is idle (a job runs on a real thread).
 pub(super) fn wait_sync_idle(h: &mut AppHarness) {
-    for _ in 0..200 {
+    crate::test_support::wait_until("Sync screen still busy", || {
         h.run_steps(1);
-        if !app(h).sync.busy_for_test() {
-            h.run_steps(2);
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("Sync screen still busy");
+        !app(h).sync.busy_for_test()
+    });
+    h.run_steps(2);
 }
 
 pub(super) fn scratch_dir(h: &AppHarness) -> PathBuf {
@@ -686,15 +682,12 @@ pub(super) fn with_icon_copy(h: &mut AppHarness, tag: &str) {
     h.state_mut().as_mut().unwrap().icons = Icons::new(&cache, crate::icons::offline);
 }
 
-/// Steps until the icons on screen have loaded (or 10 s passed).
+/// Steps until the icons on screen have loaded (failing after 10 s).
 pub(super) fn settle_icons(h: &mut AppHarness) {
-    for _ in 0..200 {
+    crate::test_support::wait_until("icons still loading", || {
         h.run_steps(1);
-        if !app(h).icons.busy() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
+        !app(h).icons.busy()
+    });
     h.run_steps(2);
 }
 

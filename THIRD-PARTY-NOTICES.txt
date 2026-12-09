@@ -18,9 +18,12 @@ The cache formats follow RuneLite's `cache` module:
 - crates/osrs-js5/src/reader.rs (io/InputStream.java)
 - crates/osrs-js5/src/reftable.rs (index/IndexData.java)
 - crates/osrs-menus/src/archive.rs (fs/ArchiveFiles.java)
-- crates/osrs-menus/src/itemdef.rs (definitions/loaders/ItemLoader.java)
-- crates/osrs-menus/src/npcdef.rs (definitions/loaders/NpcLoader.java)
-- crates/osrs-menus/src/objdef.rs (definitions/loaders/ObjectLoader.java)
+- crates/osrs-menus/src/itemdef.rs (definitions/loaders/ItemLoader.java,
+  EntityOpsLoader.java)
+- crates/osrs-menus/src/npcdef.rs (definitions/loaders/NpcLoader.java,
+  EntityOpsLoader.java)
+- crates/osrs-menus/src/objdef.rs (definitions/loaders/ObjectLoader.java,
+  EntityOpsLoader.java)
 - crates/osrs-fonts/src/sprite.rs (definitions/loaders/SpriteLoader.java,
   FontLoader.java)
 

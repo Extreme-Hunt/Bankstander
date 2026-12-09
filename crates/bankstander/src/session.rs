@@ -354,11 +354,26 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
     use chrono::NaiveDate;
     use osrs_formats::SwapLine;
     use osrs_sync::{AccountId, MemFs, Place};
 
     use crate::test_support::{PREFS, SWAPS, SWAPS_ALT};
+
+    /// An opened folder (one outside `current/<key>/`, `current/` itself, or an account's
+    /// copy) is read and saved under the game's own file names, in that folder.
+    #[test]
+    fn opened_folder_files_have_the_game_names() {
+        let copy = Path::new("/x/bankstander/current").join("u0-1234567890123456789");
+        for (dir, sync) in [(Path::new("/elsewhere/stuff"), Some("/s")), (Path::new("/x/bankstander/current"), Some("/s")), (&*copy, None)] {
+            let (t, l) = SaveTarget::for_folder(dir, sync.map(Path::new)).unwrap();
+            for k in FileKind::ALL {
+                assert_eq!(file_path(&l, &t, k).unwrap(), dir.join(k.file_name()), "{dir:?}");
+            }
+        }
+    }
     const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
 
     fn now() -> NaiveDateTime {

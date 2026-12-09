@@ -245,7 +245,7 @@ User feedback on the phone:
 - The user's screenshots showed a build from before Task 12c. That's why the build label is added.
 
 - **Objects:** the menu index also holds object (loc) definitions, archive 2 group 6, decoded per RuneLite `ObjectLoader` (actions = ops 30–34; "Hidden" removed). Objects like "Bank booth", "Bank chest" and "Spirit tree" get their real options, as NPCs do. The index format is bumped so the saved file is rebuilt. Names shared by an NPC and an object get the merged option list, NPC options first.
-- **Bank options stay on bank lines:** Withdraw-* / Deposit-* / Placeholder are offered only for the Withdraw and Deposit kinds (bank lines and the guided add's Withdraw/Deposit choice). A name the index doesn't know gets only the options already in the file plus "custom...", never the bank defaults under Item/NPC/object. With no index at all, the same rule applies.
+- **Bank options stay on bank lines:** Withdraw-* / Deposit-* / Placeholder are offered only for the Withdraw and Deposit kinds (bank lines and the guided add's Withdraw/Deposit choice). A name the index doesn't know gets only the options already in the file plus "+ custom" (named "custom..." until 2026-12-09), never the bank defaults under Item/NPC/object. With no index at all, the same rule applies.
 - **Sorted by default:**
   - **On load:** the swap lists show lines sorted A-Z by name, case-insensitive. The sort is stable, so lines with the same name keep their relative order, which the client relies on. The loaded order counts as the baseline, so loading alone never marks the file unsaved.
   - **On save:** files are written in that order.

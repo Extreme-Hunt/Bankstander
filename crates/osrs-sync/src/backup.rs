@@ -47,11 +47,21 @@ impl<'a> BackupTo<'a> {
     }
 }
 
+/// Where a file's backup is, and whether it was made just now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backed {
+    pub path: PathBuf,
+    /// `false`: the newest backup of the file already held the same bytes, so none was
+    /// written and `path` is that one.
+    pub made: bool,
+}
+
 /// Copies `file` into `to.dir` as `<stem>_<YYYYmmdd_HHMMSS>[_N].<ext>`, `N` being
 /// `to.round`, and returns where. Never overwrites an existing backup: fails if that name
 /// is taken. When the newest backup of that file in `to.dir` already holds the same bytes,
-/// nothing is written and that backup is returned. Returns `None` if `file` is missing.
-pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: NaiveDateTime) -> io::Result<Option<PathBuf>> {
+/// nothing is written and that backup is returned (not `made`). Returns `None` if `file`
+/// is missing.
+pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: NaiveDateTime) -> io::Result<Option<Backed>> {
     if fs.info(file)?.is_none() {
         return Ok(None);
     }
@@ -60,7 +70,7 @@ pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: NaiveDateTime) -> 
     if let Some(newest) = kind.and_then(|k| newest_first(fs, to.dir, k).into_iter().next()) {
         // One that can't be read (or is a folder so named) is no copy: back up anew.
         if fs.read(&newest).is_ok_and(|d| d == data) {
-            return Ok(Some(newest));
+            return Ok(Some(Backed { path: newest, made: false }));
         }
     }
     fs.create_dir_all(to.dir)?;
@@ -69,14 +79,16 @@ pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: NaiveDateTime) -> 
         return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("backup {} already exists", dest.display())));
     }
     fs.write(&dest, &data)?;
-    Ok(Some(dest))
+    Ok(Some(Backed { path: dest, made: true }))
 }
 
 /// Copies `file` into `dest_dir` as `<stem>_<YYYYmmdd_HHMMSS>[_N].<ext>`, with the first
-/// free `N`. Never overwrites an existing backup. Returns `None` if `file` is missing.
+/// free `N`, and returns where. Never overwrites an existing backup. Returns `None` if
+/// `file` is missing.
+#[cfg(any(test, feature = "testing"))]
 pub fn backup(fs: &dyn Fs, file: &Path, dest_dir: &Path, now: NaiveDateTime) -> io::Result<Option<PathBuf>> {
     let to = BackupTo::free(fs, dest_dir, &[file.to_path_buf()], now, 1)?;
-    backup_to(fs, file, to, now)
+    Ok(backup_to(fs, file, to, now)?.map(|b| b.path))
 }
 
 /// What a backup's file name says: which file, when, and its `_N` suffix (1 without one).
@@ -314,13 +326,14 @@ mod tests {
         let f: &Path = "/c/entryswaps.dat".as_ref();
         fs.put("/c/entryswaps.dat", b"one");
         let first = backup_to(&fs, f, to(10), at(10)).unwrap().unwrap();
-        assert_eq!(backup_to(&fs, f, to(11), at(11)).unwrap(), Some(first.clone()), "same bytes: the newest backup");
+        assert!(first.made);
+        assert_eq!(backup_to(&fs, f, to(11), at(11)).unwrap(), Some(Backed { made: false, ..first }), "same bytes: the newest backup");
         assert_eq!(fs.paths().len(), 2, "no new backup");
         // Changed: backed up again; changed back: the newest (two) differs, so again.
         fs.put("/c/entryswaps.dat", b"two");
-        assert_eq!(norm(&backup_to(&fs, f, to(12), at(12)).unwrap().unwrap()), "/b/entryswaps_20261202_120000.dat");
+        assert_eq!(norm(&backup_to(&fs, f, to(12), at(12)).unwrap().unwrap().path), "/b/entryswaps_20261202_120000.dat");
         fs.put("/c/entryswaps.dat", b"one");
-        assert_eq!(norm(&backup_to(&fs, f, to(13), at(13)).unwrap().unwrap()), "/b/entryswaps_20261202_130000.dat");
+        assert_eq!(norm(&backup_to(&fs, f, to(13), at(13)).unwrap().unwrap().path), "/b/entryswaps_20261202_130000.dat");
         // Another file's backups don't count.
         fs.put("/c/entryswapsalt.dat", b"one");
         let alt = backup(&fs, "/c/entryswapsalt.dat".as_ref(), "/b".as_ref(), at(13)).unwrap().unwrap();
@@ -342,7 +355,7 @@ mod tests {
         assert_eq!(to.round, 3);
         assert_eq!(BackupTo::free(&fs, "/b".as_ref(), &files, now(), 5).unwrap().round, 5, "from");
         for f in &files {
-            let p = backup_to(&fs, f, to, now()).unwrap().unwrap();
+            let p = backup_to(&fs, f, to, now()).unwrap().unwrap().path;
             assert!(norm(&p).ends_with("_20261202_195432_3.dat"), "{p:?}");
         }
         // Taken since: refused, nothing overwritten.

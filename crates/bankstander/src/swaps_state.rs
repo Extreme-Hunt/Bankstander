@@ -555,7 +555,7 @@ Coal,Withdraw-3
     }
 
     /// Without the index, or for a name it doesn't know: only what the file has for
-    /// this menu (the view adds "custom..."), never the bank's options.
+    /// this menu (the view adds "+ custom"), never the bank's options.
     #[test]
     fn options_for_unknown_name_has_no_bank_defaults() {
         let f = file("Ardougne cloak 3,Monastery Teleport,-Wear
@@ -681,11 +681,14 @@ Banker,Deposit-All
     /// Many matching lines cost one key each, not one per pair (5000 lines took seconds).
     #[test]
     fn name_suggestions_are_linear_in_the_lines() {
-        let f = file(&(0..5000).map(|n| format!("Bar {n:04},Use,Drop\n")).collect::<String>());
+        const N: usize = 5000;
+        let f = file(&(0..N).map(|n| format!("Bar {n:04},Use,Drop\n")).collect::<String>());
         let before = KEYS_MADE.with(|n| n.get());
         assert_eq!(name_suggestions(&f, &osrs_items::ItemDb::default(), "a", 50).len(), 50);
-        // The query's key, then one per line (the item list is empty).
-        assert_eq!(KEYS_MADE.with(|n| n.get()) - before, 1 + 5000);
+        // Linear: about one key per line (today the query's, then one per line, the item
+        // list being empty), not one per pair of lines.
+        let made = KEYS_MADE.with(|n| n.get()) - before;
+        assert!(made <= 2 * N, "{made} keys for {N} lines");
     }
 
     #[test]

@@ -193,7 +193,7 @@ impl SyncScreen {
                         }
                     }
                     Err(e) => {
-                        ui.label(RichText::new(format!("Couldn't list its files: {e}")).color(FAIL));
+                        ui.label(RichText::new(format!("Could not list its files: {e}")).color(FAIL));
                     }
                 }
                 ui.add_space(4.0);

@@ -47,9 +47,9 @@ pub fn refresh(
     fetch: impl FnOnce() -> Result<Vec<(Face, Vec<u8>)>, FontError>,
 ) -> Result<Vec<(Face, Vec<u8>)>, RefreshError> {
     let fonts =
-        fetch().map_err(|e| RefreshError { message: format!("Building the fonts failed: {e}"), kept: true })?;
+        fetch().map_err(|e| RefreshError { message: format!("Could not build the fonts: {e}"), kept: true })?;
     osrs_fonts::save_fonts(dir, &fonts).map_err(|e| RefreshError {
-        message: format!("Saving the fonts failed: {e}"),
+        message: format!("Could not save the fonts: {e}"),
         kept: !e.replaced_some,
     })?;
     Ok(fonts)
@@ -101,7 +101,7 @@ mod tests {
         let before = snapshot(&dir);
         let built: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, b"new".to_vec())).collect();
         let e = refresh(&dir, || Ok(built)).unwrap_err();
-        assert!(e.message.starts_with("Saving the fonts failed") && e.kept, "{e:?}");
+        assert!(e.message.starts_with("Could not save the fonts") && e.kept, "{e:?}");
         assert_eq!(snapshot(&dir), before, "files byte-identical, no temp files");
         let _ = std::fs::remove_dir_all(&dir);
     }

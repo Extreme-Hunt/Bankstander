@@ -381,3 +381,33 @@ Accessible names follow the labels.
 - Only files whose names parse as backups are counted or deleted.
 
 **Clean history:** real account ids, in-game names and the tracked copies of real game files are removed from the git history and replaced with neutral fixtures. This is done once, after all review fixes are merged, with a full backup of the repo first.
+
+## Addendum (2026-12-09): wording added by the review fixes
+
+**Source:** the review fixes (tasks R2, R3, R5 and R7 of `plans/2026-12-09-review-fixes.md`). This lists the user-facing strings those tasks added or changed, so later changes keep them. Text in `<…>` is filled in: `<name>` a file name, `<key>` an account folder (`<place>-<id>`), `<label>` an account as the Sync screen shows it, `<open>` what is open in the editor (`<label> copy`, `<label> game`, or a folder), `<path>` and `<dir>` paths, `<why>` and `<how>` the reason.
+
+**Saving and the open copy (R3):**
+- A save while the session was edited on another screen: "<open>: edits made while saving are kept and not saved yet; Save again to write them."
+- A restore into a copy open with unsaved edits: "<label>: your open copy has unsaved edits and was not reloaded; Discard to see the restored files."
+- A pull or push that wrote files of a session open with unsaved edits: "<open>: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them."
+- A reading refused because the open session was edited while it ran: "<open> was edited meanwhile; its edits are kept. Save or Discard them, then try again".
+- Discard reads the files again: "Reading <open> again…"; if every read fails: "<open>: its files could not be read again, so what is open is kept (<why>)".
+- Text the game's files can't hold: "“<c>” can't be used: the game's files only hold Windows-1252 text." A save refused for it shows "Nothing saved: <the error>"; the log, which never holds the user's text, reads "Nothing saved: text that can't be written as Windows-1252".
+
+**Game menus and fonts (R5, R7):** menus are no longer built unasked at first run.
+- None yet: "Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)".
+- A newer cache found by the daily check: "Newer game menus are out (cache <id>). Updating downloads a few MB." beside an "Update menus" button.
+- The check could not reach the server while menus are saved: the quiet note "Couldn't check for newer menus" (nothing in Results).
+- A failed check, build or save: "Could not check for a newer cache: <why>", "Could not build the menus: <why>" or "Could not save the menus: <why>", then "The current menus are kept; <button> tries again." or, with none saved, "No game menus yet (options come from the swap file); <button> tries again." (`<button>` is "Refresh menus" or "Update menus", whichever ran).
+- Fonts: "RuneScape fonts not built yet; Refresh fonts builds them (until then, fallback fonts are used)". A failure: "Could not build the fonts: <why>" or "Could not save the fonts: <why>", then "The current fonts are kept; Refresh fonts tries again."
+
+**Sync results (R2, R7):**
+- Failure lines start "Could not …" (never "FAILED to"), and say why. The delete dialog's: "Could not list its files: <why>".
+- A backup skipped because the newest already holds the same bytes: "Backup already there: <path>"; in a restore: "<name> already backed up: <path>".
+- A game folder gone when writing to it: "<key>: <name> not written: its game folder <dir> is gone; log in with it there once first"; for a folder that isn't an account's: "<name> not written: the folder <dir> is gone". Refused before anything runs: "No game folder for <label>; log in with it there once first".
+- A game file gone between its check and its read: "<key>: <name> not copied: the game file <path> went away while it was read".
+- A damaged game file on pull says how: "it is cut short: …" (the file ends early) or "it is not in the known format: …" (anything else, including bytes after the end). If the game may be running: "<key>: <name> not copied: the game file looked mid-write (<how>). Try again after closing the game."; if it is not running: "<key>: <name> not copied: the game file is damaged (<how>). Your copy is kept as it was."
+- Push is all or nothing per account: if any of its copies can't be read or looks damaged, "<key>: nothing pushed: the copy <path> could not be read: <why>" (or "looks damaged (<how>)"), and no file of that account is written.
+- A game file with no copy to push over it: "<key>: <name> not pushed: its game folder has it but there is no copy <path>; Pull first to make one".
+
+**Swaps (R7):** the free-text option chip reads "+ custom" (it adds an option).

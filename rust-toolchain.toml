@@ -1,0 +1,6 @@
+# rustup's stable toolchain (MSVC on Windows) with the phone's target. Only rustup's
+# cargo reads this file: a cargo from another Rust install earlier on PATH ignores it
+# (see README, "Desktop").
+[toolchain]
+channel = "stable"
+targets = ["aarch64-linux-android"]

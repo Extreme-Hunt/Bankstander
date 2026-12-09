@@ -150,7 +150,7 @@ fn platform_native() -> Option<NativeRef> {
             crate::android::keyboard_px()
         }
     }
-    static ANDROID: LazyLock<NativeRef> = LazyLock::new(|| Arc::new(Mutex::new(Android)));
+    static ANDROID: std::sync::LazyLock<NativeRef> = std::sync::LazyLock::new(|| Arc::new(Mutex::new(Android)));
     Some(ANDROID.clone())
 }
 

@@ -6,16 +6,17 @@ Syncs `entryswaps.dat` / `entryswapsalt.dat` (menu entry swaps) and `preferences
 
 ## Folder layout
 
-The whole folder is copied between PC and phone (on the phone: `Documents/bankstander/`). The PC copy is a git repo: leave the hidden `.git/` folder out when copying to the phone, and when bringing files back from the phone copy only `current/`, so an older `.git/` never replaces the PC's history.
+The whole folder is copied between PC and phone (on the phone: `Documents/bankstander/`). The PC copy is a git repo: leave the hidden `.git/` folder out when copying to the phone, and when bringing files back from the phone copy only `current/` (and `removed-accounts.txt`, if the accounts removed on the phone should stay removed on the PC), so an older `.git/` never replaces the PC's history.
 
 Each Jagex account has its own folder, named `<place>-<account id>` (place `u0`, `u10` or `pc`), holding its files under the game's own names:
 
 ```
 bankstander/
 ├── sync-folder.md
+├── removed-accounts.txt   accounts removed from the app (one <place>-<id> per line)
 ├── current/          working copies: pull writes, push reads
 │   └── <place>-<id>/     entryswaps.dat  entryswapsalt.dat  preferences2.dat
-└── osrs_backups/     timestamped old versions, safe to prune
+└── osrs_backups/     timestamped old versions, safe to prune; Backups… restores them
     └── <place>-<id>/
 ```
 
@@ -31,7 +32,8 @@ bankstander/
 
 - On the phone the app needs root `su` (Magisk or KernelSU); grant the root prompt
 - Magisk: if root can't see files under `/storage/emulated/0`, set Magisk → Settings → Mount Namespace Mode → **Global**
-- Backups are timestamped and never overwritten (a second backup in the same second gets a `_2`, `_3`, … suffix), stored in `osrs_backups/<place>-<id>/`
+- Backups are timestamped and never overwritten (a second backup in the same second gets a `_2`, `_3`, … suffix), stored in `osrs_backups/<place>-<id>/`; one is skipped when the newest backup of that file already holds the same bytes, and none is ever deleted by the app
+- The Sync screen can also restore a backup set into an account's copy (Backups…), remove an account from the app (Remove…, kept in `removed-accounts.txt`, reversible) and delete an account's folders (Delete…); see `README.md`
 - Close the game before pushing, or it will overwrite the files on exit (the app refuses to push while it runs)
 - Pull never deletes copies: if a file is missing from an account's game folder, its old copy in `current/` stays
 - Bank tags are local-only (stored in `preferences2.dat`), they do not sync between devices

@@ -1347,7 +1347,7 @@ fn remove_refused_with_unsaved_edits() {
     fs.fail_writes_under(&norm(&l.sync_dir));
     remove(&mut h, "Test Main · u0");
     assert_eq!(results(&h)[0], "Remove Test Main · u0");
-    assert!(newest_run(&h).iter().any(|t| t.starts_with("FAILED to write removed-accounts.txt")), "{:?}", newest_run(&h));
+    assert!(newest_run(&h).iter().any(|t| t.starts_with("Could not write removed-accounts.txt")), "{:?}", newest_run(&h));
     assert!(h.query_by_label("Open Test Main · u0 game folder").is_some());
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
 }

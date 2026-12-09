@@ -33,11 +33,26 @@ pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x25);
 pub const PRIMARY_EDGE: Color32 = Color32::from_rgb(0x9a, 0x85, 0x62);
 pub const PRIMARY_TOP: Color32 = Color32::from_rgb(0xb7, 0x9d, 0x70);
 // Status.
+/// Error and refusal ink, and a destructive button's edge. It reads at 4.5:1 or better on
+/// the plain surfaces and on DANGER_FILL, but not on HOVER_FILL, SELECTED_FILL or
+/// DANGER_HOVER, so it is never text on those: rows don't turn red, and a hovered
+/// destructive button's text is HEADING.
 pub const DANGER: Color32 = Color32::from_rgb(0xcf, 0x71, 0x5f);
 /// A destructive button's fill, and when hovered.
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0x3a, 0x1d, 0x16);
 pub const DANGER_HOVER: Color32 = Color32::from_rgb(0x4d, 0x25, 0x1c);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xb4, 0x6e);
+
+/// Muted ink for text on a row that may be `hot` (hovered or selected): MUTED reads at
+/// 4.5:1 or better on the plain surfaces but not on HOVER_FILL or SELECTED_FILL, where
+/// the palette's next ink up, LABEL, does.
+pub fn muted_on(hot: bool) -> Color32 {
+    if hot {
+        LABEL
+    } else {
+        MUTED
+    }
+}
 /// Grimy herb labels (a leafy green that reads on the dark slots; RuneLite has none).
 pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
 pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x4a);
@@ -231,6 +246,47 @@ pub fn apply(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG contrast ratio of two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let ch = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// T8: muted text stays at WCAG AA (4.5:1) on every surface it is drawn on, hover and
+    /// selected fills included.
+    #[test]
+    fn muted_text_reads_at_aa_on_every_fill() {
+        for fill in [BG, PANEL, BAR, INSET] {
+            assert!(contrast(muted_on(false), fill) >= 4.5, "{fill:?}");
+        }
+        for fill in [HOVER_FILL, SELECTED_FILL] {
+            assert!(contrast(MUTED, fill) < 4.5, "why muted_on exists");
+            assert!(contrast(muted_on(true), fill) >= 4.5, "{fill:?}");
+        }
+    }
+
+    /// DANGER is text only where it reads at AA; a destructive button's own text is
+    /// HEADING, hovered or not.
+    #[test]
+    fn danger_text_reads_at_aa_where_it_is_used() {
+        for fill in [BG, PANEL, BAR, INSET, DANGER_FILL] {
+            assert!(contrast(DANGER, fill) >= 4.5, "{fill:?}");
+        }
+        for fill in [HOVER_FILL, SELECTED_FILL, DANGER_HOVER] {
+            assert!(contrast(DANGER, fill) < 4.5, "why DANGER is never text on {fill:?}");
+        }
+        for fill in [DANGER_FILL, DANGER_HOVER] {
+            assert!(contrast(HEADING, fill) >= 4.5, "{fill:?}");
+        }
+    }
 
     fn families(ctx: &egui::Context) -> std::collections::BTreeMap<FontFamily, Vec<String>> {
         // Fonts set with `set_fonts` take effect at the start of the next pass.

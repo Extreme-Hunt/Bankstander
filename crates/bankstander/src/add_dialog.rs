@@ -306,7 +306,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
         });
     }
     let right = r.id.map(|i| i.to_string()).unwrap_or_default();
-    picker::paint_row_text(ui, rect, slot.right() + 10.0, &r.label, &right, r.ticked);
+    picker::paint_row_text(ui, rect, slot.right() + 10.0, &r.label, &right, r.ticked, hovered);
     resp
 }
 

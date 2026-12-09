@@ -238,6 +238,8 @@ mod mem {
         fail_prefixes: Vec<String>,
         /// Reads and `info` fail under these (not as "not found"), as a refused `su` does.
         fail_read_prefixes: Vec<String>,
+        /// Read as missing although `info` still sees them (see `MemFs::vanish_on_read`).
+        vanish_on_read: Vec<String>,
     }
 
     /// In-memory `Fs` for tests. Paths are normalised to `/` separators.
@@ -329,6 +331,15 @@ mod mem {
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
+        /// Makes `read` of `p` find nothing while `info` still sees it: a file deleted
+        /// between the two.
+        pub fn vanish_on_read(&self, p: &str) {
+            self.state.lock().unwrap().vanish_on_read.push(norm(p));
+        }
+        /// Deletes the file `p`, if there.
+        pub fn remove_file(&self, p: &str) {
+            self.state.lock().unwrap().files.remove(&norm(p));
+        }
         pub fn get(&self, p: &str) -> Option<Vec<u8>> {
             self.state.lock().unwrap().files.get(&norm(p)).cloned()
         }
@@ -343,6 +354,9 @@ mod mem {
             let st = self.state.lock().unwrap();
             if under(&st.fail_read_prefixes, &p) {
                 return Err(io::Error::other("MemFs: reads blocked"));
+            }
+            if st.vanish_on_read.contains(&p) {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
             }
             st.files.get(&p).cloned().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }

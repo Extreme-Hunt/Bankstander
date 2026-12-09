@@ -331,9 +331,9 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
     let ink = match kind {
-        _ if lifted => MUTED,
+        _ if lifted => muted_on(target),
         ChipKind::LeftClick => GOLD_INK,
-        ChipKind::Deprioritised => MUTED,
+        ChipKind::Deprioritised => muted_on(target),
         ChipKind::Normal => TEXT,
     };
     p.galley(pos2(handle_r.right() + 2.0, rect.center().y - g.size().y / 2.0), g, ink);

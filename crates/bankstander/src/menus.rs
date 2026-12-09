@@ -101,7 +101,7 @@ pub fn check(
     let newest = match recent {
         Some((_, id)) => id,
         None => {
-            let failed = |e: MenuError| Failed::check(format!("Checking for a newer cache failed: {e}"));
+            let failed = |e: MenuError| Failed::check(format!("Could not check for a newer cache: {e}"));
             let id = caches_json().and_then(|json| osrs_menus::newest_cache_id(&json)).map_err(failed)?;
             note_check(dir, now, id);
             id
@@ -119,9 +119,9 @@ pub fn rebuild(
     caches_json: impl FnOnce() -> Result<String, MenuError>,
     build: impl FnOnce(&str) -> Result<MenuIndex, MenuError>,
 ) -> Result<Refreshed, Failed> {
-    let json = caches_json().map_err(|e| Failed::check(format!("Checking for a newer cache failed: {e}")))?;
-    let index = build(&json).map_err(|e| Failed::other(format!("Building the menus failed: {e}")))?;
-    osrs_menus::save_index(dir, &index).map_err(|e| Failed::other(format!("Saving the menus failed: {e}")))?;
+    let json = caches_json().map_err(|e| Failed::check(format!("Could not check for a newer cache: {e}")))?;
+    let index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
+    osrs_menus::save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
     note_check(dir, now, index.cache_id);
     Ok(Refreshed::Built(index))
 }
@@ -136,7 +136,7 @@ fn describe(ix: &MenuIndex) -> String {
 pub fn status(index: Option<&MenuIndex>) -> String {
     match index {
         Some(ix) => format!("Game menus from {}", describe(ix)),
-        None => "Game menus not built yet (options come from the swap file)".into(),
+        None => "Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)".into(),
     }
 }
 
@@ -172,11 +172,11 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
         Err(e) => {
             rep.lines.push(line(false, e.message.clone()));
             let after = if had_index {
-                "The current menus are kept."
+                format!("The current menus are kept; {title} tries again.")
             } else {
-                "No game menus yet: options come from the swap file."
+                format!("No game menus yet (options come from the swap file); {title} tries again.")
             };
-            rep.lines.push(line(true, after.into()));
+            rep.lines.push(line(true, after));
             rep.failures = 1;
         }
     }
@@ -232,7 +232,7 @@ mod tests {
         assert_eq!(check(&dir, &index(2778), t + hours(25), || Ok(caches(2779))), Ok(Refreshed::Available(2779)));
         // A day later than that, and offline: the failure is a check failure.
         let e = check(&dir, &index(2778), t + hours(50), || Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
-        assert!(e.at_check && e.message.starts_with("Checking for a newer cache failed") && e.message.contains("timed out"), "{e:?}");
+        assert!(e.at_check && e.message.starts_with("Could not check for a newer cache") && e.message.contains("timed out"), "{e:?}");
         // A check noted in the future (the clock went back) is not trusted.
         assert_eq!(check(&dir, &index(2778), t, || Ok(caches(2780))), Ok(Refreshed::Available(2780)));
         let _ = std::fs::remove_dir_all(&dir);
@@ -262,21 +262,21 @@ mod tests {
         let e = rebuild(&dir, now, || Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
         assert!(e.at_check);
         let e = e.message;
-        assert!(e.starts_with("Checking for a newer cache failed") && e.contains("timed out"), "{e}");
+        assert!(e.starts_with("Could not check for a newer cache") && e.contains("timed out"), "{e}");
         let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
-        assert!(e.starts_with("Building the menus failed") && e.contains("item 3"), "{e}");
+        assert!(e.starts_with("Could not build the menus") && e.contains("item 3"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         // A save that fails (the temp path is a directory) is a failure too.
         std::fs::create_dir(dir.join("menus.json.tmp")).unwrap();
         let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap_err().message;
-        assert!(e.starts_with("Saving the menus failed"), "{e}");
+        assert!(e.starts_with("Could not save the menus"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn status_and_results_lines() {
-        assert_eq!(status(None), "Game menus not built yet (options come from the swap file)");
+        assert_eq!(status(None), "Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)");
         assert_eq!(status(Some(&index(2778))), "Game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC");
         let built = MenusJob { forced: false, result: Ok(Refreshed::Built(index(2778))) };
         let (title, rep) = report(&built, true).unwrap();
@@ -286,19 +286,19 @@ mod tests {
         assert!(report(&MenusJob { forced: false, result: Ok(Refreshed::UpToDate) }, true).is_none(), "quiet");
         assert!(report(&MenusJob { forced: false, result: Ok(Refreshed::Available(2779)) }, true).is_none(), "offered, not reported");
         assert_eq!(offer(2779), "Newer game menus are out (cache 2779). Updating downloads a few MB.");
-        let failed = MenusJob { forced: true, result: Err(Failed::other("Building the menus failed: boom".into())) };
+        let failed = MenusJob { forced: true, result: Err(Failed::other("Could not build the menus: boom".into())) };
         let (title, rep) = report(&failed, true).unwrap();
         assert_eq!(title, "Refresh menus");
         assert_eq!(rep.failures, 1);
         assert!(!rep.lines[0].ok && rep.lines[0].text.contains("boom"));
-        assert_eq!(rep.lines[1].text, "The current menus are kept.");
+        assert_eq!(rep.lines[1].text, "The current menus are kept; Refresh menus tries again.");
         let (_, rep) = report(&failed, false).unwrap();
-        assert_eq!(rep.lines[1].text, "No game menus yet: options come from the swap file.");
+        assert_eq!(rep.lines[1].text, "No game menus yet (options come from the swap file); Refresh menus tries again.");
     }
 
     #[test]
     fn failed_start_up_check_is_quiet_only_with_saved_menus() {
-        let check = Failed { at_check: true, message: "Checking for a newer cache failed: offline".into() };
+        let check = Failed { at_check: true, message: "Could not check for a newer cache: offline".into() };
         let quiet = MenusJob { forced: false, result: Err(check.clone()) };
         assert!(report(&quiet, true).is_none(), "start-up, menus saved: no Results entry");
         assert!(unchecked(&quiet, true));
@@ -306,7 +306,7 @@ mod tests {
         assert!(!unchecked(&quiet, false));
         let forced = MenusJob { forced: true, result: Err(check) };
         assert_eq!(report(&forced, true).unwrap().1.failures, 1, "Refresh menus: reported");
-        let build = MenusJob { forced: false, result: Err(Failed { at_check: false, message: "Building the menus failed: x".into() }) };
+        let build = MenusJob { forced: false, result: Err(Failed { at_check: false, message: "Could not build the menus: x".into() }) };
         assert_eq!(report(&build, true).unwrap().1.failures, 1, "a failed build: reported");
         assert!(!unchecked(&build, true));
     }

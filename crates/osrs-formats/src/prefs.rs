@@ -135,7 +135,8 @@ impl Prefs {
             tail.push(TailSection { kind, names });
         }
         if r.pos != bytes.len() {
-            return Err(FormatError::Truncated { offset: r.pos });
+            let what = format!("{} bytes after the end of the data", bytes.len() - r.pos);
+            return Err(FormatError::Malformed { offset: r.pos, what });
         }
         Ok(Prefs { version, records, tail })
     }
@@ -323,6 +324,13 @@ pub(crate) mod tests {
             Prefs::parse(&swapped.to_bytes().unwrap()),
             Err(FormatError::Malformed { .. })
         ));
+    }
+    #[test]
+    fn rejects_bytes_after_the_end() {
+        let mut b = include_bytes!("../tests/fixtures/prefs_u0.dat").to_vec();
+        let end = b.len();
+        b.extend_from_slice(b"xyz");
+        assert_eq!(Prefs::parse(&b), Err(FormatError::Malformed { offset: end, what: "3 bytes after the end of the data".into() }));
     }
     #[test]
     fn rejects_truncated() {

@@ -119,6 +119,8 @@ tail:
 
 **Unverified:** none of the tag writes. With all three checks passed, the `Experimental` flags are all `true`: adding a tag no longer asks for an experimental confirmation or shows the badge, and deleting is confirmed only because it is destructive. A future feature that writes a new kind of record starts behind a clear "experimental" label until it has been checked the same way.
 
+**Note (2026-12-09):** the `Experimental` flags and the badge are gone from the code (review fix R7, finding M5). Their checked behaviour is now permanent: adding a tag never asks first, and deleting one asks only because it is destructive.
+
 ### Item data
 
 - **Source:** the OSRS Wiki. It must include **untradeable** items, because many tag items are untradeable (Magic secateurs, Bottomless compost bucket, capes). The GE `prices.runescape.wiki` mapping lists tradeables only, so it is **not enough alone**.

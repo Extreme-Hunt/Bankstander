@@ -428,16 +428,12 @@ mod tests {
         ItemDb::from_items(vec![osrs_items::Item { id, name: format!("Item {id}"), variant: false }])
     }
 
-    /// Collects results until no icon is loading (or 10 s passed).
+    /// Collects results until no icon is loading (failing after 10 s).
     fn settle(icons: &mut Icons, ctx: &egui::Context) {
-        for _ in 0..200 {
+        crate::test_support::wait_until("icons still loading", || {
             icons.collect(ctx);
-            if !icons.busy() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        panic!("icons still loading");
+            !icons.busy()
+        });
     }
 
     #[test]
@@ -570,12 +566,10 @@ mod tests {
     /// frame the first asked first; an icon no frame asked for lately is dropped.
     #[test]
     fn newest_frame_first_and_stale_icons_dropped() {
-        static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        static GATE: crate::test_support::Gate = crate::test_support::Gate::new();
         static ORDER: Mutex<Vec<i32>> = Mutex::new(Vec::new());
         fn gated(id: i32) -> Result<Vec<u8>, IconError> {
-            while !OPEN.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            GATE.pass();
             ORDER.lock().unwrap().push(id);
             let mut png = Vec::new();
             image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
@@ -593,9 +587,7 @@ mod tests {
         };
         let ask = |icons: &mut Icons, id| assert!(icons.texture(&ctx, &db, id).is_none());
         ask(&mut icons, 1); // the worker takes it and waits at the gate
-        while icons.shared.queue.lock().unwrap().waiting.contains_key(&1) {
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        crate::test_support::wait_until("the worker takes icon 1", || !icons.shared.queue.lock().unwrap().waiting.contains_key(&1));
         // An older frame: 2 and 3 (typed past). The newest: 4, 5 and 6, then 2 again.
         ask(&mut icons, 2);
         ask(&mut icons, 3);
@@ -605,7 +597,7 @@ mod tests {
         for id in [4, 5, 6, 2] {
             ask(&mut icons, id);
         }
-        OPEN.store(true, Ordering::SeqCst);
+        GATE.open();
         settle(&mut icons, &ctx);
         assert_eq!(*ORDER.lock().unwrap(), [1, 2, 4, 5, 6], "3 was dropped, the rest in order");
         assert!(icons.texture(&ctx, &db, 6).is_some());
@@ -732,13 +724,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("icons")).unwrap();
         std::fs::write(dir.join("icons").join("Ranarr_seed_5.png"), b"x").unwrap();
         let _icons = Icons::new(&dir, crate::icons::offline);
-        for _ in 0..200 {
-            if !dir.join("icons").exists() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!dir.join("icons").exists(), "the old wiki pictures are gone");
+        crate::test_support::wait_until("the old wiki pictures are gone", || !dir.join("icons").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

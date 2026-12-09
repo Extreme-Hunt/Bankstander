@@ -304,26 +304,22 @@ fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
     h.run_steps(1);
     assert!(h.query_by_label("Refresh fonts").is_some(), "button on the Sync screen");
     let before = h.ctx.fonts(|f| f.definitions().clone());
-    let e = "Building the fonts failed: download failed: archive.openrs2.org: timed out";
+    let e = "Could not build the fonts: download failed: archive.openrs2.org: timed out";
     h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
     h.run_steps(3);
     assert!(h.query_by_label(e).is_some(), "error in Results");
-    assert!(h.query_by_label("The current fonts are kept.").is_some());
+    assert!(h.query_by_label("The current fonts are kept; Refresh fonts tries again.").is_some());
     assert_eq!(app(&h).fonts.count(), 0);
     assert_eq!(h.ctx.fonts(|f| f.definitions().clone()), before, "fonts not reinstalled");
 }
 
 /// Steps until the Sync screen is idle (a job runs on a real thread).
 fn wait_idle(h: &mut AppHarness) {
-    for _ in 0..100 {
+    crate::test_support::wait_until("Sync screen still busy", || {
         h.run_steps(1);
-        if !app(h).sync.busy_for_test() {
-            h.run_steps(2);
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("Sync screen still busy");
+        !app(h).sync.busy_for_test()
+    });
+    h.run_steps(2);
 }
 
 #[test]
@@ -373,23 +369,27 @@ fn caches_2778() -> Result<String, osrs_menus::MenuError> {
     Ok(r#"[{"id": 2778, "game": "oldschool", "environment": "live", "builds": [{"major": 243}], "timestamp": "2026-12-01T10:15:04Z"}]"#.into())
 }
 
-/// The same, a little later: the job is still running for the next few frames.
-fn slow_caches_2778() -> Result<String, osrs_menus::MenuError> {
-    std::thread::sleep(std::time::Duration::from_millis(300));
+/// The same, once the refresh test opens its gate: until then the job is running.
+fn held_caches_2778() -> Result<String, osrs_menus::MenuError> {
+    REFRESH_GATE.pass();
     caches_2778()
 }
+static REFRESH_GATE: crate::test_support::Gate = crate::test_support::Gate::new();
+
+/// The same, for the start-up check test.
+fn held_check_caches_2778() -> Result<String, osrs_menus::MenuError> {
+    CHECK_GATE.pass();
+    caches_2778()
+}
+static CHECK_GATE: crate::test_support::Gate = crate::test_support::Gate::new();
 
 /// Steps until the menus job is done (it runs on a real thread).
 fn wait_menus(h: &mut AppHarness) {
-    for _ in 0..200 {
+    crate::test_support::wait_until("menus job still running", || {
         h.run_steps(1);
-        if !app(h).menus_busy() {
-            h.run_steps(2);
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("menus job still running");
+        !app(h).menus_busy()
+    });
+    h.run_steps(2);
 }
 
 /// Scrolls the screen (mouse wheel over its middle) until the first node labelled
@@ -433,14 +433,15 @@ const STATUS_2778: &str = "Game menus from cache 2778 (build 243): 1\u{a0}item, 
 fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     let mut h = harness("menus-ok", vec2(1000.0, 1400.0));
     h.run_steps(1);
-    assert!(h.query_by_label("Game menus not built yet (options come from the swap file)").is_some());
+    assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
     h.state_mut().as_mut().unwrap().menus_source =
-        crate::menus::Source { caches_json: slow_caches_2778, build: |_| Ok(sample_menus(2778)) };
+        crate::menus::Source { caches_json: held_caches_2778, build: |_| Ok(sample_menus(2778)) };
     press_label(&mut h, "Refresh menus");
     assert!(app(&h).menus_rx.is_some(), "the build runs in the background");
     h.run_steps(1);
     assert!(h.query_by_label("Building the game menus…").is_some(), "busy line");
     assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled(), "one run at a time");
+    REFRESH_GATE.open();
     wait_menus(&mut h);
     let line = "Built the game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
     assert!(h.query_by_label(line).is_some(), "{line} in Results");
@@ -462,9 +463,9 @@ fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
     h.run_steps(1);
     press_label(&mut h, "Refresh menus");
     wait_menus(&mut h);
-    let e = "Building the menus failed: download failed: archive.openrs2.org: timed out";
+    let e = "Could not build the menus: download failed: archive.openrs2.org: timed out";
     assert!(h.query_by_label(e).is_some(), "error in Results");
-    assert!(h.query_by_label("The current menus are kept.").is_some());
+    assert!(h.query_by_label("The current menus are kept; Refresh menus tries again.").is_some());
     assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "menus unchanged");
 }
 
@@ -491,10 +492,11 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
-    a.menus_source = crate::menus::Source { caches_json: slow_caches_2778, build: |_| unreachable!() };
+    a.menus_source = crate::menus::Source { caches_json: held_check_caches_2778, build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     h.run_steps(1);
     assert!(h.query_by_label("Checking for newer game menus…").is_some(), "busy line");
+    CHECK_GATE.open();
     wait_menus(&mut h);
     assert_eq!(app(&h).sync.log_len_for_test(), 0, "nothing in Results");
     assert!(h.query_by_label(STATUS_2778).is_some());
@@ -532,7 +534,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     assert!(!app(&h).menus_busy(), "no job");
     h.run_steps(2);
     assert_eq!(app(&h).sync.log_len_for_test(), 0);
-    assert!(h.query_by_label("Game menus not built yet (options come from the swap file)").is_some());
+    assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
 }
 
 /// A newer cache found at start-up is offered, not downloaded; "Update menus" builds it.
@@ -687,7 +689,7 @@ fn font_screenshots() {
         h.run_steps(2);
         save(&mut h, &format!("task-10c-fonts-sync{suffix}.png"));
         // A failed refresh in Results, below the Refresh buttons.
-        let e = "Building the fonts failed: download failed: archive.openrs2.org: timed out";
+        let e = "Could not build the fonts: download failed: archive.openrs2.org: timed out";
         h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
         h.run_steps(4);
         save(&mut h, &format!("task-10c-fonts-results{suffix}.png"));

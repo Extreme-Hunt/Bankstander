@@ -52,12 +52,15 @@ pub enum Subject {
     Skipped { account: AccountId, name: String },
     /// A backup was written here.
     Backup(PathBuf),
+    /// No backup was written: the newest one, here, already held the same bytes.
+    BackupThere(PathBuf),
     /// A delete removed `account`'s game folder, `users/<id>/` (`game`), its working
     /// copies, `current/<key>/` (`copy`), its backups, `osrs_backups/<key>/` (`backups`),
     /// and took its line out of `removed-accounts.txt` (`unlisted`).
     Deleted { account: AccountId, game: bool, copy: bool, backups: bool, unlisted: bool },
-    /// Before a restore wrote over it, the copy's `name` was backed up to `to`.
-    BackedUp { name: String, to: PathBuf },
+    /// Before a restore wrote over it, the copy's `name` was backed up to `to` (`made`:
+    /// just now; else `to`, its newest backup, already held the same bytes).
+    BackedUp { name: String, to: PathBuf, made: bool },
     /// A restore wrote `files` (game file names) from `account`'s backups made `at` into
     /// its copy, `current/<key>/`.
     Restored { account: AccountId, files: Vec<String>, at: NaiveDateTime },
@@ -100,9 +103,13 @@ impl Report {
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
     }
-    fn backup(&mut self, path: PathBuf) {
-        let text = format!("Backup: {}", shown(&path));
-        self.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Backup(path)) });
+    fn backup(&mut self, b: crate::backup::Backed) {
+        let (text, subject) = if b.made {
+            (format!("Backup: {}", shown(&b.path)), Subject::Backup(b.path))
+        } else {
+            (format!("Backup already there: {}", shown(&b.path)), Subject::BackupThere(b.path))
+        };
+        self.lines.push(ReportLine { ok: true, text, subject: Some(subject) });
     }
 }
 
@@ -253,7 +260,12 @@ fn write_target(
     let name = from.name();
     if let Some(dir) = dst.parent() {
         if !fs.is_dir(dir) {
-            rep.fail(format!("Missing target dir: {}", shown(dir)));
+            rep.fail(match &to {
+                End::Game { account, .. } => {
+                    format!("{}: {name} not written: its game folder {} is gone; log in with it there once first", account.key(), shown(dir))
+                }
+                _ => format!("{name} not written: the folder {} is gone", shown(dir)),
+            });
             return false;
         }
     }
@@ -261,12 +273,12 @@ fn write_target(
         Ok(Some(b)) => rep.backup(b),
         Ok(None) => {}
         Err(e) => {
-            rep.fail(format!("FAILED to back up {}, not overwriting it: {}", shown(dst), why(&e)));
+            rep.fail(format!("Could not back up {}, not overwriting it: {}", shown(dst), why(&e)));
             return false;
         }
     }
     if let Err(e) = fs.write(dst, data) {
-        rep.fail(format!("FAILED to copy {name} -> {label}: {}", why(&e)));
+        rep.fail(format!("Could not copy {name} -> {label}: {}", why(&e)));
         return false;
     }
     match fs.fix_app_perms(dst) {
@@ -285,18 +297,24 @@ fn write_target(
 /// A file's bytes: `None` if it is missing.
 type Bytes = io::Result<Option<Vec<u8>>>;
 
-/// The bytes of `p`; `None` if it is missing.
+/// The bytes of `p`; `None` if it is missing, also when it goes between the check and
+/// the read.
 fn read_if_there(fs: &dyn Fs, p: &Path) -> Bytes {
     if fs.info(p)?.is_none() {
         return Ok(None);
     }
-    fs.read(p).map(Some)
+    match fs.read(p) {
+        Ok(d) => Ok(Some(d)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Why `data`, a `kind` file, looks damaged, if it does: empty, or a preferences2.dat cut
-/// short or malformed. A version or record type the parser doesn't know is not damage:
-/// such files still move (a game update may write them). An entry swap file is damaged
-/// only when empty: any other text reads as one.
+/// short or not in the known format (malformed, or more bytes after its end). A version
+/// or record type the parser doesn't know is not damage: such files still move (a game
+/// update may write them). An entry swap file is damaged only when empty: any other text
+/// reads as one.
 fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     use osrs_formats::FormatError;
     if data.is_empty() {
@@ -304,7 +322,8 @@ fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     }
     match kind {
         FileKind::Preferences2 => match osrs_formats::Prefs::parse(data) {
-            Err(e @ (FormatError::Truncated { .. } | FormatError::Malformed { .. })) => Some(format!("it is cut short or damaged ({e})")),
+            Err(e @ FormatError::Truncated { .. }) => Some(format!("it is cut short: {e}")),
+            Err(e @ FormatError::Malformed { .. }) => Some(format!("it is not in the known format: {e}")),
             _ => None,
         },
         FileKind::EntrySwaps | FileKind::EntrySwapsAlt => None,
@@ -338,7 +357,7 @@ fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: NaiveDat
     match BackupTo::free(fs, dir, files, now, from) {
         Ok(bk) => Some(bk),
         Err(e) => {
-            rep.fail(format!("FAILED to check the backups in {}: {}; nothing written there", shown(dir), why(&e)));
+            rep.fail(format!("Could not check the backups in {}: {}; nothing written there", shown(dir), why(&e)));
             None
         }
     }
@@ -370,7 +389,7 @@ fn skipped(rep: &mut Report, a: &AccountId, kind: FileKind) {
 fn ensure_current(fs: &dyn Fs, l: &Layout, a: &AccountId, rep: &mut Report) -> bool {
     let cur = l.current_copies(a);
     if let Err(e) = fs.create_dir_all(&cur) {
-        rep.fail(format!("FAILED to create {}: {}", shown(&cur), why(&e)));
+        rep.fail(format!("Could not create {}: {}", shown(&cur), why(&e)));
         return false;
     }
     true
@@ -408,7 +427,7 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
 /// Copies the game files of each account `mine` picks out (discovered, not removed) to its
 /// working copy (`Layout::current_path`), backing up the old copy. A file the account
 /// doesn't have is skipped, and so is one that looks damaged (see `damaged`): the game
-/// may run and be writing it. With none, it says why: none found, or all of them on
+/// may run and be writing it, and only then does the line say to close it. With none, it says why: none found, or all of them on
 /// `side` ("this phone", "this PC") removed.
 fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, side: &str, now: NaiveDateTime, rep: &mut Report) {
     if !fs.root_ok() {
@@ -423,6 +442,8 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, sid
     } else if accts.is_empty() {
         rep.ok(format!("All accounts on {side} are removed (see Removed accounts)."));
     }
+    // Asked only once a game file looks damaged; a failed check counts as running.
+    let mut running = None;
     for a in &accts {
         let Some(base) = a.base(l) else { continue };
         if !ensure_current(fs, l, a, rep) {
@@ -440,18 +461,22 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, sid
             let data = match read_if_there(fs, &src) {
                 Ok(Some(d)) => d,
                 Ok(None) => {
-                    rep.fail(format!("Missing: {}", shown(&src)));
+                    rep.fail(format!("{}: {} not copied: the game file {} went away while it was read", a.key(), kind.file_name(), shown(&src)));
                     continue;
                 }
                 Err(e) => {
-                    rep.fail(format!("FAILED to read {}: {}", shown(&src), why(&e)));
+                    rep.fail(format!("Could not read {}: {}", shown(&src), why(&e)));
                     continue;
                 }
             };
             // The game may run during a pull, and be writing this file right now.
             if let Some(how) = damaged(kind, &data) {
                 let name = kind.file_name();
-                rep.fail(format!("{}: {name} not copied: the game file looked mid-write ({how}). Try again after closing the game.", a.key()));
+                if *running.get_or_insert_with(|| fs.game_running().unwrap_or(true)) {
+                    rep.fail(format!("{}: {name} not copied: the game file looked mid-write ({how}). Try again after closing the game.", a.key()));
+                } else {
+                    rep.fail(format!("{}: {name} not copied: the game file is damaged ({how}). Your copy is kept as it was.", a.key()));
+                }
                 continue;
             }
             let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
@@ -483,8 +508,8 @@ pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Re
 /// target's folder doesn't have is created there from the copy (through the same
 /// write, permissions and SELinux fix as any other), or skipped if there is no copy
 /// either; a missing copy of a file the target has is a failure for that file. A copy
-/// that looks damaged (see `damaged`) stops its target: nothing of that account is
-/// written, and the line names the file. A file that would get its own bytes is left
+/// that can't be read or looks damaged (see `damaged`) stops its target: nothing of that
+/// account is written, and the line names the file and why. A file that would get its own bytes is left
 /// alone ("Unchanged"). A removed target is skipped without a word (the editor doesn't
 /// offer it).
 fn push_to(
@@ -546,31 +571,46 @@ fn push_to(
                 &own
             }
         };
-        let bad = srcs.iter().find_map(|(k, p, d)| d.as_ref().ok()?.as_ref().and_then(|d| damaged(*k, d)).map(|how| (p, how)));
-        if let Some((p, how)) = bad {
-            rep.fail(format!("{}: nothing pushed: the copy {} looks damaged ({how})", t.key(), shown(p)));
-            continue;
-        }
+        // Every copy read and none damaged, or the first that isn't.
+        let read: Result<Vec<_>, _> = srcs
+            .iter()
+            .map(|(k, p, d)| match d {
+                Err(e) => Err((p, format!("could not be read: {}", why(e)))),
+                Ok(Some(d)) => match damaged(*k, d) {
+                    Some(how) => Err((p, format!("looks damaged ({how})"))),
+                    None => Ok((*k, p, Some(d))),
+                },
+                Ok(None) => Ok((*k, p, None)),
+            })
+            .collect();
+        let srcs = match read {
+            Ok(srcs) => srcs,
+            Err((p, how)) => {
+                rep.fail(format!("{}: nothing pushed: the copy {} {how}", t.key(), shown(p)));
+                continue;
+            }
+        };
         let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| base.join(k.file_name())).collect();
         let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
         for (kind, src, data) in srcs {
-            let (kind, src) = (*kind, src.clone());
+            let src = src.clone();
             let dst = base.join(kind.file_name());
             // Only a target that is surely missing is created; one whose check failed is
             // written over, if at all, only after a backup, which then fails first.
             let missing = matches!(fs.info(&dst), Ok(None));
             let data = match data {
-                Ok(Some(d)) => d.clone(),
-                Ok(None) if missing => {
+                Some(d) => d.clone(),
+                None if missing => {
                     skipped(&mut rep, t, kind);
                     continue;
                 }
-                Ok(None) => {
-                    rep.fail(format!("Missing: {}", shown(&src)));
-                    continue;
-                }
-                Err(e) => {
-                    rep.fail(format!("FAILED to read {}: {}", shown(&src), why(e)));
+                None => {
+                    rep.fail(format!(
+                        "{}: {} not pushed: its game folder has it but there is no copy {}; Pull first to make one",
+                        t.key(),
+                        kind.file_name(),
+                        shown(&src)
+                    ));
                     continue;
                 }
             };
@@ -580,14 +620,14 @@ fn push_to(
                     Ok(b) => Some(b),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                     Err(e) => {
-                        rep.fail(format!("FAILED to read {} for its account name: {}; not copying over it", shown(&dst), why(&e)));
+                        rep.fail(format!("Could not read {} for its account name: {}; not copying over it", shown(&dst), why(&e)));
                         continue;
                     }
                 };
                 match with_name_of(&data, target.as_deref()) {
                     Ok(d) => d,
                     Err(_) => {
-                        rep.fail(format!("FAILED to read {} (not a valid preferences file), not copying it", shown(&src)));
+                        rep.fail(format!("Could not read {} (not a valid preferences file), not copying it", shown(&src)));
                         continue;
                     }
                 }
@@ -864,11 +904,11 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
     let remove = |dir: &Path, rep: &mut Report| match fs.remove_dir_all(dir) {
         Ok(()) if !fs.is_dir(dir) => true,
         Ok(()) => {
-            rep.fail(format!("FAILED to delete {}: it is still there", shown(dir)));
+            rep.fail(format!("Could not delete {}: it is still there", shown(dir)));
             false
         }
         Err(e) => {
-            rep.fail(format!("FAILED to delete {}: {}", shown(dir), why(&e)));
+            rep.fail(format!("Could not delete {}: {}", shown(dir), why(&e)));
             false
         }
     };
@@ -889,7 +929,7 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
             Ok(true) => match crate::removed::set_removed(fs, l, a, false) {
                 Ok(()) => true,
                 Err(e) => {
-                    rep.fail(format!("FAILED to take {} out of removed-accounts.txt: {}", a.key(), why(&e)));
+                    rep.fail(format!("Could not take {} out of removed-accounts.txt: {}", a.key(), why(&e)));
                     false
                 }
             },
@@ -975,7 +1015,7 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Nai
         match fs.read(src) {
             Ok(d) => files.push((*kind, src, d)),
             Err(e) => {
-                rep.fail(format!("FAILED to read {}: {}; nothing restored", shown(src), why(&e)));
+                rep.fail(format!("Could not read {}: {}; nothing restored", shown(src), why(&e)));
                 return Ok(rep);
             }
         }
@@ -990,14 +1030,14 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Nai
     for (kind, _, _) in &files {
         let name = kind.file_name().to_string();
         match crate::backup::backup_to(fs, &dir.join(&name), bk, now) {
-            Ok(Some(to)) => {
-                let text = format!("backed up {name} -> {}", rel(&to));
+            Ok(Some(crate::backup::Backed { path: to, made })) => {
+                let text = if made { format!("backed up {name} -> {}", rel(&to)) } else { format!("{name} already backed up: {}", rel(&to)) };
                 backups.push(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::BackedUp { name, to }) });
+                rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::BackedUp { name, to, made }) });
             }
             Ok(None) => {}
             Err(e) => {
-                rep.fail(format!("FAILED to back up {label}{name} ({}); nothing restored", why(&e)));
+                rep.fail(format!("Could not back up {label}{name} ({}); nothing restored", why(&e)));
                 return Ok(rep);
             }
         }
@@ -1007,7 +1047,7 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Nai
         let name = kind.file_name().to_string();
         let dst = dir.join(&name);
         if let Err(e) = fs.write(&dst, data) {
-            rep.fail(format!("FAILED to restore {name} to {label}: {}", why(&e)));
+            rep.fail(format!("Could not restore {name} to {label}: {}", why(&e)));
             let text = format!("{}: restore stopped at {name}", a.key());
             let subject = Subject::RestoreStopped { account: a.clone(), file: name, done, backups };
             rep.lines.push(ReportLine { ok: false, text, subject: Some(subject) });
@@ -1128,7 +1168,7 @@ mod tests {
         let rep = pull(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
-        assert!(bad[0].starts_with("FAILED to read ") && bad[0].contains("entryswaps.dat"), "{bad:?}");
+        assert!(bad[0].starts_with("Could not read ") && bad[0].contains("entryswaps.dat"), "{bad:?}");
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
         // Push to a game file the account lacks, from a copy whose stat fails: a
         // failure, not a skip, and nothing created.
@@ -1139,7 +1179,7 @@ mod tests {
         let rep = push(&fs, &l, &PushSource::Each, std::slice::from_ref(&d), now()).unwrap();
         assert!(fs.get(&game_file(&l, &d, FileKind::EntrySwaps)).is_none(), "nothing created");
         let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
-        assert!(bad.iter().any(|t| t.starts_with("FAILED to read ") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
+        assert!(bad.iter().any(|t| t.contains("nothing pushed") && t.contains("could not be read") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
         let skipped = |r: &ReportLine| matches!(&r.subject, Some(Subject::Skipped { name, .. }) if name == "entryswaps.dat");
         assert!(!rep.lines.iter().any(skipped), "{:#?}", rep.lines);
     }
@@ -1183,9 +1223,9 @@ mod tests {
         let rep = push(&fs, &l, &PushSource::Each, &[a(), b(), c()], now()).unwrap();
         let bad = fail_texts(&rep);
         let has = |start: &str, why: &str| bad.iter().any(|t| t.starts_with(start) && t.contains(why));
-        assert!(has("FAILED to copy entryswaps.dat", ": MemFs: writes blocked"), "{bad:#?}");
-        assert!(has("FAILED to back up", ": MemFs: writes blocked"), "{bad:#?}");
-        assert!(has("FAILED to read", ": MemFs: stat blocked"), "{bad:#?}");
+        assert!(has("Could not copy entryswaps.dat", ": MemFs: writes blocked"), "{bad:#?}");
+        assert!(has("Could not back up", ": MemFs: writes blocked"), "{bad:#?}");
+        assert!(has(&format!("{}: nothing pushed: the copy", b().key()), "could not be read: MemFs: stat blocked"), "{bad:#?}");
         let logged = LOGGED.lock().unwrap().clone();
         for t in &bad {
             assert!(logged.contains(t), "not logged: {t}");
@@ -1248,6 +1288,75 @@ mod tests {
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), b"2\nNew,format\n");
     }
 
+    /// T5: a target folder that is gone is named with what to do, not as a bare path.
+    #[test]
+    fn a_game_folder_gone_says_to_log_in_once() {
+        let (fs, l) = seeded();
+        fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(FileKind::EntrySwaps, b"x".to_vec())], now()).unwrap();
+        let dir = shown(&a().base(&l).unwrap());
+        assert_eq!(fail_texts(&rep), [format!("{}: entryswaps.dat not written: its game folder {dir} is gone; log in with it there once first", a().key())]);
+        // A folder that isn't an account's says only what happened.
+        let other = "/elsewhere/gone";
+        let rep = save_profile(&fs, &l, &SaveTarget::Folder { dir: other.into(), backup_dir: "/elsewhere/bk".into() }, &[(FileKind::EntrySwaps, b"x".to_vec())], now()).unwrap();
+        assert_eq!(fail_texts(&rep), [format!("entryswaps.dat not written: the folder {} is gone", shown(Path::new(other)))]);
+    }
+
+    /// A game file that is listed but gone by the time it is read is named so, and its
+    /// copy is left as it was.
+    #[test]
+    fn pull_names_a_game_file_that_went_away_while_read() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let src = a().base(&l).unwrap().join("entryswaps.dat");
+        fs.vanish_on_read(&src.to_string_lossy());
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(
+            fail_texts(&rep),
+            [format!("{}: entryswaps.dat not copied: the game file {} went away while it was read", a().key(), shown(&src))]
+        );
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &a(), FileKind::EntrySwaps));
+    }
+
+    /// A game file with no copy to push over it: the account's other files still go, and
+    /// the line says to pull first.
+    #[test]
+    fn push_names_a_missing_copy_and_says_to_pull_first() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let copy = l.current_path(&a(), FileKind::EntrySwapsAlt);
+        fs.remove_file(&copy.to_string_lossy());
+        let before = fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
+        let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+        assert_eq!(
+            fail_texts(&rep),
+            [format!(
+                "{}: entryswapsalt.dat not pushed: its game folder has it but there is no copy {}; Pull first to make one",
+                a().key(),
+                shown(&copy)
+            )]
+        );
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)), before, "left as it was");
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+    }
+
+    /// A copy that can't be read stops its account's push like a damaged one: none of
+    /// that account's files is written, the line names the file and why, and the other
+    /// accounts still push.
+    #[test]
+    fn push_refuses_an_account_whose_copy_cannot_be_read() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        fs.fail_reads_under(&cur_file(&l, &a(), FileKind::EntrySwapsAlt));
+        let before = game_and_backups(&fs, &l, &a());
+        let rep = push(&fs, &l, &PushSource::Each, &[a(), b()], now()).unwrap();
+        assert_eq!(fail_texts(&rep), [format!("{}: nothing pushed: the copy {} could not be read: MemFs: stat blocked", a().key(), shown(&l.current_path(&a(), FileKind::EntrySwapsAlt)))]);
+        assert_eq!(game_and_backups(&fs, &l, &a()), before, "nothing written for a, not even its readable files");
+        for k in FileKind::ALL {
+            assert_eq!(fs.get(&game_file(&l, &b(), k)).unwrap(), bytes("cur", &b(), k), "b still pushes");
+        }
+    }
+
     /// C5: Pull still runs with the game open, but a game file that is empty or a
     /// preferences file cut short (the game may be writing it) is not copied.
     #[test]
@@ -1266,6 +1375,29 @@ mod tests {
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &a(), FileKind::EntrySwaps));
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("game", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(fs.get(&cur_file(&l, &b(), FileKind::Preferences2)).unwrap(), bytes("game", &b(), FileKind::Preferences2));
+    }
+
+    /// With the game closed, a damaged game file can't be mid-write: the line says it is
+    /// damaged, and how, without asking to close the game. Bytes after the end of a
+    /// preferences file are "not in the known format", not "cut short".
+    #[test]
+    fn pull_with_the_game_closed_calls_a_bad_game_file_damaged() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        fs.put(&game_file(&l, &a(), FileKind::Preferences2), &short_prefs("game", &a()));
+        let mut long = bytes("game", &b(), FileKind::Preferences2);
+        long.extend_from_slice(b"xyz");
+        fs.put(&game_file(&l, &b(), FileKind::Preferences2), &long);
+        let rep = pull(&fs, &l, now()).unwrap();
+        let bad = fail_texts(&rep);
+        assert_eq!(bad.len(), 2, "{bad:#?}");
+        for t in &bad {
+            assert!(t.contains("the game file is damaged") && t.contains("Your copy is kept") && !t.contains("closing the game"), "{t}");
+        }
+        let of = |x: &AccountId| bad.iter().find(|t| t.starts_with(&format!("{}:", x.key()))).unwrap();
+        assert!(of(&a()).contains("it is cut short: "), "{}", of(&a()));
+        assert!(of(&b()).contains("it is not in the known format: ") && of(&b()).contains("3 bytes after the end"), "{}", of(&b()));
+        assert_eq!(fs.get(&cur_file(&l, &b(), FileKind::Preferences2)).unwrap(), bytes("old", &b(), FileKind::Preferences2));
     }
 
     /// An `Fs` whose first read of `path` fails (not as "not found"), as a refused `su` can.
@@ -1384,6 +1516,25 @@ mod tests {
                 })));
         let backup = l.backup_dir_for(&c()).join("entryswaps_20261203_100000.dat");
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(backup.clone()))));
+    }
+
+    /// A copy whose newest backup already holds its bytes gets no new backup, and its
+    /// line says that one was already there rather than naming it as just made.
+    #[test]
+    fn pull_names_a_backup_already_there() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let old = format!("{}entryswaps_20261201_120000.dat", backups(&a()));
+        fs.put(&old, &bytes("old", &a(), FileKind::EntrySwaps));
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000.dat");
+        let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
+        assert!(line.text.starts_with("Backup already there: "), "{}", line.text);
+        assert!(!fs.paths().iter().any(|p| p.ends_with("entryswaps_20261203_100000.dat") && p.contains(&a().key())), "no new backup");
+        // The other files had none: they are backed up now.
+        let made = l.backup_dir_for(&a()).join("entryswapsalt_20261203_100000.dat");
+        assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(made.clone()))));
     }
 
     /// C9: a Pull or Push that would write a file's own bytes over it writes nothing and
@@ -1642,7 +1793,7 @@ mod tests {
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k));
             assert_eq!(fs.get(&game_file(&l, &c(), k)).unwrap(), bytes("cur", &c(), k));
         }
-        assert!(rep.lines.iter().any(|x| x.text.starts_with("FAILED to back up")));
+        assert!(rep.lines.iter().any(|x| x.text.starts_with("Could not back up")));
     }
 
     #[test]
@@ -2138,7 +2289,7 @@ mod tests {
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         let text = format!("{}: deleted users/{}/", a().key(), a().id);
         assert_eq!(rep.lines[0], deleted_line(&a(), true, false, &text));
-        assert!(rep.lines[1].text.replace('\\', "/").starts_with(&format!("FAILED to delete {copy}")), "{:#?}", rep.lines);
+        assert!(rep.lines[1].text.replace('\\', "/").starts_with(&format!("Could not delete {copy}")), "{:#?}", rep.lines);
         assert!(fs.is_dir(Path::new(&copy)));
         // The game folder failing: the copy is kept, so the account stays whole enough to push back.
         let (fs, l) = seeded_for_delete();
@@ -2381,7 +2532,7 @@ mod tests {
         );
         assert_eq!(
             rep.lines[0].subject,
-            Some(Subject::BackedUp { name: "entryswaps.dat".into(), to: l.backup_dir_for(&a()).join("entryswaps_20261203_100000.dat") })
+            Some(Subject::BackedUp { name: "entryswaps.dat".into(), to: l.backup_dir_for(&a()).join("entryswaps_20261203_100000.dat"), made: true })
         );
         // The restored set's own files are untouched.
         assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
