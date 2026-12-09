@@ -139,11 +139,22 @@ impl SwapFile {
         Ok(SwapFile { header: header.to_owned(), lines })
     }
 
+    /// The file's bytes. Fails, rather than change the file's structure, when the header
+    /// has a line break, or a name or option has a comma or line break; and when some text
+    /// isn't Windows-1252.
     pub fn to_bytes(&self) -> Result<Vec<u8>, FormatError> {
+        let breaks = |s: &str| s.contains(['\n', '\r']);
         let mut text = String::new();
+        if breaks(&self.header) {
+            return Err(FormatError::Malformed { offset: 0, what: format!("the header has a line break: {:?}", self.header) });
+        }
         text.push_str(&self.header);
         text.push('\n');
         for l in &self.lines {
+            if let Some(bad) = std::iter::once(&l.name).chain(&l.options).find(|f| f.contains(',') || breaks(f)) {
+                let what = format!("a name or option has a comma or line break: {bad:?}");
+                return Err(FormatError::Malformed { offset: text.len(), what });
+            }
             text.push_str(&l.to_csv());
             text.push('\n');
         }
@@ -234,6 +245,21 @@ mod tests {
         assert_eq!(SwapLine::from_csv("Battlestaff,Value").category(), Category::Item, "Value alone is not a shop line");
         assert_eq!(SwapLine::from_csv("Battlestaff,Buy-1").category(), Category::Item, "shop options use a space");
         assert_eq!(SwapLine::from_csv("Battlestaff,Buy lots").category(), Category::Item);
+    }
+    /// A comma or line break inside a field would change the file's structure (a line
+    /// splits, an option moves into another field): writing it is refused.
+    #[test] fn to_bytes_rejects_commas_and_line_breaks() {
+        let file = |header: &str, name: &str, option: &str| SwapFile {
+            header: header.into(),
+            lines: vec![SwapLine { name: name.into(), options: vec!["Use".into(), option.into()] }],
+        };
+        for (header, name, option) in
+            [("1", "A,B", "x"), ("1", "A", "x,y"), ("1", "A\nB", "x"), ("1", "A", "x\r"), ("1", "A\r\nB", "x"), ("1\n", "A", "x")]
+        {
+            let r = file(header, name, option).to_bytes();
+            assert!(matches!(r, Err(FormatError::Malformed { .. })), "{header:?} {name:?} {option:?}: {r:?}");
+        }
+        assert_eq!(file("1", "A b-c", "x y").to_bytes().unwrap(), b"1\nA b-c,Use,x y\n".to_vec());
     }
     #[test] fn cp1252_roundtrip() {
         let b = b"1\nCaf\xe9,Use\n";

@@ -48,13 +48,21 @@ impl<'a> BackupTo<'a> {
 }
 
 /// Copies `file` into `to.dir` as `<stem>_<YYYYmmdd_HHMMSS>[_N].<ext>`, `N` being
-/// `to.round`. Never overwrites an existing backup: fails if that name is taken.
-/// Returns `None` if `file` is missing.
+/// `to.round`, and returns where. Never overwrites an existing backup: fails if that name
+/// is taken. When the newest backup of that file in `to.dir` already holds the same bytes,
+/// nothing is written and that backup is returned. Returns `None` if `file` is missing.
 pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: NaiveDateTime) -> io::Result<Option<PathBuf>> {
     if fs.info(file)?.is_none() {
         return Ok(None);
     }
     let data = fs.read(file)?;
+    let kind = FileKind::ALL.into_iter().find(|k| file.file_name().is_some_and(|n| n == k.file_name()));
+    if let Some(newest) = kind.and_then(|k| newest_first(fs, to.dir, k).into_iter().next()) {
+        // One that can't be read (or is a folder so named) is no copy: back up anew.
+        if fs.read(&newest).is_ok_and(|d| d == data) {
+            return Ok(Some(newest));
+        }
+    }
     fs.create_dir_all(to.dir)?;
     let dest = to.dir.join(backup_name(file, now, to.round));
     if fs.info(&dest)?.is_some() {
@@ -138,12 +146,17 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
 /// `a`'s backups of its `kind` file, newest first, by their names (folders so named
 /// are skipped).
 pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKind) -> Vec<PathBuf> {
-    let dir = l.backup_dir_for(a);
-    let names = fs.list_dir(&dir).unwrap_or_default();
+    newest_first(fs, &l.backup_dir_for(a), kind).into_iter().filter(|p| !fs.is_dir(p)).collect()
+}
+
+/// The backups of `kind` in `dir`, newest first, by their names alone (a folder so named
+/// included). A missing or unreadable folder has none.
+fn newest_first(fs: &dyn Fs, dir: &Path, kind: FileKind) -> Vec<PathBuf> {
+    let names = fs.list_dir(dir).unwrap_or_default();
     let mut found: Vec<((NaiveDateTime, u32), &String)> =
         names.iter().filter_map(|n| parse_backup_name(n).filter(|p| p.0 == kind).map(|(_, at, r)| ((at, r), n))).collect();
     found.sort();
-    found.into_iter().rev().map(|(_, n)| dir.join(n)).filter(|p| !fs.is_dir(p)).collect()
+    found.into_iter().rev().map(|(_, n)| dir.join(n)).collect()
 }
 
 #[cfg(test)]
@@ -163,14 +176,16 @@ mod tests {
     #[test]
     fn backup_name_and_suffix() {
         let fs = MemFs::new();
-        fs.put("/c/entryswaps.dat", b"x");
-        let a = backup(&fs, "/c/entryswaps.dat".as_ref(), "/b".as_ref(), now()).unwrap().unwrap();
-        let b = backup(&fs, "/c/entryswaps.dat".as_ref(), "/b".as_ref(), now()).unwrap().unwrap();
-        let c = backup(&fs, "/c/entryswaps.dat".as_ref(), "/b".as_ref(), now()).unwrap().unwrap();
+        let mut made = Vec::new();
+        for d in ["x", "y", "z"] {
+            fs.put("/c/entryswaps.dat", d.as_bytes());
+            made.push(backup(&fs, "/c/entryswaps.dat".as_ref(), "/b".as_ref(), now()).unwrap().unwrap());
+        }
+        let [a, b, c] = made.try_into().unwrap();
         assert_eq!(norm(&a), "/b/entryswaps_20261202_195432.dat");
         assert_eq!(norm(&b), "/b/entryswaps_20261202_195432_2.dat");
         assert_eq!(norm(&c), "/b/entryswaps_20261202_195432_3.dat");
-        assert_eq!(fs.get("/b/entryswaps_20261202_195432_2.dat").unwrap(), b"x");
+        assert_eq!(fs.get("/b/entryswaps_20261202_195432_2.dat").unwrap(), b"y");
     }
 
     #[test]
@@ -287,6 +302,30 @@ mod tests {
             .collect();
         assert_eq!(newest, ["entryswaps_20261207_185204_2.dat", "entryswaps_20261207_185204.dat", "entryswaps_20261206_100000.dat"]);
         assert!(backups_newest_first(&fs, &l, &a, FileKind::EntrySwapsAlt).is_empty(), "only a folder so named");
+    }
+
+    /// C9: a file whose newest backup already holds its bytes is not backed up again; that
+    /// backup is named instead. Only the newest counts: an older identical one doesn't.
+    #[test]
+    fn backup_to_skips_a_copy_of_the_newest_backup() {
+        let fs = MemFs::new();
+        let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap();
+        let to = |h: u32| BackupTo::free(&fs, "/b".as_ref(), &["/c/entryswaps.dat".into()], at(h), 1).unwrap();
+        let f: &Path = "/c/entryswaps.dat".as_ref();
+        fs.put("/c/entryswaps.dat", b"one");
+        let first = backup_to(&fs, f, to(10), at(10)).unwrap().unwrap();
+        assert_eq!(backup_to(&fs, f, to(11), at(11)).unwrap(), Some(first.clone()), "same bytes: the newest backup");
+        assert_eq!(fs.paths().len(), 2, "no new backup");
+        // Changed: backed up again; changed back: the newest (two) differs, so again.
+        fs.put("/c/entryswaps.dat", b"two");
+        assert_eq!(norm(&backup_to(&fs, f, to(12), at(12)).unwrap().unwrap()), "/b/entryswaps_20261202_120000.dat");
+        fs.put("/c/entryswaps.dat", b"one");
+        assert_eq!(norm(&backup_to(&fs, f, to(13), at(13)).unwrap().unwrap()), "/b/entryswaps_20261202_130000.dat");
+        // Another file's backups don't count.
+        fs.put("/c/entryswapsalt.dat", b"one");
+        let alt = backup(&fs, "/c/entryswapsalt.dat".as_ref(), "/b".as_ref(), at(13)).unwrap().unwrap();
+        assert_eq!(norm(&alt), "/b/entryswapsalt_20261202_130000.dat");
+        assert_eq!(fs.paths().len(), 6);
     }
 
     #[test]

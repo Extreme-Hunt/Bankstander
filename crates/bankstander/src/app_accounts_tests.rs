@@ -819,9 +819,11 @@ fn deleted_account_absent_from_pull_and_push_without_restart() {
     fs.put(&game_file(&l, &x, FileKind::Preferences2), &prefs_named("Test Alt"));
     fs.put(&game_file(&l, &x, FileKind::EntrySwaps), SWAPS);
     let mut h = phone_on("acct-delete-then-sync", fs.clone(), l.clone());
-    // Pulled once, so it has a copy in current/ and a backup in osrs_backups/.
+    // Pulled, then pulled again after the game changed its swaps, so it has a copy in
+    // current/ and a backup in osrs_backups/.
     press_label(&mut h, "Pull");
     wait_idle(&mut h);
+    fs.put(&game_file(&l, &x, FileKind::EntrySwaps), &[SWAPS, b"Zz test item,Drop,Use\n"].concat());
     press_label(&mut h, "Pull");
     wait_idle(&mut h);
     let backups = format!("{}/", norm(&l.backup_dir_for(&x)));

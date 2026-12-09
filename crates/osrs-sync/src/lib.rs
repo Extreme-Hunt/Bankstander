@@ -14,6 +14,6 @@ pub use fs::{FileInfo, Fs, LocalFs};
 pub use layout::{is_account_id, AccountId, FileKind, Layout, Place, FIXTURE_IDS};
 pub use rootfs::RootFs;
 pub use ops::{
-    delete_account, force_close_game, restore, restore_stopped_text, DeleteParts, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
+    delete_account, delete_plan, force_close_game, restore, restore_stopped_text, DeleteParts, DeletePlan, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
     SaveTarget, StatusRow,
 };

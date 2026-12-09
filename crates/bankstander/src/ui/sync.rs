@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
-use osrs_sync::{AccountId, BackupSet, DeleteParts, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
 use crate::fonts;
@@ -173,10 +173,13 @@ struct DeletePart {
 }
 
 /// The open delete dialog: whose folders (the game folder, the copy in `current/`, the
-/// backups in `osrs_backups/`, those that exist), and the tick. Exactly the folders shown
-/// are what a confirm deletes; its line in `removed-accounts.txt` goes too.
+/// backups in `osrs_backups/`, those that exist: osrs-sync's `delete_plan`), and the tick.
+/// Exactly the folders shown are what a confirm deletes (`parts`); its line in
+/// `removed-accounts.txt` goes too.
 struct DeleteDialog {
     account: AccountId,
+    /// The plan's folders, which a confirm deletes.
+    parts: DeleteParts,
     game: Option<DeletePart>,
     copy: Option<DeletePart>,
     backups: Option<DeletePart>,
@@ -300,9 +303,9 @@ enum Job {
     Opened(Box<Workspace>),
     /// "Refresh fonts": the run, and the fonts if they were built and saved.
     Fonts(Run, Option<Vec<(Face, Vec<u8>)>>),
-    /// An account's game folder, copy and backups, found afresh, listed for the delete
-    /// dialog (`None`: not there), and whether it has a removed line.
-    DeleteAsk { account: AccountId, game: Option<DeletePart>, copy: Option<DeletePart>, backups: Option<DeletePart>, listed: bool },
+    /// What deleting an account would remove, found afresh (or why it is refused), with
+    /// the files of each folder listed for the delete dialog: game folder, copy, backups.
+    DeleteAsk { account: AccountId, plan: Result<(DeletePlan, [Option<DeletePart>; 3]), Refused> },
     /// An account's backup sets, listed afresh for the Backups list.
     BackupsListed { account: AccountId, folder: String, sets: Vec<BackupSet> },
     /// A restore into this account's copy: its run, and its open copy read again (when
@@ -1012,18 +1015,15 @@ impl SyncScreen {
     }
 
     /// "Delete…": refused while `a` is open with unsaved changes; else finds afresh (not
-    /// from the account list, which may be out of date) its game folder on this side, its
-    /// copy in `current/`, its backups and its removed line, lists what is there, then
-    /// opens the delete dialog.
+    /// from the account list, which may be out of date) what a delete would remove
+    /// (osrs-sync's `delete_plan`: its game folder on this side, its copy in `current/`,
+    /// its backups and its removed line), lists their files, then opens the delete dialog.
     fn ask_delete(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId) {
         if self.refuse_if_unsaved(ws, &a) {
             return;
         }
         let l = self.delete_layout();
-        let game = a.base(&l).filter(|_| a.place.is_phone() == self.phone);
-        let has_sync = !l.sync_dir.as_os_str().is_empty();
-        let copy = has_sync.then(|| l.current_copies(&a));
-        let backups = has_sync.then(|| l.backup_dir_for(&a));
+        let phone = self.phone;
         // Phone paths read with `/` (the game folder's always; the sync folder's on the
         // phone side, which the desktop's tests of the phone layout show too).
         let (game_slash, copy_slash) = (a.place.is_phone(), self.phone);
@@ -1040,11 +1040,15 @@ impl SyncScreen {
                     .map_err(|e| e.to_string());
                 DeletePart { path, files }
             };
-            let game = game.filter(|_| osrs_sync::discover(fs, &l).contains(&a)).map(|d| part(d, game_slash));
-            let copy = copy.filter(|d| fs.is_dir(d)).map(|d| part(d, copy_slash));
-            let backups = backups.filter(|d| fs.is_dir(d)).map(|d| part(d, copy_slash));
-            let listed = osrs_sync::removed::read(fs, &l).contains(&a);
-            Job::DeleteAsk { account: a, game, copy, backups, listed }
+            let plan = osrs_sync::delete_plan(fs, &l, &a, phone).map(|p| {
+                let listed = [
+                    p.game.clone().map(|d| part(d, game_slash)),
+                    p.copy.clone().map(|d| part(d, copy_slash)),
+                    p.backups.clone().map(|d| part(d, copy_slash)),
+                ];
+                (p, listed)
+            });
+            Job::DeleteAsk { account: a, plan }
         });
     }
 
@@ -1093,9 +1097,8 @@ impl SyncScreen {
         match choice {
             Some(true) => {
                 let d = self.delete.take().unwrap();
-                let parts = DeleteParts { game: d.game.is_some(), copy: d.copy.is_some(), backups: d.backups.is_some() };
                 if !self.refuse_if_unsaved(ws, &d.account) {
-                    self.start_delete(ctx, d.account, parts);
+                    self.start_delete(ctx, d.account, d.parts);
                 }
             }
             Some(false) => self.delete = None,
@@ -1318,15 +1321,20 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
-            Job::DeleteAsk { account, game, copy, backups, listed } => {
-                if game.is_none() && copy.is_none() && backups.is_none() && !listed {
-                    let name = self.accounts.label(&account);
-                    self.refuse_delete(&account, Refusal::NothingToDelete(name));
-                } else {
-                    let other_side = account.place.is_phone() != self.phone;
-                    let side = if account.place.is_phone() { "phone" } else { "PC" };
-                    let elsewhere = (game.is_none() && other_side).then_some(side);
-                    self.delete = Some(DeleteDialog { account, game, copy, backups, listed, elsewhere, understood: false });
+            Job::DeleteAsk { account, plan } => {
+                match plan {
+                    Err(r) => self.refuse_delete(&account, Refusal::Sync(r)),
+                    Ok((plan, _)) if plan.is_empty() => {
+                        let name = self.accounts.label(&account);
+                        self.refuse_delete(&account, Refusal::NothingToDelete(name));
+                    }
+                    Ok((plan, [game, copy, backups])) => {
+                        let other_side = account.place.is_phone() != self.phone;
+                        let side = if account.place.is_phone() { "phone" } else { "PC" };
+                        let elsewhere = (game.is_none() && other_side).then_some(side);
+                        let (parts, listed) = (plan.parts(), plan.listed);
+                        self.delete = Some(DeleteDialog { account, parts, game, copy, backups, listed, elsewhere, understood: false });
+                    }
                 }
                 refresh = false;
             }

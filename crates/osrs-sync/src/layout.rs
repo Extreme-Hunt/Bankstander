@@ -178,6 +178,32 @@ impl Layout {
         self.sync_dir.join("osrs_backups").join(a.key())
     }
 
+    /// Whether `dir` is a PC client account folder (`<pc users>/<id>`), however it is
+    /// spelled.
+    pub fn is_pc_account_dir(&self, dir: &Path) -> bool {
+        let users = self.pc_users.as_deref();
+        users.is_some_and(|u| dir.parent().is_some_and(|parent| same_dir(u, parent)))
+    }
+}
+
+/// Lexical form of a directory path for comparison: no verbatim prefix, `/` separators,
+/// no trailing separator, lower case (the PC client's folder is on a case-insensitive
+/// filesystem).
+fn norm_dir(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    s.trim_end_matches('/').to_lowercase()
+}
+
+/// Whether two paths name the same folder, however they were spelled: canonical
+/// paths when both exist, otherwise the normalised spelling.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
+        if x == y {
+            return true;
+        }
+    }
+    norm_dir(a) == norm_dir(b)
 }
 
 #[cfg(test)]
@@ -246,6 +272,29 @@ mod tests {
             assert_eq!(AccountId::from_key(bad), None, "{bad}");
         }
         assert_eq!(AccountId::new(Place::U0, "12").short_id(), "12");
+    }
+
+    #[test]
+    fn norm_dir_ignores_case_separators_and_verbatim_prefix() {
+        let want = norm_dir(Path::new(r"C:\Users\Me\.runelite"));
+        for p in [r"c:\users\me\.RuneLite\", r"\\?\C:\Users\Me\.runelite", "C:/Users/Me/.runelite/", r"\\?\c:\USERS\me\.runelite\"] {
+            assert_eq!(norm_dir(Path::new(p)), want, "{p}");
+        }
+        assert_ne!(norm_dir(Path::new(r"C:\Users\Me\.runelite2")), want);
+        assert!(same_dir(Path::new(r"C:\Nope\Missing\"), Path::new(r"\\?\c:\nope\missing")));
+    }
+
+    #[test]
+    fn pc_account_dir_however_spelled() {
+        let mut l = Layout::android_default();
+        assert!(!l.is_pc_account_dir(Path::new(r"C:\Nope\Pc\Users\123")), "no PC client");
+        l.pc_users = Some(PathBuf::from(r"C:\Nope\Pc\Users"));
+        for yes in [r"C:\Nope\Pc\Users\123", r"\\?\c:\nope\pc\users\123\", "c:/NOPE/pc/users/123/"] {
+            assert!(l.is_pc_account_dir(Path::new(yes)), "{yes}");
+        }
+        for no in [r"C:\Nope\Pc\Users", r"C:\Nope\Pc\Users\123\sub", r"C:\Nope\Pc\Users2\123"] {
+            assert!(!l.is_pc_account_dir(Path::new(no)), "{no}");
+        }
     }
 
     #[test]

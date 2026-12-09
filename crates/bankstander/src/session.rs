@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use chrono::NaiveDateTime;
 use osrs_formats::{FormatError, Prefs, SwapFile};
@@ -257,8 +257,8 @@ impl Session {
     }
 
     /// Writes the changed files to `source` (see `save_profile`; a game target also
-    /// updates `current/`). Locked and missing files are never written. Saving into
-    /// the PC client's folder is refused while the game runs.
+    /// updates `current/`, and saving into the PC client's folder is refused while the
+    /// game runs). Locked and missing files are never written.
     pub fn save(&self, fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
         let files = match self.encode() {
             Ok(f) => f,
@@ -269,11 +269,6 @@ impl Session {
                 })
             }
         };
-        if let SaveTarget::Folder { dir, .. } = &self.source {
-            if in_pc_users(l, dir) && fs.game_running().unwrap_or(true) {
-                return Err(Refused::GameRunning);
-            }
-        }
         let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now)? };
         for kind in FileKind::ALL {
             let name = kind.file_name();
@@ -290,32 +285,6 @@ impl Session {
         }
         Ok(rep)
     }
-}
-
-/// Whether `dir` is a PC client account folder (`<pc users>/<id>`).
-fn in_pc_users(l: &Layout, dir: &Path) -> bool {
-    let users = l.pc_users.as_deref();
-    users.is_some_and(|u| dir.parent().is_some_and(|parent| same_dir(u, parent)))
-}
-
-/// Lexical form of a directory path for comparison: no verbatim prefix, `/` separators,
-/// no trailing separator, lower case (the PC client's folder is on a case-insensitive
-/// filesystem).
-fn norm_dir(p: &Path) -> String {
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.strip_prefix("//?/").unwrap_or(&s);
-    s.trim_end_matches('/').to_lowercase()
-}
-
-/// Whether two paths name the same folder, however they were spelled: canonical
-/// paths when both exist, otherwise the normalised spelling.
-fn same_dir(a: &Path, b: &Path) -> bool {
-    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
-        if x == y {
-            return true;
-        }
-    }
-    norm_dir(a) == norm_dir(b)
 }
 
 #[cfg(test)]
@@ -424,9 +393,10 @@ mod tests {
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), SWAPS_ALT);
         assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), PREFS);
         assert_eq!(fs.get(&cur_file(FileKind::Preferences2)).unwrap(), PREFS);
-        // One backup of the game file, one of the current/ copy.
+        // One backup of the game file. The current/ copy held the same bytes, so that
+        // backup is its backup too.
         let backups = fs.paths().iter().filter(|p| p.starts_with(&format!("{SYNC}/osrs_backups/u0-5555555555555555555/"))).count();
-        assert_eq!(backups, 2);
+        assert_eq!(backups, 1);
     }
 
     #[test]
@@ -550,22 +520,15 @@ mod tests {
     }
 
     #[test]
-    fn norm_dir_ignores_case_separators_and_verbatim_prefix() {
-        let want = norm_dir(Path::new(r"C:\Users\Me\.runelite"));
-        for p in [r"c:\users\me\.RuneLite\", r"\\?\C:\Users\Me\.runelite", "C:/Users/Me/.runelite/", r"\\?\c:\USERS\me\.runelite\"] {
-            assert_eq!(norm_dir(Path::new(p)), want, "{p}");
-        }
-        assert_ne!(norm_dir(Path::new(r"C:\Users\Me\.runelite2")), want);
-        assert!(same_dir(Path::new(r"C:\Nope\Missing\"), Path::new(r"\\?\c:\nope\missing")));
-    }
-
-    #[test]
     fn pc_folder_opened_with_another_spelling_is_guarded() {
         let fs = MemFs::new();
         let mut l = Layout::android_default();
         l.pc_users = Some(PathBuf::from(r"C:\Nope\Pc\Users"));
-        let src = SaveTarget::Folder { dir: PathBuf::from(r"\\?\c:\nope\pc\users\123\"), backup_dir: PathBuf::from("/s/osrs_backups/pc-123") };
-        let s = Session::load(&fs, &l, src);
+        let dir = PathBuf::from(r"\\?\c:\nope\pc\users\123\");
+        fs.put(&dir.join("entryswaps.dat").to_string_lossy(), SWAPS);
+        let src = SaveTarget::Folder { dir, backup_dir: PathBuf::from("/s/osrs_backups/pc-123") };
+        let mut s = Session::load(&fs, &l, src);
+        s.swaps_mut().unwrap().upsert(new_line());
         fs.set_running(true);
         assert!(matches!(s.save(&fs, &l, now()), Err(Refused::GameRunning)));
     }
