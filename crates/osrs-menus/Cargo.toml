@@ -2,6 +2,8 @@
 name = "osrs-menus"
 version = "0.1.0"
 edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
 description = "Item, NPC and object right-click menu options, built at run time from the newest OpenRS2 cache."
 
 [dependencies]

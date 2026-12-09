@@ -5,6 +5,7 @@ import android.app.Application;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
@@ -48,6 +49,7 @@ import android.widget.TextView;
 
 import java.io.File;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 
@@ -356,8 +358,15 @@ public final class AndroidUi {
     private static volatile int KEYBOARD;
 
     /**
+     * The window's system bar and cutout insets (see {@link #insets}), or null before the
+     * window has any; written on the UI thread, a new array each time.
+     */
+    private static volatile int[] INSETS;
+
+    /**
      * Once at start-up, on the UI thread: sets the app window's keyboard mode, keeps
-     * {@link #keyboard} up to date and ends typing when the activity pauses.
+     * {@link #keyboard} and {@link #insets} up to date and ends typing when the activity
+     * pauses.
      *
      * The app's window must never be moved or resized for the keyboard: the native field
      * is laid over a box at a place Rust worked out from it, so a shifted window would
@@ -374,16 +383,24 @@ public final class AndroidUi {
             @Override
             public void run() {
                 final View decor = act.getWindow().getDecorView();
-                if (Build.VERSION.SDK_INT >= 30) {
-                    act.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-                    decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
-                        @Override
-                        public WindowInsets onApplyWindowInsets(View v, WindowInsets wi) {
+                decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                    @Override
+                    public WindowInsets onApplyWindowInsets(View v, WindowInsets wi) {
+                        INSETS = systemInsets(wi);
+                        if (Build.VERSION.SDK_INT >= 30) {
                             KEYBOARD = wi.isVisible(WindowInsets.Type.ime())
                                     ? wi.getInsets(WindowInsets.Type.ime()).bottom : 0;
-                            return v.onApplyWindowInsets(wi);
                         }
-                    });
+                        return v.onApplyWindowInsets(wi);
+                    }
+                });
+                // The insets the window already has, if it is attached.
+                WindowInsets now = decor.getRootWindowInsets();
+                if (now != null) {
+                    INSETS = systemInsets(now);
+                }
+                if (Build.VERSION.SDK_INT >= 30) {
+                    act.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
                 } else {
                     act.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
                     decor.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
@@ -404,7 +421,10 @@ public final class AndroidUi {
         });
     }
 
-    /** Ends typing when its activity pauses or goes (the native field holds the activity). */
+    /**
+     * Ends typing when its activity pauses or goes (the native field holds the activity),
+     * and closes the add dialogs of an activity that goes.
+     */
     private static final class Lifecycle implements Application.ActivityLifecycleCallbacks {
         private static void end(Activity a) {
             if (INLINE != null && INLINE.act == a) {
@@ -425,6 +445,21 @@ public final class AndroidUi {
         @Override
         public void onActivityDestroyed(Activity a) {
             end(a);
+            // Each reports "id:4" (closed), so Rust stops waiting for it, and the map no
+            // longer keeps the dead activity.
+            for (AddDialog st : new ArrayList<>(ADD.values())) {
+                if (st.act != a) {
+                    continue;
+                }
+                try {
+                    if (st.dialog != null) {
+                        st.dialog.dismiss();
+                    }
+                } catch (RuntimeException e) {
+                    // Its window went with the activity.
+                }
+                st.close();
+            }
         }
 
         @Override
@@ -1109,15 +1144,31 @@ public final class AndroidUi {
     }
 
     /**
-     * System bar + display cutout insets in pixels as {left, top, right, bottom},
-     * or null while the window isn't attached yet.
+     * System bar + display cutout insets in pixels as {left, top, right, bottom}, or null
+     * while the window has none yet. Safe from any thread: it returns a copy of what the
+     * UI thread last read (see {@link #init}); View state is never touched here.
      */
-    public static int[] insets(Activity act) {
-        View decor = act.getWindow().getDecorView();
-        WindowInsets wi = decor.getRootWindowInsets();
-        if (wi == null) {
-            return null;
+    public static int[] insets() {
+        int[] i = INSETS;
+        return i == null ? null : i.clone();
+    }
+
+    /**
+     * Starts the app afresh: a new Activity in a process that already ran one can't get a
+     * window (the first one's event loop can't be made twice), so the launcher's activity
+     * is started as a new task and this process ends; Android starts it in a new process.
+     * Does not return.
+     */
+    public static void restart(Activity act) {
+        Intent launch = act.getPackageManager().getLaunchIntentForPackage(act.getPackageName());
+        if (launch != null && launch.getComponent() != null) {
+            act.startActivity(Intent.makeRestartActivityTask(launch.getComponent()));
         }
+        Runtime.getRuntime().exit(0);
+    }
+
+    /** The system bar + display cutout insets of {@code wi} (see {@link #insets}). */
+    private static int[] systemInsets(WindowInsets wi) {
         if (Build.VERSION.SDK_INT >= 30) {
             Insets i = wi.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             return new int[] {i.left, i.top, i.right, i.bottom};

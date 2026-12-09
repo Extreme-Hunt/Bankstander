@@ -4,6 +4,9 @@
 //! into files by the index-2 reference table.
 //!
 //! The result is a small name -> options index saved on the device next to the fonts.
+//!
+//! The group trailer and the definition loaders follow RuneLite (BSD-2-Clause); its
+//! notice is in osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
 //! No Jagex data is bundled or committed: tests synthesise definitions.
 
 mod archive;

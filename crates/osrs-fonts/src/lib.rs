@@ -120,9 +120,9 @@ pub fn save_fonts(dir: &Path, fonts: &[(Face, Vec<u8>)]) -> Result<(), SaveError
     Ok(())
 }
 
-/// Whether egui's font parser (skrifa) and `ttf-parser` both accept `bytes`.
+/// Whether `bytes` look like one of our fonts and egui's font parser (skrifa) accepts them.
 pub fn font_parses(bytes: &[u8]) -> bool {
-    ttf::looks_valid(bytes) && skrifa::FontRef::from_index(bytes, 0).is_ok() && ttf_parser::Face::parse(bytes, 0).is_ok()
+    ttf::looks_valid(bytes) && skrifa::FontRef::from_index(bytes, 0).is_ok()
 }
 
 /// The saved faces; any that is missing or does not parse is left out.

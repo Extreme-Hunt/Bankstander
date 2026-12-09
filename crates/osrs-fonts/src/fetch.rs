@@ -32,6 +32,7 @@ pub fn fetch_fonts() -> Result<Vec<(Face, Vec<u8>)>, FontError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use skrifa::MetadataProvider;
 
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
@@ -39,16 +40,18 @@ mod tests {
         let fonts = fetch_fonts().unwrap();
         assert_eq!(fonts.iter().map(|f| f.0).collect::<Vec<_>>(), Face::ALL);
         for (face, ttf) in &fonts {
-            let f = ttf_parser::Face::parse(ttf, 0).unwrap();
-            let a = f.glyph_index('A').unwrap();
+            let f = skrifa::FontRef::new(ttf).unwrap();
+            let unscaled = skrifa::instance::Size::unscaled();
+            let m = f.metrics(unscaled, skrifa::instance::LocationRef::default());
+            let a = f.charmap().map('A').unwrap();
             eprintln!(
                 "{:?}: {} bytes, {} glyphs, ascender {}, descender {}, 'A' advance {:?}",
                 face,
                 ttf.len(),
-                f.number_of_glyphs(),
-                f.ascender(),
-                f.descender(),
-                f.glyph_hor_advance(a)
+                m.glyph_count,
+                m.ascent,
+                m.descent,
+                f.glyph_metrics(unscaled, skrifa::instance::LocationRef::default()).advance_width(a)
             );
         }
     }

@@ -7,7 +7,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-const USER_AGENT: &str = "bankstander";
+/// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
+/// (it has no public URL), and no personal data.
+pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
 const API_URL: &str = "https://oldschool.runescape.wiki/api.php";
 const ICON_BASE: &str = "https://static.runelite.net/cache/item/icon/";
 /// Rows requested per page; also the Bucket API's maximum `limit`.
@@ -214,7 +216,7 @@ pub fn parse_page(json: &str) -> Result<(Vec<Item>, bool), String> {
 /// Endpoint: `GET https://oldschool.runescape.wiki/api.php?action=bucket&format=json&query=Q`
 /// with `Q = bucket('infobox_item').select('page_name','item_id','item_name')
 /// .orderBy('page_name','asc').limit(5000).offset(N).run()`, paged by `N` until a page
-/// has fewer than 5000 rows. Sends User-Agent `bankstander` and sleeps briefly
+/// has fewer than 5000 rows. Sends [`USER_AGENT`] and sleeps briefly
 /// between pages. Duplicate ids across pages keep their first occurrence. Returns
 /// `Err` if the total is implausibly small (truncated paging).
 pub fn fetch_all() -> Result<Vec<Item>, String> {
@@ -280,7 +282,7 @@ impl std::fmt::Display for IconError {
     }
 }
 
-/// Fetches item `id`'s PNG from RuneLite, with User-Agent `bankstander`.
+/// Fetches item `id`'s PNG from RuneLite, with [`USER_AGENT`].
 pub fn fetch_icon(id: i32) -> Result<Vec<u8>, IconError> {
     fetch_icon_at(&icon_url(id), ICON_DEADLINE)
 }
@@ -404,6 +406,32 @@ mod tests {
         assert!(matches!(&r, Err(IconError::Failed(e)) if e.contains("larger")), "{r:?}");
         let fits = "x".repeat(MAX_ICON_BYTES as usize);
         assert_eq!(icon_body(Ok(ureq::Response::new(200, "OK", &fits).unwrap())).unwrap().len(), fits.len());
+    }
+
+    /// Requests name the app, its version and the project, and nothing personal.
+    #[test]
+    fn requests_send_a_versioned_user_agent() {
+        use std::io::{BufRead, Write};
+        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor)", env!("CARGO_PKG_VERSION")));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+            let mut agent = None;
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                if let Some(v) = line.to_ascii_lowercase().strip_prefix("user-agent:") {
+                    agent = Some(line[line.len() - v.len()..].trim().to_owned());
+                }
+                line.clear();
+            }
+            let _ = (&s).write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            agent
+        });
+        let r = fetch_icon_at(&format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(10));
+        assert_eq!(r, Err(IconError::NotFound));
+        assert_eq!(server.join().unwrap().as_deref(), Some(USER_AGENT));
     }
 
     /// A server that sends the body a byte at a time, each well within the read

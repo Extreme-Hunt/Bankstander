@@ -1,6 +1,7 @@
 //! A font's two groups: the glyph frames (an index-8 sprite group, RuneLite
 //! `definitions/loaders/SpriteLoader.java`, BSD-2-Clause) and the metrics (index 13,
-//! `FontLoader.java`: 256 advances, then the ascent).
+//! `FontLoader.java`: 256 advances, then the ascent). RuneLite's notice is in
+//! osrs-js5/src/lib.rs and THIRD-PARTY-NOTICES.txt.
 
 use crate::{format_err, FontError};
 

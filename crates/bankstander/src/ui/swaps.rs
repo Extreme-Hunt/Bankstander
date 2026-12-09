@@ -339,8 +339,10 @@ struct NewSwap {
     suggested: Vec<(String, Option<i32>)>,
     suggested_for: Option<(String, usize, usize)>,
     kind: OptionsKind,
-    /// The name (as the index keys it) and menu that `menu` and `order` are for.
-    made_for: Option<(String, OptionsKind)>,
+    /// The name (as the index keys it), menu and game menus (their cache, `None`
+    /// without them) that `menu` and `order` are for: menus that arrive later (they load
+    /// in the background) or change make them again.
+    made_for: Option<(String, OptionsKind, Option<u32>)>,
     /// Every option of that menu.
     menu: Vec<String>,
     /// The line being made.
@@ -386,7 +388,7 @@ impl NewSwap {
             if name.is_empty() {
                 return;
             }
-            let key = (st::name_key(&name), self.kind);
+            let key = (st::name_key(&name), self.kind, menus.map(|m| m.cache_id));
             if self.made_for.as_ref() != Some(&key) {
                 self.menu = st::options_for(menus, f, &name, self.kind);
                 // Only the game's own menu, when known. Examine, sub-options and the

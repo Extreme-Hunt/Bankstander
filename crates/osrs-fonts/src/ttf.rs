@@ -546,28 +546,33 @@ pub(crate) fn looks_valid(b: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::testutil::sample_glyphs;
+    use skrifa::MetadataProvider;
 
     #[test]
     fn build_ttf_parses_and_maps_cp1252() {
         let (glyphs, m) = sample_glyphs();
         let ttf = build_ttf(Face::Bold12, &glyphs, &m).unwrap();
-        let f = ttf_parser::Face::parse(&ttf, 0).unwrap();
-        assert_eq!(f.units_per_em(), 16, "one unit per pixel, 16px em");
-        let a = f.glyph_index('A').expect("A mapped");
-        assert_eq!(f.glyph_hor_advance(a), Some(7));
-        let bb = f.glyph_bounding_box(a).unwrap();
+        let f = skrifa::FontRef::new(&ttf).unwrap();
+        let unscaled = skrifa::instance::Size::unscaled();
+        let metrics = f.metrics(unscaled, skrifa::instance::LocationRef::default());
+        assert_eq!(metrics.units_per_em, 16, "one unit per pixel, 16px em");
+        let cmap = f.charmap();
+        let a = cmap.map('A').expect("A mapped");
+        let glyphs_m = f.glyph_metrics(unscaled, skrifa::instance::LocationRef::default());
+        assert_eq!(glyphs_m.advance_width(a), Some(7.0));
+        let bb = glyphs_m.bounds(a).unwrap();
         // 'A' is 2x2 at offset (0, 2) under ascent 10: its top is 8 above the baseline.
-        assert_eq!((bb.x_min, bb.y_min, bb.x_max, bb.y_max), (0, 6, 2, 8));
-        assert!(f.glyph_index('€').is_some(), "cp1252 0x80");
-        assert!(f.glyph_index('Ÿ').is_some(), "cp1252 0x9f");
-        assert!(f.glyph_index('é').is_some(), "Latin-1");
-        assert!(f.glyph_index('\u{1}').is_none(), "control bytes are unmapped");
-        assert!(f.glyph_index('\u{81}').is_none(), "cp1252 hole");
-        assert_eq!(f.ascender(), 10);
+        assert_eq!((bb.x_min, bb.y_min, bb.x_max, bb.y_max), (0.0, 6.0, 2.0, 8.0));
+        assert!(cmap.map('€').is_some(), "cp1252 0x80");
+        assert!(cmap.map('Ÿ').is_some(), "cp1252 0x9f");
+        assert!(cmap.map('é').is_some(), "Latin-1");
+        assert!(cmap.map('\u{1}').is_none(), "control bytes are unmapped");
+        assert!(cmap.map('\u{81}').is_none(), "cp1252 hole");
+        assert_eq!(metrics.ascent, 10.0);
         assert!(looks_valid(&ttf));
         assert!(!looks_valid(&ttf[..40]));
-        let name = f.names().into_iter().find(|n| n.name_id == ttf_parser::name_id::FAMILY).unwrap();
-        assert_eq!(name.to_string().as_deref(), Some("RuneScape Bold 12"));
+        let name = f.localized_strings(skrifa::string::StringId::FAMILY_NAME).english_or_first().unwrap();
+        assert_eq!(name.chars().collect::<String>(), "RuneScape Bold 12");
         assert!(build_ttf(Face::Bold12, &glyphs[..255], &m).is_err(), "255 glyphs");
     }
 

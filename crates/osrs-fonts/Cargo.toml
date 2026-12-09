@@ -2,6 +2,8 @@
 name = "osrs-fonts"
 version = "0.1.0"
 edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
 description = "Builds the RuneScape fonts as TTFs from OpenRS2 cache groups, at run time."
 
 [dependencies]
@@ -9,4 +11,3 @@ description = "Builds the RuneScape fonts as TTFs from OpenRS2 cache groups, at 
 osrs-js5 = { path = "../osrs-js5" }
 # Saved fonts are parsed before use: egui panics on a font its parser (skrifa) rejects.
 skrifa = "0.42"
-ttf-parser = "0.25"

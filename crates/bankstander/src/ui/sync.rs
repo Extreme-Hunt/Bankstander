@@ -432,6 +432,8 @@ pub struct SyncScreen {
     confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     force_close: bool,
+    /// The third-party notices are shown ("Licences").
+    licences: bool,
     error: Option<String>,
     /// A run just finished: scroll its result into view.
     show_result: bool,
@@ -603,6 +605,7 @@ impl SyncScreen {
             backups: None,
             confirm: None,
             force_close: false,
+            licences: false,
             error: None,
             show_result: false,
             fonts_dir,
@@ -1011,6 +1014,21 @@ impl SyncScreen {
 
     /// The Backups list: each set, newest first, with its files; tapping one asks to
     /// restore it.
+    /// "Licences": the third-party notices the app carries (`crate::notices`).
+    fn licences_dialog(&mut self, ctx: &egui::Context) {
+        if !self.licences {
+            return;
+        }
+        let closed = widgets::list_dialog(ctx, "sync-licences", "Licences", |ui| {
+            for p in crate::notices::paragraphs() {
+                ui.label(RichText::new(p).small().color(theme::TEXT));
+            }
+        });
+        if closed {
+            self.licences = false;
+        }
+    }
+
     fn backups_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &self.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
@@ -1610,11 +1628,17 @@ impl SyncScreen {
             self.log_section(ui);
             self.removed_section(ui, ws, idle);
             ui.add_space(GAP);
-            muted(ui, crate::BUILD_LABEL);
+            ui.horizontal_wrapped(|ui| {
+                muted(ui, crate::BUILD_LABEL);
+                if big(ui, true, "Licences") {
+                    self.licences = true;
+                }
+            });
         });
         self.push_dialog(&ctx, ws);
         self.delete_dialog(&ctx, ws);
         self.backups_dialog(&ctx);
+        self.licences_dialog(&ctx);
         self.force_close_dialog(&ctx);
         self.confirm_dialog(&ctx, ws, &mut out);
         out

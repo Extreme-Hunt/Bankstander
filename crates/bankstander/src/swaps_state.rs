@@ -17,6 +17,8 @@ const EXAMINE: &str = "Examine";
 
 /// A name as the menu index keys it (`osrs_menus`: trimmed, lower case).
 pub fn name_key(name: &str) -> String {
+    #[cfg(test)]
+    tests::KEYS_MADE.with(|n| n.set(n.get() + 1));
     name.trim().to_lowercase()
 }
 
@@ -368,6 +370,11 @@ mod tests {
     use super::*;
     use osrs_menus::ItemMenus;
 
+    thread_local! {
+        /// How many name keys this thread has made (see [`name_key`]).
+        pub(super) static KEYS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn file(s: &str) -> SwapFile {
         SwapFile::parse(format!("1\n{s}").as_bytes()).unwrap()
     }
@@ -675,9 +682,10 @@ Banker,Deposit-All
     #[test]
     fn name_suggestions_are_linear_in_the_lines() {
         let f = file(&(0..5000).map(|n| format!("Bar {n:04},Use,Drop\n")).collect::<String>());
-        let t = std::time::Instant::now();
+        let before = KEYS_MADE.with(|n| n.get());
         assert_eq!(name_suggestions(&f, &osrs_items::ItemDb::default(), "a", 50).len(), 50);
-        assert!(t.elapsed() < std::time::Duration::from_secs(1), "took {:?}", t.elapsed());
+        // The query's key, then one per line (the item list is empty).
+        assert_eq!(KEYS_MADE.with(|n| n.get()) - before, 1 + 5000);
     }
 
     #[test]

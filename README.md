@@ -131,6 +131,27 @@ Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
 
 ## Third-party notes
 
+`THIRD-PARTY-NOTICES.txt` holds every notice the app must carry: the code derived
+from other projects, the embedded Pixelify Sans font, and the licences of all the
+Rust crates it is built from. The app embeds it and shows it under **Licences**
+beside the build label at the foot of the Sync screen (on the phone too). After a
+dependency change, regenerate it from the repo root (cargo-about 0.9;
+`about.toml` and the template `about.hbs` hold the settings and the hand-written
+part):
+
+```sh
+cargo about generate about.hbs | tr -d '\r' > THIRD-PARTY-NOTICES.txt
+cargo deny check advisories    # deny.toml: chrono's "unmaintained" is accepted
+```
+
+- Cache formats (`osrs-js5`, `osrs-menus`' archive and definition loaders,
+  `osrs-fonts/src/sprite.rs`): follow RuneLite's `cache` module, BSD-2-Clause,
+  Copyright (c) 2016-2017 Adam. The notice is in `crates/osrs-js5/src/lib.rs`.
 - Herb labels (`crates/bankstander/src/herb_labels.rs`): the herb and herb-seed label names are from
   RuneLite's Item Identification plugin (`ItemIdentification.java`), BSD-2-Clause,
   Copyright (c) 2019 Hydrox6. The licence notice is kept in that file.
+- The bitmap-font writer (`crates/osrs-fonts/src/ttf.rs`) is ported from Scim.GG (MIT);
+  the notice is kept in that file.
+- `crates/osrs-items/tests/fixtures/wiki_page.json` is a page of the Old School
+  RuneScape Wiki's item data (https://oldschool.runescape.wiki), licensed CC BY-NC-SA
+  3.0. It is test data only and is not built into the app.

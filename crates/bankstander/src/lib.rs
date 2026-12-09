@@ -10,6 +10,7 @@ pub mod fonts;
 pub mod herb_labels;
 pub mod icons;
 pub mod menus;
+pub mod notices;
 pub mod session;
 pub mod swaps_state;
 pub mod text_input;
@@ -21,7 +22,8 @@ pub use icons::Icons;
 const TITLE: &str = "Bankstander";
 
 /// The app version and the git commit it was built from (build.rs), e.g.
-/// "v0.1.0 · 672e980", shown on the Sync screen so builds can be told apart.
+/// "v0.1.0 · 672e980" ("672e980-dirty" when built from uncommitted changes), shown on
+/// the Sync screen so builds can be told apart.
 pub const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " · ", env!("BANKSTANDER_GIT"));
 
 /// Logs every panic, with where it happened, before the usual report (which it keeps).
@@ -71,6 +73,16 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("bankstander"),
     );
     install_panic_hook();
+    // Android may destroy the Activity yet keep the process ("Don't keep activities", or
+    // an OEM's memory policy); coming back then creates a new Activity and calls this
+    // again. winit can't make a second event loop, and the bridge holds the dead
+    // Activity, so the screen would stay black: start afresh in a new process instead.
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        log::warn!("a new activity in a running process: restarting the app");
+        android::restart(&app);
+        std::process::exit(0);
+    }
     // A write to a pipe whose reader is gone (the stdin of an `su` that refused) must
     // fail with an error, not kill the app: a native activity doesn't get the Rust
     // runtime's SIGPIPE setting.

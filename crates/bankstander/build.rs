@@ -72,18 +72,37 @@ fn windows_icon() {
 }
 
 /// Sets `BANKSTANDER_GIT` to the short commit the app is built from ("unknown" without
-/// git or a repository), for the build label on the Sync screen. Runs on the host for
-/// every target, Android included. Rebuilds when HEAD moves: `HEAD` itself (a branch
-/// switch) and the branch's ref (a commit), loose or packed; in a worktree these live
-/// in its own and the shared git dir, which `git rev-parse --git-path` resolves.
+/// git or a repository), for the build label on the Sync screen, with "-dirty" when the
+/// editor's files differ from that commit (uncommitted or untracked changes under
+/// the workspace). Runs on the host for every target, Android included. Reruns when HEAD
+/// moves: `HEAD` itself (a branch switch) and the branch's ref (a commit), loose or
+/// packed; in a worktree these live in its own and the shared git dir, which
+/// `git rev-parse --git-path` resolves. Also reruns when the editor's sources change,
+/// so the dirty mark follows edits made after a clean build.
 fn git_commit() {
     let git = |args: &[&str]| -> Option<String> {
         let out = Command::new("git").args(args).output().ok()?;
         let s = String::from_utf8(out.stdout).ok()?.trim().to_owned();
         (out.status.success() && !s.is_empty()).then_some(s)
     };
-    let commit = git(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    // The workspace (the repo root), relative to this crate: build scripts run in the crate's folder.
+    const WORKSPACE: &str = "../..";
+    let commit = match git(&["rev-parse", "--short", "HEAD"]) {
+        Some(sha) => {
+            // Empty output (a clean tree) and a failed git both leave the label clean.
+            let dirty = git(&["status", "--porcelain", "--untracked-files=normal", "--", WORKSPACE]).is_some();
+            if dirty {
+                format!("{sha}-dirty")
+            } else {
+                sha
+            }
+        }
+        None => "unknown".into(),
+    };
     println!("cargo:rustc-env=BANKSTANDER_GIT={commit}");
+    for p in ["crates", "Cargo.toml", "Cargo.lock", "THIRD-PARTY-NOTICES.txt"] {
+        println!("cargo:rerun-if-changed={WORKSPACE}/{p}");
+    }
     let mut watch = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
     watch.extend(git(&["symbolic-ref", "-q", "HEAD"]));
     for name in watch {

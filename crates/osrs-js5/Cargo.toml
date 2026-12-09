@@ -2,6 +2,8 @@
 name = "osrs-js5"
 version = "0.1.0"
 edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
 description = "The JS5 cache pieces osrs-fonts and osrs-menus share: containers, reference tables, a byte reader and OpenRS2 downloads."
 
 [features]

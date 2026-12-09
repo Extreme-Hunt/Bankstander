@@ -252,6 +252,18 @@ fn add_swap_shows_full_menu_and_saves_order() {
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
+/// The game menus load in the background: a name picked before they arrive gets its
+/// menu once they do.
+#[test]
+fn add_swap_menu_follows_menus_that_arrive_later() {
+    let mut h = swaps_harness("swaps-guided-late-menus", vec2(412.0, 915.0), None);
+    guided_add(&mut h, "Ardougne cloak 3");
+    assert!(rows(&h).is_empty(), "no menus yet: nothing preselected");
+    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(sample_menus(2778)));
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
+}
+
 /// The add dialog's suggestions come from the file on show: switching to Alt swaps
 /// forgets the kept ones (the dialog opens empty, so a stale list could only come back
 /// for the same query, line count and item list), and the alt file's names are

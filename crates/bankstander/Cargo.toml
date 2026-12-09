@@ -2,6 +2,8 @@
 name = "bankstander"
 version = "0.1.0"
 edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
 
 [lib]
 name = "bankstander_app"

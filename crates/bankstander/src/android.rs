@@ -287,12 +287,10 @@ pub fn poll_text_input() -> Option<String> {
 }
 
 /// System bar + cutout insets in pixels as `[left, top, right, bottom]`, or `None`
-/// while the window isn't attached.
+/// while the window has none yet. Java reads them on its UI thread; this only copies them.
 pub fn insets_px() -> Option<[i32; 4]> {
-    with_bridge("insets", |env, b, class| {
-        let obj = env
-            .call_static_method(class, "insets", "(Landroid/app/Activity;)[I", &[JValue::Object(b.activity.as_obj())])?
-            .l()?;
+    with_bridge("insets", |env, _, class| {
+        let obj = env.call_static_method(class, "insets", "()[I", &[])?.l()?;
         if obj.is_null() {
             return Ok(None);
         }
@@ -302,6 +300,20 @@ pub fn insets_px() -> Option<[i32; 4]> {
         Ok(Some(px))
     })
     .flatten()
+}
+
+/// Starts the app afresh in a new process, for `app`, a second Activity of this process
+/// (Android destroyed the first and kept the process): the first one's event loop can't
+/// be made again, and the bridge holds the first, dead Activity. Returns only if Java
+/// could not be asked (the caller then ends the process itself).
+pub fn restart(app: &AndroidApp) {
+    with_bridge("restart", |env, _, class| {
+        // SAFETY: the pointer is a valid global reference owned by NativeActivity; it is
+        // only borrowed here (a JObject deletes nothing when dropped).
+        let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+        env.call_static_method(class, "restart", "(Landroid/app/Activity;)V", &[JValue::Object(&activity)])?;
+        Ok(())
+    });
 }
 
 /// Moves the app's task to the background, as Back does at the root of an app.

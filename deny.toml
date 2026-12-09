@@ -1,0 +1,9 @@
+# `cargo deny check advisories` (run from the repo root).
+
+[advisories]
+ignore = [
+    # chrono is unmaintained. It is kept on purpose (review 2026-12-09, S6): only backup
+    # timestamps use it (local time, formatting and parsing of NaiveDateTime), and no
+    # vulnerability is reported. Revisit when moving to jiff or time is convenient.
+    { id = "RUSTSEC-2026-0543", reason = "kept on purpose: backup timestamps only, no vulnerability" },
+]

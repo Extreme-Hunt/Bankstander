@@ -90,6 +90,11 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
 /// RuneScape\Client\osclient.exe`.
 pub const PC_CLIENT_PROCESS: &str = "osclient.exe";
 
+/// `CREATE_NO_WINDOW`: the release app has no console, so without this flag Windows
+/// would open one for `tasklist` and flash it on screen.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// Whether `tasklist /NH` output lists a process named `process` (case-insensitive):
 /// a line whose first column is that image name. "INFO: No tasks are running…" lists none.
 pub fn tasklist_lists(out: &str, process: &str) -> bool {
@@ -190,8 +195,10 @@ impl Fs for LocalFs {
 
     #[cfg(windows)]
     fn game_running(&self) -> io::Result<bool> {
+        use std::os::windows::process::CommandExt;
         let out = std::process::Command::new("tasklist")
             .args(["/FI", &format!("IMAGENAME eq {PC_CLIENT_PROCESS}"), "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         if !out.status.success() {
             // Callers treat an error as "running", the safe answer.
@@ -449,6 +456,14 @@ mod tests {
         // Another process whose name merely contains it is not the client.
         assert!(!tasklist_lists("notosclient.exe  1 Console  1  1 K\r\n", PC_CLIENT_PROCESS));
         assert!(!tasklist_lists("osrsclient.exe  1 Console  1  1 K\r\n", PC_CLIENT_PROCESS));
+    }
+
+    /// `tasklist` still runs, and answers, with no console window of its own.
+    #[cfg(windows)]
+    #[test]
+    fn game_running_asks_tasklist_without_a_window() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        assert!(LocalFs.game_running().is_ok());
     }
 
     #[test]

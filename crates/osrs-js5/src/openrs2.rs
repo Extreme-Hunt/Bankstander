@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use crate::{decode_container, format_err, Js5Error};
 
-const USER_AGENT: &str = "bankstander";
+/// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
+/// (it has no public URL), and no personal data.
+pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
 const ARCHIVE: &str = "https://archive.openrs2.org";
 /// No single download here is near this (`caches.json` is about 1.5 MB, the largest
 /// group a few MB); it guards against a runaway body.
@@ -102,6 +104,11 @@ pub fn latest_cache_id(caches_json: &str) -> Result<u32, Js5Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_agent_names_the_app_version_and_project() {
+        assert_eq!(USER_AGENT, format!("bankstander/{} (OSRS settings editor)", env!("CARGO_PKG_VERSION")));
+    }
 
     #[test]
     fn latest_cache_id_picks_newest_oldschool_live() {

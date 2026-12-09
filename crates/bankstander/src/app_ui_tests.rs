@@ -719,7 +719,27 @@ fn sync_shows_build_label() {
     let text = crate::BUILD_LABEL;
     assert!(h.query_by_label(text).is_some(), "{text:?} is shown");
     let commit = text.strip_prefix(&want).unwrap_or_else(|| panic!("{text:?}"));
-    assert!(commit == "unknown" || (commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit())), "{text:?}");
+    // A build from uncommitted changes says so.
+    let sha = commit.strip_suffix("-dirty").unwrap_or(commit);
+    assert!(commit == "unknown" || (sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit())), "{text:?}");
+}
+
+/// "Licences" beside the build label shows the third-party notices the app carries;
+/// Cancel closes them.
+#[test]
+fn sync_licences_shows_the_notices() {
+    // Tall enough for the whole Sync screen: the label is at its foot.
+    let mut h = harness("sync-licences", vec2(412.0, 3000.0));
+    h.run_steps(2);
+    let notice = "Copyright (c) 2016-2017, Adam <Adam@sigterm.info> All rights reserved.";
+    assert!(h.query_by_label(notice).is_none());
+    bank_tests::tap_on(&mut h, "Licences", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(notice).is_some(), "RuneLite's notice is shown");
+    assert!(h.query_by_label_contains("- eframe 0.35.0").is_some(), "and the crates");
+    bank_tests::tap_on(&mut h, "Cancel", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(notice).is_none(), "closed");
 }
 
 #[path = "app_layout_tests.rs"]

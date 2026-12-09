@@ -23,6 +23,12 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 const STALE_FRAMES: u64 = 2;
 /// How long "RuneLite has no icon" is believed before RuneLite is asked again.
 pub const NO_ICON_RECHECK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// A "no icon" mark dated further ahead than this (the clock was turned back) is not
+/// believed; a little ahead is clock skew.
+const FUTURE_SKEW: Duration = Duration::from_secs(24 * 60 * 60);
+/// The largest icon accepted, per side: RuneLite's are 36×32. A bigger picture is no icon,
+/// and is refused from its header, before its pixels are decoded.
+const MAX_ICON_SIDE: u32 = 64;
 
 /// Gets an item's PNG by id (RuneLite; tests use their own).
 type Fetch = fn(i32) -> Result<Vec<u8>, IconError>;
@@ -340,8 +346,12 @@ pub fn load_or_fetch(
     }
     let none = none_path(cache_dir, id);
     let checked = std::fs::metadata(&none).and_then(|m| m.modified());
-    // A mark from the future (the clock was turned back) counts as fresh.
-    if checked.is_ok_and(|at| now.duration_since(at).map_or(true, |age| age < NO_ICON_RECHECK)) {
+    let fresh = |at: SystemTime| match now.duration_since(at) {
+        Ok(age) => age < NO_ICON_RECHECK,
+        // From the future: a little is clock skew; more, and the clock was turned back.
+        Err(ahead) => ahead.duration() <= FUTURE_SKEW,
+    };
+    if checked.is_ok_and(fresh) {
         return Err(IconError::NotFound);
     }
     let bytes = match fetch(id) {
@@ -385,10 +395,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// The PNG `png` as an image. One bigger than [`MAX_ICON_SIDE`] a side is refused from its
+/// header, before its pixels are decoded.
 pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
-    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
-        .map_err(|e| format!("bad png: {e}"))?
-        .to_rgba8();
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(png), image::ImageFormat::Png);
+    let decoder = reader.into_decoder().map_err(|e| format!("bad png: {e}"))?;
+    let (w, h) = image::ImageDecoder::dimensions(&decoder);
+    if w > MAX_ICON_SIDE || h > MAX_ICON_SIDE {
+        return Err(format!("{w}×{h} is too big for an icon (at most {MAX_ICON_SIDE}×{MAX_ICON_SIDE})"));
+    }
+    let img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("bad png: {e}"))?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Ok(egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
@@ -521,6 +537,29 @@ mod tests {
         assert_eq!(calls.get(), 3, "asked again, and remembered afresh");
         let fresh = std::fs::metadata(none_path(&dir, 1005)).unwrap().modified().unwrap();
         assert!(fresh > old + day, "the mark's time is renewed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A mark dated a little ahead (clock skew) is believed; one more than a day ahead
+    /// (the clock was turned back) is not, so RuneLite is asked again.
+    #[test]
+    fn a_no_icon_mark_far_in_the_future_is_stale() {
+        let dir = tmp_dir("icons-none-future");
+        let calls = Cell::new(0);
+        let none = |_| {
+            calls.set(calls.get() + 1);
+            Err(IconError::NotFound)
+        };
+        assert!(load_or_fetch(&dir, 1006, none, now()).is_err());
+        let hour = Duration::from_secs(60 * 60);
+        let mark = std::fs::File::options().write(true).open(none_path(&dir, 1006)).unwrap();
+        mark.set_modified(SystemTime::now() + 2 * hour).unwrap();
+        assert!(load_or_fetch(&dir, 1006, none, now()).is_err());
+        assert_eq!(calls.get(), 1, "two hours ahead: believed");
+        mark.set_modified(SystemTime::now() + 30 * hour).unwrap();
+        drop(mark);
+        assert!(load_or_fetch(&dir, 1006, none, now()).is_err());
+        assert_eq!(calls.get(), 2, "a day and more ahead: asked again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -709,5 +748,20 @@ mod tests {
         let img = decode(&png).unwrap();
         assert_eq!(img.size, [3, 2]);
         assert!(decode(b"nope").is_err());
+    }
+
+    /// Icons are 36×32: a PNG over 64 a side is refused, and never cached.
+    #[test]
+    fn an_oversized_png_is_no_icon() {
+        assert_eq!(decode(&png_of(64, 64)).unwrap().size, [64, 64]);
+        for (w, h) in [(65, 1), (1, 65), (4000, 4000)] {
+            let e = decode(&png_of(w, h)).unwrap_err();
+            assert!(e.contains("too big"), "{w}×{h}: {e}");
+        }
+        let dir = tmp_dir("icons-big");
+        let r = load_or_fetch(&dir, 4151, |_| Ok(png_of(65, 32)), now());
+        assert!(matches!(&r, Err(IconError::Failed(e)) if e.contains("too big")), "{r:?}");
+        assert!(!cache_path(&dir, 4151).exists(), "not cached");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
