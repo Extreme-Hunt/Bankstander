@@ -39,6 +39,7 @@ eframe = { version = "0.35", default-features = false, features = ["persistence"
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.35", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.15"
+libc = "0.2"
 jni = "0.21"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }
 

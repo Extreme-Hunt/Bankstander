@@ -57,7 +57,7 @@ impl FsMaker {
         }
         #[cfg(target_os = "android")]
         {
-            Box::new(osrs_sync::RootFs { tmp_dir: self.tmp_dir.clone() })
+            Box::new(osrs_sync::RootFs::new(self.tmp_dir.clone()))
         }
         #[cfg(not(target_os = "android"))]
         {

@@ -166,6 +166,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "jni 0.21.1",
+ "libc",
  "log",
  "osrs-fonts",
  "osrs-formats",

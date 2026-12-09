@@ -1,12 +1,17 @@
 //! Root (`su`) file access for Android.
 //!
-//! The script builders are plain functions so they can be tested on any platform;
-//! the `Fs` implementation is Android-only.
+//! The script builders are plain functions so they can be tested on any platform. The
+//! `Fs` implementation runs them in one root shell per job ([`crate::rootshell`]); it
+//! builds everywhere, so it can be tested with a plain `sh`, but only Android uses it.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::fs::FileInfo;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
+
+use crate::fs::{FileInfo, Fs};
+use crate::rootshell::{command_line, init_line, is_init_failure, new_marker, CmdOut, Session, Spawned};
 
 /// The trivial command run through `su` to check that root works.
 pub const ROOT_PROBE: &str = "true";
@@ -19,10 +24,7 @@ pub const CHOWN_FAILED: &str = "OSRS_CHOWN_FAILED";
 /// script then stops (exit 4) without touching anything.
 pub const SYMLINK: &str = "OSRS_SYMLINK";
 
-/// Single-quotes `s` for a POSIX shell.
-pub fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
-}
+pub use crate::rootshell::sh_quote;
 
 /// `p` as the shell gets it: unchanged (a `\` is an ordinary name character on Android).
 /// [`shell_path`] is the check that it is usable.
@@ -273,61 +275,29 @@ pub fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool>
     match code {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        other => Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            format!("pidof check failed (exit {other:?}): {}", stderr.trim()),
-        )),
+        other => Err(std::io::Error::other(format!("pidof check failed (exit {other:?}): {}", stderr.trim()))),
     }
 }
 
-/// How long one `su` command may take before it is killed and reported as failed. A hung
-/// root daemon would otherwise block the Sync screen for good. Magisk's grant prompt
-/// times out after 10 s by default, well inside this.
+/// How long one root command may take before its shell is killed and the command
+/// reported as failed (and nothing runs until "Check again", see [`Hung`]). A hung root
+/// daemon would otherwise block the Sync screen for good. A new shell first has
+/// [`FIRST_ANSWER_WAIT`] to start; the timeout counts from when the command is sent.
 ///
 /// Killing the `su` client may leave the root daemon's shell running the script. If it
 /// finishes late, a write is still atomic (see [`write_script`]), and its backup was taken
 /// before the write was started.
 pub const SU_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Runs `cmd` (stdin closed) and collects its output, like `Command::output`, but kills it
-/// and fails with `TimedOut` if it hasn't finished within `timeout`.
-pub fn output_with_timeout(cmd: &mut std::process::Command, timeout: Duration) -> std::io::Result<std::process::Output> {
-    use std::io::Read;
-    use std::process::Stdio;
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    // Read both pipes on their own threads so a full pipe never stalls the child.
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = pipe {
-                let _ = p.read_to_end(&mut buf);
-            }
-            buf
-        })
-    }
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let deadline = std::time::Instant::now() + timeout;
-    let mut pause = Duration::from_millis(1);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            // The reader threads end once the pipes close; nothing waits for them.
-            let name = cmd.get_program().to_string_lossy().into_owned();
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                format!("{name} did not answer within {} s", timeout.as_secs_f32()),
-            ));
-        }
-        std::thread::sleep(pause);
-        pause = (pause * 2).min(Duration::from_millis(20));
-    };
-    Ok(std::process::Output { status, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() })
-}
+/// What `su` runs: a shell that reads one job's commands from stdin (see
+/// [`crate::rootshell`]).
+pub const ROOT_SHELL: &str = "sh";
+
+/// How long a new root shell may take to say it is ready (its set-up ran), before any
+/// command is sent to it. One that doesn't in that time never got its stdin (an `su` that
+/// doesn't pass it on): no command ran, and root commands then run one `su` each, with
+/// [`SU_TIMEOUT`]. Long enough for Magisk's grant prompt (10 s by default).
+pub const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(15);
 
 /// Arguments for `su` that run `script` in the global mount namespace.
 ///
@@ -424,7 +394,7 @@ pub fn pick_mode(mount_master: Probe, nsenter: impl FnOnce() -> std::io::Result<
 /// Remembers that an `su` command timed out: a hung root daemon would make every later
 /// command wait the whole [`SU_TIMEOUT`] too, so they fail at once until "Check again".
 #[derive(Default)]
-pub struct Hung(std::sync::atomic::AtomicBool);
+pub struct Hung(AtomicBool);
 
 impl Hung {
     /// Runs `f` unless an earlier run timed out; a `TimedOut` error from `f` marks it.
@@ -449,187 +419,395 @@ impl Hung {
     }
 }
 
-/// File access through `su -c`. Only implements `Fs` on Android.
-pub struct RootFs {
-    /// App-writable scratch directory used to stage writes.
-    pub tmp_dir: PathBuf,
+/// What the process remembers about root access across jobs, until "Check again".
+pub struct RootState {
+    /// How `su` reaches the global namespace ([`pick_mode`]), also when su didn't answer
+    /// (then each new shell asks once more, in `--mount-master` mode, and probes again
+    /// if it answers).
+    pick: Mutex<Option<Pick>>,
+    /// Whether `su` works ([`ROOT_UNKNOWN`] until known); a command that succeeds shows
+    /// it does.
+    root: AtomicU8,
+    /// Set by a root command that timed out.
+    hung: Hung,
+    /// Set when a root shell never said it was ready (see [`FIRST_ANSWER_WAIT`]): each
+    /// command then runs as its own `su -c`.
+    per_call: AtomicBool,
 }
 
-#[cfg(target_os = "android")]
-mod android {
-    use super::*;
-    use crate::fs::Fs;
-    use std::io;
-    use std::process::{Command, Output};
-    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+const ROOT_UNKNOWN: u8 = 0;
+const ROOT_OK: u8 = 1;
+const ROOT_NONE: u8 = 2;
 
-    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    /// How `su` reaches the global namespace ([`pick_mode`]), remembered for the process,
-    /// also when su didn't answer (so a refusal doesn't cost two probes per call), until
-    /// "Check again".
-    static PICK: std::sync::Mutex<Option<Pick>> = std::sync::Mutex::new(None);
-
-    fn pick() -> Option<Pick> {
-        *PICK.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Whether `su` works, remembered for the process until "Check again" or a later
-    /// `su` command succeeds.
-    const ROOT_UNKNOWN: u8 = 0;
-    const ROOT_OK: u8 = 1;
-    const ROOT_NONE: u8 = 2;
-    static ROOT: AtomicU8 = AtomicU8::new(ROOT_UNKNOWN);
-
-    /// Set by an `su` command that timed out; see [`Hung`].
-    static HUNG: Hung = Hung(std::sync::atomic::AtomicBool::new(false));
-
-    /// Runs `su` with `script`, killed after [`SU_TIMEOUT`]. A timeout also means no root
-    /// for now: the next operation says so, and "Check again" retries.
-    fn run_su(script: &str, mount_master: bool) -> io::Result<Output> {
-        HUNG.guard(|| output_with_timeout(Command::new("su").args(su_args(script, mount_master)), SU_TIMEOUT))
-            .map_err(|e| match e.kind() {
-                io::ErrorKind::TimedOut => {
-                    ROOT.store(ROOT_NONE, Ordering::Relaxed);
-                    e
-                }
-                io::ErrorKind::NotFound => io::Error::new(io::ErrorKind::NotFound, "root access unavailable: `su` binary not found"),
-                _ => io::Error::new(e.kind(), format!("failed to run su: {e}")),
-            })
-    }
-
-    /// Runs `script` as root in the global mount namespace. A run that succeeds shows
-    /// root works.
-    fn su(script: &str) -> io::Result<Output> {
-        let out = su_mode(script)?;
-        if out.status.success() {
-            ROOT.store(ROOT_OK, Ordering::Relaxed);
+impl RootState {
+    pub const fn new() -> RootState {
+        RootState {
+            pick: Mutex::new(None),
+            root: AtomicU8::new(ROOT_UNKNOWN),
+            hung: Hung(AtomicBool::new(false)),
+            per_call: AtomicBool::new(false),
         }
-        Ok(out)
     }
 
-    /// Runs `script` in the mode that reaches the global namespace, choosing it first with
-    /// [`NS_PROBE`] and [`pick_mode`] (remembered).
-    fn su_mode(script: &str) -> io::Result<Output> {
-        let pick = match pick() {
-            Some(p) => p,
-            None => {
-                let probe = |mount_master| run_su(NS_PROBE, mount_master).map(|out| ns_probe_result(&out.stdout));
-                let p = pick_mode(probe(true)?, || probe(false))?;
-                if let Pick::Isolated(mode) = p {
-                    log::warn!("su ({mode:?}) runs outside init's mount namespace: other apps' data is hidden");
+    fn pick(&self) -> Option<Pick> {
+        *self.pick.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_pick(&self, p: Option<Pick>) {
+        *self.pick.lock().unwrap_or_else(|e| e.into_inner()) = p;
+    }
+
+    fn per_call(&self) -> bool {
+        self.per_call.load(Ordering::Relaxed)
+    }
+
+    /// Forgets everything ("Check again"): the next command tries a shell again.
+    fn recheck(&self) {
+        self.set_pick(None);
+        self.root.store(ROOT_UNKNOWN, Ordering::Relaxed);
+        self.hung.clear();
+        self.per_call.store(false, Ordering::Relaxed);
+    }
+}
+
+impl Default for RootState {
+    fn default() -> Self {
+        RootState::new()
+    }
+}
+
+/// The app's root state: one for the process.
+static ROOT_STATE: RootState = RootState::new();
+
+/// Starts `su` in a mode (see [`su_args`]): with `None`, a shell that reads commands from
+/// stdin; with `Some(program)`, a shell that runs `program` and exits.
+pub type Launcher = Box<dyn Fn(NsMode, Option<&str>) -> std::io::Result<Spawned> + Send + Sync>;
+
+/// A new shell never said it was ready: it never got its stdin, and no command was sent.
+#[derive(Debug)]
+struct NoStdin;
+
+impl std::fmt::Display for NoStdin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the root shell did not get its commands")
+    }
+}
+
+impl std::error::Error for NoStdin {}
+
+fn is_no_stdin(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|i| i.is::<NoStdin>())
+}
+
+/// The root shell of one job, started when the job first needs it.
+struct Shell {
+    launch: Launcher,
+    state: &'static RootState,
+    session: Option<Session>,
+    timeout: Duration,
+    /// How long a new shell may take to answer its first command ([`FIRST_ANSWER_WAIT`]).
+    first_wait: Duration,
+    /// Where the shell keeps command output (the app's scratch folder, which only the
+    /// app and root can write).
+    shell_tmp: String,
+}
+
+impl Shell {
+    /// Runs `script` as root in the global mount namespace, in this job's shell (started
+    /// if there is none), or as its own `su` when shells don't get their commands. After a
+    /// timeout nothing runs until "Check again" (see [`Hung`]), and the next command after
+    /// that starts a new shell. A command that succeeds shows root works.
+    fn run(&mut self, script: &str) -> std::io::Result<CmdOut> {
+        let state = self.state;
+        let r = state.hung.guard(|| self.run_somehow(script));
+        match &r {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => state.root.store(ROOT_NONE, Ordering::Relaxed),
+            Ok(out) if out.success() => state.root.store(ROOT_OK, Ordering::Relaxed),
+            _ => {}
+        }
+        r
+    }
+
+    fn run_somehow(&mut self, script: &str) -> std::io::Result<CmdOut> {
+        if !self.state.per_call() {
+            match self.run_in_session(script) {
+                Err(e) if is_no_stdin(&e) => {
+                    self.session = None;
+                    if !self.state.per_call.swap(true, Ordering::Relaxed) {
+                        log::warn!("su's shell did not get its commands within {} s: running one su per command", self.first_wait.as_secs_f32());
+                    }
                 }
-                *PICK.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
-                p
+                r => return r,
             }
-        };
-        let nsenter = matches!(pick, Pick::Use(NsMode::Nsenter) | Pick::Isolated(NsMode::Nsenter));
-        run_su(script, !nsenter)
+        }
+        let mode = self.per_call_mode()?;
+        self.exec(mode, script)
     }
 
-    fn su_ok(script: &str) -> io::Result<Output> {
-        let out = su(script)?;
-        if out.status.success() {
+    fn run_in_session(&mut self, script: &str) -> std::io::Result<CmdOut> {
+        if self.session.is_none() {
+            self.open()?;
+        }
+        let Some(mut s) = self.session.take() else { return Err(std::io::Error::other("no root shell")) };
+        let r = self.send(&mut s, script);
+        // A shell that ended or was killed is done: the next command starts a new one.
+        if r.is_ok() && !s.ended() {
+            self.session = Some(s);
+        }
+        r
+    }
+
+    /// Runs `script` in `s`. Before a new shell's first command, it waits up to
+    /// [`FIRST_ANSWER_WAIT`] for the shell to say it is ready; if it doesn't, the shell
+    /// never got its stdin and the script was never sent: the error is [`NoStdin`] (not
+    /// a timeout: nothing is latched). Once ready, every command has the full timeout.
+    fn send(&self, s: &mut Session, script: &str) -> std::io::Result<CmdOut> {
+        if !s.ready() {
+            match s.wait_ready(self.first_wait) {
+                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Err(std::io::Error::other(NoStdin)),
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+        }
+        s.run(script, self.timeout)
+    }
+
+    fn spawn(&self, mode: NsMode, program: Option<&str>) -> std::io::Result<Spawned> {
+        (self.launch)(mode, program).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => std::io::Error::new(std::io::ErrorKind::NotFound, "root access unavailable: `su` binary not found"),
+            _ => std::io::Error::new(e.kind(), format!("failed to run su: {e}")),
+        })
+    }
+
+    fn start(&self, mode: NsMode) -> std::io::Result<Session> {
+        Ok(Session::start(self.spawn(mode, None)?, &self.shell_tmp))
+    }
+
+    /// Runs `script` as its own `su -c` in `mode`, framed as in a shell, with the full
+    /// timeout.
+    fn exec(&self, mode: NsMode, script: &str) -> std::io::Result<CmdOut> {
+        let marker = new_marker();
+        let program = format!("{}{}", init_line(&self.shell_tmp, &marker), command_line(script, &marker));
+        Session::oneshot(self.spawn(mode, Some(&program))?, marker).answer(self.timeout)
+    }
+
+    /// The pick, by the same rules as for shells ([`Shell::open`]), probing with one `su`
+    /// per probe; the mode to run in.
+    fn per_call_mode(&self) -> std::io::Result<NsMode> {
+        let known = self.state.pick();
+        if let Some(Pick::Use(mode) | Pick::Isolated(mode)) = known {
+            return Ok(mode);
+        }
+        let probe = |mode| self.exec(mode, NS_PROBE).map(|out| ns_probe_result(&out.stdout));
+        let Some(pick) = repick(known, probe)? else { return Ok(NsMode::MountMaster) };
+        self.state.set_pick(Some(pick));
+        Ok(match pick {
+            Pick::Use(mode) | Pick::Isolated(mode) => mode,
+            Pick::NoAnswer => NsMode::MountMaster,
+        })
+    }
+
+    /// Starts the shell in the remembered mode, or, when none is known, finds it with
+    /// [`NS_PROBE`] run as the first command of a shell in each mode ([`repick`]) and
+    /// keeps the shell of the mode picked.
+    fn open(&mut self) -> std::io::Result<()> {
+        let known = self.state.pick();
+        if let Some(Pick::Use(mode) | Pick::Isolated(mode)) = known {
+            self.session = Some(self.start(mode)?);
+            return Ok(());
+        }
+        let mut shells: [Option<Session>; 2] = [None, None];
+        let pick = repick(known, |mode| {
+            let mut s = self.start(mode)?;
+            let p = self.send(&mut s, NS_PROBE).map(|out| ns_probe_result(&out.stdout));
+            shells[(mode == NsMode::Nsenter) as usize] = Some(s);
+            p
+        })?;
+        let [mm, ns] = shells;
+        // Still refused: the `--mount-master` shell's failure is the command's.
+        let Some(pick) = pick else {
+            self.session = mm;
+            return Ok(());
+        };
+        self.state.set_pick(Some(pick));
+        self.session = match pick {
+            Pick::Use(NsMode::Nsenter) | Pick::Isolated(NsMode::Nsenter) => ns,
+            _ => mm,
+        };
+        Ok(())
+    }
+
+    fn run_ok(&mut self, script: &str) -> std::io::Result<CmdOut> {
+        let out = self.run(script)?;
+        if out.success() {
             Ok(out)
         } else {
-            Err(su_failure(&format!("su command failed ({})", out.status), &out.stdout, &String::from_utf8_lossy(&out.stderr)))
+            Err(su_failure(&format!("su command failed ({})", out.status()), &out.stdout, &out.stderr_text()))
+        }
+    }
+}
+
+/// The pick from probing each mode with `probe` ([`pick_mode`]). When su didn't answer
+/// before (`known` is `NoAnswer`) and still doesn't through `--mount-master`, nothing new
+/// is learned: `None`, and `nsenter` isn't tried.
+fn repick(known: Option<Pick>, mut probe: impl FnMut(NsMode) -> std::io::Result<Probe>) -> std::io::Result<Option<Pick>> {
+    let first = probe(NsMode::MountMaster)?;
+    if known == Some(Pick::NoAnswer) && first == Probe::NoAnswer {
+        return Ok(None);
+    }
+    let pick = pick_mode(first, || probe(NsMode::Nsenter))?;
+    if let Pick::Isolated(mode) = pick {
+        log::warn!("su ({mode:?}) runs outside init's mount namespace: other apps' data is hidden");
+    }
+    Ok(Some(pick))
+}
+
+/// File access as root. Every operation of one job runs in one root shell (one `su`),
+/// started at the job's first operation and ended with the job (when this is dropped).
+/// The app makes one per job on Android. Where `su` doesn't pass its stdin on to the
+/// shell, each operation runs as its own `su`, as before shells.
+pub struct RootFs {
+    /// App-writable scratch directory used to stage writes; the root shell keeps its
+    /// command output in a private folder there.
+    pub tmp_dir: PathBuf,
+    shell: Mutex<Shell>,
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+impl RootFs {
+    /// Root access through `su`, with the process's remembered root state.
+    pub fn new(tmp_dir: PathBuf) -> RootFs {
+        let dir = tmp_dir.clone();
+        let launch: Launcher = Box::new(move |mode, program| {
+            std::fs::create_dir_all(&dir)?;
+            Spawned::child(std::process::Command::new("su").args(su_args(program.unwrap_or(ROOT_SHELL), mode == NsMode::MountMaster)))
+        });
+        let shell_tmp = path_str(&tmp_dir);
+        RootFs::with(tmp_dir, launch, &ROOT_STATE, SU_TIMEOUT, &shell_tmp)
+    }
+
+    /// Root access through shells `launch` starts (tests: a plain `sh`), remembering
+    /// what it learns in `state`; command output kept under `shell_tmp`.
+    pub fn with(tmp_dir: PathBuf, launch: Launcher, state: &'static RootState, timeout: Duration, shell_tmp: &str) -> RootFs {
+        let first_wait = timeout.min(FIRST_ANSWER_WAIT);
+        RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string() }) }
+    }
+
+    fn shell(&self) -> std::sync::MutexGuard<'_, Shell> {
+        self.shell.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run(&self, script: &str) -> std::io::Result<CmdOut> {
+        self.shell().run(script)
+    }
+
+    fn run_ok(&self, script: &str) -> std::io::Result<CmdOut> {
+        self.shell().run_ok(script)
+    }
+}
+
+impl Fs for RootFs {
+    /// `NotFound` only when the file truly isn't there (see `read_script`).
+    fn read(&self, p: &Path) -> std::io::Result<Vec<u8>> {
+        // A spawn error (NotFound when `su` is missing) is mapped to Other by
+        // `read_result`: only the script's marker means the file isn't there.
+        shell_path(p)?;
+        read_result(self.run(&read_script(p)).map(|out| (out.success(), out.stdout.clone(), out.stderr_text())))
+    }
+
+    /// Atomic: see `write_script`.
+    fn write(&self, p: &Path, data: &[u8]) -> std::io::Result<()> {
+        shell_path(p)?;
+        std::fs::create_dir_all(&self.tmp_dir)?;
+        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = self.tmp_dir.join(format!("osrs-{}-{n}.tmp", std::process::id()));
+        let result = std::fs::write(&tmp, data).and_then(|_| self.run_ok(&write_script(&tmp, p)).map(|_| ()));
+        let _ = std::fs::remove_file(&tmp);
+        result
+    }
+
+    fn info(&self, p: &Path) -> std::io::Result<Option<FileInfo>> {
+        shell_path(p)?;
+        let out = self.run(&info_script(p))?;
+        interpret_info(out.success(), &out.stdout, &out.stderr_text())
+    }
+
+    fn is_dir(&self, p: &Path) -> bool {
+        shell_path(p).is_ok() && self.run(&is_dir_script(p)).map(|o| o.success()).unwrap_or(false)
+    }
+
+    fn create_dir_all(&self, p: &Path) -> std::io::Result<()> {
+        shell_path(p)?;
+        self.run_ok(&mkdir_script(p)).map(|_| ())
+    }
+
+    fn fix_app_perms(&self, p: &Path) -> std::io::Result<Option<String>> {
+        if !in_app_data(shell_path(p)?) {
+            return Ok(None);
+        }
+        let out = self.run_ok(&perms_script(p))?;
+        if String::from_utf8_lossy(&out.stdout).contains(CHOWN_FAILED) {
+            Ok(Some(format!("chown failed on {}", path_str(p))))
+        } else {
+            Ok(None)
         }
     }
 
-    impl Fs for RootFs {
-        /// `NotFound` only when the file truly isn't there (see `read_script`).
-        fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
-            // A spawn error (NotFound when `su` is missing) is mapped to Other by
-            // `read_result`: only the script's marker means the file isn't there.
-            shell_path(p)?;
-            let run = su(&read_script(p)).map(|out| (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned()));
-            read_result(run)
-        }
+    fn list_dir(&self, p: &Path) -> std::io::Result<Vec<String>> {
+        shell_path(p)?;
+        let out = self.run_ok(&list_dir_script(p))?;
+        Ok(parse_ls(&String::from_utf8_lossy(&out.stdout)))
+    }
 
-        /// Atomic: see `write_script`.
-        fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
-            shell_path(p)?;
-            std::fs::create_dir_all(&self.tmp_dir)?;
-            let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let tmp = self.tmp_dir.join(format!("osrs-{n}.tmp"));
-            let result = std::fs::write(&tmp, data).and_then(|_| su_ok(&write_script(&tmp, p)).map(|_| ()));
-            let _ = std::fs::remove_file(&tmp);
-            result
+    fn remove_dir_all(&self, p: &Path) -> std::io::Result<()> {
+        if shell_path(p).is_err() || !plain_abs_path(p) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("not removing {}: not a plain absolute path", path_str(p)),
+            ));
         }
+        self.run_ok(&remove_dir_script(p)).map(|_| ())
+    }
 
-        fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
-            shell_path(p)?;
-            let out = su(&info_script(p))?;
-            interpret_info(out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr))
-        }
-
-        fn is_dir(&self, p: &Path) -> bool {
-            shell_path(p).is_ok() && su(&is_dir_script(p)).map(|o| o.status.success()).unwrap_or(false)
-        }
-
-        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
-            shell_path(p)?;
-            su_ok(&mkdir_script(p)).map(|_| ())
-        }
-
-        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
-            if !in_app_data(shell_path(p)?) {
-                return Ok(None);
-            }
-            let out = su_ok(&perms_script(p))?;
-            if String::from_utf8_lossy(&out.stdout).contains(CHOWN_FAILED) {
-                Ok(Some(format!("chown failed on {}", path_str(p))))
-            } else {
-                Ok(None)
+    /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
+    /// trivial command all mean no root.
+    fn root_ok(&self) -> bool {
+        let mut shell = self.shell();
+        let state = shell.state;
+        match state.root.load(Ordering::Relaxed) {
+            ROOT_OK => true,
+            ROOT_NONE => false,
+            _ => {
+                // A shell that ran but couldn't set itself up is root that works: the
+                // commands then fail saying what went wrong, never as "no root".
+                let ok = shell.run_ok(ROOT_PROBE).map_or_else(|e| is_init_failure(&e), |_| true);
+                state.root.store(if ok { ROOT_OK } else { ROOT_NONE }, Ordering::Relaxed);
+                ok
             }
         }
+    }
 
-        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
-            shell_path(p)?;
-            let out = su_ok(&list_dir_script(p))?;
-            Ok(parse_ls(&String::from_utf8_lossy(&out.stdout)))
-        }
+    /// [`NAMESPACE_NOTE`] when root works but can't reach the game's data.
+    fn root_note(&self) -> Option<String> {
+        matches!(self.shell().state.pick(), Some(Pick::Isolated(_))).then(|| NAMESPACE_NOTE.to_string())
+    }
 
-        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
-            if shell_path(p).is_err() || !plain_abs_path(p) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not removing {}: not a plain absolute path", path_str(p))));
-            }
-            su_ok(&remove_dir_script(p)).map(|_| ())
-        }
+    /// Forgets the remembered root state, and ends this job's shell: the next command
+    /// starts a new one and probes again.
+    fn recheck_root(&self) {
+        let mut shell = self.shell();
+        shell.state.recheck();
+        shell.session = None;
+    }
 
-        /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
-        /// trivial command all mean no root.
-        fn root_ok(&self) -> bool {
-            match ROOT.load(Ordering::Relaxed) {
-                ROOT_OK => true,
-                ROOT_NONE => false,
-                _ => {
-                    let ok = su_ok(ROOT_PROBE).is_ok();
-                    ROOT.store(if ok { ROOT_OK } else { ROOT_NONE }, Ordering::Relaxed);
-                    ok
-                }
-            }
-        }
+    fn stop_game(&self) -> std::io::Result<()> {
+        self.run_ok(&stop_game_script()).map(|_| ())
+    }
 
-        /// [`NAMESPACE_NOTE`] when root works but can't reach the game's data.
-        fn root_note(&self) -> Option<String> {
-            matches!(pick(), Some(Pick::Isolated(_))).then(|| NAMESPACE_NOTE.to_string())
-        }
-
-        fn recheck_root(&self) {
-            *PICK.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            ROOT.store(ROOT_UNKNOWN, Ordering::Relaxed);
-            HUNG.clear();
-        }
-
-        fn stop_game(&self) -> io::Result<()> {
-            su_ok(&stop_game_script()).map(|_| ())
-        }
-
-        fn game_running(&self) -> io::Result<bool> {
-            let out = su("pidof com.jagex.oldscape.android")?;
-            interpret_pidof(out.status.code(), &String::from_utf8_lossy(&out.stderr))
-        }
+    fn game_running(&self) -> std::io::Result<bool> {
+        let out = self.run("pidof com.jagex.oldscape.android")?;
+        interpret_pidof(out.code, &out.stderr_text())
     }
 }
 
@@ -810,38 +988,559 @@ mod tests {
         }
     }
 
-    /// A command that doesn't finish in time is killed and reported as timed out; one that
-    /// does gives its output as usual.
+    use crate::rootshell::fake::{self, Answer};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Arc;
+
+    fn leak_state(pick: Option<Pick>) -> &'static RootState {
+        let s: &'static RootState = Box::leak(Box::new(RootState::new()));
+        s.set_pick(pick);
+        s
+    }
+
+    /// A launcher of pretend shells: `answer(mode, script)`; counts the shells started
+    /// in each mode.
+    fn fakes(answer: impl Fn(NsMode, &str) -> Answer + Send + Sync + 'static) -> (Launcher, Arc<[AtomicUsize; 2]>) {
+        let counts = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let c = counts.clone();
+        let answer = Arc::new(answer);
+        let launch: Launcher = Box::new(move |mode, program| {
+            c[(mode == NsMode::Nsenter) as usize].fetch_add(1, Ordering::Relaxed);
+            let answer = answer.clone();
+            Ok(match program {
+                None => fake::shell(b"", move |s| answer(mode, s)),
+                Some(p) => fake::oneshot(p, |s| answer(mode, s)),
+            })
+        });
+        (launch, counts)
+    }
+
+    fn started(c: &[AtomicUsize; 2]) -> (usize, usize) {
+        (c[0].load(Ordering::Relaxed), c[1].load(Ordering::Relaxed))
+    }
+
+    fn ok(out: &str) -> Answer {
+        Answer::Out(0, out.as_bytes().to_vec(), Vec::new())
+    }
+
+    fn root_fs(launch: Launcher, state: &'static RootState, timeout: Duration) -> RootFs {
+        RootFs::with(std::env::temp_dir(), launch, state, timeout, "/tmp")
+    }
+
+    /// Every operation of a job goes through one shell: one `su`, however many commands.
+    /// The next job starts its own, in the remembered mode, without probing again.
     #[test]
-    fn a_hung_command_times_out() {
-        use std::process::Command;
-        use std::time::{Duration, Instant};
-        #[cfg(windows)]
-        let (mut slow, mut quick) = {
-            let mut slow = Command::new("ping");
-            slow.args(["-n", "30", "127.0.0.1"]);
-            let mut quick = Command::new("cmd");
-            quick.args(["/C", "echo hi& echo oops 1>&2& exit 3"]);
-            (slow, quick)
-        };
-        #[cfg(not(windows))]
-        let (mut slow, mut quick) = {
-            let mut slow = Command::new("sleep");
-            slow.arg("30");
-            let mut quick = Command::new("sh");
-            quick.args(["-c", "echo hi; echo oops >&2; exit 3"]);
-            (slow, quick)
-        };
-        let start = Instant::now();
-        let e = output_with_timeout(&mut slow, Duration::from_millis(300)).unwrap_err();
-        assert!(start.elapsed() < Duration::from_secs(10), "killed, not waited for");
+    fn one_su_per_job() {
+        let state = leak_state(None);
+        let (launch, counts) = fakes(|_, s| match s {
+            NS_PROBE => ok("OSRS_GLOBAL_NS\n"),
+            s if s.ends_with("stat -c '%s %Y' -- '/data/x'") => ok("12 1700000000\n"),
+            s if s.contains("ls -1A") => ok("1\n2\n"),
+            _ => ok(""),
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert!(fs.root_ok());
+        for _ in 0..20 {
+            assert_eq!(fs.info(Path::new("/data/x")).unwrap().unwrap().size, 12);
+            assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1", "2"]);
+        }
+        assert_eq!(started(&counts), (1, 0), "one shell, probed in it");
+        assert_eq!(state.pick(), Some(Pick::Use(NsMode::MountMaster)));
+        drop(fs);
+        let (launch, counts) = fakes(|_, s| if s == NS_PROBE { panic!("probed again") } else { ok("") });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert!(fs.is_dir(Path::new("/data/x")));
+        assert!(fs.is_dir(Path::new("/data/y")));
+        assert_eq!(started(&counts), (1, 0));
+    }
+
+    /// When `--mount-master` doesn't reach init's namespace, the `nsenter` shell probed
+    /// second is the one kept and used.
+    #[test]
+    fn the_picked_modes_shell_is_used() {
+        let state = leak_state(None);
+        let (launch, counts) = fakes(|mode, s| match (mode, s) {
+            (NsMode::MountMaster, NS_PROBE) => ok("OSRS_OTHER_NS\n"),
+            (NsMode::Nsenter, NS_PROBE) => ok("OSRS_GLOBAL_NS\n"),
+            (NsMode::Nsenter, _) => ok("from nsenter\n"),
+            (NsMode::MountMaster, _) => ok("from mount-master\n"),
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["from nsenter"]);
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["from nsenter"]);
+        assert_eq!(started(&counts), (1, 1));
+        assert_eq!(state.pick(), Some(Pick::Use(NsMode::Nsenter)));
+        assert_eq!(fs.root_note(), None);
+    }
+
+    /// Each command keeps its own exit code in the shared shell: a missing file is
+    /// missing, a refused symlink is refused, a failure is an error, and the next
+    /// command still works.
+    #[test]
+    fn exit_codes_per_command_in_one_shell() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let (launch, counts) = fakes(|_, s| {
+            if s.contains("/gone") {
+                Answer::Out(3, Vec::new(), b"OSRS_NOT_FOUND\n".to_vec())
+            } else if s.contains("/link") {
+                Answer::Out(4, Vec::new(), b"OSRS_SYMLINK\n".to_vec())
+            } else if s.contains("/denied") {
+                Answer::Out(1, Vec::new(), b"stat: Permission denied\n".to_vec())
+            } else {
+                Answer::Out(0, vec![0, 255, b'\n', 1], Vec::new())
+            }
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert_eq!(fs.read(Path::new("/data/f")).unwrap(), vec![0, 255, b'\n', 1]);
+        assert_eq!(fs.read(Path::new("/data/gone")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(fs.info(Path::new("/data/gone")).unwrap().is_none());
+        assert!(fs.read(Path::new("/data/link")).unwrap_err().to_string().contains("symlink"));
+        let e = fs.info(Path::new("/data/denied")).unwrap_err();
+        assert!(e.to_string().contains("Permission denied"), "{e}");
+        assert!(fs.create_dir_all(Path::new("/data/denied")).unwrap_err().to_string().contains("exit status: 1"));
+        assert_eq!(fs.read(Path::new("/data/f")).unwrap(), vec![0, 255, b'\n', 1]);
+        assert_eq!(started(&counts), (1, 0));
+    }
+
+    /// A command that hangs kills the job's shell and fails with `TimedOut`; later
+    /// commands fail at once (no new `su`) until "Check again", and the next one after
+    /// that starts a fresh shell.
+    #[test]
+    fn a_timeout_mid_session_starts_a_fresh_shell_after_check_again() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let (launch, counts) = fakes(|_, s| if s.contains("/slow") { Answer::Hang } else { ok("1\n") });
+        let fs = root_fs(launch, state, Duration::from_millis(200));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        let e = fs.list_dir(Path::new("/data/slow")).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
-        assert!(e.to_string().contains("did not answer within"), "{e}");
-        let out = output_with_timeout(&mut quick, Duration::from_secs(20)).unwrap();
-        assert_eq!(out.status.code(), Some(3));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "hi");
-        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "oops");
+        assert!(!fs.root_ok(), "a timeout means no root for now");
+        let e = fs.list_dir(Path::new("/data")).unwrap_err();
+        assert!(e.to_string().contains("Check again"), "{e}");
+        assert_eq!(started(&counts), (1, 0), "nothing started while hung");
+        fs.recheck_root();
+        state.set_pick(Some(Pick::Use(NsMode::MountMaster)));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(started(&counts), (2, 0), "a fresh shell");
+        assert!(fs.root_ok());
+    }
+
+    /// With su refused (no answer in either mode) the decision is remembered: each new
+    /// shell is tried once, in `--mount-master` mode. Once su answers, the namespace is
+    /// probed again and the new pick is used.
+    #[test]
+    fn a_remembered_no_answer_is_probed_again_once_su_answers() {
+        let state = leak_state(None);
+        let launch: Launcher = Box::new(|_, _| Ok(fake::refusing()));
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert!(!fs.root_ok());
+        assert_eq!(state.pick(), Some(Pick::NoAnswer));
+        let e = fs.read(Path::new("/data/f")).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "refused is never missing");
+        assert!(e.to_string().contains("permission denied"), "{e}");
+        // A refused su is no running game.
+        assert!(fs.game_running().is_err());
+        drop(fs);
+        // Root granted since: the next job's shell answers the probe.
+        let (launch, counts) = fakes(|mode, s| match (mode, s) {
+            (NsMode::MountMaster, NS_PROBE) => ok("OSRS_OTHER_NS\n"),
+            (NsMode::Nsenter, NS_PROBE) => ok("OSRS_GLOBAL_NS\n"),
+            _ => ok("1\n"),
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(state.pick(), Some(Pick::Use(NsMode::Nsenter)));
+        assert_eq!(started(&counts), (1, 1));
+        // Still refused: one try per shell, no second probe.
+        let state = leak_state(Some(Pick::NoAnswer));
+        let tries = Arc::new(AtomicUsize::new(0));
+        let t = tries.clone();
+        let launch: Launcher = Box::new(move |mode, _| {
+            assert_eq!(mode, NsMode::MountMaster);
+            t.fetch_add(1, Ordering::Relaxed);
+            Ok(fake::refusing())
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert!(fs.list_dir(Path::new("/data")).is_err());
+        assert_eq!(tries.load(Ordering::Relaxed), 1);
+        assert_eq!(state.pick(), Some(Pick::NoAnswer));
+    }
+
+    /// An `su` whose shell never gets its stdin: it never says it is ready, and from
+    /// then on each command runs as its own `su -c`. The
+    /// operation succeeds and nothing is latched. "Check again" tries a shell again.
+    #[test]
+    fn a_shell_without_stdin_falls_back_to_one_su_per_command() {
+        let state = leak_state(None);
+        let deaf = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let shells = Arc::new(AtomicUsize::new(0));
+        let single = Arc::new(AtomicUsize::new(0));
+        let answer = |s: &str| match s {
+            NS_PROBE => ok("OSRS_GLOBAL_NS\n"),
+            _ => ok("1\n"),
+        };
+        let (d, sh, si) = (deaf.clone(), shells.clone(), single.clone());
+        let launch: Launcher = Box::new(move |_, program| {
+            Ok(match program {
+                Some(p) => {
+                    si.fetch_add(1, Ordering::Relaxed);
+                    fake::oneshot(p, answer)
+                }
+                None => {
+                    sh.fetch_add(1, Ordering::Relaxed);
+                    if d.load(Ordering::Relaxed) {
+                        fake::deaf()
+                    } else {
+                        fake::shell(b"", answer)
+                    }
+                }
+            })
+        });
+        let fs = root_fs(launch, state, Duration::from_millis(300));
+        let count = || (shells.load(Ordering::Relaxed), single.load(Ordering::Relaxed));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert!(state.per_call());
+        assert_eq!(count(), (1, 2), "one deaf shell; then the probe and the command each their own su");
+        assert_eq!(state.pick(), Some(Pick::Use(NsMode::MountMaster)));
+        assert!(fs.root_ok(), "nothing latched");
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(count(), (1, 3), "no shell tried again");
+        // Check again: a shell is tried again, and used once it gets its commands.
+        deaf.store(false, Ordering::Relaxed);
+        fs.recheck_root();
+        assert!(!state.per_call());
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(count(), (2, 3));
+        assert!(!state.per_call());
+    }
+
+    /// A shell that said it is ready, whose first command takes longer than the start-up
+    /// wait, is waited for (the full timeout): no fallback, and the command runs once.
+    #[test]
+    fn a_slow_first_command_is_waited_for_and_runs_once() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let r = runs.clone();
+        let (launch, counts) = fakes(move |_, s| {
+            if s.contains("ls -1A") {
+                r.fetch_add(1, Ordering::Relaxed);
+                Answer::After(Duration::from_millis(800), 0, b"1\n".to_vec(), Vec::new())
+            } else {
+                ok("")
+            }
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        fs.shell().first_wait = Duration::from_millis(300);
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(runs.load(Ordering::Relaxed), 1, "run once");
+        assert!(!state.per_call(), "no fallback");
+        assert_eq!(started(&counts), (1, 0));
+        assert!(fs.root_ok());
+    }
+
+    /// A shell that runs but can't set itself up is not "no root": root checks pass, and
+    /// each operation fails with the shell's own words.
+    #[test]
+    fn a_failed_shell_set_up_is_not_no_root() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let launch: Launcher = Box::new(|_, _| Ok(fake::init_fails()));
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        assert!(fs.root_ok());
+        let e = fs.read(Path::new("/data/f")).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().contains("mktemp: Read-only file system"), "{e}");
+        let e = fs.list_dir(Path::new("/data")).unwrap_err();
+        assert!(e.to_string().contains("could not start"), "{e}");
+    }
+
+    /// `su` itself missing: an error that says so, never "missing file".
+    #[test]
+    fn su_missing_is_said() {
+        let launch: Launcher = Box::new(|_, _| Err(std::io::Error::new(std::io::ErrorKind::NotFound, "program not found")));
+        let fs = root_fs(launch, leak_state(None), Duration::from_secs(10));
+        let e = fs.read(Path::new("/data/f")).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().contains("`su` binary not found"), "{e}");
+        assert!(!fs.root_ok());
         assert_eq!(SU_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(su_args(ROOT_SHELL, true), vec!["--mount-master", "-c", "sh"]);
+    }
+
+    /// A launcher of plain `sh` shells (Git Bash on Windows), counted, with a `pidof` that
+    /// finds nothing (Git Bash has none).
+    fn sh_shells() -> (Launcher, Arc<AtomicUsize>) {
+        sh_launcher(false)
+    }
+
+    /// As [`sh_shells`]; with `deaf`, a shell started to read commands ignores its stdin
+    /// and says nothing (an `su` that doesn't pass stdin on), while `su -c` still works.
+    fn sh_launcher(deaf: bool) -> (Launcher, Arc<AtomicUsize>) {
+        const PIDOF: &str = "pidof() { return 1; }";
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let launch: Launcher = Box::new(move |_, program| {
+            c.fetch_add(1, Ordering::Relaxed);
+            let mut cmd = std::process::Command::new("sh");
+            match program {
+                Some(p) => {
+                    cmd.arg("-c").arg(format!("{PIDOF}\n{p}"));
+                }
+                None if deaf => {
+                    cmd.arg("-c").arg("exec 0</dev/null; sleep 60");
+                }
+                None => {}
+            }
+            let mut sp = Spawned::child(&mut cmd)?;
+            if program.is_none() && !deaf {
+                sp.stdin.write_all(format!("{PIDOF}\n").as_bytes())?;
+            }
+            Ok(sp)
+        });
+        (launch, n)
+    }
+
+    /// Drives `RootFs` through one real `sh` session: binary files (every byte value, and
+    /// lines that look like frame headers) round-trip, each command's exit code is its
+    /// own, an `exit` in a script ends only that command, and a hang kills the session.
+    /// Ignored by default: it needs a shell. `cargo test -p osrs-sync -- --ignored sh_`.
+    #[test]
+    #[ignore]
+    fn sh_session_behaves() {
+        let (launch, shells) = sh_shells();
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(20));
+        let root = format!("/tmp/osrs-sync-session-{}", std::process::id());
+        let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
+        assert!(fs.root_ok());
+        fs.create_dir_all(&p("a b/it's")).unwrap();
+        assert!(fs.is_dir(&p("a b/it's")));
+        let mut data: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        data.extend_from_slice(b"\nOSRS_FRAME_x 0 0 0\nOSRS_NOT_FOUND\nOSRS_SYMLINK\n");
+        fs.write(&p("a b/it's/f.dat"), &data).unwrap();
+        assert_eq!(fs.read(&p("a b/it's/f.dat")).unwrap(), data);
+        assert_eq!(fs.info(&p("a b/it's/f.dat")).unwrap().unwrap().size, data.len() as u64);
+        fs.write(&p("a b/it's/empty.dat"), b"").unwrap();
+        assert_eq!(fs.read(&p("a b/it's/empty.dat")).unwrap(), b"");
+        let mut names = fs.list_dir(&p("a b/it's")).unwrap();
+        names.sort();
+        assert_eq!(names, vec!["empty.dat", "f.dat"]);
+        // Missing, and an error that is not "missing", in the same shell.
+        assert_eq!(fs.read(&p("nope")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(fs.info(&p("nope")).unwrap().is_none());
+        assert!(fs.info(&p("a b/it's/f.dat/x")).is_err());
+        // Exit codes, and a script's `exit` ends only its command.
+        let mut shell = fs.shell();
+        assert_eq!(shell.run("exit 4").unwrap().code, Some(4));
+        assert_eq!(shell.run("echo out; echo err >&2; exit 7").unwrap(), CmdOut { code: Some(7), stdout: b"out\n".to_vec(), stderr: b"err\n".to_vec() });
+        assert_eq!(shell.run("cat").unwrap().code, Some(0), "no stdin to eat the next command");
+        assert!(shell.run("if then").unwrap().code.is_some_and(|c| c != 0), "a broken script fails alone");
+        assert_eq!(shell.run("x='it'\\''s'; printf %s \"$x\"").unwrap().stdout, b"it's");
+        drop(shell);
+        assert!(!fs.game_running().unwrap());
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "one shell for all of it");
+        // A hang kills the shell; after Check again a fresh one works.
+        let quick = root_fs(sh_shells().0, state, Duration::from_millis(500));
+        let e = quick.shell().run("sleep 5").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        quick.recheck_root();
+        state.set_pick(Some(Pick::Use(NsMode::MountMaster)));
+        assert!(quick.is_dir(&p("a b")));
+        // A new shell removes folders older shells left behind (after a kill), but only
+        // old ones: a running job's stays.
+        let pid = std::process::id();
+        let (stale, young) = (format!("/tmp/osrs-sh.stale{pid}"), format!("/tmp/osrs-sh.young{pid}"));
+        let mut shell = fs.shell();
+        let made = shell.run(&format!("mkdir -p {s} {y} && touch -d '30 minutes ago' {s}", s = sh_quote(&stale), y = sh_quote(&young))).unwrap();
+        assert!(made.success(), "{}", made.stderr_text());
+        drop(shell);
+        let next = root_fs(sh_shells().0, state, Duration::from_secs(20));
+        assert!(next.is_dir(Path::new(&young)));
+        assert!(!next.is_dir(Path::new(&stale)), "stale folder removed");
+        next.remove_dir_all(Path::new(&young)).unwrap();
+        // A shell whose private folder is gone (or replaced) stops rather than write
+        // through whatever is there now.
+        let mut shell = next.shell();
+        assert!(shell.run("(sleep 1; rm -rf -- \"$__osrs_d\") </dev/null >/dev/null 2>&1 &").unwrap().success());
+        std::thread::sleep(Duration::from_secs(3));
+        let out = shell.run("echo hi").unwrap();
+        assert_eq!(out.code, None);
+        assert!(out.stderr_text().contains("folder was replaced"), "{}", out.stderr_text());
+        drop(shell);
+        fs.remove_dir_all(&PathBuf::from(&root)).unwrap();
+        assert!(!fs.is_dir(&PathBuf::from(&root)));
+    }
+
+    /// A real shell that ignores its stdin: the job falls back to one `sh -c` per command,
+    /// and files still round-trip. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore]
+    fn sh_deaf_shell_falls_back() {
+        let (launch, started) = sh_launcher(true);
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(3));
+        let root = PathBuf::from(format!("/tmp/osrs-sync-deaf-{}", std::process::id()));
+        let file = root.join("f.dat");
+        fs.create_dir_all(&root).unwrap();
+        assert!(state.per_call());
+        let data: Vec<u8> = (0..=255u8).collect();
+        fs.write(&file, &data).unwrap();
+        assert_eq!(fs.read(&file).unwrap(), data);
+        assert_eq!(fs.read(&root.join("nope")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert!(!fs.game_running().unwrap());
+        assert!(fs.root_ok());
+        fs.remove_dir_all(&root).unwrap();
+        assert_eq!(started.load(Ordering::Relaxed), 1 + 6, "the deaf shell, then one per command");
+    }
+
+    /// Counts the `Fs` calls that each started their own `su` before one shell per job:
+    /// every call, except `fix_app_perms` outside app data (it returned early) and the
+    /// remembered root checks.
+    struct PerCallSu<'a> {
+        fs: &'a RootFs,
+        app_data: Vec<String>,
+        calls: AtomicUsize,
+    }
+
+    impl PerCallSu<'_> {
+        fn count(&self) {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl Fs for PerCallSu<'_> {
+        fn read(&self, p: &Path) -> std::io::Result<Vec<u8>> {
+            self.count();
+            self.fs.read(p)
+        }
+        fn write(&self, p: &Path, d: &[u8]) -> std::io::Result<()> {
+            self.count();
+            self.fs.write(p, d)
+        }
+        fn info(&self, p: &Path) -> std::io::Result<Option<FileInfo>> {
+            self.count();
+            self.fs.info(p)
+        }
+        fn is_dir(&self, p: &Path) -> bool {
+            self.count();
+            self.fs.is_dir(p)
+        }
+        fn create_dir_all(&self, p: &Path) -> std::io::Result<()> {
+            self.count();
+            self.fs.create_dir_all(p)
+        }
+        fn fix_app_perms(&self, p: &Path) -> std::io::Result<Option<String>> {
+            // The test's game folders stand in for app data.
+            if self.app_data.iter().any(|d| p.to_string_lossy().starts_with(d.as_str())) {
+                self.count();
+            }
+            self.fs.fix_app_perms(p)
+        }
+        fn game_running(&self) -> std::io::Result<bool> {
+            self.count();
+            self.fs.game_running()
+        }
+        fn stop_game(&self) -> std::io::Result<()> {
+            self.count();
+            self.fs.stop_game()
+        }
+        fn list_dir(&self, p: &Path) -> std::io::Result<Vec<String>> {
+            self.count();
+            self.fs.list_dir(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> std::io::Result<()> {
+            self.count();
+            self.fs.remove_dir_all(p)
+        }
+        fn root_ok(&self) -> bool {
+            self.fs.root_ok()
+        }
+    }
+
+    /// The `su` processes a status refresh, a save and a pull start, with 4 accounts (2 on
+    /// u0, 2 on u10), before (one per call) and now (one per job), through real `sh`
+    /// shells. Prints the numbers for the report. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore]
+    fn sh_su_spawn_counts() {
+        use crate::layout::{AccountId, FileKind, Layout, Place};
+        const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
+        let root = format!("/tmp/osrs-sync-counts-{}", std::process::id());
+        let l = Layout {
+            sync_dir: PathBuf::from(format!("{root}/sync")),
+            u0_users: PathBuf::from(format!("{root}/u0/users")),
+            u10_users: PathBuf::from(format!("{root}/u10/users")),
+            pc_users: None,
+        };
+        let accts = [AccountId::new(Place::U0, "111"), AccountId::new(Place::U0, "222"), AccountId::new(Place::U10, "333"), AccountId::new(Place::U10, "444")];
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        state.root.store(ROOT_OK, Ordering::Relaxed);
+        // Game files, and older copies of them in current/.
+        {
+            let fs = root_fs(sh_shells().0, state, Duration::from_secs(20));
+            for a in &accts {
+                let base = a.base(&l).unwrap();
+                fs.create_dir_all(&base).unwrap();
+                fs.create_dir_all(&l.current_copies(a)).unwrap();
+                for k in FileKind::ALL {
+                    let data = if k == FileKind::Preferences2 { PREFS.to_vec() } else { format!("game {}", a.key()).into_bytes() };
+                    fs.write(&base.join(k.file_name()), &data).unwrap();
+                    let old = if k == FileKind::Preferences2 { PREFS.to_vec() } else { b"old copy".to_vec() };
+                    fs.write(&l.current_path(a, k), &old).unwrap();
+                }
+            }
+        }
+        let app_data = vec![format!("{root}/u0/"), format!("{root}/u10/")];
+        // One job: a fresh RootFs, as the app makes for each.
+        let job = |f: &dyn Fn(&dyn Fs)| {
+            let (launch, shells) = sh_shells();
+            let fs = root_fs(launch, state, Duration::from_secs(20));
+            let counted = PerCallSu { fs: &fs, app_data: app_data.clone(), calls: AtomicUsize::new(0) };
+            f(&counted);
+            (counted.calls.load(Ordering::Relaxed), shells.load(Ordering::Relaxed))
+        };
+        // The Sync screen's status read (`read_accounts` with names, as at start-up).
+        let status = job(&|fs| {
+            assert!(fs.root_ok());
+            let removed = crate::removed::read(fs, &l);
+            let found: Vec<AccountId> = crate::discover(fs, &l).into_iter().filter(|a| !removed.contains(a)).collect();
+            assert_eq!(found.len(), 4);
+            let rows = crate::status_for(fs, &l, &found);
+            assert_eq!(rows.len(), 12);
+            let copies = crate::accounts_with_copies(fs, &l);
+            let backups = crate::accounts_with_backups(fs, &l);
+            let mut all = found.clone();
+            all.extend(copies.into_iter().chain(backups).filter(|a| !found.contains(a)));
+            crate::read_names(fs, &l, &all);
+        });
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        let save_one = job(&|fs| {
+            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"edited".to_vec())], now).unwrap();
+            assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
+        });
+        let mut p = osrs_formats::Prefs::parse(PREFS).unwrap();
+        p.set(crate::accounts::NAME_KEY, osrs_formats::Value::Str("edited".into()));
+        let edited_prefs = p.to_bytes().unwrap();
+        let save_all = job(&|fs| {
+            let files: Vec<(FileKind, Vec<u8>)> = vec![
+                (FileKind::EntrySwaps, b"edited 2".to_vec()),
+                (FileKind::EntrySwapsAlt, b"edited alt".to_vec()),
+                (FileKind::Preferences2, edited_prefs.clone()),
+            ];
+            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[1].clone()), &files, now + chrono::Duration::seconds(1)).unwrap();
+            assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
+        });
+        let pull = job(&|fs| {
+            let rep = crate::pull(fs, &l, now + chrono::Duration::seconds(2)).unwrap();
+            assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
+        });
+        println!("su spawns (before: one per call / now: one per job), 4 accounts:");
+        for (what, (before, now)) in [("status refresh", status), ("save, 1 file", save_one), ("save, 3 files", save_all), ("pull", pull)] {
+            println!("  {what}: {before} / {now}");
+            assert_eq!(now, 1, "{what}: one shell");
+            assert!(before > 10, "{what}: {before}");
+        }
+        let fs = root_fs(sh_shells().0, state, Duration::from_secs(20));
+        fs.remove_dir_all(&PathBuf::from(&root)).unwrap();
     }
 
     #[test]

@@ -71,6 +71,14 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("bankstander"),
     );
     install_panic_hook();
+    // A write to a pipe whose reader is gone (the stdin of an `su` that refused) must
+    // fail with an error, not kill the app: a native activity doesn't get the Rust
+    // runtime's SIGPIPE setting.
+    // SAFETY: setting a signal's disposition to "ignore" once, at start-up, before any
+    // other thread uses pipes.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
     android::init(&app);
     // internal_data_path is <app data>/files; the cache dir is its sibling.
     let cache = app

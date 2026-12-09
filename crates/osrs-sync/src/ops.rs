@@ -491,6 +491,19 @@ fn push_to(
     if targets.is_empty() {
         rep.fail("No target accounts chosen".into());
     }
+    // Every copy is read first: one that looks damaged stops its target before anything
+    // of it is written. One source's copies are read once for all its targets.
+    let read_copies = |from: &AccountId| -> Vec<(FileKind, PathBuf, Bytes)> {
+        FileKind::ALL
+            .iter()
+            .map(|k| {
+                let p = l.current_path(from, *k);
+                let d = read_if_there(fs, &p);
+                (*k, p, d)
+            })
+            .collect()
+    };
+    let mut shared = None;
     for t in targets {
         let from = match src {
             PushSource::Each => t,
@@ -499,16 +512,14 @@ fn push_to(
         let base = t.base(l).expect("discovered accounts have a base");
         let label = format!("{} client", t.key());
         let backup_dir = l.backup_dir_for(t);
-        // Every copy is read first: one that looks damaged stops this account before
-        // anything of it is written.
-        let srcs: Vec<(FileKind, PathBuf, Bytes)> = FileKind::ALL
-            .iter()
-            .map(|k| {
-                let p = l.current_path(from, *k);
-                let d = read_if_there(fs, &p);
-                (*k, p, d)
-            })
-            .collect();
+        let own;
+        let srcs: &Vec<(FileKind, PathBuf, Bytes)> = match src {
+            PushSource::From(_) => shared.get_or_insert_with(|| read_copies(from)),
+            PushSource::Each => {
+                own = read_copies(from);
+                &own
+            }
+        };
         let bad = srcs.iter().find_map(|(k, p, d)| d.as_ref().ok()?.as_ref().and_then(|d| damaged(*k, d)).map(|how| (p, how)));
         if let Some((p, how)) = bad {
             rep.fail(format!("{}: nothing pushed: the copy {} looks damaged ({how})", t.key(), shown(p)));
@@ -517,12 +528,13 @@ fn push_to(
         let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| base.join(k.file_name())).collect();
         let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
         for (kind, src, data) in srcs {
+            let (kind, src) = (*kind, src.clone());
             let dst = base.join(kind.file_name());
             // Only a target that is surely missing is created; one whose check failed is
             // written over, if at all, only after a backup, which then fails first.
             let missing = matches!(fs.info(&dst), Ok(None));
             let data = match data {
-                Ok(Some(d)) => d,
+                Ok(Some(d)) => d.clone(),
                 Ok(None) if missing => {
                     skipped(&mut rep, t, kind);
                     continue;
@@ -532,7 +544,7 @@ fn push_to(
                     continue;
                 }
                 Err(e) => {
-                    rep.fail(format!("FAILED to read {}: {}", shown(&src), why(&e)));
+                    rep.fail(format!("FAILED to read {}: {}", shown(&src), why(e)));
                     continue;
                 }
             };
@@ -1473,6 +1485,47 @@ mod tests {
         assert_eq!(count_under(&fs, &backups(&c())), 2);
         assert_eq!(count_under(&fs, &backups(&b())), 0);
         assert!(rep.lines.iter().any(|x| x.text == "Copied entryswaps.dat -> u10-12222222222222222222 client"));
+    }
+
+    /// Counts reads and stats of paths under `prefix`.
+    struct CountUnder {
+        fs: MemFs,
+        prefix: String,
+        n: std::sync::atomic::AtomicUsize,
+    }
+
+    impl CountUnder {
+        fn see(&self, p: &Path) {
+            if norm(p).starts_with(&self.prefix) {
+                self.n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+
+    impl Fs for CountUnder {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.see(p); self.fs.read(p) }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> { self.fs.write(p, d) }
+        fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> { self.see(p); self.fs.info(p) }
+        fn is_dir(&self, p: &Path) -> bool { self.fs.is_dir(p) }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.create_dir_all(p) }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.fs.fix_app_perms(p) }
+        fn game_running(&self) -> io::Result<bool> { self.fs.game_running() }
+        fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+    }
+
+    /// One source pushed to several targets: its copies are read once (an info and a read
+    /// per file), not once per target.
+    #[test]
+    fn push_from_one_source_reads_its_copies_once() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let prefix = format!("{}/", norm(&l.current_copies(&b())));
+        let fs = CountUnder { fs, prefix, n: Default::default() };
+        let rep = push(&fs, &l, &PushSource::From(b()), &[a(), c()], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.n.load(std::sync::atomic::Ordering::Relaxed), 2 * FileKind::ALL.len());
     }
 
     #[test]
