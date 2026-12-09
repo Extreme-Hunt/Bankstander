@@ -11,7 +11,8 @@ pub struct FileInfo {
 pub trait Fs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>>;
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()>;
-    /// `None` means the file is missing.
+    /// `None` means the file is missing; a check that fails for any other reason is an
+    /// error, never `None`.
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>>;
     fn is_dir(&self, p: &Path) -> bool;
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
@@ -34,6 +35,11 @@ pub trait Fs {
     /// Forgets a remembered root check, so the next [`Fs::root_ok`] asks again
     /// ("Check again").
     fn recheck_root(&self) {}
+    /// Why root access works but can't see the game's files, if it can't (the phone's
+    /// `su` stays in the app's mount namespace). `None` when nothing is known to be wrong.
+    fn root_note(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A shared `Fs` is an `Fs` (the editor's tests hand one in-memory folder to every job).
@@ -74,6 +80,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     fn recheck_root(&self) {
         (**self).recheck_root()
     }
+    fn root_note(&self) -> Option<String> {
+        (**self).root_note()
+    }
 }
 
 /// The official PC client's process. Verified on the user's PC (2026-12-03): the Jagex
@@ -87,17 +96,70 @@ pub fn tasklist_lists(out: &str, process: &str) -> bool {
     out.lines().filter_map(|l| l.split_whitespace().next()).any(|image| image.eq_ignore_ascii_case(process))
 }
 
+/// What a file being written is called until it is complete: `<name>.osrs-tmp` in the same
+/// folder, renamed over `<name>` at the end. No listing the app reads matches it (account
+/// folders are digits, copies and backups have fixed or parsed `.dat` names), and the next
+/// write to the same file replaces one left by a crash.
+pub const TMP_SUFFIX: &str = ".osrs-tmp";
+
+/// Where `p` is written before it is renamed over `p` (see [`TMP_SUFFIX`]).
+pub fn tmp_path(p: &Path) -> std::path::PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(TMP_SUFFIX);
+    s.into()
+}
+
+/// An error unless `p` is not a symlink (it may be missing): the app never reads or writes
+/// through one.
+fn not_a_symlink(p: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.file_type().is_symlink() => Err(symlink_refused(p)),
+        _ => Ok(()),
+    }
+}
+
+fn symlink_refused(p: &Path) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to follow a symlink: {}", p.display()))
+}
+
+/// Writes `p` so that it is either the old file or the whole new one, never a part: `fill`
+/// writes a fresh [`tmp_path`], which is synced to disk and then renamed over `p` (on
+/// Windows too). On any failure the temporary file is removed and `p` is untouched.
+fn write_atomic(p: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
+    not_a_symlink(p)?;
+    let tmp = tmp_path(p);
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let result = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        fill(&mut f)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, p)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 pub struct LocalFs;
 
 impl Fs for LocalFs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+        not_a_symlink(p)?;
         std::fs::read(p)
     }
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
-        std::fs::write(p, data)
+        use std::io::Write;
+        write_atomic(p, |f| f.write_all(data))
     }
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
-        match std::fs::metadata(p) {
+        match std::fs::symlink_metadata(p) {
+            Ok(m) if m.file_type().is_symlink() => Err(symlink_refused(p)),
             Ok(m) => Ok(Some(FileInfo { size: m.len(), modified: m.modified().ok() })),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
@@ -164,9 +226,10 @@ mod mem {
         stops: usize,
         /// Root access is missing or refused (see `MemFs::set_root`).
         no_root: bool,
+        /// What `root_note` says (see `MemFs::set_root_note`).
+        root_note: Option<String>,
         fail_prefixes: Vec<String>,
-        /// Reads fail under these (and `info` finds nothing, as a failed `stat` under
-        /// `su` does).
+        /// Reads and `info` fail under these (not as "not found"), as a refused `su` does.
         fail_read_prefixes: Vec<String>,
     }
 
@@ -247,11 +310,15 @@ mod mem {
         pub fn set_root(&self, ok: bool) {
             self.state.lock().unwrap().no_root = !ok;
         }
+        /// What `Fs::root_note` says (`None` by default).
+        pub fn set_root_note(&self, note: Option<&str>) {
+            self.state.lock().unwrap().root_note = note.map(str::to_string);
+        }
         /// Makes `write` and `create_dir_all` fail under `prefix`.
         pub fn fail_writes_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_prefixes.push(norm(prefix));
         }
-        /// Makes `read` fail (not as "not found") under `prefix`, and `info` say missing.
+        /// Makes `read` and `info` fail (not as "not found") under `prefix`.
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
@@ -290,7 +357,7 @@ mod mem {
             let p = pnorm(p);
             let st = self.state.lock().unwrap();
             if under(&st.fail_read_prefixes, &p) {
-                return Ok(None);
+                return Err(io::Error::other("MemFs: stat blocked"));
             }
             Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified: None }))
         }
@@ -320,6 +387,9 @@ mod mem {
         }
         fn root_ok(&self) -> bool {
             !self.state.lock().unwrap().no_root
+        }
+        fn root_note(&self) -> Option<String> {
+            self.state.lock().unwrap().root_note.clone()
         }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
             let p = pnorm(p);
@@ -408,6 +478,58 @@ mod tests {
         LocalFs.remove_dir_all(&dir.join("1")).unwrap();
         assert!(!dir.join("1").exists());
         assert!(dir.join("keep").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("osrs-sync-fs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A write that stops partway leaves the old file whole, and no temporary file.
+    #[test]
+    fn local_interrupted_write_leaves_the_old_file() {
+        use std::io::Write;
+        let dir = scratch("atomic");
+        let f = dir.join("preferences2.dat");
+        std::fs::write(&f, b"old bytes").unwrap();
+        let r = write_atomic(&f, |out| {
+            out.write_all(b"ne")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"old bytes");
+        assert!(!tmp_path(&f).exists(), "the temporary file is cleaned up");
+        // A temporary file left by a crash is replaced on the next write, and goes.
+        std::fs::write(tmp_path(&f), b"stale").unwrap();
+        LocalFs.write(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        assert!(!tmp_path(&f).exists());
+        assert_eq!(tmp_path(&f).file_name().unwrap(), "preferences2.dat.osrs-tmp");
+        // A new file is written the same way.
+        LocalFs.write(&dir.join("new.dat"), b"x").unwrap();
+        assert_eq!(std::fs::read(dir.join("new.dat")).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A symlink in place of a file is not followed: reading, writing and `info` refuse it,
+    /// and its target is left alone. Unix only: Windows needs a privilege (Developer Mode)
+    /// to make a symlink at all.
+    #[cfg(unix)]
+    #[test]
+    fn local_refuses_a_symlink() {
+        let dir = scratch("link");
+        let target = dir.join("elsewhere.txt");
+        std::fs::write(&target, b"not ours").unwrap();
+        let link = dir.join("preferences2.dat");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(LocalFs.write(&link, b"new").is_err());
+        assert!(LocalFs.read(&link).is_err());
+        assert!(LocalFs.info(&link).is_err(), "neither missing nor the target's");
+        assert_eq!(std::fs::read(&target).unwrap(), b"not ours");
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

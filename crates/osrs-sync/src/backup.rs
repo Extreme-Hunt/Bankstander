@@ -190,6 +190,25 @@ mod tests {
         assert!(backup(&fs, "/c/a.dat".as_ref(), "/ro".as_ref(), now()).is_err());
     }
 
+    /// A temporary file left by an interrupted write (`<name>.osrs-tmp`) is in no listing:
+    /// not a backup, not an account's file, not an account with copies.
+    #[test]
+    fn temporary_files_are_never_listed() {
+        use crate::accounts::tests::{a, layout};
+        let fs = MemFs::new();
+        let l = layout();
+        let tmp = |p: PathBuf| norm(&crate::fs::tmp_path(&p));
+        let bk = l.backup_dir_for(&a());
+        fs.put(&tmp(bk.join("entryswaps_20261202_195432.dat")), b"half");
+        assert!(list_backups(&fs, &l, &a()).is_empty());
+        assert!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).is_empty());
+        assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
+        fs.put(&tmp(a().base(&l).unwrap().join("entryswaps.dat")), b"half");
+        assert!(crate::accounts::discover(&fs, &l).is_empty());
+        fs.put(&tmp(l.current_path(&a(), FileKind::EntrySwaps)), b"half");
+        assert!(crate::accounts::accounts_with_copies(&fs, &l).is_empty());
+    }
+
     #[test]
     fn parse_backup_names() {
         let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S").unwrap();

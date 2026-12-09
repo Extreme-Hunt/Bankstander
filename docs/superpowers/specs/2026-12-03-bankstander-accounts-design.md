@@ -352,3 +352,32 @@ If the account is open with no unsaved changes, the editor closes it once its fo
 | Ground search | "Search hidden items" (unchanged) | — |
 
 Accessible names follow the labels.
+
+## Addendum (2026-12-09): drafts, backup retention, clean history
+
+**Source:** the user's answers to the review's open questions, 2026-12-09:
+- "1. yes clean the git history. 2. yes save drafts"
+- "3. the user decides. either forever or the last n backups. n is customizable, but can never be lower than 5. if n is lower than the current backups it's important to show the user they will lose backups after that date"
+
+**Drafts of unsaved edits:**
+- **When a draft is written:** whenever the app is about to lose its process with unsaved edits. On Android that is pause or stop; on the desktop it is close. It is also written at most every 30 s while edits are unsaved, so a kill is covered.
+- **Where:** the app's private storage, not the sync folder.
+- **What a draft holds:** the source (game folder or copy, and which account), the time, and for each changed file the edited bytes plus a hash of the bytes the session was opened from.
+- **When it is removed:** after a Save or a Discard. Opening another source with no unsaved edits doesn't remove it.
+- **On start:** if a draft exists, the app asks "Restore unsaved edits to <name>'s <game folder|copy> from <time>?", with "Restore" and "Discard draft".
+  - **Restore** opens that source and applies the draft's bytes as unsaved edits.
+  - **The source changed since:** if its files no longer match the hash, the dialog says so. Restore still applies the draft over the newer files, and Save keeps the usual backups.
+  - **Discard draft** deletes it.
+- There is one draft at a time; a new draft replaces the old one.
+
+**Backup retention:**
+- **The setting:** the Sync screen has "Keep backups", either "Forever" (the default) or "The last N". N is at least 5, default 20. It is stored in `<sync folder>/backup-retention.txt`, so the phone and the PC share it.
+- **What N counts:** backup files per account per file kind (entryswaps, entryswapsalt, preferences2), not sets.
+- **Choosing a smaller N:** if any account then has more backups of a kind than N, a confirm lists what would be lost before anything is deleted:
+  - each account and kind, and how many files
+  - "backups from <date of the newest backup that would be deleted> and older will be deleted"
+  - buttons "Delete old backups" and "Cancel"; Cancel keeps the old setting
+- **After every operation that makes backups:** the oldest backups beyond N of each account and kind are deleted. A backup made by the current operation is never deleted, and the report lists what was removed.
+- Only files whose names parse as backups are counted or deleted.
+
+**Clean history:** real account ids, in-game names and the tracked copies of real game files are removed from the git history and replaced with neutral fixtures. This is done once, after all review fixes are merged, with a full backup of the repo first.

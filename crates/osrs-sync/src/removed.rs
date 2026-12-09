@@ -15,10 +15,9 @@ fn file(l: &Layout) -> Option<PathBuf> {
     (!l.sync_dir.as_os_str().is_empty()).then(|| l.sync_dir.join("removed-accounts.txt"))
 }
 
-/// The removed accounts. A missing file means none; lines that aren't account keys are
-/// ignored. Any other failed read is an error, never "none": only a read that says the
-/// file is not there (`NotFound`) counts as missing (`Fs::info` can't tell a failed `stat`
-/// under `su` from a missing file).
+/// The removed accounts. A missing file means none; lines that aren't account keys, and a
+/// leading byte order mark, are ignored. Any other failed read is an error, never "none":
+/// only a read that says the file is not there (`NotFound`) counts as missing.
 pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<BTreeSet<AccountId>> {
     let Some(p) = file(l) else { return Ok(BTreeSet::new()) };
     let bytes = match fs.read(&p) {
@@ -26,7 +25,9 @@ pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<BTreeSet<AccountId>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
         Err(e) => return Err(e),
     };
-    Ok(String::from_utf8_lossy(&bytes).lines().filter_map(|k| AccountId::from_key(k.trim())).collect())
+    // A byte order mark (an editor's "UTF-8 with BOM") is not part of the first key.
+    let text = String::from_utf8_lossy(&bytes);
+    Ok(text.trim_start_matches('\u{feff}').lines().filter_map(|k| AccountId::from_key(k.trim())).collect())
 }
 
 /// The removed accounts; none if the file is missing or can't be read.
@@ -91,6 +92,15 @@ mod tests {
         assert!(read(&fs, &l).is_empty());
     }
 
+    /// A file saved by an editor that writes a UTF-8 byte order mark keeps its first line.
+    #[test]
+    fn removed_ignores_a_bom() {
+        let fs = MemFs::new();
+        let l = layout();
+        fs.put(&path(&l), format!("\u{feff}{}\r\n{}\r\n", a().key(), b().key()).as_bytes());
+        assert_eq!(read(&fs, &l), BTreeSet::from([a(), b()]));
+    }
+
     #[test]
     fn write_fails_and_changes_nothing() {
         let fs = MemFs::new();
@@ -113,9 +123,9 @@ mod tests {
         let fs = MemFs::new();
         let l = layout();
         fs.put(&path(&l), format!("{}\n", a().key()).as_bytes());
-        // As under su: the stat fails too, so the file looks missing to `info`.
+        // As under su: the stat fails too, and that is an error, not a missing file.
         fs.fail_reads_under(&norm(&l.sync_dir));
-        assert!(fs.info(&l.sync_dir.join("removed-accounts.txt")).unwrap().is_none());
+        assert!(fs.info(&l.sync_dir.join("removed-accounts.txt")).is_err());
         assert!(try_read(&fs, &l).is_err());
         assert!(set_removed(&fs, &l, &b(), true).is_err());
         assert!(set_removed(&fs, &l, &a(), false).is_err());

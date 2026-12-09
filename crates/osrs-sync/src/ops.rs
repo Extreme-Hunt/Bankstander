@@ -253,8 +253,12 @@ fn copy_file(
                 return false;
             }
         },
-        _ => {
+        Ok(None) => {
             rep.fail(format!("Missing: {}", shown(src)));
+            return false;
+        }
+        Err(_) => {
+            rep.fail(format!("FAILED to read {}", shown(src)));
             return false;
         }
     };
@@ -326,9 +330,6 @@ fn skipped(rep: &mut Report, a: &AccountId, kind: FileKind) {
     rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Skipped { account: a.clone(), name }) });
 }
 
-fn exists(fs: &dyn Fs, p: &Path) -> bool {
-    matches!(fs.info(p), Ok(Some(_)))
-}
 
 /// Makes the folder holding `a`'s working copies; false (and reported) if it can't be made.
 fn ensure_current(fs: &dyn Fs, l: &Layout, a: &AccountId, rep: &mut Report) -> bool {
@@ -382,7 +383,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, sid
     let removed = crate::removed::read(fs, l);
     let accts: Vec<AccountId> = found.iter().filter(|a| !removed.contains(a)).cloned().collect();
     if found.is_empty() {
-        rep.fail("No account folders found (log in to the game once first)".into());
+        rep.fail(fs.root_note().unwrap_or_else(|| "No account folders found (log in to the game once first)".into()));
     } else if accts.is_empty() {
         rep.ok(format!("All accounts on {side} are removed (see Removed accounts)."));
     }
@@ -491,11 +492,12 @@ fn push_to(
                 let copy = End::Copy { account: from.clone(), path: src.clone() };
                 (copy, End::Game { account: t.clone(), name: kind.file_name().into() })
             };
+            // Only a target that is surely missing is created; one whose check failed goes
+            // through `copy_file`, whose backup step then refuses to write over it.
             if matches!(fs.info(&dst), Ok(None)) {
-                if exists(fs, &src) {
-                    create_file(fs, ends(), &src, &dst, &label, bk, now, &mut rep, rewrite);
-                } else {
-                    skipped(&mut rep, t, kind);
+                match fs.info(&src) {
+                    Ok(None) => skipped(&mut rep, t, kind),
+                    _ => create_file(fs, ends(), &src, &dst, &label, bk, now, &mut rep, rewrite),
                 }
                 continue;
             }
@@ -908,6 +910,48 @@ mod tests {
         assert_eq!(name_of(&fs.get(&game_file(&l, &pc_a(), FileKind::Preferences2)).unwrap()), Some(format!("game:{}", pc_a().key())));
     }
 
+    /// A game file whose `stat` fails (su refused for that one call) is not missing: Push
+    /// neither creates it fresh nor writes over it without a backup.
+    #[test]
+    fn push_never_treats_a_failed_stat_as_missing() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let dst = game_file(&l, &a(), FileKind::EntrySwaps);
+        fs.fail_reads_under(&dst);
+        let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&dst).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "not overwritten");
+        assert!(!rep.lines.iter().any(|x| x.text.starts_with("Created")), "{:#?}", rep.lines);
+        // The other files go as usual.
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("cur", &a(), FileKind::Preferences2));
+    }
+
+    /// A source whose `stat` fails is a failed read, not a missing or skipped file.
+    #[test]
+    fn a_failed_stat_of_a_source_is_a_failed_read() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let src = game_file(&l, &a(), FileKind::EntrySwaps);
+        fs.fail_reads_under(&src);
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
+        assert!(bad[0].starts_with("FAILED to read ") && bad[0].contains("entryswaps.dat"), "{bad:?}");
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+        // Push to a game file the account lacks, from a copy whose stat fails: a
+        // failure, not a skip, and nothing created.
+        let d = AccountId::new(Place::U10, "42");
+        fs.put(&game_file(&l, &d, FileKind::Preferences2), b"p");
+        fs.put(&cur_file(&l, &d, FileKind::EntrySwaps), b"swaps");
+        fs.fail_reads_under(&cur_file(&l, &d, FileKind::EntrySwaps));
+        let rep = push(&fs, &l, &PushSource::Each, &[d.clone()], now()).unwrap();
+        assert!(fs.get(&game_file(&l, &d, FileKind::EntrySwaps)).is_none(), "nothing created");
+        let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
+        assert!(bad.iter().any(|t| t.starts_with("FAILED to read ") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
+        let skipped = |r: &ReportLine| matches!(&r.subject, Some(Subject::Skipped { name, .. }) if name == "entryswaps.dat");
+        assert!(!rep.lines.iter().any(skipped), "{:#?}", rep.lines);
+    }
+
     #[test]
     fn push_each_to_itself_unchanged() {
         let (fs, l) = seeded();
@@ -1035,6 +1079,18 @@ mod tests {
         let rep = pull(&fs, &l, now()).unwrap();
         let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
         assert_eq!(texts, ["All accounts on this phone are removed (see Removed accounts)."]);
+    }
+
+    /// Root works but can't see the game's data (su stays in the app's mount namespace):
+    /// Pull finds no accounts and says why, not "log in to the game once first".
+    #[test]
+    fn pull_says_when_root_cannot_see_the_game() {
+        let fs = MemFs::new();
+        fs.set_root_note(Some(crate::rootfs::NAMESPACE_NOTE));
+        let rep = pull(&fs, &layout(), now()).unwrap();
+        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
+        assert_eq!(texts, [crate::rootfs::NAMESPACE_NOTE]);
+        assert_eq!(rep.failures, 1);
     }
 
     #[test]
