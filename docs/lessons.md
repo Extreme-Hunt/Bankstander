@@ -52,6 +52,37 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **Watch the test fail first.** A test written after the fix once passed without it
   (a vacuous assert in `app_bank_tests.rs`); run it against the old code.
 
+## Deleting the user's files (R8, R9)
+
+- **List strictly before deleting.** A listing or check that fails is an error, never
+  "nothing there": a preview that read a failed listing as empty skipped its confirm,
+  and the next run deleted backups nobody was shown. Tell "missing" only from `info`
+  (on the phone, the script's marker), never from a failed `list_dir` or `is_dir`.
+- **A confirm deletes only what it showed.** Pass the listed paths along and delete
+  their intersection with a fresh strict listing; whatever else would go waits for the
+  next prune.
+- **Read a setting strictly where a guess could skip a question.** "Unreadable means
+  Forever" is safe for pruning, but bringing back a removed account on that guess
+  skipped its confirm, and the next run read the real setting and pruned.
+- **Clean-up failures must not fail the operation.** A locked old backup made a good
+  Save count as failed: the session wasn't read back, its draft stayed, and "Save and
+  push" stopped. Count prune failures apart (`Report::prune_failures`) and decide
+  success by `op_failures()`.
+- **Names carry the device's clock.** A clock set back names a fresh backup older than
+  the ones kept; never prune a group whose fresh backup isn't among the newest N.
+
+## Android lifecycle (R8)
+
+- **Never block the activity's thread.** A restart that slept while waiting for a job
+  starved android-activity's lifecycle handshake (ANR). Wait by polling events
+  (`poll_events`), drain input after the poll (not inside its callback, which would
+  re-enter the activity's lock), and stop restarting once a poll says Destroy: the user
+  left, so the wait goes on by sleeping, bounded, and the app ends.
+- **Pause and stop are the last safe moments.** Drafts are written from Java's
+  `onActivityPaused`/`onActivityStopped` through a native method registered at start-up
+  (guarded against `UnsatisfiedLinkError`, wrapped in `catch_unwind`). Desktop builds
+  don't compile this path: check it with `cargo apk check` and on a device.
+
 ## The game's files
 
 - **Data is per Jagex account, not per phone profile.** Logging into another account on

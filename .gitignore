@@ -1,4 +1,5 @@
-# Timestamped backups are disposable; git history covers current/
+# Live sync data: account copies and backups hold real ids and names; never commit them
+current/
 osrs_backups/
 # Leftovers from an interrupted sort/install
 *.tmp

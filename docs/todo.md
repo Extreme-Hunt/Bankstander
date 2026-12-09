@@ -13,8 +13,8 @@ git ignores.
 - [x] R5 Performance and resource use
 - [x] R6 Platform and supply chain
 - [x] R7 Maintainability, dead code, docs, UX polish
-- [ ] R8 Drafts of unsaved edits
-- [ ] R9 Backup retention
+- [x] R8 Drafts of unsaved edits
+- [x] R9 Backup retention
 - [ ] R10 Clean the git history (controller, after all merges)
 
 ## Bankstander (2026-12-02), done
@@ -29,3 +29,52 @@ R7: the editor's modules are crate-private (rustc reports dead code), `ui/sync.r
 `text_input.rs` are split, report wording has one owner, test seams are test-only, and
 the README, `sync-folder.md` and this file match the app. Device checks still pending from
 earlier tasks are listed in the ledgers (root shell under Magisk, IME insets).
+
+### Review fixes R1 to R9 (2026-12-10)
+
+All nine tasks are done and reviewed, and a final whole-branch review added one fix
+wave. R10 (clean the git history) is left for the controller.
+
+- **R1:** file writes are atomic: a temporary file is synced and renamed over the
+  target, and on the phone it keeps the target's owner, mode and SELinux context. A
+  failed check is an error, never "missing". Symlinks are refused, `su` has a timeout,
+  and a `su` that can't see the game's files is detected.
+- **R2:** Pull, Push, Save and Restore are correct on partial failures. Push refuses an
+  empty or damaged copy. Swap fields with a comma or line break are refused. A backup is
+  skipped when the newest one holds the same bytes. The DST misorder (P10) was skipped
+  with evidence.
+- **R3:** edits made while a Save, Open, Pull or Push runs are never dropped. Swap text
+  is checked as Windows-1252 where it is typed. Panics are logged.
+- **R4:** one root shell per operation, with a fallback for a `su` that doesn't relay
+  stdin.
+- **R5:** the swaps view, bank grid, item search and name suggestions are 10 to 1000
+  times faster. The menus are no longer rebuilt unasked ("Update menus").
+- **R6:** dependencies are updated and `ttf-parser` is dropped. `tasklist` no longer
+  flashes a console. There is a User-Agent and a Licences dialog. A second Android
+  activity restarts the app (P7).
+- **R7:** crate-private modules, files split, one owner for report wording, docs match.
+- **R8:** drafts of unsaved edits are written on close, on Android pause and stop, and
+  at most every 30 s. They are offered back at start and removed by Save and Discard.
+  A restart waits for a running job without blocking the activity, and doesn't restart
+  after Destroy.
+- **R9:** Keep backups: "Forever" or "The last N" (N at least 5). Every delete follows a
+  strict listing, and a confirm deletes only what it listed. Bringing back a removed
+  account asks first, and a restore keeps its source set.
+- **Final review fixes:**
+  - An old backup that can't be deleted no longer fails a Save, Pull, Push or Restore.
+  - Bring back reads the setting strictly.
+  - A clock set back stops that file's prune.
+  - Leftover backup temporary files are removed when the folder is pruned.
+
+**Still needs a device check (phone):**
+- mksh and toybox behaviour: `set -C` and umask in mksh, toybox `stat -c %F/%C` output,
+  and `chcon -h`.
+- Under Magisk: the namespace probe, and stdin through `su --mount-master -c sh` or
+  nsenter.
+- A root `mkdir` in the app cache under SELinux.
+- The APK's start-up path.
+- The draft written on pause and stop, and the restart wait: with and without a running
+  job, and after leaving the app.
+- `remove_file` through `su`, for pruning and for a leftover temporary file.
+- Keep backups and Bring back on the phone's root listing (a missing folder versus a
+  failed check).

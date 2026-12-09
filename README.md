@@ -45,13 +45,27 @@ any other folder into `osrs_backups/<folder name>/` of the sync folder.
   refuses an account whose copy is empty, damaged or can't be read.
 - **Open folder…** / **Edit**: opens an account's copy or game folder for the editors;
   **Save** writes it back, **Discard** drops the edits.
+- **Drafts**: unsaved edits are kept as a draft in the app's private storage (every 30 s while
+  there are some, and when the app closes or goes to the background). At the next start
+  the app offers them back on the same source, saying if its files changed since;
+  Save and Discard remove the draft.
 - **Backups…**: an account's backup sets in `osrs_backups/<place>-<id>/`, newest first;
   tapping one restores it into the copy (the copy's own files are backed up first).
   Nothing is written to the game until a push. A backup is skipped when the newest one
-  already holds the same bytes; backups are never deleted automatically.
+  already holds the same bytes.
+- **Keep backups**: "Forever" (the default: no backup is ever deleted) or "The last N"
+  (N at least 5), kept in the sync folder's `backup-retention.txt` so the phone and the
+  PC share it. N counts per account and per file. Choosing a smaller N lists what it
+  would delete (per account and file, from which date) and deletes only that after
+  "Delete old backups". After that, Pull, Push, Save and Restore delete the oldest
+  backups beyond N of the accounts they backed up; never a backup the run made or
+  restored from, never a removed account's, and none of a file whose fresh backup is
+  named older than the ones kept (a clock set back). A backup that can't be deleted is
+  a failed line in Results, but the run itself still succeeded.
 - **Remove…**: hides an account from the app (listed in the sync folder's
   `removed-accounts.txt`); Pull and Push skip it. **Bring back** under Removed accounts
-  undoes it. Nothing is deleted.
+  undoes it. Remove deletes nothing. Under "The last N", bringing back an account
+  that has more backups than N first asks before its oldest backups are deleted.
 - **Delete…**: deletes the account's game folder on this device, its copy and its
   backups, after listing exactly those folders and a tick.
 - **Refresh item list** (OSRS Wiki), **Refresh fonts** (the RuneScape fonts) and
