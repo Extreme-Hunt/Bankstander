@@ -384,7 +384,7 @@ fn slow_caches_2778() -> Result<String, osrs_menus::MenuError> {
 fn wait_menus(h: &mut AppHarness) {
     for _ in 0..200 {
         h.run_steps(1);
-        if app(h).menus_rx.is_none() {
+        if !app(h).menus_busy() {
             h.run_steps(2);
             return;
         }
@@ -524,13 +524,57 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     wait_menus(&mut h);
     assert_eq!(app(&h).sync.log_len_for_test(), 1, "a failed Refresh is reported");
 
+    // Without menus there is nothing to check: no download, nothing reported.
     let mut h = harness("menus-offline-none", vec2(1000.0, 1400.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
+    a.menus_source = crate::menus::Source { caches_json: || panic!("no check without menus"), build: |_| unreachable!() };
+    a.refresh_menus(&ctx, false);
+    assert!(!app(&h).menus_busy(), "no job");
+    h.run_steps(2);
+    assert_eq!(app(&h).sync.log_len_for_test(), 0);
+    assert!(h.query_by_label("Game menus not built yet (options come from the swap file)").is_some());
+}
+
+/// A newer cache found at start-up is offered, not downloaded; "Update menus" builds it.
+#[test]
+fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
+    let mut h = harness("menus-offer", vec2(1000.0, 1400.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
+    a.menus_source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
     a.refresh_menus(&ctx, false);
     wait_menus(&mut h);
-    assert_eq!(app(&h).sync.log_len_for_test(), 1, "no menus at all: reported");
+    let offer = "Newer game menus are out (cache 2778). Updating downloads a few MB.";
+    assert!(h.query_by_label(offer).is_some(), "offered");
+    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "nothing built unasked");
+    assert_eq!(app(&h).sync.log_len_for_test(), 0, "nothing in Results");
+    press_label(&mut h, "Update menus");
+    wait_menus(&mut h);
+    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)), "built when asked");
+    assert!(h.query_by_label(STATUS_2778).is_some());
+    assert!(h.query_by_label(offer).is_none(), "no longer offered");
+    assert!(h.query_by_label("Update menus").is_none());
+}
+
+/// The saved menus are read off the UI thread: the app draws without them, and they
+/// are in use (and checked) once read.
+#[test]
+fn saved_menus_are_read_in_the_background() {
+    let mut h = harness("menus-load", vec2(1000.0, 1400.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    osrs_menus::save_index(&crate::menus::menus_dir(&a.cache_dir), &sample_menus(2778)).unwrap();
+    assert!(a.menus.is_none(), "not read while the app is made");
+    a.menus_source = crate::menus::Source { caches_json: caches_2778, build: |_| unreachable!() };
+    a.load_menus(&ctx);
+    assert!(app(&h).menus_busy());
+    wait_menus(&mut h);
+    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)));
+    assert!(h.query_by_label(STATUS_2778).is_some());
+    let dir = crate::menus::menus_dir(&app(&h).cache_dir);
+    assert!(dir.join("menus-checked.txt").is_file(), "and checked");
 }
 
 // ---- Screenshots -----------------------------------------------------------------

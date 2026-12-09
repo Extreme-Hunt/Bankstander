@@ -8,7 +8,7 @@ use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, Pending, 
 /// Padding between the bank frame's edge and the cells.
 const FRAME: f32 = 5.0;
 use crate::app::count_label;
-use crate::bank_state::{placements, BankState, GRID_COLS};
+use crate::bank_state::{placements, rows_of, BankState, GRID_COLS};
 use crate::text_input;
 use crate::ui::picker::Items;
 use crate::ui::theme::{self, label_style};
@@ -130,25 +130,32 @@ impl BankView {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Rows down to the last item plus a free one, at least enough to fill the view.
             let fill = ((ui.available_height() - 2.0 * FRAME + GAP) / step).floor() as i32;
-            let rows = st.rows().max(fill).max(1);
+            let rows = rows_of(&cells).max(fill).max(1);
             let size = vec2(step * GRID_COLS as f32 - GAP, step * rows as f32 - GAP) + vec2(2.0 * FRAME, 2.0 * FRAME);
             let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
             // The bank frame: the cells sit in a bordered panel.
             ui.painter().rect(outer, theme::RADIUS, theme::PANEL, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
             let area = outer.shrink(FRAME);
             let grid = Grid { origin: area.min, step, cell, rows, clip: ui.clip_rect() };
-            for r in 0..rows {
+            // Only the rows in view are drawn, and only their items take part.
+            let shown = grid.visible_rows();
+            let taken: std::collections::HashSet<(i32, i32)> = cells.iter().copied().filter(|c| shown.contains(&c.1)).collect();
+            for r in shown.clone() {
                 for c in 0..GRID_COLS {
-                    let rect = grid.cell_rect(c, r);
-                    if ui.is_rect_visible(rect) && !cells.contains(&(c, r)) {
-                        widgets::paint_slot(ui.painter(), rect, drop_cell == Some((c, r)), false);
+                    if !taken.contains(&(c, r)) {
+                        widgets::paint_slot(ui.painter(), grid.cell_rect(c, r), drop_cell == Some((c, r)), false);
                     }
                 }
             }
             for (idx, (&(c, r), it)) in cells.iter().zip(&tag.items).enumerate() {
                 let rect = grid.cell_rect(c, r);
                 // Hit areas meet, so the cells are as easy to hit as the grid allows.
-                let resp = ui.interact(rect.expand(GAP / 2.0), Id::new(("bank-item", st.open, idx)), Sense::click_and_drag());
+                let hit = rect.expand(GAP / 2.0);
+                // The dragged item keeps its widget wherever it is.
+                if dragged != Some(idx) && !ui.is_rect_visible(hit) {
+                    continue;
+                }
+                let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), Sense::click_and_drag());
                 let label = items.label(it.id);
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
                 let hovered = resp.hovered() || drop_cell == Some((c, r));

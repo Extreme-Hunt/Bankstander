@@ -11,6 +11,9 @@ const ARCHIVE: &str = "https://archive.openrs2.org";
 /// No single download here is near this (`caches.json` is about 1.5 MB, the largest
 /// group a few MB); it guards against a runaway body.
 const MAX_BODY: u64 = 64 << 20;
+/// The whole of one request, from connecting to the last byte: generous for a few MB
+/// on a slow line, but a server that trickles bytes can't hold it open for ever.
+const DEADLINE: Duration = Duration::from_secs(300);
 
 /// An HTTP client for the archive, with the same agent settings as `osrs-items`.
 pub struct OpenRs2 {
@@ -28,6 +31,7 @@ impl OpenRs2 {
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(15))
             .timeout_read(Duration::from_secs(30))
+            .timeout(DEADLINE)
             .user_agent(USER_AGENT)
             .build();
         OpenRs2 { agent }

@@ -186,6 +186,10 @@ The same list and "Available options" view is used. The option sets are:
 - **Freshness:**
   - At start-up, in the background, the app checks `caches.json` (1.4 MB) for a newer live
     build than the saved one. If there is one, it rebuilds the index.
+    - **Changed 2026-12-09 (review fix F10):** the saved index is read in the background,
+      and `caches.json` is fetched at most once a day. A newer cache is offered, not built:
+      "Newer game menus are out (cache N). Updating downloads a few MB." with an "Update
+      menus" button. Without a saved index nothing is checked; "Refresh menus" builds it.
   - A "Refresh menus" button sits next to "Refresh fonts".
   - A failed refresh keeps the existing index.
 - **Fallback:** when no index exists or a name isn't found, the options offered are those

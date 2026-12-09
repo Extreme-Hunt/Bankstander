@@ -397,6 +397,8 @@ pub struct MenusInfo {
     pub status: String,
     /// The start-up check couldn't reach the server.
     pub unchecked: bool,
+    /// A newer cache is out (its id): offered beside an "Update menus" button.
+    pub available: Option<u32>,
 }
 
 /// Item-list state shown on this screen.
@@ -1568,6 +1570,14 @@ impl SyncScreen {
                     });
                     if items.menus.unchecked && items.menus.busy.is_none() {
                         muted(ui, "Couldn't check for newer menus");
+                    }
+                    if let Some(id) = items.menus.available.filter(|_| items.menus.busy.is_none()) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(crate::menus::offer(id)).color(theme::TEXT));
+                            if big(ui, true, "Update menus") {
+                                out.refresh_menus = true;
+                            }
+                        });
                     }
                     ui.horizontal_wrapped(|ui| {
                         if big(ui, !items.busy, "Refresh item list") {

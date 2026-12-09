@@ -1,3 +1,10 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+
+# Smaller, faster release builds (the APK). `panic` stays "unwind": the app catches
+# panics on its worker threads.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

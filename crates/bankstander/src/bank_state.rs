@@ -144,9 +144,13 @@ impl BankState {
 
     /// Rows of the open tag's grid: down to the last used row, plus one free row.
     pub fn rows(&self) -> i32 {
-        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
-        cells.iter().map(|c| c.1).max().unwrap_or(-1) + 2
+        rows_of(&self.open_tag().map(|t| placements(&t.items)).unwrap_or_default())
     }
+}
+
+/// Rows of a grid with items in `cells`: down to the last used row, plus one free row.
+pub fn rows_of(cells: &[(i32, i32)]) -> i32 {
+    cells.iter().map(|c| c.1).max().unwrap_or(-1) + 2
 }
 
 /// Grid cell of each item, in item order. Items keep their stored cell when it is

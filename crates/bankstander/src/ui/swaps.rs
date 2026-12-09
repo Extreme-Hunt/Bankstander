@@ -627,6 +627,9 @@ pub struct LineEditor {
     drag: Option<Dragging>,
     /// Where each chip was drawn last frame, to find the drop target.
     chips: HashMap<(usize, usize), Rect>,
+    /// Each line's height when last drawn, with the [`line_key`] it was drawn for: a
+    /// line out of view with an unchanged key takes that much room, undrawn.
+    heights: HashMap<usize, (u64, f32)>,
 }
 
 impl Default for LineEditor {
@@ -635,9 +638,18 @@ impl Default for LineEditor {
     }
 }
 
+/// What a line's height depends on: its text, the width and scale it is drawn at,
+/// whether it has a sprite slot and whether it is in edit mode.
+fn line_key(l: &SwapLine, width: f32, ppp: f32, sprites: bool, editing: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&l.name, &l.options, width.to_bits(), ppp.to_bits(), sprites, editing).hash(&mut h);
+    h.finish()
+}
+
 impl LineEditor {
     pub fn new(base: egui::Id) -> LineEditor {
-        LineEditor { base, editing: None, list: OptionList::default(), drag: None, chips: HashMap::new() }
+        LineEditor { base, editing: None, list: OptionList::default(), drag: None, chips: HashMap::new(), heights: HashMap::new() }
     }
 
     /// Forgets per-line state; call when line numbers may have moved.
@@ -645,6 +657,7 @@ impl LineEditor {
         self.editing = None;
         self.drag = None;
         self.list.reset();
+        self.heights.clear();
     }
 
     /// Is an option being dragged?
@@ -664,7 +677,9 @@ impl LineEditor {
         self.editing = line;
     }
 
-    /// Draws `rows` (line indices of `f`), each followed by a separator.
+    /// Draws `rows` (line indices of `f`), each followed by a separator. A line out of
+    /// view only takes its room (its height from when it was last drawn), unless it is
+    /// in edit mode or has the dragged chip.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -683,9 +698,24 @@ impl LineEditor {
         }
         let mut chips = HashMap::new();
         let mut edit = None;
+        let (width, ppp, clip) = (ui.available_width(), ui.ctx().pixels_per_point(), ui.clip_rect());
+        let gap = ui.spacing().item_spacing.y;
         for &i in rows {
-            if let Some(e) = self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()) {
-                edit = Some(e);
+            let key = line_key(&f.lines[i], width, ppp, sprites.is_some(), self.editing == Some(i));
+            let live = self.editing == Some(i) || self.drag.is_some_and(|d| d.line == i);
+            let known = self.heights.get(&i).filter(|(k, _)| *k == key).map(|&(_, h)| h);
+            let top = ui.cursor().top();
+            match known.filter(|&h| !live && (top > clip.bottom() || top + h < clip.top())) {
+                Some(h) => {
+                    ui.allocate_space(vec2(width, h));
+                }
+                None => {
+                    if let Some(e) = self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()) {
+                        edit = Some(e);
+                    }
+                    // The cursor is one item gap below the line's last row.
+                    self.heights.insert(i, (key, ui.cursor().top() - top - gap));
+                }
             }
             ui.separator();
         }
@@ -941,5 +971,65 @@ Zaff,Trade,Talk-to
         let f = s.swaps().ok().unwrap();
         assert_eq!(f.lines[0].options, ["Talk-to", "Trade"]);
         assert_eq!(s.dirty(), [FileKind::EntrySwaps]);
+    }
+
+    /// Lines out of view are not built once their height is known; scrolled into view,
+    /// they are, and the list keeps its full height.
+    #[test]
+    fn only_lines_in_view_are_built() {
+        let lines = (0..500).map(|n| SwapLine { name: format!("Item {n:03}"), options: vec!["Use".into(), "-Drop".into()] }).collect();
+        let bytes = SwapFile { header: "1".into(), lines }.to_bytes().unwrap();
+        let mut s = session(&bytes);
+        let mut view = SwapsView::default();
+        let ctx = themed();
+        let db = ItemDb::default();
+        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"));
+        let mut t = 0.0;
+        let mut run = |view: &mut SwapsView, s: &mut Session, events| {
+            t += 0.1;
+            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &db, &mut icons));
+        };
+        // The first frame measures every line; the next two build only those in view
+        // (a widget is found in this frame's widgets or the one before's).
+        for _ in 0..3 {
+            run(&mut view, &mut s, vec![]);
+        }
+        let drawn = |view: &SwapsView, i| ctx.read_response(view.lines.name_id(i)).is_some();
+        assert!(drawn(&view, 0) && !drawn(&view, 499) && !drawn(&view, 100), "only the lines in view");
+        let list = view.list_rect_for_test().center();
+        for _ in 0..30 {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Page, delta: vec2(0.0, -10.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+            run(&mut view, &mut s, vec![egui::Event::PointerMoved(list), wheel]);
+        }
+        assert!(drawn(&view, 499) && !drawn(&view, 0), "scrolled to the end: the last line, not the first");
+        assert!(view.lines.chips.contains_key(&(499, 1)), "its chips are there to drag");
+    }
+
+    /// Frame time of the swaps view with 2000 lines (run with
+    /// `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn bench_swaps_frame_2000_lines() {
+        let lines = (0..2000).map(|n| SwapLine { name: format!("Item {n:04}"), options: vec!["Use".into(), "-Drop".into(), "Eat".into()] }).collect();
+        let bytes = SwapFile { header: "1".into(), lines }.to_bytes().unwrap();
+        let mut s = session(&bytes);
+        let mut view = SwapsView::default();
+        let ctx = themed();
+        let db = ItemDb::default();
+        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-bench"));
+        let mut t = 0.0;
+        let mut run = |view: &mut SwapsView, s: &mut Session| {
+            t += 1.0;
+            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, s, None, &db, &mut icons));
+        };
+        for _ in 0..3 {
+            run(&mut view, &mut s);
+        }
+        let n = 20;
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            run(&mut view, &mut s);
+        }
+        eprintln!("swaps view, 2000 lines: {:.2} ms/frame", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

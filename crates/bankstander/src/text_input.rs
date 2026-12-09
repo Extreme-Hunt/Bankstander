@@ -590,10 +590,39 @@ pub fn keyboard_room(ctx: &egui::Context) -> f32 {
     }
 }
 
+/// While a native field or dialog is open, its events are looked for this often in
+/// the [`IDLE_AFTER`] seconds after the last one arrived (typing goes on)...
+const POLL_TYPING: Duration = Duration::from_millis(100);
+/// ...and this often after that (the keyboard is up but no one types), so an idle
+/// screen is redrawn at most 4 times a second.
+const POLL_IDLE: Duration = Duration::from_millis(250);
+const IDLE_AFTER: f64 = 2.0;
+
+/// How long until the native side's events are looked for again, at `now` (seconds),
+/// the last of them having arrived at `last`.
+fn poll_interval(now: f64, last: Option<f64>) -> Duration {
+    match last {
+        Some(t) if now - t < IDLE_AFTER => POLL_TYPING,
+        _ => POLL_IDLE,
+    }
+}
+
+/// Where the time of the last native event is kept.
+fn last_event_id() -> egui::Id {
+    egui::Id::new("text-input-last-event")
+}
+
+/// Notes that native events arrived just now.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn note_events(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| d.insert_temp(last_event_id(), now));
+}
+
 /// Collects live updates, ended typing and add dialog events, and ends typing in a
-/// field no longer drawn. Call once per frame, before the fields; keeps repainting while
-/// anything is open, and at once when events arrive so the screen follows the typing
-/// without a touch.
+/// field no longer drawn. Call once per frame, before the fields; keeps looking for
+/// events while anything is open ([`poll_interval`]), and repaints at once when they
+/// arrive so the screen follows the typing without a touch.
 pub fn poll(ctx: &egui::Context) {
     update_look(ctx);
     #[cfg(target_os = "android")]
@@ -604,12 +633,14 @@ pub fn poll(ctx: &egui::Context) {
             requests().deliver_or_log(&s);
         }
         if any {
+            note_events(ctx);
             ctx.request_repaint();
         }
     }
     follow_inline(ctx);
     if requests().any_pending() {
-        ctx.request_repaint_after(Duration::from_millis(100));
+        let last = ctx.data(|d| d.get_temp::<f64>(last_event_id()));
+        ctx.request_repaint_after(poll_interval(ctx.input(|i| i.time), last));
     }
 }
 
@@ -766,6 +797,39 @@ pub(crate) mod fake {
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2, Pos2, Rect};
+
+    #[test]
+    fn idle_open_field_is_polled_at_most_four_times_a_second() {
+        assert_eq!(poll_interval(10.0, None), POLL_IDLE);
+        assert_eq!(poll_interval(10.0, Some(9.5)), POLL_TYPING, "typing");
+        assert_eq!(poll_interval(10.0, Some(10.0 - IDLE_AFTER)), POLL_IDLE);
+        assert!(POLL_IDLE >= Duration::from_millis(250));
+        // A frame with a native field open (a request waiting) asks for the next
+        // frame after the idle interval, or the typing one just after an event.
+        const ID: u64 = u64::MAX - 17;
+        requests().start(ID);
+        let ctx = egui::Context::default();
+        let delay = |t: f64, typed: bool| {
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
+            let out = ctx.run_ui(input, |ui| {
+                if typed {
+                    note_events(ui.ctx());
+                }
+                poll(ui.ctx());
+            });
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+        };
+        let _ = delay(0.5, false); // a context's first frame asks for another at once
+        let idle = delay(1.0, false);
+        let typing = delay(2.0, true);
+        let later = delay(2.0 + IDLE_AFTER + 0.1, false);
+        requests().forget(ID);
+        // egui asks a frame's predicted time (1/60 s) early.
+        let near = |d: Duration, want: Duration| d <= want && d + Duration::from_millis(20) >= want;
+        assert!(near(idle, POLL_IDLE), "{idle:?}");
+        assert!(near(typing, POLL_TYPING), "{typing:?}");
+        assert!(near(later, POLL_IDLE), "{later:?}");
+    }
 
     #[test]
     fn one_result_per_request() {

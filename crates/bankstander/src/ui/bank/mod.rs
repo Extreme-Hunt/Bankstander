@@ -128,6 +128,12 @@ impl Grid {
         Rect::from_min_size(self.origin + vec2(c as f32 * self.step, r as f32 * self.step), vec2(self.cell, self.cell))
     }
 
+    /// The rows at least partly inside the clip rect.
+    fn visible_rows(&self) -> std::ops::Range<i32> {
+        let row = |y: f32| ((y - self.origin.y) / self.step).floor() as i32;
+        row(self.clip.top()).max(0)..(row(self.clip.bottom()) + 1).min(self.rows)
+    }
+
     fn cell_at(&self, p: Pos2) -> Option<(i32, i32)> {
         if !self.clip.contains(p) {
             return None;
@@ -644,5 +650,73 @@ mod tests {
         assert_eq!(g.cell_at(Pos2::new(10.0 + 8.5 * 40.0, 21.0)), None, "past the last column");
         assert_eq!(g.cell_at(Pos2::new(11.0, 20.0 + 3.5 * 40.0)), None, "past the last row");
         assert_eq!(g.cell_rect(1, 2).min, Pos2::new(50.0, 100.0));
+        assert_eq!(g.visible_rows(), 0..3);
+        let scrolled = Grid { clip: Rect::from_min_max(Pos2::new(0.0, 100.0), Pos2::new(1000.0, 139.0)), rows: 10, ..g };
+        assert_eq!(scrolled.visible_rows(), 2..3, "only row 2 (y 100 to 137) shows");
+    }
+
+    /// Only the items in view take part (their widgets exist); one scrolled away doesn't.
+    #[test]
+    fn only_items_in_view_are_built() {
+        use crate::bank_state::GRID_COLS;
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        if let Ok(st) = v.state.as_mut() {
+            st.open = 0;
+            st.tags[0].items = (0..1000).map(|n| osrs_formats::TagItem { id: 1000 + n, col: n % GRID_COLS, row: n / GRID_COLS }).collect();
+        }
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default());
+        let db = osrs_items::ItemDb::default();
+        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bank-unit"));
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        // A widget is found in this frame's widgets or the one before's.
+        for _ in 0..2 {
+            let _ = ctx.run_ui(input(), |ui| {
+                let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
+                v.ui(ui, Some(&mut s), &mut items);
+            });
+        }
+        let built = |idx: usize| ctx.read_response(Id::new(("bank-item", 0usize, idx))).is_some();
+        assert!(built(0) && built(GRID_COLS as usize), "the first rows");
+        assert!(!built(999) && !built(500), "rows far below the view");
+    }
+
+    /// Frame time of the bank screen with one tag of 5000 items (run with
+    /// `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn bench_bank_grid_5000_items() {
+        use crate::bank_state::GRID_COLS;
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        if let Ok(st) = v.state.as_mut() {
+            st.open = 0;
+            st.tags[0].items = (0..5000).map(|n| osrs_formats::TagItem { id: 1000 + n, col: n % GRID_COLS, row: n / GRID_COLS }).collect();
+        }
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply(&ctx);
+        crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default());
+        let db = osrs_items::ItemDb::default();
+        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bench-bank"));
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        let mut run = |v: &mut BankView, s: &mut Session| {
+            let _ = ctx.run_ui(input(), |ui| {
+                let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
+                v.ui(ui, Some(s), &mut items);
+            });
+        };
+        for _ in 0..3 {
+            run(&mut v, &mut s);
+        }
+        let n = 20;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            run(&mut v, &mut s);
+        }
+        eprintln!("bank grid, 5000 items: {:.2} ms/frame", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

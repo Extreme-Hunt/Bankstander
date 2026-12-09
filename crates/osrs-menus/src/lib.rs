@@ -358,10 +358,9 @@ pub fn fetch_index_with(caches_json: &str) -> Result<MenuIndex, MenuError> {
     MenuIndex::build(cache, &reftable, &items, &npcs, &objects).map_err(|e| format_err(format!("cache {}: {e}", cache.id)))
 }
 
-/// Whether `caches_json` lists a newer live cache than the one `saved` was built from.
-pub fn newer_build_available(saved: &MenuIndex, caches_json: &str) -> bool {
-    // The saved cache was the newest when it was built, so any other newest is newer.
-    latest_cache(caches_json).is_ok_and(|c| c.id != saved.cache_id)
+/// The id of the newest live cache `caches_json` lists.
+pub fn newest_cache_id(caches_json: &str) -> Result<u32, MenuError> {
+    latest_cache(caches_json).map(|c| c.id)
 }
 
 /// Writes the index to `dir/menus.json` (a temp file, then renamed into place).
@@ -618,15 +617,13 @@ mod tests {
     }
 
     #[test]
-    fn newer_build_detected() {
-        let ix = sample();
+    fn newest_cache_id_of_the_list() {
         let json = |id: u32| {
             format!(r#"[{{"id": {id}, "game": "oldschool", "environment": "live", "builds": [{{"major": 243}}], "timestamp": "2026-12-01T10:15:04Z"}},
                 {{"id": 1, "game": "oldschool", "environment": "live", "timestamp": "2020-01-01T00:00:00Z"}}]"#)
         };
-        assert!(!newer_build_available(&ix, &json(2778)), "same cache");
-        assert!(newer_build_available(&ix, &json(2790)), "a newer cache");
-        assert!(!newer_build_available(&ix, "not json"), "unreadable list: keep what we have");
+        assert_eq!(newest_cache_id(&json(2790)).unwrap(), 2790, "the newest of the list");
+        assert!(newest_cache_id("not json").is_err());
     }
 
     #[test]

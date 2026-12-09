@@ -236,20 +236,21 @@ pub fn name_suggestions(f: &SwapFile, db: &osrs_items::ItemDb, q: &str, limit: u
     if q.is_empty() {
         return Vec::new();
     }
+    // Each name's key is made once, and a set finds the ones already taken.
+    let keys: Vec<(String, &str)> = f.lines.iter().map(|l| (name_key(&l.name), l.name.as_str())).collect();
+    let prefix = keys.iter().filter(|(k, _)| k.starts_with(&q));
+    let inside = keys.iter().filter(|(k, _)| !k.starts_with(&q) && k.contains(&q));
+    let items = db.search(&q, limit).into_iter().map(|it| (name_key(&it.name), it.name.as_str())).collect::<Vec<_>>();
+    let mut taken = std::collections::HashSet::new();
     let mut out: Vec<String> = Vec::new();
-    let mut add = |n: &str| {
-        if !out.iter().any(|o| name_key(o) == name_key(n)) {
+    for (k, n) in prefix.chain(inside).chain(&items) {
+        if *k == q {
+            return Vec::new();
+        }
+        if out.len() < limit && taken.insert(k.as_str()) {
             out.push(n.trim().to_owned());
         }
-    };
-    let names = || f.lines.iter().map(|l| (name_key(&l.name), l.name.as_str()));
-    names().filter(|(k, _)| k.starts_with(&q)).for_each(|(_, n)| add(n));
-    names().filter(|(k, _)| !k.starts_with(&q) && k.contains(&q)).for_each(|(_, n)| add(n));
-    db.search(&q, limit).into_iter().for_each(|it| add(&it.name));
-    if out.iter().any(|n| name_key(n) == q) {
-        return Vec::new();
     }
-    out.truncate(limit);
     out
 }
 
@@ -665,6 +666,18 @@ Banker,Deposit-All
         assert_eq!(name_suggestions(&f, &db, "ranarr", 2).len(), 2);
         assert!(name_suggestions(&f, &db, "  ", 6).is_empty());
         assert!(name_suggestions(&f, &db, "Banker", 6).is_empty(), "a whole name: nothing to suggest");
+        assert!(name_suggestions(&f, &db, "ranarr seed", 6).is_empty(), "an item's whole name too");
+        let many = file(&(0..20).map(|n| format!("Bar {n:02},Use\n")).chain(["bar,Use\n".into()]).collect::<String>());
+        assert!(name_suggestions(&many, &db, "BAR", 3).is_empty(), "a whole name past the limit");
+    }
+
+    /// Many matching lines cost one key each, not one per pair (5000 lines took seconds).
+    #[test]
+    fn name_suggestions_are_linear_in_the_lines() {
+        let f = file(&(0..5000).map(|n| format!("Bar {n:04},Use,Drop\n")).collect::<String>());
+        let t = std::time::Instant::now();
+        assert_eq!(name_suggestions(&f, &osrs_items::ItemDb::default(), "a", 50).len(), 50);
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "took {:?}", t.elapsed());
     }
 
     #[test]
@@ -787,5 +800,38 @@ Banker,Deposit-All
         let f = file("Battlestaff,Use,Wield,Drop\nbattlestaff ,Withdraw-1\nEarth battlestaff,Wield\n");
         assert_eq!(lines_named(&f, "BATTLESTAFF"), 2);
         assert_eq!(lines_named(&f, "Nothing"), 0);
+    }
+
+    /// The real item list when this machine has one, else 16k made-up items.
+    fn bench_db() -> osrs_items::ItemDb {
+        let real = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("bankstander/cache/items.json"));
+        if let Some(db) = real.and_then(|p| osrs_items::load_cache(&p).ok()) {
+            return db;
+        }
+        let words = ["Ranarr", "seed", "Grimy", "weed", "Rune", "platebody", "Dragon", "bones", "Amulet", "of", "glory"];
+        osrs_items::ItemDb::from_items(
+            (0..16_000)
+                .map(|i: i32| {
+                    let name = format!("{} {} {i}", words[i as usize % words.len()], words[(i as usize / 7) % words.len()]);
+                    osrs_items::Item { id: i, name, variant: i % 5 == 0 }
+                })
+                .collect(),
+        )
+    }
+
+    /// Time of one name suggestion query on a 2000-line file with the real item list
+    /// when there is one (run with `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
+    #[test]
+    #[ignore]
+    fn bench_name_suggestions_2000_lines() {
+        let text: String = (0..2000).map(|n| format!("Bar {n:04},Use,Drop\n")).collect();
+        let f = file(&text);
+        let db = bench_db();
+        let n = 20;
+        let t = std::time::Instant::now();
+        for _ in 0..n {
+            std::hint::black_box(name_suggestions(&f, &db, "a", 50));
+        }
+        eprintln!("name suggestions, 2000 lines, {} items, query \"a\": {:.2} ms", db.len(), t.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

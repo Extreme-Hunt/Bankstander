@@ -136,6 +136,10 @@ pub struct App {
     labels: LabelSettings,
     /// The game's item and NPC menus, if built (swap editing falls back without them).
     menus: Option<Arc<MenuIndex>>,
+    /// The saved menus being read at start-up (off the UI thread: the file is large).
+    menus_load: Option<Receiver<Option<MenuIndex>>>,
+    /// A newer cache the start-up check found, offered by "Update menus".
+    menus_available: Option<u32>,
     /// The start-up check or a "Refresh menus" run, while it runs.
     menus_rx: Option<Receiver<MenusJob>>,
     /// Whether that run is "Refresh menus" (else the start-up check).
@@ -154,7 +158,7 @@ impl App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(PathBuf::from);
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir);
         app.load_db(&cc.egui_ctx, false);
-        app.refresh_menus(&cc.egui_ctx, false);
+        app.load_menus(&cc.egui_ctx);
         #[cfg(not(target_os = "android"))]
         if let Some(dir) = start_dir {
             app.sync.open_folder(&cc.egui_ctx, &None, &dir);
@@ -187,7 +191,9 @@ impl App {
             db_error: None,
             safe_area: [0.0; 4],
             insets_watch: insets::Watch::default(),
-            menus: osrs_menus::load_index(&menus::menus_dir(&cache_dir)).map(Arc::new),
+            menus: None,
+            menus_load: None,
+            menus_available: None,
             menus_rx: None,
             menus_forced: false,
             menus_unchecked: false,
@@ -200,22 +206,58 @@ impl App {
         }
     }
 
-    /// Checks for a newer cache and rebuilds the menus if there is one (start-up), or
-    /// with `forced` always rebuilds them ("Refresh menus"). The menus in use stay until
-    /// a new index is built and saved.
-    fn refresh_menus(&mut self, ctx: &egui::Context, forced: bool) {
+    /// Reads the saved menus in the background; once read, they are checked
+    /// ([`App::refresh_menus`]).
+    fn load_menus(&mut self, ctx: &egui::Context) {
         let dir = menus::menus_dir(&self.cache_dir);
+        self.menus_load = Some(spawn(ctx, move || osrs_menus::load_index(&dir), |m| {
+            log::warn!("reading the game menus stopped with an error: {m}");
+            None
+        }));
+    }
+
+    /// Checks whether a newer cache is out (start-up: offered, never built unasked; at
+    /// most one download of the list a day), or with `forced` rebuilds the menus
+    /// ("Refresh menus", "Update menus"). The menus in use stay until a new index is
+    /// built and saved. Without menus there is nothing to check.
+    fn refresh_menus(&mut self, ctx: &egui::Context, forced: bool) {
         let saved = self.menus.clone();
+        if !forced && saved.is_none() {
+            return;
+        }
+        let dir = menus::menus_dir(&self.cache_dir);
         let src = self.menus_source;
         self.menus_forced = forced;
         self.menus_rx = Some(spawn(
             ctx,
-            move || MenusJob { forced, result: menus::refresh(&dir, saved.as_deref(), forced, src.caches_json, src.build) },
+            move || {
+                let now = std::time::SystemTime::now();
+                let result = match saved.filter(|_| !forced) {
+                    Some(saved) => menus::check(&dir, &saved, now, src.caches_json),
+                    None => menus::rebuild(&dir, now, src.caches_json, src.build),
+                };
+                MenusJob { forced, result }
+            },
             move |m| MenusJob { forced, result: Err(menus::Failed::other(format!("Stopped with an error: {m}"))) },
         ));
     }
 
-    fn poll_menus(&mut self) {
+    /// Is a menus read, check or build running?
+    fn menus_busy(&self) -> bool {
+        self.menus_load.is_some() || self.menus_rx.is_some()
+    }
+
+    fn poll_menus(&mut self, ctx: &egui::Context) {
+        let loaded = match self.menus_load.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(ix)) => Some(ix),
+            Some(Err(TryRecvError::Disconnected)) => Some(None),
+            _ => None,
+        };
+        if let Some(ix) = loaded {
+            self.menus_load = None;
+            self.menus = ix.map(Arc::new);
+            self.refresh_menus(ctx, false);
+        }
         let job = match self.menus_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(job)) => job,
             Some(Err(TryRecvError::Disconnected)) => {
@@ -228,8 +270,14 @@ impl App {
         if let Some((title, report)) = menus::report(&job, self.menus.is_some()) {
             self.sync.add_result(title, report, job.forced);
         }
-        if let Ok(Refreshed::Built(ix)) = job.result {
-            self.menus = Some(Arc::new(ix));
+        match job.result {
+            Ok(Refreshed::Built(ix)) => {
+                self.menus = Some(Arc::new(ix));
+                self.menus_available = None;
+            }
+            Ok(Refreshed::Available(id)) => self.menus_available = Some(id),
+            Ok(Refreshed::UpToDate) => self.menus_available = None,
+            Err(_) => {}
         }
     }
 
@@ -262,7 +310,7 @@ impl App {
 
     /// Takes in what finished in the background: every frame, whichever screen is shown.
     fn poll(&mut self, ctx: &egui::Context) {
-        self.poll_menus();
+        self.poll_menus(ctx);
         let out = self.sync.poll(ctx, &mut self.ws);
         self.apply(ctx, out);
         let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
@@ -298,7 +346,7 @@ impl App {
         if out.refresh_items && !self.items_busy() {
             self.load_db(ctx, true);
         }
-        if out.refresh_menus && self.menus_rx.is_none() {
+        if out.refresh_menus && !self.menus_busy() {
             self.refresh_menus(ctx, true);
         }
     }
@@ -455,13 +503,18 @@ impl App {
                         fonts: self.fonts.count(),
                         labels: self.labels,
                         menus: MenusInfo {
-                            busy: self.menus_rx.is_some().then_some(if self.menus_forced {
-                                "Building the game menus…"
+                            busy: if self.menus_load.is_some() {
+                                Some("Reading the game menus…")
                             } else {
-                                "Checking for newer game menus…"
-                            }),
+                                self.menus_rx.is_some().then_some(if self.menus_forced {
+                                    "Building the game menus…"
+                                } else {
+                                    "Checking for newer game menus…"
+                                })
+                            },
                             status: menus::status(self.menus.as_deref()),
                             unchecked: self.menus_unchecked,
+                            available: self.menus_available,
                         },
                     };
                     let out = self.sync.ui(ui, &mut self.ws, items);

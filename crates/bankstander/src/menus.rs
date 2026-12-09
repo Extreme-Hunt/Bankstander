@@ -1,8 +1,11 @@
-//! The game's item and NPC menus on disk: loaded at start-up, checked in the background
-//! for a newer cache (and rebuilt if there is one), rebuilt by "Refresh menus". The
-//! index lives in `<cache dir>/fonts`, beside the fonts, and never in the repo or APK.
+//! The game's item and NPC menus on disk: read in the background at start-up, then
+//! checked against OpenRS2's newest cache at most once a day ([`CHECK_EVERY`]). A newer
+//! cache is offered, never downloaded unasked ("Update menus"); "Refresh menus" always
+//! rebuilds. The index lives in `<cache dir>/fonts`, beside the fonts, and never in the
+//! repo or APK.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use osrs_menus::{MenuError, MenuIndex};
 use osrs_sync::{Report, ReportLine};
@@ -30,8 +33,32 @@ impl Source {
 pub enum Refreshed {
     /// The saved index is from the newest cache.
     UpToDate,
+    /// A newer cache (this id) is out; nothing was downloaded but the list.
+    Available(u32),
     /// A new index, already saved.
     Built(MenuIndex),
+}
+
+/// The start-up check asks OpenRS2 at most this often (its cache list is ~1.4 MB).
+pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The file that keeps the last check: `<seconds since 1970> <newest cache id>`.
+const CHECKED_FILE: &str = "menus-checked.txt";
+
+/// The last check: when it was, and the newest cache it found.
+fn last_check(dir: &Path) -> Option<(SystemTime, u32)> {
+    let text = std::fs::read_to_string(dir.join(CHECKED_FILE)).ok()?;
+    let (secs, id) = text.trim().split_once(' ')?;
+    Some((UNIX_EPOCH + Duration::from_secs(secs.parse().ok()?), id.parse().ok()?))
+}
+
+/// Keeps a check's time and finding (best effort: without it the next start checks again).
+fn note_check(dir: &Path, now: SystemTime, newest: u32) {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(CHECKED_FILE), format!("{secs} {newest}\n")));
+    if let Err(e) = written {
+        log::warn!("noting the menus check: {e}");
+    }
 }
 
 /// Why a check or refresh failed.
@@ -60,24 +87,42 @@ pub struct MenusJob {
     pub result: Result<Refreshed, Failed>,
 }
 
-/// Runs on a background thread. Unless `forced`, a saved index from the newest cache
-/// is kept as it is; otherwise the index is built from that cache and saved into
-/// `dir`. Any failure leaves the saved file as it was.
-pub fn refresh(
+/// The start-up check, on a background thread: is a newer cache than `saved`'s out?
+/// Within [`CHECK_EVERY`] of the last check (kept in `dir`) the answer is that check's,
+/// with nothing downloaded; otherwise `caches_json` is fetched. Nothing is built.
+pub fn check(
     dir: &Path,
-    saved: Option<&MenuIndex>,
-    forced: bool,
+    saved: &MenuIndex,
+    now: SystemTime,
+    caches_json: impl FnOnce() -> Result<String, MenuError>,
+) -> Result<Refreshed, Failed> {
+    // A check from the future (the clock was turned back) is not trusted.
+    let recent = last_check(dir).filter(|(at, _)| now.duration_since(*at).is_ok_and(|age| age < CHECK_EVERY));
+    let newest = match recent {
+        Some((_, id)) => id,
+        None => {
+            let failed = |e: MenuError| Failed::check(format!("Checking for a newer cache failed: {e}"));
+            let id = caches_json().and_then(|json| osrs_menus::newest_cache_id(&json)).map_err(failed)?;
+            note_check(dir, now, id);
+            id
+        }
+    };
+    // The saved cache was the newest when it was built, so any other newest is newer.
+    Ok(if newest == saved.cache_id { Refreshed::UpToDate } else { Refreshed::Available(newest) })
+}
+
+/// "Refresh menus" or "Update menus", on a background thread: builds the index from the
+/// newest cache and saves it into `dir`. Any failure leaves the saved file as it was.
+pub fn rebuild(
+    dir: &Path,
+    now: SystemTime,
     caches_json: impl FnOnce() -> Result<String, MenuError>,
     build: impl FnOnce(&str) -> Result<MenuIndex, MenuError>,
 ) -> Result<Refreshed, Failed> {
     let json = caches_json().map_err(|e| Failed::check(format!("Checking for a newer cache failed: {e}")))?;
-    if let Some(saved) = saved.filter(|_| !forced) {
-        if !osrs_menus::newer_build_available(saved, &json) {
-            return Ok(Refreshed::UpToDate);
-        }
-    }
     let index = build(&json).map_err(|e| Failed::other(format!("Building the menus failed: {e}")))?;
     osrs_menus::save_index(dir, &index).map_err(|e| Failed::other(format!("Saving the menus failed: {e}")))?;
+    note_check(dir, now, index.cache_id);
     Ok(Refreshed::Built(index))
 }
 
@@ -93,6 +138,11 @@ pub fn status(index: Option<&MenuIndex>) -> String {
         Some(ix) => format!("Game menus from {}", describe(ix)),
         None => "Game menus not built yet (options come from the swap file)".into(),
     }
+}
+
+/// The line offering a newer cache's menus, beside an "Update menus" button.
+pub fn offer(cache_id: u32) -> String {
+    format!("Newer game menus are out (cache {cache_id}). Updating downloads a few MB.")
 }
 
 /// Did the start-up check fail to reach the server while menus were saved? That is
@@ -111,7 +161,8 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
     let line = |ok, text: String| ReportLine { ok, text, subject: None };
     let mut rep = Report::default();
     match &job.result {
-        Ok(Refreshed::UpToDate) => return None,
+        // Offered on the Sync screen, not reported.
+        Ok(Refreshed::UpToDate | Refreshed::Available(_)) => return None,
         Ok(Refreshed::Built(ix)) => {
             rep.lines.push(line(true, format!("Built the game menus from {}", describe(ix))));
             if ix.skipped > 0 {
@@ -152,54 +203,72 @@ mod tests {
         format!(r#"[{{"id": {id}, "game": "oldschool", "environment": "live", "builds": [{{"major": 243}}], "timestamp": "2026-12-01T10:15:04Z"}}]"#)
     }
 
-    #[test]
-    fn up_to_date_index_is_kept_unless_forced() {
-        let dir = scratch("uptodate");
-        let saved = index(2778);
-        let never = |_: &str| -> Result<MenuIndex, MenuError> { panic!("must not build") };
-        assert_eq!(refresh(&dir, Some(&saved), false, || Ok(caches(2778)), never), Ok(Refreshed::UpToDate));
-        assert!(!dir.exists(), "nothing written");
-        let r = refresh(&dir, Some(&saved), true, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap();
-        assert_eq!(r, Refreshed::Built(index(2778)), "forced: built again");
-        assert_eq!(osrs_menus::load_index(&dir), Some(index(2778)));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn hours(n: u64) -> Duration {
+        Duration::from_secs(n * 60 * 60)
     }
 
     #[test]
-    fn newer_cache_or_no_index_builds_and_saves() {
-        let dir = scratch("newer");
-        let r = refresh(&dir, Some(&index(2777)), false, || Ok(caches(2778)), |json| {
-            assert!(json.contains("2778"), "built from the list just fetched");
-            Ok(index(2778))
-        });
-        assert_eq!(r, Ok(Refreshed::Built(index(2778))));
-        assert_eq!(osrs_menus::load_index(&dir).unwrap().cache_id, 2778);
-        let dir2 = scratch("first");
-        assert_eq!(refresh(&dir2, None, false, || Ok(caches(5)), |_| Ok(index(5))), Ok(Refreshed::Built(index(5))));
-        assert!(osrs_menus::load_index(&dir2).is_some());
+    fn check_offers_a_newer_cache_and_never_builds() {
+        let dir = scratch("check");
+        let now = SystemTime::now();
+        assert_eq!(check(&dir, &index(2778), now, || Ok(caches(2778))), Ok(Refreshed::UpToDate));
+        let dir2 = scratch("check-newer");
+        assert_eq!(check(&dir2, &index(2777), now, || Ok(caches(2778))), Ok(Refreshed::Available(2778)));
+        assert!(osrs_menus::load_index(&dir2).is_none(), "nothing built");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
     }
 
+    /// The cache list is fetched at most once a day; in between, the last check's
+    /// finding is the answer, offline too.
     #[test]
-    fn failed_refresh_keeps_the_saved_index() {
+    fn check_asks_at_most_once_a_day() {
+        let dir = scratch("daily");
+        let t = SystemTime::now();
+        let never = || -> Result<String, MenuError> { panic!("asked again within the day") };
+        assert_eq!(check(&dir, &index(2777), t, || Ok(caches(2778))), Ok(Refreshed::Available(2778)));
+        assert_eq!(check(&dir, &index(2777), t + hours(23), never), Ok(Refreshed::Available(2778)), "remembered");
+        assert_eq!(check(&dir, &index(2778), t + hours(1), never), Ok(Refreshed::UpToDate), "once built");
+        assert_eq!(check(&dir, &index(2778), t + hours(25), || Ok(caches(2779))), Ok(Refreshed::Available(2779)));
+        // A day later than that, and offline: the failure is a check failure.
+        let e = check(&dir, &index(2778), t + hours(50), || Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
+        assert!(e.at_check && e.message.starts_with("Checking for a newer cache failed") && e.message.contains("timed out"), "{e:?}");
+        // A check noted in the future (the clock went back) is not trusted.
+        assert_eq!(check(&dir, &index(2778), t, || Ok(caches(2780))), Ok(Refreshed::Available(2780)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuild_builds_saves_and_counts_as_a_check() {
+        let dir = scratch("rebuild");
+        let now = SystemTime::now();
+        let r = rebuild(&dir, now, || Ok(caches(2778)), |json| {
+            assert!(json.contains("2778"), "built from the list just fetched");
+            Ok(index(2778))
+        });
+        assert_eq!(r, Ok(Refreshed::Built(index(2778))));
+        assert_eq!(osrs_menus::load_index(&dir), Some(index(2778)));
+        let never = || -> Result<String, MenuError> { panic!("checked again") };
+        assert_eq!(check(&dir, &index(2778), now + hours(2), never), Ok(Refreshed::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_rebuild_keeps_the_saved_index() {
         let dir = scratch("failed");
         osrs_menus::save_index(&dir, &index(2777)).unwrap();
         let before = std::fs::read(dir.join("menus.json")).unwrap();
-        let e = refresh(&dir, Some(&index(2777)), false, || Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| {
-            unreachable!()
-        })
-        .unwrap_err();
+        let now = SystemTime::now();
+        let e = rebuild(&dir, now, || Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
         assert!(e.at_check);
         let e = e.message;
         assert!(e.starts_with("Checking for a newer cache failed") && e.contains("timed out"), "{e}");
-        let e = refresh(&dir, Some(&index(2777)), true, || Ok(caches(2778)), |_| Err(MenuError::Format("item 3 is truncated".into())))
-            .unwrap_err().message;
+        let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
         assert!(e.starts_with("Building the menus failed") && e.contains("item 3"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         // A save that fails (the temp path is a directory) is a failure too.
         std::fs::create_dir(dir.join("menus.json.tmp")).unwrap();
-        let e = refresh(&dir, None, true, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap_err().message;
+        let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap_err().message;
         assert!(e.starts_with("Saving the menus failed"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         let _ = std::fs::remove_dir_all(&dir);
@@ -215,6 +284,8 @@ mod tests {
         assert_eq!(rep.failures, 0);
         assert_eq!(rep.lines[0].text, "Built the game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC");
         assert!(report(&MenusJob { forced: false, result: Ok(Refreshed::UpToDate) }, true).is_none(), "quiet");
+        assert!(report(&MenusJob { forced: false, result: Ok(Refreshed::Available(2779)) }, true).is_none(), "offered, not reported");
+        assert_eq!(offer(2779), "Newer game menus are out (cache 2779). Updating downloads a few MB.");
         let failed = MenusJob { forced: true, result: Err(Failed::other("Building the menus failed: boom".into())) };
         let (title, rep) = report(&failed, true).unwrap();
         assert_eq!(title, "Refresh menus");
