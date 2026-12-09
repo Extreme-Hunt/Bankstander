@@ -857,7 +857,8 @@ mod tests {
         );
         assert_eq!(no_symlinks(GAME_FILE), guard);
         let p = Path::new(GAME_FILE);
-        let builders: [(&str, fn(&Path) -> String); 7] = [
+        type Builder = (&'static str, fn(&Path) -> String);
+        let builders: [Builder; 7] = [
             ("read", read_script),
             ("info", info_script),
             ("list", list_dir_script),

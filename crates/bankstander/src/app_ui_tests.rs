@@ -7,7 +7,6 @@
 
 use super::*;
 use crate::session::Session;
-use crate::ui::sync::folder_target;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use eframe::egui::{vec2, Event, PointerButton, Rect, TouchDeviceId, TouchId, TouchPhase};
@@ -15,9 +14,9 @@ use osrs_sync::{AccountId, FileInfo, FileKind, Layout, MemFs, Place, StatusRow};
 
 /// The osrs-formats u0 test fixtures under the game's file names.
 pub(super) const FIXTURES: [(&str, &[u8]); 3] = [
-    ("entryswaps.dat", include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat")),
-    ("entryswapsalt.dat", include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat")),
-    ("preferences2.dat", include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat")),
+    ("entryswaps.dat", crate::test_support::SWAPS),
+    ("entryswapsalt.dat", crate::test_support::SWAPS_ALT),
+    ("preferences2.dat", crate::test_support::PREFS),
 ];
 
 /// The fixture called `name` in [`FIXTURES`].
@@ -40,8 +39,8 @@ fn scratch_current(tag: &str) -> PathBuf {
 
 fn open(ctx: &egui::Context, tag: &str) -> App {
     let dir = scratch_current(tag);
-    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None);
-    let (target, layout) = folder_target(&dir, None).unwrap();
+    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
+    let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None).unwrap();
     app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
     app.session_changed();
     app
@@ -776,7 +775,7 @@ fn edit_button_on_its_own_row() {
 fn manual_refresh_blocked_while_items_load() {
     let ctx = egui::Context::default();
     let dir = scratch_current("refresh-blocked");
-    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None);
+    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     // A load is running (nothing sent yet).
     let (hold, rx) = std::sync::mpsc::channel();
     app.db_rx = Some(rx);

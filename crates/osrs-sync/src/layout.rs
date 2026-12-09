@@ -38,7 +38,8 @@ impl Place {
 }
 
 /// Test fixture accounts, one per place (the PC entry is the u0 account on the PC
-/// client).
+/// client). The app itself special-cases no account.
+#[cfg(any(test, feature = "testing"))]
 pub const FIXTURE_IDS: [(Place, &str); 3] = [
     (Place::U0, "5555555555555555555"),
     (Place::U10, "12222222222222222222"),
@@ -63,6 +64,7 @@ impl AccountId {
     }
 
     /// The test fixture account of `place` (see [`FIXTURE_IDS`]).
+    #[cfg(any(test, feature = "testing"))]
     pub fn fixture(place: Place) -> AccountId {
         let id = FIXTURE_IDS.iter().find(|(p, _)| *p == place).map(|(_, id)| *id).unwrap_or_default();
         AccountId::new(place, id)
@@ -173,9 +175,14 @@ impl Layout {
         self.current_copies(a).join(kind.file_name())
     }
 
+    /// `osrs_backups/`, which holds a folder of backups per account (or opened folder).
+    pub fn backups_root(&self) -> PathBuf {
+        self.sync_dir.join("osrs_backups")
+    }
+
     /// Where `a`'s backups go: `osrs_backups/<key>/`.
     pub fn backup_dir_for(&self, a: &AccountId) -> PathBuf {
-        self.sync_dir.join("osrs_backups").join(a.key())
+        self.backups_root().join(a.key())
     }
 
     /// Whether `dir` is a PC client account folder (`<pc users>/<id>`), however it is

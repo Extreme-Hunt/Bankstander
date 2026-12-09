@@ -13,7 +13,6 @@ use osrs_sync::FileKind;
 use crate::add_dialog::AddDialog;
 use crate::app::count_label;
 use crate::bank_state::{BankState, GRID_COLS};
-use crate::experimental::Experimental;
 use crate::session::{Parsed, Session};
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
@@ -91,10 +90,9 @@ enum Side {
     Swaps(i32),
 }
 
-/// An experimental (or destructive) action waiting for confirmation.
+/// A destructive action waiting for confirmation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pending {
-    AddTag,
     DeleteTag(usize),
 }
 
@@ -151,13 +149,12 @@ enum TagAction {
     Delete,
 }
 
-fn tag_menu(t: &BankTag, exp: Experimental) -> Vec<(TagAction, MenuEntry)> {
+fn tag_menu(t: &BankTag) -> Vec<(TagAction, MenuEntry)> {
     let name = t.name.trim_end();
-    let delete = if exp.delete_tag { name.to_owned() } else { format!("{name} (experimental)") };
     vec![
         (TagAction::Rename, MenuEntry::new("Rename", Some(name))),
         (TagAction::Icon, MenuEntry::new("Change icon", Some(name))),
-        (TagAction::Delete, MenuEntry::new("Delete", Some(&delete))),
+        (TagAction::Delete, MenuEntry::new("Delete", Some(name))),
     ]
 }
 
@@ -205,7 +202,6 @@ pub struct BankView {
     new_tag_name: String,
     pending: Option<Pending>,
     error: Option<String>,
-    exp: Experimental,
 }
 
 impl Default for BankView {
@@ -229,7 +225,6 @@ impl Default for BankView {
             new_tag_name: String::new(),
             pending: None,
             error: None,
-            exp: Experimental::current(),
         }
     }
 }
@@ -263,16 +258,17 @@ impl BankView {
         }
     }
 
+    #[cfg(test)]
     pub fn state(&self) -> Result<&BankState, &str> {
         self.state.as_ref().map_err(String::as_str)
     }
 
     pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, items: &mut Items) {
-        let Some(session) = session else { return note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
+        let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let st = match std::mem::replace(&mut self.state, Err(String::new())) {
             Ok(s) => s,
             Err(e) => {
-                note(ui, RichText::new(&e).color(theme::DANGER));
+                widgets::note(ui, RichText::new(&e).color(theme::DANGER));
                 self.state = Err(e);
                 return;
             }
@@ -430,48 +426,18 @@ impl BankView {
         (op, open)
     }
 
-    /// The experimental / delete confirmation, while one is pending.
+    /// The delete confirmation, while one is pending.
     fn confirm_pending(&mut self, ctx: &egui::Context, st: &BankState) -> Option<Op> {
-        let p = self.pending?;
-        let (title, mut lines, label) = match p {
-            Pending::AddTag => (
-                "Add a bank tag (experimental)".to_owned(),
-                vec![
-                    "Adding tags hasn't been checked in the game yet: the new tag is written to a slot that had no records before.".to_owned(),
-                    "Next: type its name and pick its icon.".to_owned(),
-                ],
-                "Continue",
-            ),
-            Pending::DeleteTag(i) => {
-                let t = st.tags.get(i)?;
-                let mut title = format!("Delete {}?", t.name.trim_end());
-                if !self.exp.delete_tag {
-                    title.push_str(" (experimental)");
-                }
-                let mut lines = vec![format!("The tag and its list of {} go; the items stay in the bank.", count_label(t.items.len(), "item"))];
-                if !self.exp.delete_tag {
-                    lines.push("Deleting tags hasn't been checked in the game yet: its records are removed and its order entry is set to -1.".to_owned());
-                }
-                (title, lines, "Delete")
-            }
-        };
-        lines.push("Saving backs up the file first; if the game rejects the change, restore the backup.".to_owned());
-        match widgets::confirm(ctx, &title, &lines, label)? {
-            false => {
-                self.pending = None;
-                None
-            }
-            true => {
-                self.pending = None;
-                match p {
-                    Pending::AddTag => {
-                        self.open_new_tag_picker();
-                        None
-                    }
-                    Pending::DeleteTag(i) => Some(Op::DeleteTag(i)),
-                }
-            }
-        }
+        let Pending::DeleteTag(i) = self.pending?;
+        let t = st.tags.get(i)?;
+        let title = format!("Delete {}?", t.name.trim_end());
+        let lines = [
+            format!("The tag and its list of {} go; the items stay in the bank.", count_label(t.items.len(), "item")),
+            "Saving backs up the file first; if the game rejects the change, restore the backup.".to_owned(),
+        ];
+        let confirmed = widgets::confirm(ctx, &title, &lines, "Delete")?;
+        self.pending = None;
+        confirmed.then_some(Op::DeleteTag(i))
     }
 
     fn open_new_tag_picker(&mut self) {
@@ -509,26 +475,14 @@ impl BankView {
     }
 }
 
-/// A message in place of the editor.
-fn note(ui: &mut Ui, text: RichText) {
-    Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.label(text);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osrs_sync::{AccountId, Layout, MemFs, Place, SaveTarget};
 
-    const PREFS: &[u8] = include_bytes!("../../../../osrs-formats/tests/fixtures/prefs_u0.dat");
+    use crate::test_support::{session_with, PREFS};
 
     fn session() -> Session {
-        let fs = MemFs::new();
-        let l = Layout::android_default();
-        let base = AccountId::fixture(Place::U0).base(&l).unwrap().to_string_lossy().replace('\\', "/");
-        fs.put(&format!("{base}/{}", FileKind::Preferences2.file_name()), PREFS);
-        Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)))
+        session_with(&[(FileKind::Preferences2, PREFS)])
     }
 
     #[test]
@@ -631,15 +585,11 @@ mod tests {
     }
 
     #[test]
-    fn delete_is_labelled_experimental_until_verified() {
+    fn tag_menu_names_the_tag() {
         let t = BankTag { slot: Some(0), name: "farming ".into(), icon: 1, items: vec![] };
-        let exp = Experimental { delete_tag: false, ..Experimental::current() };
-        let menu = tag_menu(&t, exp);
+        let menu = tag_menu(&t);
         assert_eq!(menu[0].1.label(), "Rename farming");
-        assert_eq!(menu[2].1.label(), "Delete farming (experimental)");
-        let verified = Experimental { delete_tag: true, ..exp };
-        assert_eq!(tag_menu(&t, verified)[2].1.label(), "Delete farming");
-        assert!(Experimental::current().delete_tag, "verified in game (Task 13)");
+        assert_eq!(menu[2].1.label(), "Delete farming");
     }
 
     #[test]
@@ -670,7 +620,7 @@ mod tests {
         crate::ui::theme::apply(&ctx);
         crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default());
         let db = osrs_items::ItemDb::default();
-        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bank-unit"));
+        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bank-unit"), crate::icons::offline);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         // A widget is found in this frame's widgets or the one before's.
         for _ in 0..2 {
@@ -701,7 +651,7 @@ mod tests {
         crate::ui::theme::apply(&ctx);
         crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default());
         let db = osrs_items::ItemDb::default();
-        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bench-bank"));
+        let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bench-bank"), crate::icons::offline);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
         let mut run = |v: &mut BankView, s: &mut Session| {
             let _ = ctx.run_ui(input(), |ui| {

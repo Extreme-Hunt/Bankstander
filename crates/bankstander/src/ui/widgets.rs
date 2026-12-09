@@ -132,7 +132,9 @@ pub fn paint_slot(painter: &Painter, rect: Rect, hovered: bool, selected: bool) 
 }
 
 /// An item slot: an inset square (at least [`min_touch`]) with an optional small-caps
-/// label at the top; `paint` draws the content into the rest.
+/// label at the top; `paint` draws the content into the rest. Only tests place one
+/// this way; the app's slots go through [`paint_item_slot`].
+#[cfg(test)]
 pub fn item_slot(ui: &mut Ui, size: f32, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response {
     let side = size.max(min_touch());
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
@@ -197,17 +199,6 @@ impl RowIcons<'_> {
         self.paint(ui, rect, name, wanted);
         rect
     }
-}
-
-/// A small upper-case badge (gold ink, gold edge), e.g. "experimental".
-pub fn badge(ui: &mut Ui, text: &str) -> Response {
-    let g = galley(ui, &text.to_uppercase(), font(ui, TextStyle::Small), 1.0);
-    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(10.0, 4.0), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let p = ui.painter();
-    p.rect(rect, theme::RADIUS, theme::SELECTED_FILL, edge(theme::GOLD), StrokeKind::Inside);
-    p.galley(centred(rect, &g), g, theme::GOLD_INK);
-    resp
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1038,6 +1029,18 @@ pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) 
         }
     });
     picked
+}
+
+/// A message in place of a screen's editor (nothing open, or the file can't be shown).
+pub fn note(ui: &mut Ui, text: egui::RichText) {
+    Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+        ui.label(text);
+    });
+}
+
+/// Small muted text: a hint or a detail line.
+pub fn muted(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(egui::RichText::new(text).small().color(theme::MUTED));
 }
 
 /// A tooltip for `resp`: a dark box with a gold title and the body below. Shown on

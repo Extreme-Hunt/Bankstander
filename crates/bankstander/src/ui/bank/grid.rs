@@ -40,8 +40,8 @@ impl BankView {
                         items.paint(ui.ctx(), p, r, t.icon);
                     }
                 });
-                if let Some(k) = widgets::choose_option(&resp, || tag_menu(t, self.exp).into_iter().map(|(_, e)| e).collect()) {
-                    match tag_menu(t, self.exp)[k].0 {
+                if let Some(k) = widgets::choose_option(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
+                    match tag_menu(t)[k].0 {
                         TagAction::Rename => {
                             open = Some(i);
                             self.renaming = Some((i, t.name.clone()));
@@ -62,20 +62,14 @@ impl BankView {
             }
             self.strip = rects;
             if st.tags.len() < MAX_TAGS {
-                let label = if self.exp.add_tag { None } else { Some("exp") };
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
-                widgets::paint_item_slot(ui, rect, resp.hovered(), label, false, |p, r| {
+                widgets::paint_item_slot(ui, rect, resp.hovered(), None, false, |p, r| {
                     let font = egui::FontId::proportional(theme::TITLE_SIZE);
                     p.text(r.center(), Align2::CENTER_CENTER, "+", font, theme::GOLD_INK);
                 });
-                let body = if self.exp.add_tag { "" } else { "Experimental: not yet checked in the game." };
-                if widgets::tooltip(resp, "New tag", body).clicked() {
-                    if self.exp.add_tag {
-                        self.open_new_tag_picker();
-                    } else {
-                        self.pending = Some(Pending::AddTag);
-                    }
+                if widgets::tooltip(resp, "New tag", "").clicked() {
+                    self.open_new_tag_picker();
                 }
             }
         });

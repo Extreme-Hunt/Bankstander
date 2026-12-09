@@ -790,7 +790,7 @@ fn force_close_needs_confirm() {
     assert_eq!(fs.stops(), 1);
     assert_eq!(results(&h)[0], "Force close game");
     assert!(shown(&h, "Game closed."));
-    assert!(game_files(&fs, &l, &AccountId::fixture(Place::U0)).len() > 0, "the Delete was not retried");
+    assert!(!game_files(&fs, &l, &AccountId::fixture(Place::U0)).is_empty(), "the Delete was not retried");
 }
 
 #[test]

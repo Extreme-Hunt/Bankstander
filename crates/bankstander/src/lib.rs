@@ -2,19 +2,21 @@
 
 #[cfg(target_os = "android")]
 mod android;
-pub mod add_dialog;
-pub mod app;
-pub mod bank_state;
-pub mod experimental;
-pub mod fonts;
-pub mod herb_labels;
-pub mod icons;
-pub mod menus;
-pub mod notices;
-pub mod session;
-pub mod swaps_state;
-pub mod text_input;
-pub mod ui;
+pub(crate) mod add_dialog;
+pub(crate) mod app;
+pub(crate) mod bank_state;
+pub(crate) mod fonts;
+pub(crate) mod herb_labels;
+pub(crate) mod icons;
+pub(crate) mod menus;
+pub(crate) mod native_bus;
+pub(crate) mod notices;
+pub(crate) mod session;
+pub(crate) mod swaps_state;
+pub(crate) mod text_input;
+#[cfg(test)]
+mod test_support;
+pub(crate) mod ui;
 
 pub use app::App;
 pub use icons::Icons;

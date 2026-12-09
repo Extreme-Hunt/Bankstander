@@ -156,7 +156,7 @@ impl App {
     /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(PathBuf::from);
-        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir);
+        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         #[cfg(not(target_os = "android"))]
@@ -171,15 +171,16 @@ impl App {
         app
     }
 
-    /// Applies the theme and fonts and builds an idle app (nothing loading yet).
-    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>) -> App {
+    /// Applies the theme and fonts and builds an idle app (nothing loading yet); icons
+    /// not cached are got with `fetch`.
+    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
-        text_input::set_fonts_dir(&fonts_dir);
+        crate::native_bus::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
         theme::install_fonts(ctx, &fonts);
         App {
-            icons: Icons::new(&cache_dir),
+            icons: Icons::new(&cache_dir, fetch),
             sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir),
             screen: Screen::Sync,
             swaps_view: SwapsView::default(),

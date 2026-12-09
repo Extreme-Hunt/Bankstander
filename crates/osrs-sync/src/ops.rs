@@ -66,6 +66,9 @@ pub enum Subject {
     RestoreStopped { account: AccountId, file: String, done: Vec<String>, backups: Vec<String> },
 }
 
+/// One line of a [`Report`]. A line with a `subject` is worded by the UI from it (the
+/// editor's Sync screen names accounts and paths its own way); its `text` is a plain
+/// account-key wording for logs and tests. A line without one shows its `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportLine {
     pub ok: bool,
@@ -158,6 +161,29 @@ impl SaveTarget {
     /// Whether this is `a`'s working copies.
     pub fn is_current_of(&self, l: &Layout, a: &AccountId) -> bool {
         matches!(self, SaveTarget::Folder { dir, .. } if *dir == l.current_copies(a))
+    }
+
+    /// How a folder opened on the desktop is saved, always with the game's file names,
+    /// and the layout it belongs to:
+    /// - `current/<key>/` backs up into `osrs_backups/<key>/` beside it;
+    /// - any other folder into the sync folder `sync_dir`'s `osrs_backups/pc-<id>/`
+    ///   when it is named like an account (`users/<id>`), else `osrs_backups/<folder name>/`
+    ///   (`None` without a `sync_dir`).
+    pub fn for_folder(dir: &Path, sync_dir: Option<&Path>) -> Option<(SaveTarget, Layout)> {
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let account = AccountId::from_key(&name(dir));
+        if let (Some(a), Some(cur)) = (&account, dir.parent().filter(|p| name(p) == "current")) {
+            let l = Layout::windows_default(cur.parent()?.to_path_buf());
+            let target = SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir: l.backup_dir_for(a) };
+            return Some((target, l));
+        }
+        let l = Layout::windows_default(sync_dir?.to_path_buf());
+        let backup_dir = match name(dir) {
+            id if is_account_id(&id) => l.backup_dir_for(&AccountId::new(Place::Pc, &id)),
+            n if n.is_empty() => l.backups_root().join("folder"),
+            n => l.backups_root().join(n),
+        };
+        Some((SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir }, l))
     }
 }
 
@@ -700,7 +726,7 @@ fn copy_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refu
 
 /// `a`'s backups, `osrs_backups/<key>/`; see [`sync_dir_to_delete`].
 fn backups_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
-    sync_dir_to_delete(l, a, &l.sync_dir.join("osrs_backups"), l.backup_dir_for(a))
+    sync_dir_to_delete(l, a, &l.backups_root(), l.backup_dir_for(a))
 }
 
 /// Which of an account's folders a delete may remove: what the user confirmed.
@@ -714,6 +740,7 @@ pub struct DeleteParts {
     pub backups: bool,
 }
 
+#[cfg(any(test, feature = "testing"))]
 impl DeleteParts {
     pub const ALL: DeleteParts = DeleteParts { game: true, copy: true, backups: true };
     pub const BOTH: DeleteParts = DeleteParts { game: true, copy: true, backups: false };
@@ -916,22 +943,6 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
     Ok(())
 }
 
-/// The summary of a restore that stopped at `file` (see `Subject::RestoreStopped`), with
-/// the account called `name`.
-pub fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], backups: &[String]) -> String {
-    let mut t = format!("{name}: restore stopped at {file}");
-    if !done.is_empty() {
-        t.push_str(&format!("; restored {}", done.join(", ")));
-    }
-    if backups.is_empty() {
-        t.push_str(". The copy had none of these files before.");
-    } else {
-        t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
-    }
-    t.push_str(" Don't push until this is fixed.");
-    t
-}
-
 /// Restores `set`, backups of `a`'s files, into its copy, `current/<key>/` (made if
 /// missing), under the game's file names. It never writes into a game folder, so the
 /// game may run; pushing puts the files in the game.
@@ -997,7 +1008,7 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Nai
         let dst = dir.join(&name);
         if let Err(e) = fs.write(&dst, data) {
             rep.fail(format!("FAILED to restore {name} to {label}: {}", why(&e)));
-            let text = restore_stopped_text(&a.key(), a, &name, &done, &backups);
+            let text = format!("{}: restore stopped at {name}", a.key());
             let subject = Subject::RestoreStopped { account: a.clone(), file: name, done, backups };
             rep.lines.push(ReportLine { ok: false, text, subject: Some(subject) });
             return Ok(rep);
@@ -1025,6 +1036,39 @@ mod tests {
     use crate::accounts::tests::{a, b, bytes, c, cur_file, game_file, layout, norm, now, pc_a, seed_current, seeded, SYNC};
     use crate::fs::MemFs;
     use std::io;
+
+    #[test]
+    fn opened_folder_backs_up_under_its_own_name() {
+        // Any folder outside current/<key>/, current/ itself included, is saved as it is
+        // (the game's names) and backs up under its own name.
+        for (dir, backup) in [("/elsewhere/stuff", "stuff"), ("/x/bankstander/current", "current")] {
+            let (t, l) = SaveTarget::for_folder(Path::new(dir), Some(Path::new("/s"))).unwrap();
+            let SaveTarget::Folder { dir: d, backup_dir } = &t else { panic!() };
+            assert_eq!(d, Path::new(dir));
+            assert_eq!(backup_dir, &Path::new("/s").join("osrs_backups").join(backup));
+            assert_eq!(l.sync_dir, Path::new("/s"));
+        }
+    }
+
+    #[test]
+    fn account_current_folder_uses_its_own_backups() {
+        const ALT: &str = "u0-1234567890123456789";
+        let dir = Path::new("/x/bankstander/current").join(ALT);
+        let (t, l) = SaveTarget::for_folder(&dir, None).unwrap();
+        let SaveTarget::Folder { dir: d, backup_dir } = &t else { panic!() };
+        assert_eq!(d, &dir);
+        assert_eq!(backup_dir, &Path::new("/x/bankstander").join("osrs_backups").join(ALT));
+        assert_eq!(l.sync_dir, Path::new("/x/bankstander"));
+    }
+
+    #[test]
+    fn other_folder_backs_up_to_sync_dir() {
+        assert!(SaveTarget::for_folder(Path::new("/game/users/1"), None).is_none(), "needs the sync dir");
+        assert!(SaveTarget::for_folder(Path::new("/x/bankstander/current"), None).is_none(), "needs the sync dir");
+        let (t, _) = SaveTarget::for_folder(Path::new("/game/users/1"), Some(Path::new("/s"))).unwrap();
+        let SaveTarget::Folder { backup_dir, .. } = t else { panic!() };
+        assert_eq!(backup_dir, Path::new("/s").join("osrs_backups").join("pc-1"));
+    }
 
     /// The `src_tag` copy of `from`'s preferences2.dat as pushed over `to`'s `target_tag` one.
     fn moved(src_tag: &str, from: &AccountId, target_tag: &str, to: &AccountId) -> Vec<u8> {
@@ -1092,7 +1136,7 @@ mod tests {
         fs.put(&game_file(&l, &d, FileKind::Preferences2), b"p");
         fs.put(&cur_file(&l, &d, FileKind::EntrySwaps), b"swaps");
         fs.fail_reads_under(&cur_file(&l, &d, FileKind::EntrySwaps));
-        let rep = push(&fs, &l, &PushSource::Each, &[d.clone()], now()).unwrap();
+        let rep = push(&fs, &l, &PushSource::Each, std::slice::from_ref(&d), now()).unwrap();
         assert!(fs.get(&game_file(&l, &d, FileKind::EntrySwaps)).is_none(), "nothing created");
         let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
         assert!(bad.iter().any(|t| t.starts_with("FAILED to read ") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
@@ -2539,24 +2583,14 @@ mod tests {
             }
             let last = rep.lines.last().unwrap();
             assert!(!last.ok);
-            assert!(!last.text.contains("Push"), "{}", last.text);
-            let names = format!("{}, {}, {}", bk("entryswaps"), bk("entryswapsalt"), bk("preferences2"));
-            let restored = if done.is_empty() { String::new() } else { format!("; restored {}", done.join(", ")) };
-            assert_eq!(
-                last.text,
-                format!("{key}: restore stopped at {stopped}{restored}. Your previous files are in osrs_backups/{key}/ ({names}). Don't push until this is fixed.")
-            );
-            assert!(matches!(&last.subject, Some(Subject::RestoreStopped { file, .. }) if file == stopped));
+            assert_eq!(last.text, format!("{key}: restore stopped at {stopped}"));
+            let names = [bk("entryswaps"), bk("entryswapsalt"), bk("preferences2")];
+            let Some(Subject::RestoreStopped { account, file, done: written, backups: made }) = &last.subject else { panic!("{last:?}") };
+            assert_eq!((account, file.as_str(), written, made.as_slice()), (&a(), stopped, &done.iter().map(|d| d.to_string()).collect::<Vec<_>>(), &names[..]));
             assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Restored { .. }))));
             // The backups it names hold the old copy.
             assert_eq!(f.0.get(&format!("{}{}", backups(&a()), bk("preferences2"))).unwrap(), bytes("cur", &a(), FileKind::Preferences2));
         }
-        // Nothing to back up: it says so instead.
-        let gone = AccountId::new(Place::U0, "42");
-        assert_eq!(
-            restore_stopped_text("X", &gone, "entryswaps.dat", &[], &[]),
-            "X: restore stopped at entryswaps.dat. The copy had none of these files before. Don't push until this is fixed."
-        );
     }
 
     #[test]

@@ -358,9 +358,7 @@ mod tests {
     use osrs_formats::SwapLine;
     use osrs_sync::{AccountId, MemFs, Place};
 
-    const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
-    const SWAPS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat");
-    const SWAPS_ALT: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat");
+    use crate::test_support::{PREFS, SWAPS, SWAPS_ALT};
     const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
 
     fn now() -> NaiveDateTime {

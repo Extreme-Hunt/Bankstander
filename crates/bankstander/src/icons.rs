@@ -31,7 +31,14 @@ const FUTURE_SKEW: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_ICON_SIDE: u32 = 64;
 
 /// Gets an item's PNG by id (RuneLite; tests use their own).
-type Fetch = fn(i32) -> Result<Vec<u8>, IconError>;
+pub(crate) type Fetch = fn(i32) -> Result<Vec<u8>, IconError>;
+
+/// The fetch of tests, which never go to the network: an icon not cached fails as if
+/// offline.
+#[cfg(test)]
+pub(crate) fn offline(_: i32) -> Result<Vec<u8>, IconError> {
+    Err(IconError::Failed("no network in tests".into()))
+}
 
 /// An icon waiting for a worker.
 struct Waiting {
@@ -115,13 +122,9 @@ impl Drop for Icons {
 }
 
 impl Icons {
-    /// Starts the worker threads; icons are cached under `cache_dir/item-icons`.
-    pub fn new(cache_dir: &Path) -> Icons {
-        // Tests never go to the network: an icon not cached fails as if offline.
-        #[cfg(test)]
-        let fetch: Fetch = |_| Err(IconError::Failed("no network in tests".into()));
-        #[cfg(not(test))]
-        let fetch: Fetch = osrs_items::fetch_icon;
+    /// Starts the worker threads; icons are cached under `cache_dir/item-icons` and an
+    /// icon not cached is got with `fetch` (the app: `osrs_items::fetch_icon`).
+    pub fn new(cache_dir: &Path, fetch: Fetch) -> Icons {
         Icons::with_fetch(cache_dir, fetch, WORKERS)
     }
 
@@ -669,7 +672,7 @@ mod tests {
     #[test]
     fn failed_icon_is_retried_after_a_while() {
         let dir = tmp_dir("icons-retry");
-        let mut icons = Icons::new(&dir);
+        let mut icons = Icons::new(&dir, crate::icons::offline);
         let ctx = egui::Context::default();
         let db = db_of(5295);
         icons.failed.insert(5295, Instant::now());
@@ -728,7 +731,7 @@ mod tests {
         let dir = tmp_dir("icons-old");
         std::fs::create_dir_all(dir.join("icons")).unwrap();
         std::fs::write(dir.join("icons").join("Ranarr_seed_5.png"), b"x").unwrap();
-        let _icons = Icons::new(&dir);
+        let _icons = Icons::new(&dir, crate::icons::offline);
         for _ in 0..200 {
             if !dir.join("icons").exists() {
                 break;

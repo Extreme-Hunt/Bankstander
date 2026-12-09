@@ -159,7 +159,7 @@ pub fn save_cache(db: &ItemDb, path: &Path) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let json = serde_json::to_vec(&db.items).map_err(|e| io::Error::new(io::ErrorKind::Other, e))?;
+    let json = serde_json::to_vec(&db.items).map_err(io::Error::other)?;
     // Write to a sibling temp file then rename, so a crash can't leave a torn cache.
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");

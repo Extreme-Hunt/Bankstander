@@ -143,6 +143,7 @@ impl BankState {
     }
 
     /// Rows of the open tag's grid: down to the last used row, plus one free row.
+    #[cfg(test)]
     pub fn rows(&self) -> i32 {
         rows_of(&self.open_tag().map(|t| placements(&t.items)).unwrap_or_default())
     }

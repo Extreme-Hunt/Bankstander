@@ -50,7 +50,7 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
 /// copy. Folders that aren't account keys (opened plain folders back up into
 /// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the names.
 pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
-    let root = l.sync_dir.join("osrs_backups");
+    let root = l.backups_root();
     let keys = fs.list_dir(&root).unwrap_or_default();
     let has_backup = |a: &AccountId| {
         let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();

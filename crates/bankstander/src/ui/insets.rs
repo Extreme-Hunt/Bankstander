@@ -1,4 +1,6 @@
 //! Keeping the UI clear of the status bar, display cutout and navigation bar.
+//! Only Android reads insets; the desktop build uses [`shrink`] with none.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
 use eframe::egui::{pos2, Rect, Vec2};
 

@@ -93,12 +93,9 @@ impl BankView {
             return None;
         }
         if f == PickFor::NewTag {
-            if !self.exp.add_tag {
-                widgets::badge(ui, "experimental");
-            }
             let w = ui.available_width();
             text_input::field(ui, "bank-new-tag", &mut self.new_tag_name, "Tag name", w);
-            ui.label(RichText::new("Then tap an item for the tag's icon.").small().color(theme::MUTED));
+            widgets::muted(ui, "Then tap an item for the tag's icon.");
         }
         let id = self.picker.ui(ui, items)?;
         match f {
@@ -168,7 +165,7 @@ impl BankView {
             } else {
                 "The first option is the left-click. Drag to reorder, tap to deprioritise; hold or right-click for more.".to_owned()
             };
-            ui.label(RichText::new(hint).small().color(theme::MUTED));
+            widgets::muted(ui, hint);
             ui.separator();
             if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
                 edit = Some(e);
@@ -179,7 +176,7 @@ impl BankView {
                 self.swap_text.clear();
             }
             if self.new_swap {
-                ui.label(RichText::new("Tap the option that should come first:").small().color(theme::MUTED));
+                widgets::muted(ui, "Tap the option that should come first:");
                 ui.horizontal_wrapped(|ui| {
                     let kinds = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
                     let options = kinds.into_iter().flat_map(|k| st::options_for(items.menus, f, &name, k));

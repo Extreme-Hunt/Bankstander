@@ -78,15 +78,15 @@ impl GroundView {
 
     pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
-        let Some(session) = session else { return note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
+        let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let name = FileKind::Preferences2.file_name();
         let prefs = match session.prefs() {
             Parsed::Ok(p) => p,
             Parsed::Locked(r) => {
                 let text = format!("{name} is not understood, so its hidden ground items can't be shown ({r}). Pull and push still copy it.");
-                return note(ui, RichText::new(text).color(theme::DANGER));
+                return widgets::note(ui, RichText::new(text).color(theme::DANGER));
             }
-            Parsed::Missing => return note(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),
+            Parsed::Missing => return widgets::note(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),
         };
         let mut op = None;
         let hidden = prefs.hidden_ground_items();
@@ -107,7 +107,7 @@ impl GroundView {
             } else {
                 format!("{} of {}", shown.len(), count_label(hidden.len(), "hidden name"))
             };
-            ui.label(RichText::new(format!("{summary}. Hold or right-click a name for more.")).small().color(theme::MUTED));
+            widgets::muted(ui, format!("{summary}. Hold or right-click a name for more."));
             ui.separator();
             if shown.is_empty() {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
@@ -235,13 +235,6 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     op
-}
-
-/// A message in place of the editor.
-fn note(ui: &mut Ui, text: RichText) {
-    Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.label(text);
-    });
 }
 
 #[cfg(test)]

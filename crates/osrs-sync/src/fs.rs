@@ -24,8 +24,8 @@ pub trait Fs {
     /// The names in directory `p` (files and folders, no `.`/`..`), in no set order.
     fn list_dir(&self, p: &Path) -> io::Result<Vec<String>>;
     /// Removes folder `p` and everything in it. Only `ops::delete_account` calls this,
-    /// after checking that `p` is exactly an account's `users/<id>` folder or its
-    /// `current/<key>` copy folder.
+    /// after checking that `p` is exactly an account's `users/<id>` folder, its
+    /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
     /// Whether the root access this `Fs` needs works: `su` runs and is allowed. Plain file
     /// access needs none (`true`). Root access asks once and remembers the answer.

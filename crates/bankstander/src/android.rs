@@ -103,7 +103,7 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> j
 
 /// The look's arguments as Java takes them after the fonts folder: `ppp, titlePx,
 /// textPx, widthPx, padPx, touchPx, dim` (`None`: zeros, so Java picks its defaults).
-fn look_args(look: Option<&crate::text_input::DialogLook>) -> [JValue<'static, 'static>; 7] {
+fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, 'static>; 7] {
     let (ppp, title_px, text_px, width, pad, touch, dim) = look.map_or((0.0, 0.0, 0.0, 0, 0, 0, 0.0), |l| {
         (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px, l.dim)
     });
@@ -192,7 +192,7 @@ pub fn keyboard_px() -> i32 {
 
 /// Opens the native add dialog (see `add_dialog`) with `query` in its box; its rows
 /// come with [`set_add_rows`]. Returns false if it could not be opened.
-pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Option<&crate::text_input::DialogLook>) -> bool {
+pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Option<&crate::native_bus::DialogLook>) -> bool {
     with_bridge("showAddDialog", |env, b, class| {
         let title = env.new_string(title)?;
         let hint = env.new_string(hint)?;
@@ -274,7 +274,7 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
 }
 
 /// The oldest queued event of a native field or add dialog in its wire form (see
-/// `text_input::decode`).
+/// `native_bus::decode`).
 pub fn poll_text_input() -> Option<String> {
     with_bridge("poll", |env, _, class| {
         let obj = env.call_static_method(class, "poll", "()Ljava/lang/String;", &[])?.l()?;

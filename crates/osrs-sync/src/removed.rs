@@ -78,7 +78,7 @@ mod tests {
         // Written back sorted by key, one per line; the junk is dropped.
         let set = BTreeSet::from([pc_a(), c(), a()]);
         write(&fs, &l, &set).unwrap();
-        let mut keys = vec![a().key(), c().key(), pc_a().key()];
+        let mut keys = [a().key(), c().key(), pc_a().key()];
         keys.sort();
         assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), format!("{}\n", keys.join("\n")));
         assert_eq!(read(&fs, &l), set);

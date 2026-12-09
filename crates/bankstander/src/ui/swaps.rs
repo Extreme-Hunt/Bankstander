@@ -180,8 +180,8 @@ pub struct SwapsView {
     state: SwapsState,
     lines: LineEditor,
     new_swap: NewSwap,
-    /// Where the scrolling list was drawn last frame.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Where the scrolling list was drawn last frame (tests aim at it).
+    #[cfg(test)]
     list_rect: Option<Rect>,
 }
 
@@ -224,7 +224,7 @@ impl SwapsView {
     /// The tabs and a message in place of the editor.
     fn problem(&mut self, ui: &mut egui::Ui, text: RichText) {
         egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 0 }).show(ui, |ui| self.tabs(ui));
-        note(ui, text);
+        widgets::note(ui, text);
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
@@ -263,7 +263,12 @@ impl SwapsView {
                 // Room to scroll an option field up above the phone's keyboard while typing.
                 ui.add_space(text_input::keyboard_room(ui.ctx()));
             });
-            self.list_rect = Some(out.inner_rect);
+            #[cfg(test)]
+            {
+                self.list_rect = Some(out.inner_rect);
+            }
+            #[cfg(not(test))]
+            let _ = out;
         });
         self.lines.overlay(ui, f);
         self.new_swap.add_dialog(ui.ctx(), f, db, icons);
@@ -411,7 +416,7 @@ impl NewSwap {
                 "Its menu in the game's order. The first is the left-click; options you remove keep the game's order after these."
             };
             ui.add_space(4.0);
-            ui.label(RichText::new(hint).small().color(theme::MUTED));
+            widgets::muted(ui, hint);
             let available = unused(self.menu.clone(), &self.order);
             if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available) {
                 e.apply_to(&mut self.order);
@@ -557,7 +562,7 @@ impl OptionList {
         self.rows = rows;
         self.shown = shown;
         ui.add_space(6.0);
-        ui.label(RichText::new("Available options").small().color(theme::MUTED));
+        widgets::muted(ui, "Available options");
         ui.horizontal_wrapped(|ui| {
             for s in available {
                 if widgets::chip(ui, s, ChipKind::Normal, false).clicked() {
@@ -660,11 +665,6 @@ impl LineEditor {
         self.drag = None;
         self.list.reset();
         self.heights.clear();
-    }
-
-    /// Is an option being dragged?
-    pub fn dragging(&self) -> bool {
-        self.drag.is_some() || self.list.drag.is_some()
     }
 
     /// The hit area of line `i`'s name, which opens the line's menu.
@@ -851,26 +851,14 @@ impl LineEditor {
     }
 }
 
-/// A message in place of the editor.
-fn note(ui: &mut egui::Ui, text: RichText) {
-    egui::Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
-        ui.label(text);
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osrs_sync::{AccountId, Layout, MemFs, Place, SaveTarget};
 
-    const SWAPS: &[u8] = include_bytes!("../../../osrs-formats/tests/fixtures/swaps_u0.dat");
+    use crate::test_support::{session_with, SWAPS};
 
     fn session(swaps: &[u8]) -> Session {
-        let fs = MemFs::new();
-        let l = Layout::android_default();
-        let base = AccountId::fixture(Place::U0).base(&l).unwrap().to_string_lossy().replace('\\', "/");
-        fs.put(&format!("{base}/{}", FileKind::EntrySwaps.file_name()), swaps);
-        Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)))
+        session_with(&[(FileKind::EntrySwaps, swaps)])
     }
 
     fn themed() -> egui::Context {
@@ -882,7 +870,7 @@ mod tests {
 
     fn frame(view: &mut SwapsView, s: &mut Session) {
         let ctx = themed();
-        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
     }
 
     #[test]
@@ -916,7 +904,7 @@ not a swap file
         let mut view = SwapsView::default();
         let ctx = themed();
         for t in [0.1, 0.2] {
-            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         }
         let hit = ctx.read_response(view.lines.name_id(0)).expect("line 0's name is drawn").rect;
         assert!(hit.height() >= widgets::min_touch(), "{hit:?}");
@@ -951,7 +939,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
-            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"))));
+            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         };
         run(&mut view, &mut s, vec![]);
         run(&mut view, &mut s, vec![]); // chips are laid out from the previous frame
@@ -985,7 +973,7 @@ Zaff,Trade,Talk-to
         let mut view = SwapsView::default();
         let ctx = themed();
         let db = ItemDb::default();
-        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"));
+        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline);
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
@@ -1018,7 +1006,7 @@ Zaff,Trade,Talk-to
         let mut view = SwapsView::default();
         let ctx = themed();
         let db = ItemDb::default();
-        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-bench"));
+        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-bench"), crate::icons::offline);
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session| {
             t += 1.0;

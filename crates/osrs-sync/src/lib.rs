@@ -12,9 +12,11 @@ pub use backup::{backup, list_backups, parse_backup_name, BackupSet};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
 pub use fs::{FileInfo, Fs, LocalFs};
-pub use layout::{is_account_id, AccountId, FileKind, Layout, Place, FIXTURE_IDS};
+pub use layout::{is_account_id, AccountId, FileKind, Layout, Place};
+#[cfg(any(test, feature = "testing"))]
+pub use layout::FIXTURE_IDS;
 pub use rootfs::RootFs;
 pub use ops::{
-    delete_account, delete_plan, force_close_game, restore, restore_stopped_text, DeleteParts, DeletePlan, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
+    delete_account, delete_plan, force_close_game, restore, DeleteParts, DeletePlan, pull, pull_pc, push, push_pc, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
     SaveTarget, StatusRow,
 };

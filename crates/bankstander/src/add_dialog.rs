@@ -11,7 +11,7 @@
 //! On desktop it is an egui modal (see `widgets::modal`). On Android it is a native
 //! dialog (`AndroidUi.showAddDialog`): the rows are pushed to it whenever they change,
 //! and its typing, row taps and close come back through the text fields' event queue
-//! (see `text_input::decode`). A tap names its row by item id and label rather than by
+//! (see `native_bus::decode`). A tap names its row by item id and label rather than by
 //! position, so a tap on a row list that Rust has since replaced still finds its row
 //! (or none, and is dropped) instead of hitting whatever now sits at that position.
 
@@ -81,8 +81,9 @@ trait Native {
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
     /// Replaces its rows.
     fn set_rows(&mut self, key: u64, rows: &[AddRow]);
-    /// Closes it without reporting back (its owner is gone).
-    #[allow(dead_code)]
+    /// Closes it without reporting back (its owner is gone). Only Android has one to
+    /// close.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn close(&mut self, key: u64);
 }
 
@@ -92,7 +93,7 @@ struct Android;
 #[cfg(target_os = "android")]
 impl Native for Android {
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
-        crate::android::show_add_dialog(key, title, hint, query, text_input::look().as_ref())
+        crate::android::show_add_dialog(key, title, hint, query, crate::native_bus::look().as_ref())
     }
     fn set_rows(&mut self, key: u64, rows: &[AddRow]) {
         crate::android::set_add_rows(key, rows);
@@ -152,7 +153,7 @@ impl AddDialog {
     fn forget(&mut self) {
         let Some(o) = self.open.take() else { return };
         if o.started {
-            text_input::requests().forget(o.key);
+            crate::native_bus::requests().forget(o.key);
             #[cfg(target_os = "android")]
             Android.close(o.key);
         }
@@ -167,11 +168,11 @@ impl AddDialog {
         let mut events = Vec::new();
         if !o.started {
             o.started = true;
-            if text_input::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query) {
-                text_input::requests().finish(key, None);
+            if crate::native_bus::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query) {
+                crate::native_bus::requests().finish(key, None);
             }
         }
-        let mut reqs = text_input::requests();
+        let mut reqs = crate::native_bus::requests();
         for (id, label) in reqs.take_taps(key) {
             if let Some(i) = rows.iter().position(|r| r.id == id && r.label == label) {
                 events.push(AddEvent::Tapped(i));
@@ -356,7 +357,7 @@ mod tests {
         assert_eq!(d.show_native(&mut native, &first), vec![]);
         let key = native.shown[0].0;
         assert_eq!(native.shown, vec![(key, "Add to farming".into(), "Type a name.".into(), String::new())]);
-        let wire = |s: &str| assert!(text_input::requests().deliver(&format!("{}:{s}", key as i64)));
+        let wire = |s: &str| assert!(crate::native_bus::requests().deliver(&format!("{}:{s}", key as i64)));
         assert_eq!(native.pushes, vec![first.clone()]);
         // The same rows again are not sent again; changed ones are.
         d.show_native(&mut native, &first);
@@ -377,7 +378,7 @@ mod tests {
         wire("4");
         assert_eq!(d.show_native(&mut native, &now), vec![AddEvent::Tapped(0), AddEvent::Closed]);
         assert!(!d.is_open());
-        assert!(!text_input::requests().is_pending(key));
+        assert!(!crate::native_bus::requests().is_pending(key));
         assert_eq!(native.shown.len(), 1, "opened once");
     }
 
@@ -388,15 +389,15 @@ mod tests {
         d.open("native-drop-test", "Add", "Hint");
         d.show_native(&mut native, &[]);
         let old = native.shown[0].0;
-        assert!(text_input::requests().is_pending(old));
+        assert!(crate::native_bus::requests().is_pending(old));
         // Typing and a tap that were queued but never shown.
-        let wire = |key: u64, s: &str| text_input::requests().deliver(&format!("{}:{s}", key as i64));
+        let wire = |key: u64, s: &str| crate::native_bus::requests().deliver(&format!("{}:{s}", key as i64));
         wire(old, "2ran");
         wire(old, "3:Hide “ran”");
         drop(d);
-        assert!(!text_input::requests().is_pending(old), "forgotten");
-        assert_eq!(text_input::requests().take_live(old), None);
-        assert_eq!(text_input::requests().take_taps(old), vec![]);
+        assert!(!crate::native_bus::requests().is_pending(old), "forgotten");
+        assert_eq!(crate::native_bus::requests().take_live(old), None);
+        assert_eq!(crate::native_bus::requests().take_taps(old), vec![]);
         // The old dialog's close arriving late reaches nothing.
         wire(old, "4");
         let mut d = AddDialog::default();
@@ -413,7 +414,7 @@ mod tests {
         assert_eq!(d.show_native(&mut native, &[]), vec![AddEvent::Closed]);
         // A closed dialog dropped has nothing to forget.
         drop(d);
-        assert!(!text_input::requests().is_pending(new));
+        assert!(!crate::native_bus::requests().is_pending(new));
     }
 
     #[test]

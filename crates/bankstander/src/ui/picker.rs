@@ -121,11 +121,11 @@ impl Picker {
             return None;
         }
         if self.query.trim().is_empty() {
-            ui.label(RichText::new("Type a name, then tap a result.").small().color(theme::MUTED));
+            widgets::muted(ui, "Type a name, then tap a result.");
             return None;
         }
         let results = self.search.ids(items.db, &self.query).to_vec();
-        ui.label(RichText::new(format!("{} results", results.len())).small().color(theme::MUTED));
+        widgets::muted(ui, format!("{} results", results.len()));
         // The rows scroll with the panel around them (see `BankView::picker_ui`).
         let mut out = None;
         for id in results {
