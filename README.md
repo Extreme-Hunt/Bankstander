@@ -16,15 +16,13 @@ Crates:
 
 ## Desktop (Windows)
 
-From Git Bash, put rustup's tools first on `PATH`: this PC also has a standalone GNU
-Rust in `C:\Program Files`, and its `cargo` fails to link the workspace (`-lgcc`).
-`rust-toolchain.toml` picks rustup's stable MSVC toolchain, but only rustup's `cargo`
-reads it.
+Build with rustup's `cargo` (any shell): `rust-toolchain.toml` picks the stable MSVC
+toolchain. The GNU toolchain can't link the workspace (`-lgcc`).
 
 ```sh
-PATH="$HOME/.cargo/bin:$PATH" cargo test --workspace     # about a minute warm
-PATH="$HOME/.cargo/bin:$PATH" cargo run -p bankstander   # starts on the Sync screen
-PATH="$HOME/.cargo/bin:$PATH" cargo run -p bankstander -- current/<place>-<id>   # or open a folder
+cargo test --workspace     # about a minute warm
+cargo run -p bankstander   # starts on the Sync screen
+cargo run -p bankstander -- current/<place>-<id>   # or open a folder
 ```
 
 There is no CI (the repo has no remote): run the whole suite before each commit.

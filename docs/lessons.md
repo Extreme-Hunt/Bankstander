@@ -4,10 +4,9 @@ Patterns learned on this project, to avoid repeating its mistakes.
 
 ## Toolchain
 
-- **Put rustup first on PATH.** This PC also has a standalone GNU Rust in
-  `C:\Program Files\Rust stable GNU`, and Git Bash finds its `cargo` first. It fails to
-  link the workspace (`-lgcc`). Always run `PATH="$HOME/.cargo/bin:$PATH" cargo …`.
-  `rust-toolchain.toml` can't help here: only rustup's cargo reads it.
+- **Use rustup's cargo, MSVC only.** The standalone GNU Rust that used to shadow it on
+  PATH was uninstalled (2026-12-10); plain `cargo` is rustup's. The GNU toolchain fails to
+  link the workspace (`-lgcc`), so never point this repo at it.
 - **`ANDROID_SDK_HOME` points at the old adb folder.** Unset it and set
   `ANDROID_USER_HOME` before sdkmanager or cargo-apk, or they write into `C:\Android`.
 - **`cargo apk build` needs `--lib`.** Without it cargo-apk also builds the desktop
