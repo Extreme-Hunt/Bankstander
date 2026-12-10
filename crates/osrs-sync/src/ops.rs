@@ -2,7 +2,7 @@ use crate::accounts::{discover, with_name_of};
 use crate::backup::{BackupSet, BackupTo};
 use crate::fs::{FileInfo, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ pub enum Subject {
     BackedUp { name: String, to: PathBuf, made: bool },
     /// A restore wrote `files` (game file names) from `account`'s backups made `at` into
     /// its copy, `current/<key>/`.
-    Restored { account: AccountId, files: Vec<String>, at: NaiveDateTime },
+    Restored { account: AccountId, files: Vec<String>, at: DateTime<Utc> },
     /// A restore into `account`'s copy stopped when writing `file` failed, after writing
     /// `done`; `backups` are the names of the backups it made of the copy's files first.
     RestoreStopped { account: AccountId, file: String, done: Vec<String>, backups: Vec<String> },
@@ -71,8 +71,8 @@ pub enum Subject {
     /// file from `osrs_backups/<key>/` (see `retention`).
     Pruned { account: AccountId, kind: FileKind, files: Vec<String> },
     /// Backup retention deleted none of `account`'s `kind` backups: the one this
-    /// operation made is not among the newest N by name, so the clock looks set back
-    /// (pruning would delete it next time).
+    /// operation made is not among the newest N by the instants their names say, so the
+    /// clock looks set back (pruning would delete it next time).
     PruneSkipped { account: AccountId, kind: FileKind },
 }
 
@@ -278,7 +278,7 @@ fn write_target(
     data: &[u8],
     label: &str,
     bk: BackupTo,
-    now: NaiveDateTime,
+    now: DateTime<Utc>,
     rep: &mut Report,
 ) -> bool {
     let name = from.name();
@@ -359,7 +359,7 @@ fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
 /// was missing, and the line says it was created. `from` names the source, `to` names
 /// `dst`.
 #[allow(clippy::too_many_arguments)]
-fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, bk: BackupTo, now: NaiveDateTime, rep: &mut Report, created: bool) {
+fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, bk: BackupTo, now: DateTime<Utc>, rep: &mut Report, created: bool) {
     let name = to.name();
     if !created && unchanged(fs, dst, data) {
         rep.ok(format!("Unchanged: {name} in {label}"));
@@ -377,7 +377,7 @@ fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str
 
 /// The round one operation's backups into `dir` share (see `BackupTo`), free for every
 /// one of `files`, from round `from` on; `None` (and reported) if `dir` can't be read.
-fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: NaiveDateTime, from: u32, rep: &mut Report) -> Option<BackupTo<'a>> {
+fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: DateTime<Utc>, from: u32, rep: &mut Report) -> Option<BackupTo<'a>> {
     match BackupTo::free(fs, dir, files, now, from) {
         Ok(bk) => Some(bk),
         Err(e) => {
@@ -453,7 +453,7 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
 /// doesn't have is skipped, and so is one that looks damaged (see `damaged`): the game
 /// may run and be writing it, and only then does the line say to close it. With none, it says why: none found, or all of them on
 /// `side` ("this phone", "this PC") removed.
-fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, side: &str, now: NaiveDateTime, rep: &mut Report) {
+fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, side: &str, now: DateTime<Utc>, rep: &mut Report) {
     if !fs.root_ok() {
         rep.fail(NO_ROOT.into());
         return;
@@ -511,7 +511,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(&AccountId) -> bool, sid
 
 /// Pulls every discovered phone account (u0, u10) to its own working copies, except
 /// removed ones.
-pub fn pull(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
+pub fn pull(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
     let mut rep = Report::default();
     pull_accounts(fs, l, |a| a.place.is_phone(), "this phone", now, &mut rep);
     crate::retention::after(fs, l, &mut rep);
@@ -520,7 +520,7 @@ pub fn pull(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refus
 
 /// Pulls every discovered PC account (except removed ones) to its own `current/<key>/`;
 /// nothing else in `current/` is touched.
-pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
+pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
     l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
     let mut rep = Report::default();
     pull_accounts(fs, l, |a| a.place == Place::Pc, "this PC", now, &mut rep);
@@ -544,7 +544,7 @@ fn push_to(
     src: &PushSource,
     to: &[AccountId],
     allowed: fn(Place) -> bool,
-    now: NaiveDateTime,
+    now: DateTime<Utc>,
 ) -> Result<Report, Refused> {
     // Without root nothing below can be read (the game check would say "running").
     if !fs.root_ok() {
@@ -668,7 +668,7 @@ fn push_to(
 }
 
 /// Pushes working copies to the phone accounts `to` (see `PushSource`).
-pub fn push(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: NaiveDateTime) -> Result<Report, Refused> {
+pub fn push(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: DateTime<Utc>) -> Result<Report, Refused> {
     with_retention(fs, l, push_to(fs, l, src, to, |p| p.is_phone(), now))
 }
 
@@ -681,7 +681,7 @@ fn with_retention(fs: &dyn Fs, l: &Layout, result: Result<Report, Refused>) -> R
 }
 
 /// Pushes working copies to the PC accounts `to`.
-pub fn push_pc(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: NaiveDateTime) -> Result<Report, Refused> {
+pub fn push_pc(fs: &dyn Fs, l: &Layout, src: &PushSource, to: &[AccountId], now: DateTime<Utc>) -> Result<Report, Refused> {
     l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
     with_retention(fs, l, push_to(fs, l, src, to, |p| p == Place::Pc, now))
 }
@@ -697,7 +697,7 @@ pub fn save_profile(
     l: &Layout,
     target: &SaveTarget,
     files: &[(FileKind, Vec<u8>)],
-    now: NaiveDateTime,
+    now: DateTime<Utc>,
 ) -> Result<Report, Refused> {
     with_retention(fs, l, save_files(fs, l, target, files, now))
 }
@@ -708,7 +708,7 @@ fn save_files(
     l: &Layout,
     target: &SaveTarget,
     files: &[(FileKind, Vec<u8>)],
-    now: NaiveDateTime,
+    now: DateTime<Utc>,
 ) -> Result<Report, Refused> {
     let mut rep = Report::default();
     match target {
@@ -1046,7 +1046,7 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// `a`'s own backups (see `check_set`) or the copy folder isn't exactly
 /// `<sync folder>/current/<key>`. Whether the copy is open with unsaved changes is the
 /// editor's check. Backup retention prunes afterwards (see `retention::after`).
-pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: NaiveDateTime) -> Result<Report, Refused> {
+pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>) -> Result<Report, Refused> {
     let mut rep = restore_files(fs, l, a, set, now)?;
     // The set it restored from is kept, however old.
     let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
@@ -1055,7 +1055,7 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Nai
 }
 
 /// [`restore`]'s reads, backups and writes.
-fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: NaiveDateTime) -> Result<Report, Refused> {
+fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>) -> Result<Report, Refused> {
     let dir = copy_dir_to_delete(l, a)?.ok_or_else(|| Refused::BadPath(l.current_copies(a)))?;
     check_set(l, a, set)?;
     let mut rep = Report::default();
@@ -1117,7 +1117,7 @@ fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: N
             "{}: restored {} from {} to {label}. Push to put them in the game.",
             a.key(),
             done.join(", "),
-            set.at.format("%Y-%m-%d %H:%M:%S")
+            crate::backup::shown_time(set.at)
         );
         let subject = Subject::Restored { account: a.clone(), files: done, at: set.at };
         rep.lines.push(ReportLine { ok: true, text, subject: Some(subject) });
@@ -1569,7 +1569,7 @@ mod tests {
                     from: End::Game { account: b(), name: "entryswaps.dat".into() },
                     to: End::Copy { account: b(), path: dst.clone() },
                 })));
-        let backup = l.backup_dir_for(&c()).join("entryswaps_20261203_100000.dat");
+        let backup = l.backup_dir_for(&c()).join("entryswaps_20261203_100000Z.dat");
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(backup.clone()))));
     }
 
@@ -1586,9 +1586,9 @@ mod tests {
         let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000.dat");
         let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
         assert!(line.text.starts_with("Backup already there: "), "{}", line.text);
-        assert!(!fs.paths().iter().any(|p| p.ends_with("entryswaps_20261203_100000.dat") && p.contains(&a().key())), "no new backup");
+        assert!(!fs.paths().iter().any(|p| p.ends_with("entryswaps_20261203_100000Z.dat") && p.contains(&a().key())), "no new backup");
         // The other files had none: they are backed up now.
-        let made = l.backup_dir_for(&a()).join("entryswapsalt_20261203_100000.dat");
+        let made = l.backup_dir_for(&a()).join("entryswapsalt_20261203_100000Z.dat");
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(made.clone()))));
     }
 
@@ -2035,7 +2035,7 @@ mod tests {
         let rep = save_profile(&fs, &l, &target, &files, now()).unwrap();
         assert_eq!(rep.failures, 0);
         assert_eq!(fs.get("/out/entryswaps.dat").unwrap(), b"abc");
-        assert_eq!(fs.get("/bk/entryswaps_20261203_100000.dat").unwrap(), b"old");
+        assert_eq!(fs.get("/bk/entryswaps_20261203_100000Z.dat").unwrap(), b"old");
         // current/<key>/ with game names.
         let cur = SaveTarget::current(&l, &b());
         fs.mkdir(&norm(&l.current_copies(&b())));
@@ -2539,8 +2539,10 @@ mod tests {
 
     // ---- Restore an account's copy from its backups (Task 12s) ----
 
-    fn at(s: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(s, "%Y%m%d_%H%M%S").unwrap()
+    /// The instant a backup name's time `s` says: `YYYYmmdd_HHMMSS` (old: local time) or
+    /// `YYYYmmdd_HHMMSSZ` (UTC).
+    fn at(s: &str) -> DateTime<Utc> {
+        crate::backup::parse_backup_name(&format!("entryswaps_{s}.dat")).unwrap().1
     }
 
     /// `a`'s backups of entryswaps.dat and preferences2.dat made at `ts`.
@@ -2573,8 +2575,8 @@ mod tests {
         assert_eq!(
             texts,
             vec![
-                format!("backed up entryswaps.dat -> osrs_backups/{key}/entryswaps_20261203_100000.dat"),
-                format!("backed up preferences2.dat -> osrs_backups/{key}/preferences2_20261203_100000.dat"),
+                format!("backed up entryswaps.dat -> osrs_backups/{key}/entryswaps_20261203_100000Z.dat"),
+                format!("backed up preferences2.dat -> osrs_backups/{key}/preferences2_20261203_100000Z.dat"),
                 format!("Restored entryswaps.dat to current/{key}/"),
                 format!("Restored preferences2.dat to current/{key}/"),
                 format!("{key}: restored entryswaps.dat, preferences2.dat from 2026-12-01 12:00:00 to current/{key}/. Push to put them in the game."),
@@ -2587,7 +2589,7 @@ mod tests {
         );
         assert_eq!(
             rep.lines[0].subject,
-            Some(Subject::BackedUp { name: "entryswaps.dat".into(), to: l.backup_dir_for(&a()).join("entryswaps_20261203_100000.dat"), made: true })
+            Some(Subject::BackedUp { name: "entryswaps.dat".into(), to: l.backup_dir_for(&a()).join("entryswaps_20261203_100000Z.dat"), made: true })
         );
         // The restored set's own files are untouched.
         assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
@@ -2602,7 +2604,7 @@ mod tests {
         restore(&fs, &l, &a(), &set, now()).unwrap();
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
             let stem = k.file_name().trim_end_matches(".dat");
-            let new_backup = format!("{}{stem}_20261203_100000.dat", backups(&a()));
+            let new_backup = format!("{}{stem}_20261203_100000Z.dat", backups(&a()));
             assert_eq!(fs.get(&new_backup).unwrap(), bytes("cur", &a(), k), "the old copy is kept");
             assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k), "the copy is restored");
         }
@@ -2671,21 +2673,21 @@ mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         // The set being restored was made in this very second (now()).
-        put_set(&fs, &a(), "20261203_100000", "bk");
-        let set = set_at(&fs, &l, &a(), "20261203_100000");
+        put_set(&fs, &a(), "20261203_100000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261203_100000Z");
         let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let dir = backups(&a());
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
             let stem = k.file_name().trim_end_matches(".dat");
-            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
-            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000_2.dat")).unwrap(), bytes("cur", &a(), k), "a name of its own");
+            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
+            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z_2.dat")).unwrap(), bytes("cur", &a(), k), "a name of its own");
             assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
         }
         // Restored again in the same second: _3, still nothing overwritten.
         restore(&fs, &l, &a(), &set, now()).unwrap();
-        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000_3.dat")).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
-        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000_2.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_3.dat")).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
     }
 
     #[test]
@@ -2769,7 +2771,7 @@ mod tests {
     #[test]
     fn restore_stops_at_first_write_failure() {
         let key = a().key();
-        let bk = |stem: &str| format!("{stem}_20261203_100000.dat");
+        let bk = |stem: &str| format!("{stem}_20261203_100000Z.dat");
         for (fail, done, stopped) in [(1, vec![], "entryswaps.dat"), (2, vec!["entryswaps.dat"], "entryswapsalt.dat")] {
             let (fs, l) = seeded();
             seed_current(&fs, &l, "cur");
@@ -2805,7 +2807,7 @@ mod tests {
         seed_current(&fs, &l, "cur");
         // Only one file's round-1 name is taken at now(): every file of the next
         // operation goes to round 2, so each listed set is one operation's.
-        let ts = "20261203_100000";
+        let ts = "20261203_100000Z";
         fs.put(&format!("{}entryswaps_{ts}.dat", backups(&a())), b"earlier");
         let rep = pull(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2877,7 +2879,7 @@ mod tests {
         // a and b each have more entryswaps.dat backups than N.
         let rep = pull(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made = format!("{}entryswaps_20261203_100000.dat", backups(&a()));
+        let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&old[2..], std::slice::from_ref(&made)].concat(), "the 2 oldest went");
         assert_eq!(swaps_backups(&fs, &b()).len(), 5);
         let name = |p: &String| p.rsplit('/').next().unwrap().to_string();
@@ -2943,7 +2945,7 @@ mod tests {
         keep_last(&fs, &l, 5);
         let rep = pull(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made = format!("{}entryswaps_20261203_100000.dat", backups(&a()));
+        let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&[made][..], &later[..]].concat(), "none deleted");
         let skipped: Vec<&ReportLine> = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::PruneSkipped { .. }))).collect();
         assert_eq!(skipped.len(), 1, "{:#?}", rep.lines);
@@ -2952,7 +2954,7 @@ mod tests {
         assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Pruned { .. }))), "{:#?}", rep.lines);
         // With the clock right again, the next run's backup is the newest: the oldest go.
         seed_current(&fs, &l, "newer");
-        let rep = pull(&fs, &l, chrono::NaiveDate::from_ymd_opt(2027, 2, 1).unwrap().and_hms_opt(9, 0, 0).unwrap()).unwrap();
+        let rep = pull(&fs, &l, chrono::NaiveDate::from_ymd_opt(2027, 2, 1).unwrap().and_hms_opt(9, 0, 0).unwrap().and_utc()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(swaps_backups(&fs, &a()).len(), 5);
         assert!(!swaps_backups(&fs, &a()).contains(&later[0]));

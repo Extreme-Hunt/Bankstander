@@ -9,6 +9,6 @@ publish = false
 testing = []
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 osrs-formats = { path = "../osrs-formats" }
 log = "0.4"

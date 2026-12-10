@@ -134,7 +134,7 @@ pub fn display_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
 pub(crate) mod tests {
     use super::*;
     use crate::fs::MemFs;
-    use chrono::{NaiveDate, NaiveDateTime};
+    use chrono::{DateTime, NaiveDate, Utc};
     use std::path::{Path, PathBuf};
 
     pub const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
@@ -170,8 +170,8 @@ pub(crate) mod tests {
         }
     }
 
-    pub fn now() -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(10, 0, 0).unwrap()
+    pub fn now() -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(2026, 12, 3).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc()
     }
 
     pub fn layout() -> Layout {

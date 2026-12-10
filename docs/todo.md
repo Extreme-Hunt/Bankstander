@@ -16,6 +16,8 @@ git ignores.
 - [x] R8 Drafts of unsaved edits
 - [x] R9 Backup retention
 - [ ] R10 Clean the git history (controller, after all merges)
+- [x] UTC backup names (2026-12-10, fixes P10): new names `…_YYYYMMDD_HHMMSSZ[_N].dat`,
+  old local names still read; ordering by UTC instant, display in local time
 
 ## Bankstander (2026-12-02), done
 

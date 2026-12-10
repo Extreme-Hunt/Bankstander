@@ -603,7 +603,7 @@ fn with_sync_content(app: &mut App) {
             fs.put(&l.current_path(&a, k).to_string_lossy(), b"old");
         }
     }
-    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap();
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap().and_utc();
     let report = osrs_sync::pull(&fs, &l, at).unwrap();
     let status = FileKind::ALL
         .iter()

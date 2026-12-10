@@ -65,6 +65,8 @@ The editor makes these changes easy and visual, on the phone and on the PC, and 
 
 The user folder IDs are fixed per account. They should be configurable. Files written as root must take the owner and group of their folder, mode 600, then `restorecon`. Backups go to `osrs_backups/<u0|u10|pc>/<name>_<YYYYmmdd_HHMMSS>[_N].dat`.
 
+> **2026-12-10:** backup names now hold UTC with a `Z` (`<name>_<YYYYmmdd_HHMMSS>Z[_N].dat`). Old names without the `Z` still read, as local time, and the app shows every backup time in local time. This fixes the DST ordering problem (P10). See the accounts spec, "What the backups are".
+
 ### `entryswaps.dat` / `entryswapsalt.dat` (text)
 
 - **Layout:** the first line is a format version (`1`). Each following line is `Name,Option1,Option2,...`. The first option is the left-click action. The client writes LF line endings, and the editor writes LF with a final newline.

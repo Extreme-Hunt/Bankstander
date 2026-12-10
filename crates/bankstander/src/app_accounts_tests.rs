@@ -1056,6 +1056,22 @@ fn main_with_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     (h, fs, l)
 }
 
+/// A backup named in UTC (`…Z.dat`, since 2026-12-10) is listed in the device's local
+/// time, in order with the old local-time names.
+#[test]
+fn backups_named_in_utc_show_local_time() {
+    let (mut h, fs, l) = main_with_backups("acct-backups-utc");
+    let main = AccountId::fixture(Place::U0);
+    fs.put(&backup_file(&l, &main, "entryswaps_20261208_120000Z.dat"), SWAPS);
+    press_label(&mut h, "Refresh");
+    wait_idle(&mut h);
+    show_backups(&mut h, "Test Main · u0");
+    let utc = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc();
+    let local = utc.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string();
+    let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}")).rect());
+    assert!(row(&h, &local).top() < row(&h, "2026-12-07 18:52:04").top(), "newest first");
+}
+
 /// Presses "Backups…" on `label`'s row and waits for the list.
 fn show_backups(h: &mut AppHarness, label: &str) {
     press_label(h, &format!("Show backups of {label}"));

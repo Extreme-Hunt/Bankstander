@@ -33,6 +33,7 @@ bankstander/
 - On the phone the app needs root `su` (Magisk or KernelSU); grant the root prompt
 - Magisk: if root can't see files under `/storage/emulated/0`, set Magisk → Settings → Mount Namespace Mode → **Global**
 - Backups are timestamped and never overwritten (a second backup in the same second gets a `_2`, `_3`, … suffix), stored in `osrs_backups/<place>-<id>/`; one is skipped when the newest backup of that file already holds the same bytes
+- Backup names hold UTC, marked with a `Z` (`preferences2_20261025_013000Z.dat`), so clocks going back can't make a later backup sort as older; older names without the `Z` are local time and still read as such; the app shows every backup time in local time
 - Keep backups (Sync screen): "Forever" (the default) deletes none; "The last N" (N at least 5, kept in `backup-retention.txt` in the sync folder) asks before deleting the backups beyond N, then Pull, Push, Save and Restore delete the oldest beyond N of each account and file they backed up; see `README.md`
 - The Sync screen can also restore a backup set into an account's copy (Backups…), remove an account from the app (Remove…, kept in `removed-accounts.txt`, reversible) and delete an account's folders (Delete…); see `README.md`
 - Close the game before pushing, or it will overwrite the files on exit (the app refuses to push while it runs)

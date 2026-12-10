@@ -107,8 +107,9 @@ impl FsMaker {
     }
 }
 
-fn now() -> chrono::NaiveDateTime {
-    chrono::Local::now().naive_local()
+/// The instant an operation runs at: backups are named in UTC.
+fn now() -> chrono::DateTime<chrono::Utc> {
+    chrono::Utc::now()
 }
 
 /// What a confirmed dialog (or a button without one) runs.
@@ -515,9 +516,9 @@ fn failed_run(label: &str, text: String) -> Run {
     Run { title, at: stamp(), base: PathBuf::new(), result: Ok(report) }
 }
 
-/// When a run finished, as Results shows it.
+/// When a run finished, as Results shows it: local time.
 fn stamp() -> String {
-    now().format("%H:%M:%S").to_string()
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 /// `w`'s files read again from disk.
@@ -574,8 +575,7 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
             report.lines.push(ReportLine { ok: true, text: after.into(), subject: None });
         }
     }
-    let at = now().format("%H:%M:%S").to_string();
-    Job::Fonts(Run { title: "Refresh fonts".into(), at, base: dir, result: Ok(report) }, result.ok())
+    Job::Fonts(Run { title: "Refresh fonts".into(), at: stamp(), base: dir, result: Ok(report) }, result.ok())
 }
 
 fn big(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
@@ -834,8 +834,7 @@ impl SyncScreen {
     /// Adds a finished run from elsewhere in the app (the game menus) to Results;
     /// `scroll` brings it into view.
     pub fn add_result(&mut self, title: &str, report: Report, scroll: bool) {
-        let at = now().format("%H:%M:%S").to_string();
-        self.log.insert(0, Run { title: title.into(), at, base: PathBuf::new(), result: Ok(report) });
+        self.log.insert(0, Run { title: title.into(), at: stamp(), base: PathBuf::new(), result: Ok(report) });
         self.log.truncate(LOG_LEN);
         self.show_result |= scroll;
     }

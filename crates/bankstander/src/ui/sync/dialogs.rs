@@ -60,9 +60,9 @@ pub(super) struct RetentionAsk {
 
 /// What would be deleted, as the confirm lists it: a line per account and file kind,
 /// "<account>, <file>: <n> files, from <date> and older" (the date of the newest of
-/// them), in the order planned.
+/// them, in local time), in the order planned.
 pub(super) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&AccountId) -> String) -> Vec<String> {
-    let mut groups: Vec<(&AccountId, FileKind, usize, chrono::NaiveDateTime)> = Vec::new();
+    let mut groups: Vec<(&AccountId, FileKind, usize, chrono::DateTime<chrono::Utc>)> = Vec::new();
     for b in doomed {
         match groups.iter_mut().find(|g| *g.0 == b.account && g.1 == b.kind) {
             Some(g) => {
@@ -76,19 +76,19 @@ pub(super) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&Accou
         .into_iter()
         .map(|(a, k, n, newest)| {
             let s = if n == 1 { "" } else { "s" };
-            format!("{}, {}: {n} file{s}, from {} and older", label(a), k.file_name(), newest.format("%Y-%m-%d %H:%M:%S"))
+            format!("{}, {}: {n} file{s}, from {} and older", label(a), k.file_name(), osrs_sync::shown_time(newest))
         })
         .collect()
 }
 
-/// When a backup set was made, as shown: "2026-12-07 18:52:04", with " (2)" for a second
-/// set in the same second.
+/// When a backup set was made, as shown: in local time, "2026-12-07 18:52:04", with
+/// " (2)" for a second set in the same second.
 pub(super) fn set_time(s: &BackupSet) -> String {
-    let at = s.at.format("%Y-%m-%d %H:%M:%S");
+    let at = osrs_sync::shown_time(s.at);
     if s.round > 1 {
         format!("{at} ({})", s.round)
     } else {
-        at.to_string()
+        at
     }
 }
 

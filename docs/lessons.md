@@ -70,6 +70,10 @@ Patterns learned on this project, to avoid repeating its mistakes.
   success by `op_failures()`.
 - **Names carry the device's clock.** A clock set back names a fresh backup older than
   the ones kept; never prune a group whose fresh backup isn't among the newest N.
+- **Store instants in UTC, show local.** Local-time backup names misordered the hour
+  that comes twice when clocks go back (P10). Names hold UTC with a `Z`; old local names
+  are converted once, on parse (repeated hour: the earlier instant); only the display
+  converts back to local. Test zone logic with a hand-built zone, never the machine's.
 
 ## Android lifecycle (R8)
 

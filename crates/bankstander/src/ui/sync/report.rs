@@ -112,7 +112,7 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
             "{}: restored {} from {} to current/{}/. Push to put them in the game.",
             label(account),
             files.join(", "),
-            at.format("%Y-%m-%d %H:%M:%S"),
+            osrs_sync::shown_time(*at),
             account.key()
         ),
         None => l.text.clone(),
@@ -237,8 +237,8 @@ mod tests {
         (fs, l)
     }
 
-    fn at() -> chrono::NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap()
+    fn at() -> chrono::DateTime<chrono::Utc> {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap().and_utc()
     }
 
     /// Accounts without known names: "… 5555 · u0".
@@ -277,7 +277,7 @@ mod tests {
         let rep = osrs_sync::pull(&fs, &l, at()).unwrap();
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 2222 · u10: entryswaps.dat -> current/u10-12222222222222222222/"), "{lines:#?}");
-        let backup = "Backup: osrs_backups/u10-12222222222222222222/entryswaps_20261202_224505.dat";
+        let backup = "Backup: osrs_backups/u10-12222222222222222222/entryswaps_20261202_224505Z.dat";
         assert!(lines.iter().any(|x| x == backup), "{lines:#?}");
     }
 

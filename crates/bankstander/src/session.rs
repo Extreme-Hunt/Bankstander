@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Prefs, SwapFile};
 use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, ReportLine, SaveTarget};
 
@@ -344,7 +344,7 @@ impl Session {
     /// Writes the changed files to `source` (see `save_profile`; a game target also
     /// updates `current/`, and saving into the PC client's folder is refused while the
     /// game runs). Locked and missing files are never written.
-    pub fn save(&self, fs: &dyn Fs, l: &Layout, now: NaiveDateTime) -> Result<Report, Refused> {
+    pub fn save(&self, fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
         let files = match self.encode() {
             Ok(f) => f,
             Err(e) => {
@@ -403,8 +403,8 @@ mod tests {
     }
     const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
 
-    fn now() -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(20, 15, 0).unwrap()
+    fn now() -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(20, 15, 0).unwrap().and_utc()
     }
 
     fn game_file(l: &Layout, k: FileKind) -> String {

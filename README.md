@@ -52,7 +52,11 @@ any other folder into `osrs_backups/<folder name>/` of the sync folder.
 - **Backups…**: an account's backup sets in `osrs_backups/<place>-<id>/`, newest first;
   tapping one restores it into the copy (the copy's own files are backed up first).
   Nothing is written to the game until a push. A backup is skipped when the newest one
-  already holds the same bytes.
+  already holds the same bytes. Backups are named in UTC with a `Z`
+  (`entryswaps_20261025_013000Z.dat`), so the hour that comes twice when clocks go back
+  keeps them in order; older names without the `Z` are read as the device's local time.
+  Times are shown in local time. Update the app on both the phone and the PC: an older
+  build doesn't list `Z` backups (it leaves them alone).
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "The last N"
   (N at least 5), kept in the sync folder's `backup-retention.txt` so the phone and the
   PC share it. N counts per account and per file. Choosing a smaller N lists what it

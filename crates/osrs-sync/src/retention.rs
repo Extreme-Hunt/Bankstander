@@ -14,7 +14,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::NaiveDateTime;
+use chrono::{DateTime, Utc};
 
 use crate::fs::Fs;
 use crate::layout::{AccountId, FileKind, Layout};
@@ -122,7 +122,7 @@ pub fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
 pub struct Backup {
     pub account: AccountId,
     pub kind: FileKind,
-    pub at: NaiveDateTime,
+    pub at: DateTime<Utc>,
     pub round: u32,
     pub path: PathBuf,
 }
@@ -220,8 +220,8 @@ fn account_of(l: &Layout, dir: &Path) -> Option<AccountId> {
 /// After an operation that reported `rep`: if it made backups and the setting is "The
 /// last N", deletes the oldest backups beyond N of each account it backed up (removed
 /// ones left alone), never one it made or named, and adds what it deleted to `rep`. An
-/// account's kind in which a backup it made is not among the newest N by name (a clock
-/// set back) is left alone, with a note in `rep`.
+/// account's kind in which a backup it made is not among the newest N by the instant
+/// its name says (a clock set back) is left alone, with a note in `rep`.
 pub fn after(fs: &dyn Fs, l: &Layout, rep: &mut Report) {
     after_keeping(fs, l, rep, &[]);
 }
@@ -324,8 +324,8 @@ pub fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTim
 }
 
 /// The accounts and kinds of `backups` in which a backup in `made` (the running
-/// operation's) is not among the newest N by name: the device clock must be set back.
-/// For Forever, none.
+/// operation's) is not among the newest N by the instant its name says: the device
+/// clock must be set back. For Forever, none.
 fn made_but_not_newest(backups: &[Backup], keep: Keep, made: &[PathBuf]) -> Vec<(AccountId, FileKind)> {
     let Keep::Last(n) = keep else { return Vec::new() };
     let n = n.max(MIN_KEEP) as usize;
@@ -465,17 +465,17 @@ mod tests {
     use crate::fs::MemFs;
     use chrono::NaiveDate;
 
-    fn at(day: u32, h: u32) -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, 0, 0).unwrap()
+    fn at(day: u32, h: u32) -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc()
     }
 
-    fn name(kind: FileKind, t: NaiveDateTime, round: u32) -> String {
+    fn name(kind: FileKind, t: DateTime<Utc>, round: u32) -> String {
         let stem = kind.file_name().strip_suffix(".dat").unwrap();
         let r = if round > 1 { format!("_{round}") } else { String::new() };
-        format!("{stem}_{}{r}.dat", t.format("%Y%m%d_%H%M%S"))
+        format!("{stem}_{}{r}.dat", t.format("%Y%m%d_%H%M%SZ"))
     }
 
-    fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: NaiveDateTime, round: u32) -> Backup {
+    fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: DateTime<Utc>, round: u32) -> Backup {
         Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(name(kind, t, round)) }
     }
 
@@ -571,6 +571,7 @@ mod tests {
         };
         let stale = put(&format!("{dir}/entryswaps_20261101_100000.dat.osrs-tmp"), Some(hour_ago));
         let stale_round = put(&format!("{dir}/preferences2_20261101_100000_2.dat.osrs-tmp"), Some(hour_ago));
+        let stale_utc = put(&format!("{dir}/entryswaps_20261101_110000Z_2.dat.osrs-tmp"), Some(hour_ago));
         let fresh = put(&format!("{dir}/entryswaps_20261102_100000.dat.osrs-tmp"), Some(now - Duration::from_secs(60)));
         let ageless = put(&format!("{dir}/entryswaps_20261103_100000.dat.osrs-tmp"), None);
         let kept_names = [
@@ -585,7 +586,7 @@ mod tests {
         let mut rep = Report::default();
         rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(l.backup_dir_for(&a()).join("x"))) });
         after(&fs, &l, &mut rep);
-        assert!(fs.get(&stale).is_none() && fs.get(&stale_round).is_none(), "stale leftovers removed");
+        assert!(fs.get(&stale).is_none() && fs.get(&stale_round).is_none() && fs.get(&stale_utc).is_none(), "stale leftovers removed");
         assert!(fs.get(&fresh).is_some(), "maybe a write in progress");
         assert!(fs.get(&ageless).is_some(), "age unknown: kept");
         assert!(kept_names.iter().all(|p| fs.get(p).is_some()), "other names kept");

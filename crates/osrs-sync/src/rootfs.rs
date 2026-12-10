@@ -1543,7 +1543,7 @@ mod tests {
             all.extend(copies.into_iter().chain(backups).filter(|a| !found.contains(a)));
             crate::read_names(fs, &l, &all);
         });
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
         let save_one = job(&|fs| {
             let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"edited".to_vec())], now).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
