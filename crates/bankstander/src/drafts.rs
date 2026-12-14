@@ -7,8 +7,9 @@
 //!   when they changed since the last draft), so a kill is covered too.
 //! - **What:** the source and its layout, how it is shown, the time, and for each changed
 //!   file its edited bytes and a hash of the bytes the session was opened from.
-//! - **Removed** after a Save or a Discard of the edits it holds. There is one draft at a
-//!   time: a new one replaces the old.
+//! - **One per source:** each source's draft is its own file, named by a hash of the
+//!   source; a new draft replaces only its own source's.
+//! - **Removed** after a Save or a Discard of the edits it holds (only that source's).
 //!
 //! [`Keeper`] holds the latest unsaved session (offered by the UI thread every frame) and
 //! writes it; the Android lifecycle hook and the restart path reach it through
@@ -27,22 +28,44 @@ use crate::ui::sync::Workspace;
 
 /// The shortest time between two periodic drafts, in seconds.
 pub(crate) const INTERVAL: f64 = 30.0;
-/// The draft's file in the drafts folder.
-const FILE: &str = "draft.bin";
+/// The one draft file of earlier versions, in the drafts folder: still offered at start,
+/// then removed.
+const LEGACY_FILE: &str = "draft.bin";
 /// The first line of a draft file: what it is, and the format's version.
 const MAGIC: &str = "bankstander draft 1";
 const TIME: &str = "%Y-%m-%dT%H:%M:%S";
 
 /// Where drafts are kept, in the app's private storage, never in the sync folder: beside
-/// the app's own `…/cache` folder (Android: `<app data>/drafts`, never cleared like the
-/// cache; desktop: `%LOCALAPPDATA%\bankstander\drafts`), or inside any other cache folder
-/// (the desktop's fallback in the temp folder), so never loose in a shared folder.
+/// the app's own `…/cache` folder (desktop: `%LOCALAPPDATA%\bankstander\drafts`), or
+/// inside any other cache folder (the desktop's fallback in the temp folder), so never
+/// loose in a shared folder. On Android it is `<app data>/no_backup/drafts`: never
+/// cleared like the cache, and left out of Auto Backup and device transfer.
 pub(crate) fn dir_for(cache_dir: &Path) -> PathBuf {
-    if cache_dir.file_name().is_some_and(|n| n == "cache") {
-        cache_dir.with_file_name("drafts")
-    } else {
-        cache_dir.join("drafts")
+    dir_on(cache_dir, cfg!(target_os = "android"))
+}
+
+/// [`dir_for`] for `android` or not.
+fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
+    match (cache_dir.file_name().is_some_and(|n| n == "cache"), android) {
+        (true, true) => cache_dir.with_file_name("no_backup").join("drafts"),
+        (true, false) => cache_dir.with_file_name("drafts"),
+        (false, _) => cache_dir.join("drafts"),
     }
+}
+
+/// Android's drafts folder of earlier versions (`<app data>/drafts`, which Auto Backup
+/// copies): still read at start so no draft is lost, never written.
+pub(crate) fn old_dir_for(cache_dir: &Path) -> Option<PathBuf> {
+    (cfg!(target_os = "android") && cache_dir.file_name().is_some_and(|n| n == "cache")).then(|| cache_dir.with_file_name("drafts"))
+}
+
+/// The name of a source's draft file: 16 hex digits of a hash of the source.
+pub(crate) fn file_name_of(source: &SaveTarget) -> String {
+    let id = match source {
+        SaveTarget::Game(a) => format!("game {}", a.key()),
+        SaveTarget::Folder { dir, backup_dir } => format!("dir {}\nbackup {}", dir.to_string_lossy(), backup_dir.to_string_lossy()),
+    };
+    format!("{:016x}.bin", hash(id.as_bytes()))
 }
 
 /// A stable hash of a file's bytes (64-bit FNV-1a), to tell whether a source still holds
@@ -59,6 +82,13 @@ pub(crate) struct DraftFile {
     pub bytes: Vec<u8>,
     /// The hash of the bytes the session was opened from (`None`: there was no file).
     pub base: Option<u64>,
+}
+
+/// A draft read from disk.
+pub(crate) struct Stored {
+    pub draft: Draft,
+    /// It was in the old single file (`draft.bin`): not under its source's name.
+    pub legacy: bool,
 }
 
 /// A draft of unsaved edits.
@@ -309,9 +339,9 @@ struct State {
     pending: Option<Snapshot>,
     /// The revision last written (or found unwritable): not written again.
     last: Option<u64>,
-    /// The source of the draft file this run wrote, while it is there. A draft from an
+    /// The sources whose draft file this run wrote, while it is there. A draft from an
     /// earlier run is never this run's to remove on Save or Discard.
-    written: Option<SaveTarget>,
+    written: Vec<SaveTarget>,
     /// Sessions of this revision or older were saved or discarded: never drafted again.
     floor: u64,
     /// The written draft is out of date though its revision isn't (a save's read-back
@@ -321,9 +351,12 @@ struct State {
     since: Option<f64>,
 }
 
-/// Keeps the one draft: written by [`Keeper::flush`], removed after a save or discard.
+/// Keeps the drafts, one per source: written by [`Keeper::flush`], removed after a save or
+/// discard.
 pub(crate) struct Keeper {
     dir: PathBuf,
+    /// An earlier version's drafts folder, read too (Android).
+    old_dir: Option<PathBuf>,
     /// Held by every change to the file, so a save's removal can't cross a write.
     write: Mutex<()>,
     state: Mutex<State>,
@@ -335,11 +368,17 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, path)?;
+    let put = || -> io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    if let Err(e) = put() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
     // The rename itself is kept only once the folder is synced (Unix, Android); Windows
     // has no folder sync. The draft is in place by now, so a failed sync is only logged.
     #[cfg(unix)]
@@ -353,11 +392,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 impl Keeper {
     pub(crate) fn new(dir: PathBuf) -> Keeper {
-        Keeper { dir, write: Mutex::new(()), state: Mutex::new(State::default()) }
+        Keeper { dir, old_dir: None, write: Mutex::new(()), state: Mutex::new(State::default()) }
     }
 
-    fn path(&self) -> PathBuf {
-        self.dir.join(FILE)
+    /// Also reads (and removes from) an earlier version's drafts folder.
+    pub(crate) fn with_old_dir(mut self, old: Option<PathBuf>) -> Keeper {
+        self.old_dir = old;
+        self
+    }
+
+    fn path(&self, source: &SaveTarget) -> PathBuf {
+        self.dir.join(file_name_of(source))
+    }
+
+    /// The old single file's places.
+    fn legacy_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        std::iter::once(&self.dir).chain(self.old_dir.as_ref()).map(|d| d.join(LEGACY_FILE))
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -368,25 +418,35 @@ impl Keeper {
         self.write.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The draft on disk, if there is a readable one. A damaged one is ignored, and
-    /// logged (it is replaced by the next draft).
-    pub(crate) fn load(&self) -> Option<Draft> {
-        let path = self.path();
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-            Err(e) => {
-                log::warn!("draft not read: {e}");
-                return None;
-            }
-        };
-        match Draft::parse(&bytes) {
-            Ok(d) => Some(d),
-            Err(why) => {
-                log::warn!("draft ignored: {why}");
-                None
+    /// The drafts on disk, oldest first. A damaged one is ignored, and logged (it is
+    /// replaced by the next draft of its source).
+    pub(crate) fn load(&self) -> Vec<Stored> {
+        let mut found = Vec::new();
+        for dir in std::iter::once(&self.dir).chain(self.old_dir.as_ref()) {
+            let names = match std::fs::read_dir(dir) {
+                Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.path()).collect::<Vec<_>>(),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    log::warn!("drafts not listed: {e}");
+                    continue;
+                }
+            };
+            for path in names.into_iter().filter(|p| p.extension().is_some_and(|x| x == "bin")) {
+                let bytes = match std::fs::read(&path) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        log::warn!("draft not read: {e}");
+                        continue;
+                    }
+                };
+                match Draft::parse(&bytes) {
+                    Ok(draft) => found.push(Stored { draft, legacy: path.file_name().is_some_and(|n| n == LEGACY_FILE) }),
+                    Err(why) => log::warn!("draft ignored: {why}"),
+                }
             }
         }
+        found.sort_by_key(|s| s.draft.at);
+        found
     }
 
     /// Called every frame with the open session: keeps it if it has unsaved edits newer
@@ -437,8 +497,9 @@ impl Keeper {
             }
         };
         if files.is_empty() {
-            self.remove_own(&mut self.state());
-            self.state().last = Some(rev);
+            let mut st = self.state();
+            self.remove_own(&mut st, &s.source);
+            st.last = Some(rev);
             return false;
         }
         let draft = Draft {
@@ -448,31 +509,44 @@ impl Keeper {
             layout: snap.ws.layout.clone(),
             files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original.get(&kind).map(|b| hash(b)) }).collect(),
         };
-        let written = draft.to_bytes().and_then(|b| write_atomic(&self.path(), &b).map_err(|e| e.to_string()));
+        let bytes = match draft.to_bytes() {
+            Ok(b) => b,
+            Err(e) => {
+                // Not a failure a retry would mend.
+                log::warn!("draft not written: {e}");
+                self.state().last = Some(rev);
+                return false;
+            }
+        };
+        let written = write_atomic(&self.path(&draft.source), &bytes);
         let mut st = self.state();
-        st.last = Some(rev);
         match written {
             Ok(()) => {
-                st.written = Some(draft.source);
+                st.last = Some(rev);
+                if !st.written.contains(&draft.source) {
+                    st.written.push(draft.source);
+                }
                 st.stale = false;
                 true
             }
             Err(e) => {
-                log::warn!("draft not written: {e}");
+                // `last` stays as it was, so the next flush tries again.
+                log::warn!("draft not written (will retry): {e}");
                 false
             }
         }
     }
 
-    /// Removes the draft file if this run wrote it.
-    fn remove_own(&self, st: &mut State) {
-        if st.written.take().is_some() {
-            self.delete_file();
+    /// Removes `source`'s draft file if this run wrote it.
+    fn remove_own(&self, st: &mut State, source: &SaveTarget) {
+        if let Some(i) = st.written.iter().position(|s| s == source) {
+            st.written.remove(i);
+            Self::delete_file(&self.path(source));
         }
     }
 
-    fn delete_file(&self) {
-        match std::fs::remove_file(self.path()) {
+    fn delete_file(path: &Path) {
+        match std::fs::remove_file(path) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => log::warn!("draft not removed: {e}"),
@@ -498,9 +572,9 @@ impl Keeper {
         if st.pending.as_ref().is_some_and(|p| p.ws.session.source == *source && p.ws.session.revision() <= revision) {
             st.pending = None;
         }
-        let newer = st.pending.is_some() && st.last.is_some_and(|r| r > revision);
-        if st.written.as_ref() == Some(source) && !newer {
-            self.remove_own(&mut st);
+        let newer = st.pending.as_ref().is_some_and(|p| p.ws.session.source == *source) && st.last.is_some_and(|r| r > revision);
+        if !newer {
+            self.remove_own(&mut st, source);
         }
     }
 
@@ -514,19 +588,40 @@ impl Keeper {
         st.stale = true;
     }
 
-    /// The draft on disk was restored as the open session's edits (`revision`, of
-    /// `source`): it is now this run's, removed by a Save or Discard.
-    pub(crate) fn adopt(&self, source: &SaveTarget, revision: u64) {
+    /// `stored`, read from disk, was restored as the open session's edits (`revision`,
+    /// of its source): it is now this run's, removed by a Save or Discard. A legacy
+    /// draft is first written under its source's name, then its old file goes; if that
+    /// write fails the old file stays, and the next flush writes the draft again.
+    pub(crate) fn adopt(&self, stored: &Stored, revision: u64) {
+        let _w = self.writing();
+        let source = &stored.draft.source;
+        if stored.legacy {
+            let moved = stored.draft.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&self.path(source), &b));
+            match moved {
+                Ok(()) => self.legacy_paths().for_each(|p| Self::delete_file(&p)),
+                Err(e) => {
+                    log::warn!("draft not moved to its new file (will retry): {e}");
+                    return;
+                }
+            }
+        }
         let mut st = self.state();
-        st.written = Some(source.clone());
+        if !st.written.contains(source) {
+            st.written.push(source.clone());
+        }
         st.last = Some(revision);
     }
 
-    /// "Discard draft": deletes the draft on disk, whoever wrote it.
-    pub(crate) fn remove(&self) {
+    /// "Discard draft": deletes `stored`'s file, whoever wrote it.
+    pub(crate) fn remove(&self, stored: &Stored) {
         let _w = self.writing();
-        self.state().written = None;
-        self.delete_file();
+        let source = &stored.draft.source;
+        self.state().written.retain(|s| s != source);
+        if stored.legacy {
+            self.legacy_paths().for_each(|p| Self::delete_file(&p));
+        } else {
+            Self::delete_file(&self.path(source));
+        }
     }
 }
 
@@ -700,6 +795,13 @@ mod tests {
         w.session.swaps_mut().unwrap().upsert(SwapLine::from_csv(&format!("{name},Drop")));
     }
 
+    /// The one draft on disk.
+    fn only(k: &Keeper) -> Draft {
+        let mut all = k.load();
+        assert_eq!(all.len(), 1, "one draft");
+        all.remove(0).draft
+    }
+
     fn shown(_: &Workspace) -> String {
         "Test Main · u0's game folder".into()
     }
@@ -711,11 +813,11 @@ mod tests {
         assert_eq!(k.offer(Some(&w), shown, 0.0), Offer::Idle);
         assert_eq!(k.offer(Some(&w), shown, 100.0), Offer::Idle, "clean: never due");
         assert!(!k.flush());
-        assert!(k.load().is_none());
+        assert!(k.load().is_empty());
         edit(&mut w, "Zz one");
         assert_eq!(k.offer(Some(&w), shown, 100.0), Offer::Due, "the interval since the first offer is over");
         assert!(k.flush());
-        let d = k.load().unwrap();
+        let d = only(&k);
         assert_eq!(d.source, w.session.source);
         assert_eq!(d.files.len(), 1);
         assert_eq!(d.files[0].kind, FileKind::EntrySwaps);
@@ -751,7 +853,7 @@ mod tests {
         edit(&mut w, "Zz two");
         k.offer(Some(&w), shown, 1.0);
         assert!(k.flush());
-        assert_eq!(k.load().unwrap().files[0].bytes, w.session.encode().unwrap()[0].1);
+        assert_eq!(only(&k).files[0].bytes, w.session.encode().unwrap()[0].1);
     }
 
     #[test]
@@ -762,7 +864,7 @@ mod tests {
         k.offer(Some(&w), shown, 0.0);
         assert!(k.flush());
         k.saved(&w.session.source, w.session.revision());
-        assert!(k.load().is_none(), "saved: removed");
+        assert!(k.load().is_empty(), "saved: removed");
         // The pre-save session, still shown until the save's result arrives, is not
         // drafted again.
         k.offer(Some(&w), shown, 100.0);
@@ -771,7 +873,7 @@ mod tests {
         k.offer(Some(&w), shown, 200.0);
         assert!(k.flush());
         k.discarded(&w.session.source, w.session.revision());
-        assert!(k.load().is_none(), "discarded: removed");
+        assert!(k.load().is_empty(), "discarded: removed");
     }
 
     /// A save of an older snapshot keeps the draft of edits made since.
@@ -785,7 +887,7 @@ mod tests {
         k.offer(Some(&w), shown, 0.0);
         assert!(k.flush());
         k.saved(&w.session.source, snapshot);
-        assert!(k.load().is_some());
+        assert_eq!(k.load().len(), 1);
     }
 
     /// A draft from an earlier run stays until this run writes one: saving or discarding
@@ -794,15 +896,16 @@ mod tests {
     fn an_earlier_runs_draft_stays_until_replaced() {
         let dir = scratch("earlier");
         let d = sample();
-        write_atomic(&dir.join(FILE), &d.to_bytes().unwrap()).unwrap();
+        write_atomic(&dir.join(file_name_of(&d.source)), &d.to_bytes().unwrap()).unwrap();
         let k = Keeper::new(dir);
         let mut w = open();
         edit(&mut w, "Zz one");
         k.discarded(&w.session.source, w.session.revision());
         k.saved(&w.session.source, w.session.revision());
-        assert_eq!(k.load().unwrap().shown, d.shown);
-        k.remove();
-        assert!(k.load().is_none(), "Discard draft deletes it");
+        let stored = k.load().remove(0);
+        assert_eq!(stored.draft.shown, d.shown);
+        k.remove(&stored);
+        assert!(k.load().is_empty(), "Discard draft deletes it");
     }
 
     #[test]
@@ -810,8 +913,8 @@ mod tests {
         crate::test_log::init();
         let dir = scratch("damaged");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(FILE), b"bankstander draft 1\ntime 2026-12-09T18:52:04\nfile entryswaps.dat - 999\nshort").unwrap();
-        assert!(Keeper::new(dir).load().is_none());
+        std::fs::write(dir.join("0123456789abcdef.bin"), b"bankstander draft 1\ntime 2026-12-09T18:52:04\nfile entryswaps.dat - 999\nshort").unwrap();
+        assert!(Keeper::new(dir).load().is_empty());
         assert!(crate::test_log::lines().iter().any(|l| l == "draft ignored: it is cut short"), "logged");
     }
 
@@ -875,7 +978,7 @@ mod tests {
         assert!(!restart, "the user left: no restart");
         assert_eq!(polls, 5, "no poll after Destroy");
         assert!(slept > Duration::ZERO, "the job is still waited for, by sleeping");
-        assert!(k.load().is_some(), "the draft is written first");
+        assert_eq!(k.load().len(), 1, "the draft is written first");
         // Without Destroy: polled throughout, then restarted. Still bounded when the job
         // never ends, by sleeping too.
         let mut sleeps = 0;
@@ -893,8 +996,122 @@ mod tests {
 
     #[test]
     fn drafts_folder_is_beside_the_apps_cache_only() {
-        assert_eq!(dir_for(Path::new("/data/user/0/app/cache")), Path::new("/data/user/0/app/drafts"));
+        assert_eq!(dir_on(Path::new("/home/u/bankstander/cache"), false), Path::new("/home/u/bankstander/drafts"));
+        assert_eq!(dir_on(Path::new("/tmp/bankstander"), false), Path::new("/tmp/bankstander/drafts"));
+        assert_eq!(dir_on(Path::new("/tmp/bankstander"), true), Path::new("/tmp/bankstander/drafts"));
         assert_eq!(dir_for(Path::new("/tmp/bankstander")), Path::new("/tmp/bankstander/drafts"));
+    }
+
+    /// Auto Backup leaves out `no_backup`, and the old folder is read, never written.
+    #[test]
+    fn android_drafts_live_in_no_backup() {
+        assert_eq!(dir_on(Path::new("/data/user/0/app/cache"), true), Path::new("/data/user/0/app/no_backup/drafts"));
+        assert_eq!(dir_on(Path::new("/data/user/0/app/cache"), true).file_name().unwrap(), "drafts");
+        let old = old_dir_for(Path::new("/data/user/0/app/cache"));
+        assert_eq!(old.is_some(), cfg!(target_os = "android"));
+        assert_eq!(old_dir_for(Path::new("/tmp/bankstander")), None);
+        // The old folder's draft is offered, and Discard removes it from there.
+        let (dir, old) = (scratch("no-backup-new"), scratch("no-backup-old"));
+        let d = sample();
+        write_atomic(&old.join(LEGACY_FILE), &d.to_bytes().unwrap()).unwrap();
+        let k = Keeper::new(dir.clone()).with_old_dir(Some(old.clone()));
+        let all = k.load();
+        assert_eq!((all.len(), all[0].legacy), (1, true));
+        k.remove(&all[0]);
+        assert!(k.load().is_empty());
+        assert!(!old.join(LEGACY_FILE).exists());
+    }
+
+    /// A second source's edits never replace or remove the first's draft.
+    fn other_source() -> SaveTarget {
+        SaveTarget::Folder { dir: "/w/stuff".into(), backup_dir: "/w/osrs_backups/stuff".into() }
+    }
+
+    #[test]
+    fn a_new_draft_replaces_only_its_own_source() {
+        let dir = scratch("per-source");
+        let (mut a, mut b) = (sample(), sample());
+        b.source = other_source();
+        write_atomic(&dir.join(file_name_of(&a.source)), &a.to_bytes().unwrap()).unwrap();
+        write_atomic(&dir.join(file_name_of(&b.source)), &b.to_bytes().unwrap()).unwrap();
+        let name = file_name_of(&a.source);
+        assert_eq!(name.len(), 16 + 4);
+        assert!(name[..16].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        assert_ne!(name, file_name_of(&b.source));
+        let k = Keeper::new(dir.clone());
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        let all = k.load();
+        assert_eq!(all.len(), 2, "the other source's draft stays: {}", all.len());
+        let mine = all.iter().find(|s| s.draft.source == w.session.source).unwrap();
+        assert_eq!(mine.draft.files[0].bytes, w.session.encode().unwrap()[0].1, "replaced");
+        a.shown = "unused".into();
+        assert!(all.iter().any(|s| s.draft.source == b.source && s.draft.files == b.files), "untouched");
+    }
+
+    #[test]
+    fn save_removes_only_its_own_draft() {
+        let dir = scratch("save-own");
+        let mut other = sample();
+        other.source = other_source();
+        write_atomic(&dir.join(file_name_of(&other.source)), &other.to_bytes().unwrap()).unwrap();
+        let k = Keeper::new(dir);
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        assert_eq!(k.load().len(), 2);
+        k.saved(&w.session.source, w.session.revision());
+        let left = k.load();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].draft.source, other.source, "the other source's draft is kept");
+        // An earlier run's draft of that source is not this run's to remove.
+        k.discarded(&other.source, w.session.revision());
+        assert_eq!(k.load().len(), 1);
+    }
+
+    /// The old single file is offered like any draft, and removed when answered.
+    #[test]
+    fn legacy_draft_bin_is_offered_and_then_removed() {
+        let dir = scratch("legacy");
+        let d = sample();
+        write_atomic(&dir.join(LEGACY_FILE), &d.to_bytes().unwrap()).unwrap();
+        let k = Keeper::new(dir.clone());
+        let all = k.load();
+        assert_eq!((all.len(), all[0].legacy), (1, true));
+        // Restored: its edits move to the source's own file at once, the old one goes.
+        k.adopt(&all[0], 1);
+        assert!(!dir.join(LEGACY_FILE).exists());
+        let now = k.load();
+        assert_eq!((now.len(), now[0].legacy), (1, false));
+        assert!(dir.join(file_name_of(&d.source)).exists());
+        // Discarded: gone.
+        write_atomic(&dir.join(LEGACY_FILE), &d.to_bytes().unwrap()).unwrap();
+        let legacy = k.load().into_iter().find(|s| s.legacy).unwrap();
+        k.remove(&legacy);
+        assert!(!dir.join(LEGACY_FILE).exists());
+    }
+
+    /// A write that fails for I/O is tried again by the next flush, with no temporary
+    /// file left behind.
+    #[test]
+    fn failed_draft_write_is_retried_on_next_flush() {
+        let dir = scratch("retry");
+        let k = Keeper::new(dir.clone());
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        // A folder where the file goes: the rename fails after the temporary is written.
+        let file = dir.join(file_name_of(&w.session.source));
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(!k.flush(), "the write fails");
+        assert!(!file.with_extension("tmp").exists(), "no temporary file is left");
+        assert_eq!(k.offer(Some(&w), shown, 100.0), Offer::Due, "still due");
+        std::fs::remove_dir(&file).unwrap();
+        assert!(k.flush(), "the same revision is written by the next flush");
+        assert_eq!(only(&k).source, w.session.source);
     }
 
     /// Restore applies a drafted file only where it was read and understood now, or
@@ -928,7 +1145,7 @@ mod tests {
         let mut left = 3;
         let mut slept = Duration::ZERO;
         before_restart(Some(&k), || { left -= 1; left > 0 }, Duration::from_secs(40), |d| slept += d);
-        assert!(k.load().is_some(), "the draft is written first");
+        assert_eq!(k.load().len(), 1, "the draft is written first");
         assert_eq!(slept, Duration::from_millis(200), "waited until the job ended");
         assert_eq!(wait_while(|| true, Duration::from_secs(1), Duration::from_millis(100), |_| {}), None, "gives up");
         assert_eq!(wait_while(|| false, Duration::from_secs(1), Duration::from_millis(100), |_| panic!("no wait")), Some(Duration::ZERO));

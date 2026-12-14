@@ -176,7 +176,7 @@ impl App {
         crate::native_bus::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
         theme::install_fonts(ctx, &fonts);
-        let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)));
+        let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
             sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),

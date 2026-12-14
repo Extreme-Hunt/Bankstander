@@ -428,7 +428,7 @@ fn a_failed_prune_does_not_fail_save_and_push() {
     fs.put(&format!("{}/backup-retention.txt", norm(&l.sync_dir)), b"last 5\n");
     fs.fail_writes_under(&old[0]);
     eframe::App::on_exit(h.state_mut().as_mut().unwrap());
-    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join("draft.bin");
+    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&SaveTarget::current(&l, &main)));
     assert!(draft.exists(), "a draft of the unsaved edits");
     main_to_all(&mut h);
     press_label(&mut h, "Save and push");

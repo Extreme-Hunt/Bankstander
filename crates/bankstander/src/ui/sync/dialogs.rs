@@ -349,16 +349,23 @@ impl SyncScreen {
     }
 
     /// The start-up question about a draft of unsaved edits (on any screen): "Restore",
-    /// "Discard draft", or Cancel, which keeps the draft. A source that is gone or can't
-    /// be read is said so, and offers only "Discard draft".
+    /// "Discard draft", or Cancel, which keeps this draft and the ones still to ask
+    /// about. A source that is gone or can't be read is said so, and offers only
+    /// "Discard draft"; so does a draft whose restore would replace other unsaved edits.
+    /// Each answer but Cancel goes on to the next draft.
     pub(crate) fn draft_dialog(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
         let Some(ask) = &self.draft_ask else { return out };
-        let d = &ask.draft;
+        let d = &ask.stored.draft;
         let at = d.at.format("%Y-%m-%d %H:%M");
         let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
         let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
+        let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != d.source);
         let (title, actions): (String, &[&str]) = match &ask.found {
+            Found::Ready { .. } if busy => {
+                lines.push(DRAFT_BUSY.into());
+                (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
+            }
             Found::Ready { changed, skip, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
@@ -386,23 +393,27 @@ impl SyncScreen {
             Some("Restore") => {
                 let Found::Ready { apply, .. } = &ask.found else { unreachable!("Restore is offered only when ready") };
                 let mut new = *ask.ws;
-                let files = ask.draft.files.iter().filter(|f| apply.contains(&f.kind));
+                let files = ask.stored.draft.files.iter().filter(|f| apply.contains(&f.kind));
                 let bad = new.session.apply_edits(files.map(|f| (f.kind, f.bytes.as_slice())));
                 for k in bad {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
-                self.drafts.adopt(&new.session.source, new.session.revision());
+                self.drafts.adopt(&ask.stored, new.session.revision());
                 if let Some(note) = self.replace(ws, new, &mut out) {
                     self.error = Some(note);
                 }
                 self.start_dir = None;
-                self.refresh_accounts(ctx);
+                self.next_draft(ctx, ws);
             }
             Some(_) => {
-                self.drafts.remove();
+                self.drafts.remove(&ask.stored);
+                self.next_draft(ctx, ws);
+            }
+            None => {
+                // Cancel: this draft and the rest stay for the next start.
+                self.draft_queue.clear();
                 self.after_draft(ctx, ws);
             }
-            None => self.after_draft(ctx, ws),
         }
         out
     }

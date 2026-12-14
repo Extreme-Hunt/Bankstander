@@ -9,8 +9,13 @@ use osrs_formats::Prefs;
 use osrs_sync::SaveTarget;
 use std::sync::Arc;
 
+/// The draft file of the main copy's session (the one the tests edit).
 fn draft_file(h: &AppHarness) -> PathBuf {
-    crate::drafts::dir_for(&app(h).cache_dir).join("draft.bin")
+    file_of(h, &main_copy_source(&Layout::android_default()))
+}
+
+fn file_of(h: &AppHarness, source: &SaveTarget) -> PathBuf {
+    crate::drafts::dir_for(&app(h).cache_dir).join(crate::drafts::file_name_of(source))
 }
 
 fn draft(h: &AppHarness) -> Option<Draft> {
@@ -283,4 +288,89 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
         assert_eq!(dirty, fail, "the edits stay only when the read failed");
         assert_eq!(draft(&h).is_some(), fail, "and so does their draft");
     }
+}
+
+/// A draft of the u0 game folder from an earlier day, written to the app's drafts
+/// folder as `name` (its own file name unless given).
+fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
+    let l = Layout::android_default();
+    let source = SaveTarget::Game(AccountId::fixture(Place::U0));
+    let d = Draft {
+        shown: "Test Main · u0's game folder".into(),
+        at: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap(),
+        source: source.clone(),
+        layout: l,
+        files: vec![crate::drafts::DraftFile { kind: FileKind::EntrySwaps, bytes: crate::test_support::SWAPS.to_vec(), base: Some(crate::drafts::hash(crate::test_support::SWAPS)) }],
+    };
+    let file = name.map_or_else(|| file_of(h, &source), |n| file_of(h, &source).with_file_name(n));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, d.to_bytes().unwrap()).unwrap();
+    d
+}
+
+/// Starts the app again on `h`'s files, with no session open.
+fn restart(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = None;
+    a.begin(&ctx, None);
+    wait_idle(h);
+}
+
+/// Cancel keeps every draft, so editing another source writes its own draft beside the
+/// kept one; the next start asks about the older one, then the newer.
+#[test]
+fn cancel_keeps_the_draft_when_another_source_is_edited() {
+    let (mut h, _fs, _l) = dirty_main_copy("draft-two-sources");
+    let a = put_game_draft(&h, None);
+    let a_file = file_of(&h, &a.source);
+    restart(&mut h);
+    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "A is asked about");
+    press_label(&mut h, "Cancel");
+    wait_idle(&mut h);
+    press_label(&mut h, "Open Test Main · u0 copy");
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    h.run_steps(2);
+    close(&mut h);
+    assert!(a_file.exists(), "A's draft is still there");
+    assert!(draft_file(&h).exists(), "B's draft is written beside it");
+    // The next start: A (older) first, then B.
+    restart(&mut h);
+    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "A first");
+    press_label(&mut h, "Discard draft");
+    wait_idle(&mut h);
+    assert!(!a_file.exists(), "A's draft is gone");
+    assert!(draft_file(&h).exists(), "B's is kept");
+    assert!(h.query_by_label_contains("Test Main · u0's copy").is_some(), "then B");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert!(hides_unsaved(&app(&h).ws.as_ref().unwrap().session));
+}
+
+/// The old `draft.bin` is offered like any other draft, and removed once answered.
+#[test]
+fn legacy_draft_bin_is_offered_and_then_removed() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("draft-legacy", fs, l);
+    let d = put_game_draft(&h, Some("draft.bin"));
+    let legacy = file_of(&h, &d.source).with_file_name("draft.bin");
+    restart(&mut h);
+    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "offered");
+    press_label(&mut h, "Discard draft");
+    wait_idle(&mut h);
+    assert!(!legacy.exists(), "removed once answered");
+}
+
+/// A draft that would replace other unsaved edits can only be discarded or kept.
+#[test]
+fn a_restore_never_replaces_other_unsaved_edits() {
+    let (mut h, _fs, _l) = dirty_main_copy("draft-busy");
+    put_game_draft(&h, None);
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().begin(&ctx, None);
+    wait_idle(&mut h);
+    assert!(h.query_by_label(crate::ui::sync::DRAFT_BUSY).is_some());
+    assert!(h.query_by_label("Restore").is_none());
+    assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the open edits stay");
 }

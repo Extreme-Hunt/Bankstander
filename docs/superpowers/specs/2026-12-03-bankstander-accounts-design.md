@@ -370,7 +370,7 @@ Accessible names follow the labels.
   - **Restore** opens that source and applies the draft's bytes as unsaved edits.
   - **The source changed since:** if its files no longer match the hash, the dialog says so. Restore still applies the draft over the newer files, and Save keeps the usual backups.
   - **Discard draft** deletes it.
-- There is one draft at a time; a new draft replaces the old one.
+- There is one draft per source: a new draft replaces only its own source's draft, and Save and Discard remove only their source's draft. At start every draft is asked about, one after another, oldest first.
 
 **Backup retention:**
 - **The setting:** the Sync screen has "Keep backups", either "Forever" (the default) or "The last N". N is at least 5, default 20. It is stored in `<sync folder>/backup-retention.txt`, so the phone and the PC share it.
@@ -447,3 +447,10 @@ Accessible names follow the labels.
 **Swap files and account names (T2):**
 - An entry swap file is damaged when its first line isn't `1` or its bytes don't end in a newline. Push says "<key>: nothing pushed: the copy <path> looks damaged (its first line is not 1)" or "(it is cut short: it does not end in a newline)"; Pull uses the existing wording ("the game file looked mid-write (<how>). Try again after closing the game." / "the game file is damaged (<how>). Your copy is kept as it was."). A file that is just `1` and a newline is valid.
 - Pushing another account's preferences2.dat keeps the target's name record exactly (left out if the target has none). If the target's file can't be read: "<key>: nothing pushed: could not read <path> for its account name: <why>"; if either file can't be parsed: "<key>: nothing pushed: could not keep the account name of <path> or <path>: <why>". No file of that account is written.
+
+**Drafts, one per source (T3):**
+- Each source's draft is its own file, `drafts/<16 hex digits of a hash of the source>.bin`. The old single `draft.bin` is still offered at start, once, and removed when answered. If it is restored, its edits are written under the source's own name at once.
+- On Android drafts are kept in `<app data>/no_backup/drafts`, so Auto Backup and device transfer leave them out. Drafts in the old `<app data>/drafts` folder are still read at start.
+- The drafts are asked about one after another, oldest first, each with the same question. Restore and Discard draft go on to the next draft; Cancel keeps this draft and all that remain, and the start goes on.
+- A draft that would replace other unsaved edits (another source is open with edits) can't be restored: the title "Unsaved edits to <source> from <time>", the line "Other unsaved edits are open. Save or discard them first; Cancel keeps this draft for the next start.", and only "Discard draft" and Cancel.
+- A draft that can't be written (a disk error) is tried again at the next write: the periodic one, on pause or stop, and on close. A temporary file it left is removed.

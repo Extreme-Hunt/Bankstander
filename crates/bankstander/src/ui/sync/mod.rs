@@ -5,7 +5,7 @@
 //! can be slow); one at a time, with the buttons disabled meanwhile. That includes
 //! finding the Jagex accounts and reading their names.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -16,7 +16,7 @@ use osrs_sync::retention::{self, Keep};
 use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
-use crate::drafts::{self, Draft, Found, Keeper};
+use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::{LabelLength, LabelSettings};
 use crate::session::{file_path, Session};
@@ -200,6 +200,8 @@ impl Accounts {
 /// The start-up question's note when the draft's source changed since it was written.
 pub(crate) const DRAFT_CHANGED: &str =
     "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual.";
+/// Said of a draft that can't be restored over other unsaved edits.
+pub(crate) const DRAFT_BUSY: &str = "Other unsaved edits are open. Save or discard them first; Cancel keeps this draft for the next start.";
 /// The start-up question's last line when none of the draft's files can be restored.
 pub(crate) const DRAFT_NOTHING: &str = "None of them can be restored.";
 /// After a restore, when the copy open in the editor was edited while it ran.
@@ -347,13 +349,13 @@ enum Job {
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
     /// The draft found at start-up, and its source read afresh.
-    DraftChecked { draft: Box<Draft>, ws: Box<Workspace> },
+    DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
 /// that holds.
 struct DraftAsk {
-    draft: Box<Draft>,
+    stored: Box<Stored>,
     ws: Box<Workspace>,
     found: Found,
 }
@@ -480,6 +482,8 @@ pub struct SyncScreen {
     drafts: Arc<Keeper>,
     /// The start-up question about a draft, while it is asked.
     draft_ask: Option<DraftAsk>,
+    /// The drafts still to ask about, after `draft_ask`, oldest first.
+    draft_queue: VecDeque<Stored>,
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     keep: Option<Keep>,
     /// "Keep backups" being changed, when it differs from `keep`.
@@ -637,6 +641,7 @@ impl SyncScreen {
             no_root: false,
             drafts,
             draft_ask: None,
+            draft_queue: VecDeque::new(),
             keep: None,
             keep_edit: None,
             retention_ask: None,
@@ -698,17 +703,26 @@ impl SyncScreen {
         self.job.is_some()
     }
 
-    /// The start: a draft of unsaved edits is asked about before anything else (its
-    /// source is read first, to tell whether it changed or is gone); then `start_dir`
-    /// (desktop: a folder from the command line) is opened, and the accounts read.
+    /// The start: the drafts of unsaved edits are asked about one after another before
+    /// anything else (each source is read first, to tell whether it changed or is gone);
+    /// then `start_dir` (desktop: a folder from the command line) is opened, and the
+    /// accounts read.
     pub fn begin(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, start_dir: Option<PathBuf>) {
         self.start_dir = start_dir;
-        match self.drafts.load() {
-            Some(d) => {
-                let draft = Box::new(d);
+        self.draft_queue = self.drafts.load().into();
+        self.next_draft(ctx, ws);
+    }
+
+    /// Starts reading the source of the next draft to ask about; with none left, goes on
+    /// with the start.
+    fn next_draft(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
+        match self.draft_queue.pop_front() {
+            Some(stored) => {
+                let stored = Box::new(stored);
                 self.start(ctx, "Checking the unsaved edits…", move |fs| {
-                    let ws = Box::new(Workspace { session: Session::load(fs, &draft.layout, draft.source.clone()), layout: draft.layout.clone() });
-                    Job::DraftChecked { draft, ws }
+                    let d = &stored.draft;
+                    let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.source.clone()), layout: d.layout.clone() });
+                    Job::DraftChecked { stored, ws }
                 });
             }
             None => self.after_draft(ctx, ws),
@@ -1452,9 +1466,9 @@ impl SyncScreen {
                 self.retention_ask = Some(RetentionAsk { keep, doomed, back });
                 refresh = false;
             }
-            Job::DraftChecked { draft, ws: read } => {
-                let found = drafts::check(&draft, &read.session);
-                self.draft_ask = Some(DraftAsk { draft, ws: read, found });
+            Job::DraftChecked { stored, ws: read } => {
+                let found = drafts::check(&stored.draft, &read.session);
+                self.draft_ask = Some(DraftAsk { stored, ws: read, found });
                 // The accounts are read once the question is answered.
                 refresh = false;
             }
