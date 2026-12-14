@@ -5,7 +5,7 @@ The findings are in `.superpowers/review-2026-12-14/`, which git ignores.
 
 ## Review fixes (2026-12-14)
 
-- [ ] T1 An unkillable root shell can't hang a job (KernelSU)
+- [x] T1 An unkillable root shell can't hang a job (KernelSU)
 - [ ] T2 Push and Pull validate swap files and account names up front
 - [ ] T3 Drafts: one per source, retried, out of Android backups
 - [ ] T4 Failed checks are errors everywhere; unreadable removed list
@@ -92,6 +92,7 @@ wave. R10 (clean the git history) is left for the controller.
 **Still needs a device check (phone):**
 - mksh and toybox behaviour: `set -C` and umask in mksh, toybox `stat -c %F/%C` output,
   and `chcon -h`.
+- A hung root command ends with a timeout on KernelSU Next.
 - Under Magisk: the namespace probe, and stdin through `su --mount-master -c sh` or
   nsenter.
 - A root `mkdir` in the app cache under SELinux.

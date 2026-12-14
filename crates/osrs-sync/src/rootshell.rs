@@ -160,8 +160,13 @@ pub fn new_marker() -> String {
 pub trait Proc: Send {
     /// Its exit code, if it ends within `wait` (`None` if it doesn't, or has none).
     fn wait_for(&mut self, wait: Duration) -> Option<i32>;
-    /// Ends it now.
-    fn kill(&mut self);
+    /// Ends it now, and whether it is gone. `false`: the kill was refused (on KernelSU the
+    /// `su` process is escalated in place to root, so the app's kill gets EPERM) or the
+    /// process didn't end soon; it may still run. Never waits long.
+    fn kill(&mut self) -> bool;
+    /// Takes over a process that is not gone ([`Proc::kill`] gave `false`), to collect its
+    /// exit whenever it comes, so it never becomes a zombie for good. Never blocks.
+    fn reap(self: Box<Self>) {}
 }
 
 impl Proc for std::process::Child {
@@ -175,9 +180,13 @@ impl Proc for std::process::Child {
             }
         }
     }
-    fn kill(&mut self) {
-        let _ = std::process::Child::kill(self);
-        let _ = self.wait();
+    fn kill(&mut self) -> bool {
+        std::process::Child::kill(self).is_ok() && self.wait_for(Duration::from_secs(2)).is_some()
+    }
+    fn reap(mut self: Box<Self>) {
+        std::thread::spawn(move || {
+            let _ = self.wait();
+        });
     }
 }
 
@@ -195,7 +204,9 @@ impl Spawned {
         use std::process::Stdio;
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-            Proc::kill(&mut child);
+            if !Proc::kill(&mut child) {
+                Box::new(child).reap();
+            }
             return Err(io::Error::other("no pipes to the shell"));
         };
         Ok(Spawned { stdin: Box::new(stdin), stdout: Box::new(stdout), stderr: Box::new(stderr), proc: Box::new(child) })
@@ -214,7 +225,8 @@ pub struct Session {
     err: Arc<Mutex<Vec<u8>>>,
     /// Closed once all of the shell's stderr is in `err`.
     err_done: Receiver<()>,
-    proc: Box<dyn Proc>,
+    /// `None` once it was killed or handed to a reaper.
+    proc: Option<Box<dyn Proc>>,
     buf: Vec<u8>,
     marker: String,
     /// Whether the shell said its [`init_line`] ran ([`READY`]).
@@ -267,7 +279,7 @@ impl Session {
             out,
             err,
             err_done,
-            proc,
+            proc: Some(proc),
             buf: Vec::new(),
             marker,
             ready: false,
@@ -405,9 +417,9 @@ impl Session {
     /// or the [`InitFailed`] error if it said its set-up failed.
     fn end(&mut self) -> io::Result<CmdOut> {
         self.stdin = None;
-        let code = self.proc.wait_for(Duration::from_secs(2));
+        let code = self.proc.as_mut().and_then(|p| p.wait_for(Duration::from_secs(2)));
         if code.is_none() {
-            self.proc.kill();
+            self.stop_proc();
         }
         let _ = self.err_done.recv_timeout(Duration::from_secs(1));
         let mut stderr = std::mem::take(&mut *self.err.lock().unwrap_or_else(|e| e.into_inner()));
@@ -429,8 +441,18 @@ impl Session {
 
     fn kill(&mut self) {
         self.stdin = None;
-        self.proc.kill();
+        self.stop_proc();
         self.ended = Some(CmdOut { code: None, stdout: Vec::new(), stderr: b"the root shell was stopped".to_vec() });
+    }
+
+    /// Kills the process; one that can't be killed goes to a reaper. Never waits on it long:
+    /// a job must end after its timeout even when the root shell stays.
+    fn stop_proc(&mut self) {
+        if let Some(mut p) = self.proc.take() {
+            if !p.kill() {
+                p.reap();
+            }
+        }
     }
 }
 
@@ -439,8 +461,8 @@ impl Drop for Session {
     /// soon is killed.
     fn drop(&mut self) {
         self.stdin = None;
-        if self.proc.wait_for(Duration::from_millis(500)).is_none() {
-            self.proc.kill();
+        if self.proc.as_mut().is_some_and(|p| p.wait_for(Duration::from_millis(500)).is_none()) {
+            self.stop_proc();
         }
     }
 }
@@ -450,6 +472,7 @@ impl Drop for Session {
 pub(crate) mod fake {
     use super::*;
     use std::io::BufRead;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The script inside a [`command_line`], and its marker.
     pub fn parse_command(line: &str) -> Option<(String, String)> {
@@ -500,9 +523,9 @@ pub(crate) mod fake {
             }
             self.code
         }
-        fn kill(&mut self) {
+        fn kill(&mut self) -> bool {
             self.stop = None;
-            self.wait_for(Duration::from_secs(5));
+            self.wait_for(Duration::from_secs(5)).is_some()
         }
     }
 
@@ -592,6 +615,34 @@ pub(crate) mod fake {
         Spawned { stdin: Box::new(in_w), stdout: Box::new(out_r), stderr: Box::new(err_r), proc: Box::new(FakeProc { stop: Some(stop_tx), done, code: None }) }
     }
 
+    /// A shell that can't be killed (KernelSU: the escalated `su` is root, the app's kill
+    /// is refused) and that never answers. With `close_output`, its pipes close at once. The
+    /// flag says it was handed to a reaper.
+    pub fn unkillable(close_output: bool) -> (Spawned, Arc<AtomicBool>) {
+        /// Set when it is handed to a reaper.
+        struct Unkillable(Arc<AtomicBool>);
+        impl Proc for Unkillable {
+            fn wait_for(&mut self, wait: Duration) -> Option<i32> {
+                std::thread::sleep(wait);
+                None
+            }
+            fn kill(&mut self) -> bool {
+                false
+            }
+            fn reap(self: Box<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let (_in_r, in_w) = io::pipe().unwrap();
+        let (out_r, out_w) = io::pipe().unwrap();
+        let (err_r, err_w) = io::pipe().unwrap();
+        if !close_output {
+            std::mem::forget((out_w, err_w, _in_r));
+        }
+        let reaped = Arc::new(AtomicBool::new(false));
+        (Spawned { stdin: Box::new(in_w), stdout: Box::new(out_r), stderr: Box::new(err_r), proc: Box::new(Unkillable(reaped.clone())) }, reaped)
+    }
+
     /// A shell whose set-up fails: `mktemp` complains, and the shell says so and exits.
     pub fn init_fails() -> Spawned {
         let (in_r, in_w) = io::pipe().unwrap();
@@ -627,6 +678,7 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::{frame, Answer};
     use super::*;
+    use std::sync::atomic::Ordering;
 
     const M: &str = "OSRS_FRAME_abc123";
 
@@ -721,6 +773,50 @@ mod tests {
         assert!(e.to_string().contains("did not answer within"), "{e}");
         assert!(s.ended());
         assert!(!s.run("quick", Duration::from_secs(10)).unwrap().success(), "a killed shell runs nothing");
+    }
+
+    /// Runs `f` on a thread; panics if it takes longer than `limit`.
+    fn bounded<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(limit).expect("blocked: waited on a process that can't be killed")
+    }
+
+    /// A kill that is refused (KernelSU) must not hang the command that timed out.
+    #[test]
+    fn answer_times_out_when_kill_fails() {
+        let (sp, reaped) = fake::unkillable(false);
+        let mut s = Session::start(sp, "/tmp");
+        let timeout = Duration::from_millis(300);
+        let (s, e) = bounded(timeout + Duration::from_secs(1), move || {
+            let e = s.run("hang", timeout).unwrap_err();
+            (s, e)
+        });
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert!(s.ended());
+        assert!(reaped.load(Ordering::SeqCst), "the child goes to a reaper");
+    }
+
+    /// Nor may ending or dropping a session whose shell can't be killed wait on it.
+    #[test]
+    fn end_and_drop_dont_block_when_kill_fails() {
+        // `end`: the shell closed its pipes but the process stays (2 s grace, 1 s for stderr).
+        let (sp, reaped) = fake::unkillable(true);
+        let mut s = Session::start(sp, "/tmp");
+        let out = bounded(Duration::from_secs(4), move || {
+            let out = s.answer(Duration::from_secs(10)).unwrap();
+            assert!(s.ended());
+            out
+        });
+        assert_eq!(out.code, None);
+        assert!(reaped.load(Ordering::SeqCst));
+        // `drop`: 0.5 s grace.
+        let (sp, reaped) = fake::unkillable(false);
+        let s = Session::start(sp, "/tmp");
+        bounded(Duration::from_millis(1500), move || drop(s));
+        assert!(reaped.load(Ordering::SeqCst));
     }
 
     /// A shell whose set-up fails says so: an `InitFailed` error carrying the shell's

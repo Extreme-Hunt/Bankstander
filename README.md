@@ -96,7 +96,9 @@ Packaging: **cargo-apk** (NativeActivity, no Gradle). The APK holds one
 Pull and Push for every account on both profiles, and
 opens an account's game folder or its `current/<place>-<id>/` copy for editing; all
 file access goes through `su` (grant the root prompt), one root shell per job, in the
-global mount namespace (`su --mount-master` where the root manager has it). Saving into a
+global mount namespace (`su --mount-master` where the root manager has it). Tested with
+KernelSU Next. A root command that never answers ends the job after the su timeout, even
+when the root manager refuses the app's kill; the stuck shell is left to exit by itself. Saving into a
 game folder also updates that account's copy in `current/`. The item list and icons are cached in the app's
 cache dir (`/data/user/0/dev.bankstander.app/cache`).
 

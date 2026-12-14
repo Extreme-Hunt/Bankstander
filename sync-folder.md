@@ -30,7 +30,8 @@ bankstander/
 
 ## Notes
 
-- On the phone the app needs root `su` (Magisk or KernelSU); grant the root prompt
+- On the phone the app needs root `su` (tested with KernelSU Next; Magisk also works); grant the root prompt
+- A root command that doesn't answer ends the job after the su timeout, even when the root manager refuses the app's kill (KernelSU escalates the `su` process in place); the stuck shell is left to exit by itself
 - Magisk: if root can't see files under `/storage/emulated/0`, set Magisk → Settings → Mount Namespace Mode → **Global**
 - Backups are timestamped and never overwritten (a second backup in the same second gets a `_2`, `_3`, … suffix), stored in `osrs_backups/<place>-<id>/`; one is skipped when the newest backup of that file already holds the same bytes
 - Backup names hold UTC, marked with a `Z` (`preferences2_20261025_013000Z.dat`), so clocks going back can't make a later backup sort as older; older names without the `Z` are local time and still read as such; the app shows every backup time in local time
