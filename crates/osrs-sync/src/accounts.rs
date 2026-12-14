@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::fs::Fs;
+use crate::fs::{EntryKind, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::ops::why;
 
@@ -89,13 +89,14 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
 /// (see `backup::parse_backup_name`), whether or not it still has a game folder or a
 /// copy. Lenient like [`accounts_with_copies`]: a failed listing leaves accounts out of
 /// this display list. Folders that aren't account keys (opened plain folders back up into
-/// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the names.
+/// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the listings: one
+/// per account.
 pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let root = l.backups_root();
     let keys = fs.list_dir(&root).unwrap_or_default();
     let has_backup = |a: &AccountId| {
-        let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
-        names.iter().any(|n| crate::backup::parse_backup_name(n).is_some())
+        let entries = fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default();
+        entries.iter().any(|e| e.kind == EntryKind::File && crate::backup::parse_backup_name(&e.name).is_some())
     };
     let mut found: Vec<AccountId> = keys.iter().filter_map(|k| AccountId::from_key(k)).filter(has_backup).collect();
     sort_accounts(&mut found);
@@ -130,9 +131,14 @@ pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, 
     p.to_bytes()
 }
 
+/// How many of an account's newest preferences2 backups [`read_names`] tries for a name.
+const NAME_BACKUPS: usize = 5;
+
 /// Each account's name, read from its game folder's preferences2.dat, else from its
-/// `current/` copy, else from its preferences2 backups, newest first, the first that
-/// has a name (an account with only backups left).
+/// `current/` copy, else from its newest 5 preferences2 backups (`NAME_BACKUPS`), newest
+/// first, the first that has a name (an account with only backups left). The backups are
+/// listed once and read one by one until a name is found; a read is the check (a folder
+/// so named can't be read).
 pub fn read_names(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<(AccountId, Option<String>)> {
     let kind = FileKind::Preferences2;
     let name_in = |p: &std::path::Path| fs.read(p).ok().and_then(|b| account_name(&b));
@@ -145,7 +151,7 @@ pub fn read_names(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<(AccountI
                 .iter()
                 .chain(std::iter::once(&copy))
                 .find_map(|p| name_in(p))
-                .or_else(|| crate::backup::backups_newest_first(fs, l, a, kind).iter().find_map(|p| name_in(p)));
+                .or_else(|| crate::backup::newest_first(fs, &l.backup_dir_for(a), kind).iter().take(NAME_BACKUPS).find_map(|p| name_in(p)));
             (a.clone(), n)
         })
         .collect()
@@ -412,5 +418,39 @@ pub(crate) mod tests {
         assert_eq!(display_names(&names)[0], "New Name · u0");
         // No backups folder at all: none.
         assert!(accounts_with_backups(&MemFs::new(), &l).is_empty());
+    }
+
+    /// The name fallback reads at most the newest 5 preferences2 backups, and stops at the
+    /// first with a name; no check per backup.
+    #[test]
+    fn read_names_reads_at_most_5_backups() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        let l = layout();
+        let gone = AccountId::new(Place::U0, "42");
+        let bdir = norm(&l.backup_dir_for(&gone));
+        let nameless = {
+            let mut p = osrs_formats::Prefs::parse(PREFS_U0).unwrap();
+            p.remove(NAME_KEY);
+            p.to_bytes().unwrap()
+        };
+        for d in 1..=28 {
+            for h in 10..12 {
+                mem.put(&format!("{bdir}/preferences2_202611{d:02}_{h}0000Z.dat"), &nameless);
+            }
+        }
+        let fs = Counting::new(mem);
+        assert_eq!(read_names(&fs, &l, std::slice::from_ref(&gone))[0].1, None);
+        // The game file and the copy, then 5 backups.
+        assert_eq!(fs.of("read"), 2 + 5, "{:?}", fs.calls());
+        assert_eq!(fs.of("is_dir") + fs.of("info"), 0, "{:?}", fs.calls());
+        assert!(fs.total() <= 2 + 5 + 1, "{:?}", fs.calls());
+        // Lazily: the newest with a name ends it.
+        let mut p = osrs_formats::Prefs::parse(PREFS_U0).unwrap();
+        p.set(NAME_KEY, osrs_formats::Value::Str("Test Main".into()));
+        fs.inner.put(&format!("{bdir}/preferences2_20261130_100000Z.dat"), &p.to_bytes().unwrap());
+        fs.reset();
+        assert_eq!(read_names(&fs, &l, &[gone])[0].1.as_deref(), Some("Test Main"));
+        assert_eq!(fs.of("read"), 2 + 1, "{:?}", fs.calls());
     }
 }

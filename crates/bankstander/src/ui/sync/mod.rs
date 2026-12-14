@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
 use osrs_sync::retention::{self, Keep};
-use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
@@ -1161,13 +1161,12 @@ impl SyncScreen {
         self.start(ctx, &label, move |fs| {
             let part = |dir: PathBuf, slash: bool| {
                 let path = if slash { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
+                // One listing, strict: an entry that can't be checked fails it.
                 let files = fs
-                    .list_dir(&dir)
-                    .map(|mut names| {
-                        names.sort();
-                        // Cosmetic: a folder whose check fails is shown without its "/";
-                        // the listing itself was strict, and nothing is deleted by this.
-                        names.into_iter().map(|n| if fs.is_dir(&dir.join(&n)).unwrap_or(false) { format!("{n}/") } else { n }).collect()
+                    .list_entries(&dir)
+                    .map(|mut entries| {
+                        entries.sort_by(|x, y| x.name.cmp(&y.name));
+                        entries.into_iter().map(|e| if e.kind == EntryKind::Dir { format!("{}/", e.name) } else { e.name }).collect()
                     })
                     .map_err(|e| e.to_string());
                 DeletePart { path, files }

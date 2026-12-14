@@ -14,7 +14,7 @@ pub use backup::backup;
 pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
-pub use fs::{FileInfo, Fs, LocalFs};
+pub use fs::{Entry, EntryKind, FileInfo, Fs, LocalFs};
 pub use layout::{is_account_id, AccountId, FileKind, Layout, Place};
 #[cfg(any(test, feature = "testing"))]
 pub use layout::FIXTURE_IDS;

@@ -8,6 +8,23 @@ pub struct FileInfo {
     pub modified: Option<SystemTime>,
 }
 
+/// What an entry of a folder is. A symlink is `Other`: it is never followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    Other,
+}
+
+/// One entry of a folder ([`Fs::list_entries`]): its name, what it is, and its size in
+/// bytes (a file's; 0 for anything else).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub kind: EntryKind,
+    pub size: u64,
+}
+
 pub trait Fs {
     fn read(&self, p: &Path) -> io::Result<Vec<u8>>;
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()>;
@@ -25,6 +42,35 @@ pub trait Fs {
     fn stop_game(&self) -> io::Result<()>;
     /// The names in directory `p` (files and folders, no `.`/`..`), in no set order.
     fn list_dir(&self, p: &Path) -> io::Result<Vec<String>>;
+    /// The entries of folder `dir` (no `.`/`..`), in no set order, with what each is and
+    /// its size: on the phone one root command for the whole folder. Strict: `NotFound`
+    /// only when `dir` is surely missing (told by `info`, never by a failed listing);
+    /// `dir` not a folder, a failed listing, or an entry that can't be checked is an
+    /// error of another kind, never an entry left out.
+    ///
+    /// The default builds it from `list_dir`, `info` and `is_dir` (two checks per entry;
+    /// it can't tell a symlink, which those refuse or follow).
+    fn list_entries(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let names = match self.list_dir(dir) {
+            Ok(n) => n,
+            Err(e) => {
+                return Err(match self.info(dir) {
+                    Ok(None) => io::Error::new(io::ErrorKind::NotFound, format!("no folder {}", dir.display())),
+                    Ok(Some(_)) if e.kind() == io::ErrorKind::NotFound => not_a_folder(dir),
+                    Ok(Some(_)) => e,
+                    Err(ie) => ie,
+                })
+            }
+        };
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let p = dir.join(&name);
+            let Some(info) = self.info(&p)? else { return Err(vanished(&p)) };
+            let (kind, size) = if self.is_dir(&p)? { (EntryKind::Dir, 0) } else { (EntryKind::File, info.size) };
+            out.push(Entry { name, kind, size });
+        }
+        Ok(out)
+    }
     /// Removes folder `p` and everything in it. Only `ops::delete_account` calls this,
     /// after checking that `p` is exactly an account's `users/<id>` folder, its
     /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
@@ -81,6 +127,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
         (**self).list_dir(p)
     }
+    fn list_entries(&self, p: &Path) -> io::Result<Vec<Entry>> {
+        (**self).list_entries(p)
+    }
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         (**self).remove_dir_all(p)
     }
@@ -134,6 +183,15 @@ fn not_a_symlink(p: &Path) -> io::Result<()> {
         Ok(m) if m.file_type().is_symlink() => Err(symlink_refused(p)),
         _ => Ok(()),
     }
+}
+
+fn not_a_folder(p: &Path) -> io::Error {
+    io::Error::other(format!("{} is not a folder", p.display()))
+}
+
+/// An entry listed but gone when checked: an error, so it is never silently left out.
+fn vanished(p: &Path) -> io::Error {
+    io::Error::other(format!("{} changed while it was listed", p.display()))
 }
 
 fn symlink_refused(p: &Path) -> io::Error {
@@ -205,6 +263,31 @@ impl Fs for LocalFs {
             }
         }
         Ok(names)
+    }
+    fn list_entries(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            // A name that isn't UTF-8 can't be an account id or one of our files.
+            let Ok(name) = e.file_name().into_string() else { continue };
+            let m = match std::fs::symlink_metadata(e.path()) {
+                Ok(m) => m,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(vanished(&e.path())),
+                Err(err) => return Err(err),
+            };
+            let t = m.file_type();
+            let (kind, size) = if t.is_symlink() {
+                (EntryKind::Other, 0)
+            } else if t.is_dir() {
+                (EntryKind::Dir, 0)
+            } else if t.is_file() {
+                (EntryKind::File, m.len())
+            } else {
+                (EntryKind::Other, 0)
+            };
+            out.push(Entry { name, kind, size });
+        }
+        Ok(out)
     }
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         std::fs::remove_dir_all(p)
@@ -469,6 +552,32 @@ mod mem {
                 .collect();
             Ok(names.into_iter().collect())
         }
+        fn list_entries(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+            let p = pnorm(dir);
+            let st = self.state.lock().unwrap();
+            if under(&st.fail_read_prefixes, &p) {
+                return Err(io::Error::other("MemFs: listing blocked"));
+            }
+            if !st.dirs.contains(&p) {
+                if st.files.contains_key(&p) {
+                    return Err(not_a_folder(dir));
+                }
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            let mut out = Vec::new();
+            let children = st.dirs.iter().map(|c| (c, None)).chain(st.files.iter().map(|(c, d)| (c, Some(d.len() as u64))));
+            for (c, size) in children.filter(|(c, _)| parent(c) == Some(p.as_str())) {
+                if under(&st.fail_read_prefixes, c) {
+                    return Err(io::Error::other("MemFs: stat blocked"));
+                }
+                let name = c.rsplit('/').next().unwrap_or_default().to_string();
+                out.push(match size {
+                    None => Entry { name, kind: EntryKind::Dir, size: 0 },
+                    Some(size) => Entry { name, kind: EntryKind::File, size },
+                });
+            }
+            Ok(out)
+        }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
             let p = pnorm(p);
             let mut st = self.state.lock().unwrap();
@@ -493,6 +602,105 @@ mod mem {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, "MemFs: a folder"));
             }
             st.files.remove(&p).map(|_| ()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+        }
+    }
+}
+
+/// An `Fs` that counts the calls made through it, by method: on the phone each call
+/// (but `root_ok`, `recheck_root` and `root_note`, which are remembered) is one root
+/// command, so a listing's cost is pinned by counting.
+#[cfg(test)]
+pub(crate) mod counting {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    pub struct Counting<F> {
+        pub inner: F,
+        calls: Mutex<BTreeMap<&'static str, usize>>,
+    }
+
+    impl<F: Fs> Counting<F> {
+        pub fn new(inner: F) -> Counting<F> {
+            Counting { inner, calls: Mutex::new(BTreeMap::new()) }
+        }
+        fn count(&self, what: &'static str) {
+            *self.calls.lock().unwrap().entry(what).or_default() += 1;
+        }
+        /// The calls of method `what` so far.
+        pub fn of(&self, what: &str) -> usize {
+            self.calls.lock().unwrap().get(what).copied().unwrap_or(0)
+        }
+        /// Every call so far, by method.
+        pub fn calls(&self) -> BTreeMap<&'static str, usize> {
+            self.calls.lock().unwrap().clone()
+        }
+        /// How many calls so far, of every method.
+        pub fn total(&self) -> usize {
+            self.calls.lock().unwrap().values().sum()
+        }
+        pub fn reset(&self) {
+            self.calls.lock().unwrap().clear();
+        }
+    }
+
+    impl<F: Fs> Fs for Counting<F> {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+            self.count("read");
+            self.inner.read(p)
+        }
+        fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
+            self.count("write");
+            self.inner.write(p, data)
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
+            self.count("info");
+            self.inner.info(p)
+        }
+        fn is_dir(&self, p: &Path) -> io::Result<bool> {
+            self.count("is_dir");
+            self.inner.is_dir(p)
+        }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.count("create_dir_all");
+            self.inner.create_dir_all(p)
+        }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
+            self.count("fix_app_perms");
+            self.inner.fix_app_perms(p)
+        }
+        fn game_running(&self) -> io::Result<bool> {
+            self.count("game_running");
+            self.inner.game_running()
+        }
+        fn stop_game(&self) -> io::Result<()> {
+            self.count("stop_game");
+            self.inner.stop_game()
+        }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+            self.count("list_dir");
+            self.inner.list_dir(p)
+        }
+        fn list_entries(&self, p: &Path) -> io::Result<Vec<Entry>> {
+            self.count("list_entries");
+            self.inner.list_entries(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.count("remove_dir_all");
+            self.inner.remove_dir_all(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            self.count("remove_file");
+            self.inner.remove_file(p)
+        }
+        fn root_ok(&self) -> bool {
+            self.inner.root_ok()
+        }
+        fn recheck_root(&self) {
+            self.inner.recheck_root()
+        }
+        fn root_note(&self) -> Option<String> {
+            self.inner.root_note()
         }
     }
 }
@@ -625,6 +833,105 @@ mod tests {
         names.sort();
         assert_eq!(names, vec!["123", "a"]);
         assert!(LocalFs.list_dir(&dir.join("nope")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn sorted(mut v: Vec<Entry>) -> Vec<(String, EntryKind, u64)> {
+        v.sort_by(|a, b| a.name.cmp(&b.name));
+        v.into_iter().map(|e| (e.name, e.kind, e.size)).collect()
+    }
+
+    fn e(name: &str, kind: EntryKind, size: u64) -> (String, EntryKind, u64) {
+        (name.to_string(), kind, size)
+    }
+
+    /// `MemFs` lists its entries with kinds and sizes; missing is `NotFound`, a file or a
+    /// check that fails is another error.
+    #[test]
+    fn mem_list_entries_is_strict() {
+        let fs = MemFs::new();
+        fs.put("/u/a.dat", b"abc");
+        fs.put("/u/.hidden", b"");
+        fs.mkdir("/u/sub");
+        fs.put("/u/sub/deeper", b"x");
+        assert_eq!(sorted(fs.list_entries(Path::new("/u")).unwrap()), vec![e(".hidden", EntryKind::File, 0), e("a.dat", EntryKind::File, 3), e("sub", EntryKind::Dir, 0)]);
+        assert_eq!(fs.list_entries(Path::new("/nope")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_ne!(fs.list_entries(Path::new("/u/a.dat")).unwrap_err().kind(), io::ErrorKind::NotFound, "not a folder");
+        fs.fail_reads_under("/u/a.dat");
+        assert!(fs.list_entries(Path::new("/u")).is_err(), "an entry that can't be checked");
+    }
+
+    /// Only the required methods: `list_entries` is the trait's default.
+    struct Plain(MemFs, &'static str);
+
+    impl Fs for Plain {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+            self.0.read(p)
+        }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+            self.0.write(p, d)
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
+            if p == Path::new(self.1) {
+                return Err(io::Error::other("su: timed out"));
+            }
+            self.0.info(p)
+        }
+        fn is_dir(&self, p: &Path) -> io::Result<bool> {
+            self.0.is_dir(p)
+        }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.0.create_dir_all(p)
+        }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
+            self.0.fix_app_perms(p)
+        }
+        fn game_running(&self) -> io::Result<bool> {
+            self.0.game_running()
+        }
+        fn stop_game(&self) -> io::Result<()> {
+            self.0.stop_game()
+        }
+        // As RootFs's: a missing folder's listing fails as a plain error.
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+            self.0.list_dir(p).map_err(|e| io::Error::other(format!("ls: {e}")))
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.0.remove_dir_all(p)
+        }
+    }
+
+    /// The default `list_entries` tells missing only from `info`, and an entry whose check
+    /// fails is an error, never left out.
+    #[test]
+    fn default_list_entries_is_strict() {
+        let fs = Plain(MemFs::new(), "/u/b.dat");
+        fs.0.put("/u/a.dat", b"abc");
+        fs.0.mkdir("/u/sub");
+        assert_eq!(sorted(fs.list_entries(Path::new("/u")).unwrap()), vec![e("a.dat", EntryKind::File, 3), e("sub", EntryKind::Dir, 0)]);
+        assert_eq!(fs.list_entries(Path::new("/nope")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_ne!(fs.list_entries(Path::new("/u/a.dat")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        fs.0.put("/u/b.dat", b"x");
+        assert!(fs.list_entries(Path::new("/u")).unwrap_err().to_string().contains("timed out"));
+        let gone = Plain(MemFs::new(), "/v");
+        assert_ne!(gone.list_entries(Path::new("/v")).unwrap_err().kind(), io::ErrorKind::NotFound, "missing can't be told");
+    }
+
+    #[test]
+    fn local_list_entries() {
+        let dir = scratch("entries");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("a b.dat"), b"12345").unwrap();
+        std::fs::write(dir.join(".tmp"), b"").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("a b.dat"), dir.join("link")).unwrap();
+        let mut want = vec![e(".tmp", EntryKind::File, 0), e("a b.dat", EntryKind::File, 5)];
+        #[cfg(unix)]
+        want.push(e("link", EntryKind::Other, 0));
+        want.push(e("sub", EntryKind::Dir, 0));
+        assert_eq!(sorted(LocalFs.list_entries(&dir).unwrap()), want);
+        assert_eq!(LocalFs.list_entries(&dir.join("nope")).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_ne!(LocalFs.list_entries(&dir.join("a b.dat")).unwrap_err().kind(), io::ErrorKind::NotFound, "not a folder");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

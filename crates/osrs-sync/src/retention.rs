@@ -9,14 +9,14 @@
 //! its account's backups of that kind are. Removed accounts (`removed-accounts.txt`) are left alone: their backups
 //! are neither counted nor deleted while they are removed.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
-use crate::fs::Fs;
+use crate::fs::{Entry, EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
 use crate::ops::{why, Report, ReportLine, Subject};
 
@@ -180,22 +180,15 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
         && crate::backup::parse_backup_name(&name) == Some((b.kind, b.at, b.round))
 }
 
-/// Deletes `doomed` (each checked again: see `deletable`, and not a folder), and says so
-/// in `rep`: a line per account and kind naming the files deleted, a failed line per
+/// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
+/// refuses anything but a plain file, so a folder or a link is never deleted), and says
+/// so in `rep`: a line per account and kind naming the files deleted, a failed line per
 /// file that could not be (counted in `prune_failures` too, so that it never makes the
 /// operation before the prune fail).
 pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
     let mut gone: Vec<(AccountId, FileKind, Vec<String>)> = Vec::new();
     for b in doomed {
-        // A folder, or a check that fails, is never deleted.
-        let is_dir = match fs.is_dir(&b.path) {
-            Ok(d) => d,
-            Err(e) => {
-                rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
-                continue;
-            }
-        };
-        if !deletable(l, b) || is_dir {
+        if !deletable(l, b) {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
             continue;
         }
@@ -362,56 +355,51 @@ pub enum Scope<'a> {
     Account(&'a AccountId),
 }
 
-/// Whether the folder `dir` is there, told by `info` (which says "missing" only when it
-/// surely is: on the phone, by the script's marker), never by a failed listing or
-/// `is_dir` alone. Something there that isn't a folder, or a check that fails (`info` or
-/// `is_dir`), is an error.
-fn folder_there(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
-    match fs.info(dir)? {
-        None => Ok(false),
-        Some(_) if fs.is_dir(dir)? => Ok(true),
-        Some(_) => Err(io::Error::other(format!("{} is not a folder", dir.display()))),
+/// The entries of folder `dir` ([`Fs::list_entries`], strict): none when it is surely
+/// missing (`NotFound`, which `list_entries` says only then); a listing or a check that
+/// fails, or `dir` not a folder, is an error.
+fn entries_strict(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<Entry>> {
+    match fs.list_entries(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r,
     }
 }
 
 /// The backups of `scope`, like [`list`] but strict: a listing or a check that fails is
 /// an error ("Could not read …: <why>"), never "nothing there", so a preview can't
 /// miss backups it would then delete unasked. A missing `osrs_backups/` or account
-/// folder (see `folder_there`) has none.
+/// folder has none; an account's key there that isn't a folder is an error. One listing
+/// of `osrs_backups/` (for every account) and one per account.
 fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, String> {
     let unreadable = |e: io::Error| format!("Could not read the backups: {}", why(&e));
-    let removed = match scope {
-        Scope::All => crate::removed::try_read(fs, l).map_err(|e| format!("Could not read removed-accounts.txt: {}", why(&e)))?,
-        Scope::Account(_) => BTreeSet::new(),
-    };
-    let root = l.backups_root();
-    if !folder_there(fs, &root).map_err(unreadable)? {
-        return Ok(Vec::new());
-    }
-    let keys = fs.list_dir(&root).map_err(unreadable)?;
-    let mut out = Vec::new();
-    for key in keys {
-        let Some(a) = AccountId::from_key(&key) else { continue };
-        let wanted = match scope {
-            Scope::All => !removed.contains(&a),
-            Scope::Account(only) => *only == a,
-        };
-        let dir = l.backup_dir_for(&a);
-        if !wanted || !folder_there(fs, &dir).map_err(unreadable)? {
-            continue;
+    let accounts = match scope {
+        Scope::All => {
+            let removed = crate::removed::try_read(fs, l).map_err(|e| format!("Could not read removed-accounts.txt: {}", why(&e)))?;
+            let mut accounts = Vec::new();
+            for e in entries_strict(fs, &l.backups_root()).map_err(unreadable)? {
+                let Some(a) = AccountId::from_key(&e.name) else { continue };
+                if removed.contains(&a) {
+                    continue;
+                }
+                if e.kind != EntryKind::Dir {
+                    return Err(unreadable(io::Error::other(format!("{} is not a folder", l.backup_dir_for(&a).display()))));
+                }
+                accounts.push(a);
+            }
+            accounts
         }
-        let names = fs.list_dir(&dir).map_err(unreadable)?;
-        for name in names {
-            let Some((kind, at, round)) = crate::backup::parse_backup_name(&name) else { continue };
-            let path = dir.join(&name);
-            if fs.is_dir(&path).map_err(unreadable)? {
+        Scope::Account(a) => vec![a.clone()],
+    };
+    let mut out = Vec::new();
+    for a in accounts {
+        let dir = l.backup_dir_for(&a);
+        for e in entries_strict(fs, &dir).map_err(unreadable)? {
+            // A folder or a link so named is no backup (and `remove_file` refuses it).
+            if e.kind != EntryKind::File {
                 continue;
             }
-            match fs.info(&path) {
-                Ok(Some(_)) => out.push(Backup { account: a.clone(), kind, at, round, path }),
-                Ok(None) => {}
-                Err(e) => return Err(unreadable(e)),
-            }
+            let Some((kind, at, round)) = crate::backup::parse_backup_name(&e.name) else { continue };
+            out.push(Backup { account: a.clone(), kind, at, round, path: dir.join(&e.name) });
         }
     }
     Ok(out)
@@ -440,7 +428,8 @@ pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &
     }
     match preview_in(fs, l, keep, scope) {
         Ok(now) => {
-            let doomed: Vec<Backup> = now.into_iter().filter(|b| shown.contains(&b.path)).collect();
+            let shown: HashSet<&Path> = shown.iter().map(PathBuf::as_path).collect();
+            let doomed: Vec<Backup> = now.into_iter().filter(|b| shown.contains(b.path.as_path())).collect();
             delete(fs, l, &doomed, rep);
         }
         Err(e) => rep.fail(format!("{e}; no old backups deleted")),
@@ -784,8 +773,8 @@ mod tests {
     }
 
     /// A `MemFs` that answers as `RootFs` does: a missing folder's listing fails as a
-    /// plain error (su's), not `NotFound`; and a check of `flaky` fails (`info` an
-    /// error, `is_dir` too), as a refused or timed-out `su` does.
+    /// plain error (su's), not `NotFound`; and every command on `flaky` fails (`info`,
+    /// `is_dir` and its listing), as a refused or timed-out `su` does.
     struct RootLike {
         fs: MemFs,
         flaky: Option<PathBuf>,
@@ -823,6 +812,9 @@ mod tests {
             self.fs.stop_game()
         }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+            if self.flaky.as_deref() == Some(p) {
+                return Err(io::Error::other("su: timed out"));
+            }
             self.fs.list_dir(p).map_err(|e| if e.kind() == io::ErrorKind::NotFound { io::Error::other("su command failed: ls: No such file or directory") } else { e })
         }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
@@ -864,5 +856,56 @@ mod tests {
         let rep = apply(&fs, &l, Keep::Last(5), &[a_swaps[0].path.clone()]);
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.ends_with("; no old backups deleted")), "{:?}", rep.lines);
         assert!(fs.fs.get(&norm(&a_swaps[0].path)).is_some(), "nothing deleted");
+    }
+
+    /// A preview lists each folder once, however many backups there are, and applying
+    /// it adds only one delete per backup: no check per file.
+    #[test]
+    fn preview_and_apply_make_constant_root_calls() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        let l = layout();
+        for k in FileKind::ALL {
+            seed(&mem, &l, &a(), k, 25);
+        }
+        for i in 0..225 {
+            let b = backup(&l, &a(), FileKind::EntrySwaps, at(1, 10) - chrono::Duration::hours(i + 1), 1);
+            mem.put(&norm(&b.path), b"old");
+        }
+        seed(&mem, &l, &c(), FileKind::EntrySwaps, 3);
+        let fs = Counting::new(mem);
+        let doomed = preview(&fs, &l, Keep::Last(20)).unwrap();
+        assert_eq!(doomed.len(), 5 * 3 + 225);
+        // removed-accounts.txt, osrs_backups/, and each account's folder.
+        assert!(fs.total() <= 4, "{:?}", fs.calls());
+        fs.reset();
+        let shown: Vec<PathBuf> = doomed.iter().map(|b| b.path.clone()).collect();
+        let rep = apply(&fs, &l, Keep::Last(20), &shown);
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+        assert_eq!(fs.of("remove_file"), shown.len());
+        // The setting (folder and file), the preview again, and the deletes.
+        assert!(fs.total() <= 2 + 4 + shown.len(), "{:?}", fs.calls());
+        assert_eq!(list(&fs.inner, &l, &[a()]).len(), 60);
+    }
+
+    /// Deleting doesn't check each backup first: `remove_file` itself refuses anything
+    /// but a plain file, so a folder named like a backup still stays.
+    #[test]
+    fn retention_delete_does_not_check_is_dir() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        let l = layout();
+        let swaps = seed(&mem, &l, &a(), FileKind::EntrySwaps, 3);
+        let folder = backup(&l, &a(), FileKind::EntrySwaps, at(20, 10), 1);
+        mem.mkdir(&norm(&folder.path));
+        let fs = Counting::new(mem);
+        let mut rep = Report::default();
+        delete(&fs, &l, &[swaps[0].clone(), swaps[1].clone(), folder.clone()], &mut rep);
+        assert_eq!(fs.of("is_dir"), 0, "{:?}", fs.calls());
+        assert_eq!(fs.of("remove_file"), 3);
+        assert!(fs.inner.get(&norm(&swaps[0].path)).is_none() && fs.inner.get(&norm(&swaps[1].path)).is_none());
+        assert!(fs.inner.is_dir(&folder.path).unwrap(), "a folder is never deleted");
+        assert_eq!((rep.failures, rep.prune_failures), (1, 1), "{:?}", rep.lines);
+        assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&format!("Could not delete the old backup {}: ", folder.path.display()))));
     }
 }

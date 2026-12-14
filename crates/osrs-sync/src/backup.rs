@@ -7,7 +7,7 @@
 //! Everything that orders or compares backups uses that UTC instant; what the user sees
 //! is local time ([`shown_time`]).
 
-use crate::fs::Fs;
+use crate::fs::{EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
 use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
 use std::io;
@@ -226,25 +226,23 @@ pub struct BackupSet {
 }
 
 /// `a`'s backups in `osrs_backups/<key>/`, newest first, grouped by time and round.
-/// Only names [`parse_backup_name`] understands are listed; anything else there is
-/// left out. A missing or unreadable folder lists none. An old local-time name and a
-/// UTC name are never one set, even for the same instant and round.
+/// Only plain files whose names [`parse_backup_name`] understands are listed; anything
+/// else there is left out. One listing ([`Fs::list_entries`]), however many backups.
+/// Lenient on purpose: a folder that is missing or can't be listed in full lists none,
+/// and offering fewer backups loses nothing. An old local-time name and a UTC name are
+/// never one set, even for the same instant and round.
 pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
     let dir = l.backup_dir_for(a);
-    let names = fs.list_dir(&dir).unwrap_or_default();
     let mut sets: Vec<(bool, BackupSet)> = Vec::new();
-    for name in names {
-        let Some(Parsed { kind, at, round, utc }) = parse(&name) else { continue };
-        let path = dir.join(&name);
-        let Ok(Some(info)) = fs.info(&path) else { continue };
-        // Lenient on purpose, like the listing above: a file that can't be confirmed as
-        // a file is not offered, and offering fewer backups loses nothing.
-        if !matches!(fs.is_dir(&path), Ok(false)) {
+    for e in fs.list_entries(&dir).unwrap_or_default() {
+        if e.kind != EntryKind::File {
             continue;
         }
+        let Some(Parsed { kind, at, round, utc }) = parse(&e.name) else { continue };
+        let path = dir.join(&e.name);
         match sets.iter_mut().find(|(u, s)| s.at == at && s.round == round && *u == utc) {
-            Some((_, s)) => s.files.push((kind, path, info.size)),
-            None => sets.push((utc, BackupSet { at, round, files: vec![(kind, path, info.size)] })),
+            Some((_, s)) => s.files.push((kind, path, e.size)),
+            None => sets.push((utc, BackupSet { at, round, files: vec![(kind, path, e.size)] })),
         }
     }
     let order = |k: &FileKind| FileKind::ALL.iter().position(|x| x == k);
@@ -255,17 +253,23 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
     sets.into_iter().map(|(_, s)| s).collect()
 }
 
-/// `a`'s backups of its `kind` file, newest first, by the instants their names say
-/// (folders so named are skipped).
+/// `a`'s backups of its `kind` file, newest first, by the instants their names say: plain
+/// files only, in one listing. Lenient like [`list_backups`].
 pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKind) -> Vec<PathBuf> {
-    newest_first(fs, &l.backup_dir_for(a), kind).into_iter().filter(|p| matches!(fs.is_dir(p), Ok(false))).collect()
+    let dir = l.backup_dir_for(a);
+    let files = fs.list_entries(&dir).unwrap_or_default().into_iter().filter(|e| e.kind == EntryKind::File).map(|e| e.name);
+    sorted_newest_first(&dir, files.collect(), kind)
 }
 
 /// The backups of `kind` in `dir`, newest first, by the instants their names say (then
-/// round, then name), a folder so named included. A missing or unreadable folder has
-/// none.
-fn newest_first(fs: &dyn Fs, dir: &Path, kind: FileKind) -> Vec<PathBuf> {
-    let names = fs.list_dir(dir).unwrap_or_default();
+/// round, then name), a folder so named included: one `list_dir`, nothing checked. A
+/// missing or unreadable folder has none.
+pub(crate) fn newest_first(fs: &dyn Fs, dir: &Path, kind: FileKind) -> Vec<PathBuf> {
+    sorted_newest_first(dir, fs.list_dir(dir).unwrap_or_default(), kind)
+}
+
+/// The `names` in `dir` that are backups of `kind`, newest first (see [`newest_first`]).
+fn sorted_newest_first(dir: &Path, names: Vec<String>, kind: FileKind) -> Vec<PathBuf> {
     let mut found: Vec<((DateTime<Utc>, u32), &String)> =
         names.iter().filter_map(|n| parse(n).filter(|p| p.kind == kind).map(|p| ((p.at, p.round), n))).collect();
     found.sort();
@@ -725,5 +729,28 @@ mod tests {
             assert!(sets.iter().all(|s| s.files.len() == 1), "{sets:#?}");
             assert_eq!(sets.iter().map(|s| (s.at, s.round)).collect::<Vec<_>>(), [(t, 2), (t, 1), (t, 1)]);
         });
+    }
+
+    /// Listing an account's backups is one listing, however many there are (on the phone
+    /// each `Fs` call is a root command): not two checks per file.
+    #[test]
+    fn list_backups_makes_constant_root_calls() {
+        use crate::accounts::tests::{a, layout};
+        let mem = MemFs::new();
+        let l = layout();
+        let dir = norm(&l.backup_dir_for(&a()));
+        for d in 0..100 {
+            for k in FileKind::ALL {
+                let stem = k.file_name().strip_suffix(".dat").unwrap();
+                mem.put(&format!("{dir}/{stem}_202611{:02}_{:02}0000Z.dat", d % 28 + 1, d / 28), b"x");
+            }
+        }
+        let fs = crate::fs::counting::Counting::new(mem);
+        let sets = list_backups(&fs, &l, &a());
+        assert_eq!(sets.iter().map(|s| s.files.len()).sum::<usize>(), 300);
+        assert!(fs.total() <= 2, "{:?}", fs.calls());
+        fs.reset();
+        assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
+        assert!(fs.total() <= 2, "{:?}", fs.calls());
     }
 }

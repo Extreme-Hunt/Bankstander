@@ -357,7 +357,7 @@ fn bring_back_with_a_failed_check_stays_removed() {
     press_label(&mut h, &format!("Bring back {label}"));
     wait_idle(&mut h);
     assert!(!shown(&h, &format!("Bring back {label}?")));
-    assert_eq!(newest_run(&h), [format!("Could not read the backups: MemFs: stat blocked; {label} is still removed")]);
+    assert_eq!(newest_run(&h), [format!("Could not read the backups: MemFs: listing blocked; {label} is still removed")]);
     assert!(osrs_sync::removed::read(fs.as_ref(), &l).contains(&alt_u0()), "still removed");
     assert_eq!(kept(&fs, &alt), 9);
 }

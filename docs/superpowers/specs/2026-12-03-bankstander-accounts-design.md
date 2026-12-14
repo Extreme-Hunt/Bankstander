@@ -465,3 +465,12 @@ Accessible names follow the labels.
 - Push and Pull: if removed-accounts.txt can't be read, the run fails with one line, "Could not read removed-accounts.txt, nothing was pulled: <why>" (Pull) or "… nothing was pushed: <why>" (Push), and nothing is written. The Sync screen shows "Could not read removed-accounts.txt: <why>" and lists the accounts meanwhile.
 - A file write whose folder check fails says "<file> not written: could not check the folder <folder>: <why>", not "its game folder … is gone; log in with it there once first". A Save that can't check whether the account has copies says "Could not check <folder>, so its copy was not brought in line: <why>".
 - Delete: a folder check that fails stops the delete with the single failed line "Could not check <folder>: <why>; nothing was deleted" (or "Could not read the accounts on <profile>: <why>; nothing was deleted"); nothing is deleted and the removed line is kept. The dialog's reading step shows the same text (Could not check …, Could not read removed-accounts.txt: <why>) as its refusal. After a folder is deleted, a failed check that it is gone is the failed line "Could not check that <folder> is gone: <why>".
+
+**Backup listings in one root command (T5):**
+- Each backups folder is listed in one go (on the phone one root command, whatever the number of backups): the Backups list, the Delete dialog's file lists, the "Keep backups" preview and apply, the prune after an operation, and the accounts known only from backups.
+- Only plain files count as backups. A folder or a link named like a backup is not listed, counted or deleted.
+- Backups list: a folder that can't be read in full lists no backups, as a folder that can't be read did before.
+- "Keep backups" preview and bring-back: an entry that can't be checked is an error, shown as before: "Could not read the backups: <why>". On the PC the reason for an entry that went away mid-listing is "<path> changed while it was listed". On the phone it is "su listing failed: <what the shell said>", for example "can't check <name>".
+- Delete dialog: an entry that can't be checked fails that folder's list, and the reading step's error is shown. Before, the entry was shown without its "/".
+- An account's name from its backups is read from at most its 5 newest preferences2 backups, newest first, stopping at the first that has a name.
+- Deleting an old backup no longer checks it first; removing it refuses anything but a plain file. Such a refusal is the existing failed line "Could not delete the old backup <path>: <why>".

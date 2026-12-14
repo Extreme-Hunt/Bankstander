@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
-use crate::fs::{FileInfo, Fs};
+use crate::fs::{Entry, EntryKind, FileInfo, Fs};
 use crate::rootshell::{command_line, init_line, is_init_failure, new_marker, CmdOut, Session, Spawned};
 
 /// The trivial command run through `su` to check that root works.
@@ -247,6 +247,70 @@ pub fn parse_ls(out: &str) -> Vec<String> {
         .collect()
 }
 
+/// Lists folder `dir` in one script, hidden names included, `.` and `..` left out: one
+/// record per entry, `<t> <size> <name>/` and a newline, `t` being `f` (a plain file,
+/// with its size), `d` (a folder) or `o` (anything else; a symlink, never followed). A
+/// name can't hold a `/`, so a name with a newline can't break a record (see
+/// [`parse_entries`]). The sizes come from one `stat` for all files. A missing `dir`
+/// says [`NOT_FOUND`] (see `missing_check`); `dir` not a folder, or an entry that can't
+/// be checked or `stat`ed, fails the script: an error, never an entry left out.
+pub fn list_entries_script(dir: &Path) -> String {
+    let g = guard(dir);
+    let d = q(dir);
+    format!(
+        "{g}{}cd -- {d} || exit 1; set --; for f in * .[!.]* ..?*; do if [ -L \"$f\" ]; then printf 'o 0 %s/\\n' \"$f\"; \
+         elif [ -d \"$f\" ]; then printf 'd 0 %s/\\n' \"$f\"; elif [ -f \"$f\" ]; then set -- \"$@\" \"$f\"; \
+         elif [ -e \"$f\" ]; then printf 'o 0 %s/\\n' \"$f\"; \
+         else case $f in '*'|'.[!.]*'|'..?*') ;; *) echo \"can't check $f\" >&2; exit 1;; esac; fi; done; \
+         [ $# -eq 0 ] && exit 0; s=$(stat -c %s -- \"$@\") || exit 1; \
+         for n in $s; do [ $# -gt 0 ] || exit 1; printf 'f %s %s/\\n' \"$n\" \"$1\"; shift; done; [ $# -eq 0 ]",
+        missing_check(&d)
+    )
+}
+
+/// The entries in `list_entries_script` output: records end in `/` and a newline (which
+/// a name can't hold, so a newline in a name stays in it). A name that isn't UTF-8 is
+/// left out (it can't be an account id or one of our files, as in `LocalFs`); anything
+/// else unexpected is an `InvalidData` error.
+pub fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
+    let mut entries = Vec::new();
+    let mut rest = out;
+    while !rest.is_empty() {
+        let end = rest.windows(2).position(|w| w == b"/\n").ok_or_else(bad)?;
+        let (record, after) = (&rest[..end], &rest[end + 2..]);
+        rest = after;
+        let (kind, record) = match record {
+            [b'f', b' ', r @ ..] => (EntryKind::File, r),
+            [b'd', b' ', r @ ..] => (EntryKind::Dir, r),
+            [b'o', b' ', r @ ..] => (EntryKind::Other, r),
+            _ => return Err(bad()),
+        };
+        let space = record.iter().position(|&b| b == b' ').ok_or_else(bad)?;
+        let (size, name) = (&record[..space], &record[space + 1..]);
+        if size.is_empty() || !size.iter().all(u8::is_ascii_digit) || name.is_empty() {
+            return Err(bad());
+        }
+        let size = std::str::from_utf8(size).ok().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
+        if let Ok(name) = String::from_utf8(name.to_vec()) {
+            entries.push(Entry { name, kind, size });
+        }
+    }
+    Ok(entries)
+}
+
+/// The result of running `list_entries_script`: `NotFound` only when the script said the
+/// folder is missing; any other failure (su refused, a check or `stat` failed, a symlink
+/// refused) is an error of another kind.
+pub fn interpret_list_entries(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<Entry>> {
+    if success {
+        parse_entries(stdout)
+    } else if said_not_found(stdout, stderr) {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such folder"))
+    } else {
+        Err(su_failure("su listing failed", stdout, stderr))
+    }
+}
 
 /// Gives `dst` the owner of its parent directory, mode 600 and the right SELinux context.
 /// Prints `CHOWN_FAILED` if chown fails; the rest still runs.
@@ -789,6 +853,13 @@ impl Fs for RootFs {
         Ok(parse_ls(&String::from_utf8_lossy(&out.stdout)))
     }
 
+    /// One root command for the whole folder (see `list_entries_script`).
+    fn list_entries(&self, dir: &Path) -> std::io::Result<Vec<Entry>> {
+        shell_path(dir)?;
+        let out = self.run(&list_entries_script(dir))?;
+        interpret_list_entries(out.success(), &out.stdout, &out.stderr_text())
+    }
+
     fn remove_dir_all(&self, p: &Path) -> std::io::Result<()> {
         if shell_path(p).is_err() || !plain_abs_path(p) {
             return Err(std::io::Error::new(
@@ -897,7 +968,8 @@ mod tests {
         assert_eq!(no_symlinks(GAME_FILE), guard);
         let p = Path::new(GAME_FILE);
         type Builder = (&'static str, fn(&Path) -> String);
-        let builders: [Builder; 8] = [
+        let builders: [Builder; 9] = [
+            ("entries", list_entries_script),
             ("read", read_script),
             ("rm file", remove_file_script),
             ("info", info_script),
@@ -1521,6 +1593,10 @@ mod tests {
             self.count();
             self.fs.list_dir(p)
         }
+        fn list_entries(&self, p: &Path) -> std::io::Result<Vec<Entry>> {
+            self.count();
+            self.fs.list_entries(p)
+        }
         fn remove_dir_all(&self, p: &Path) -> std::io::Result<()> {
             self.count();
             self.fs.remove_dir_all(p)
@@ -1803,5 +1879,130 @@ mod tests {
             Some(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
         );
         assert!(parse_stat("garbage").is_none());
+    }
+
+    fn entry(name: &str, kind: EntryKind, size: u64) -> Entry {
+        Entry { name: name.into(), kind, size }
+    }
+
+    /// Each record ends in `/` and a newline; names can't hold a `/`, so a name with
+    /// spaces or a newline (even one that looks like a record) stays one name.
+    #[test]
+    fn parse_entries_records() {
+        let out = b"f 12 a b.dat/\nd 0 sub/\no 0 link/\nf 3 x\nf 99 forged.dat/\nf 0 .tmp/\n";
+        assert_eq!(
+            parse_entries(out).unwrap(),
+            vec![
+                entry("a b.dat", EntryKind::File, 12),
+                entry("sub", EntryKind::Dir, 0),
+                entry("link", EntryKind::Other, 0),
+                entry("x\nf 99 forged.dat", EntryKind::File, 3),
+                entry(".tmp", EntryKind::File, 0),
+            ]
+        );
+        assert_eq!(parse_entries(b"").unwrap(), vec![]);
+        // A name that isn't UTF-8 can't be one of ours: left out, as `LocalFs` does.
+        assert_eq!(parse_entries(b"f 1 \xff/\nf 2 ok/\n").unwrap(), vec![entry("ok", EntryKind::File, 2)]);
+        for bad in [&b"f 12 cut"[..], b"x 1 a/\n", b"f nan a/\n", b"f 1 /\n", b"f1 a/\n", b"f 1 a/\nf 2 b"] {
+            assert_eq!(parse_entries(bad).unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// Missing only on the script's marker; a refused symlink, a failed `stat` or `su`
+    /// is an error, never "missing" or an entry left out.
+    #[test]
+    fn list_entries_tells_missing_from_a_failed_check() {
+        assert_eq!(interpret_list_entries(true, b"f 1 a/\n", "").unwrap(), vec![entry("a", EntryKind::File, 1)]);
+        assert_eq!(interpret_list_entries(false, b"", "OSRS_NOT_FOUND\n").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(interpret_list_entries(false, b"OSRS_NOT_FOUND\n", "").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        let e = interpret_list_entries(false, b"f 1 a/\n", "stat: 'b': Permission denied\n").unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        assert!(e.to_string().contains("Permission denied"), "{e}");
+        assert_ne!(interpret_list_entries(false, b"", "").unwrap_err().kind(), std::io::ErrorKind::NotFound, "su itself failed");
+        assert!(interpret_list_entries(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
+    }
+
+    /// One script lists the folder: the symlink guard first, the folder quoted, hidden
+    /// names included, a link never followed, and one `stat` for every file's size.
+    #[test]
+    fn list_entries_script_shape() {
+        let p = Path::new(GAME_FILE).parent().unwrap();
+        let s = list_entries_script(p);
+        assert!(s.starts_with(&no_symlinks(&path_str(p))), "{s}");
+        assert!(s.contains(&format!("cd -- {} || exit 1; ", q(p))), "{s}");
+        assert!(s.contains("for f in * .[!.]* ..?*; do if [ -L \"$f\" ]; then "), "{s}");
+        assert_eq!(s.matches("stat -c %s").count(), 1, "{s}");
+        assert!(list_entries_script(Path::new("/a/it's")).contains(r"cd -- '/a/it'\''s' || exit 1; "));
+    }
+
+    /// The listing script in a real `sh`, alone and through a `RootFs` session: kinds,
+    /// sizes, hidden and odd names, a newline in a name, a link never followed, an empty
+    /// folder; missing is `NotFound`, a file is an error. Ignored by default: it needs a
+    /// shell. `cargo test -p osrs-sync -- --ignored sh_`.
+    #[test]
+    #[ignore]
+    fn sh_list_entries_behaves() {
+        let run = |shell: &str, script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let sh = |script: &str| run("sh", script);
+        let list_in = |shell: &str, dir: &str| {
+            let (ok, out, err) = run(shell, &list_entries_script(Path::new(dir)));
+            interpret_list_entries(ok, &out, &err).map(|mut v| {
+                v.sort_by(|a, b| a.name.cmp(&b.name));
+                v
+            })
+        };
+        let root = format!("/tmp/osrs-sync-entries-{}", std::process::id());
+        let dir = format!("{root}/it's a dir");
+        let made = sh(&format!(
+            "mkdir -p {d}/sub {d}/empty && cd {d} && printf 12345 > 'a b.dat' && : > .tmp && printf 1 > ..x && printf 22 > \"it's\" && printf 333 > -n && printf 4444 > '*'",
+            d = sh_quote(&dir)
+        ));
+        assert!(made.0, "{}", made.2);
+        let mut want = vec![
+            entry("*", EntryKind::File, 4),
+            entry("-n", EntryKind::File, 3),
+            entry("..x", EntryKind::File, 1),
+            entry(".tmp", EntryKind::File, 0),
+            entry("a b.dat", EntryKind::File, 5),
+            entry("empty", EntryKind::Dir, 0),
+            entry("it's", EntryKind::File, 2),
+            entry("sub", EntryKind::Dir, 0),
+        ];
+        // A newline in a name (if the file system takes one) stays in that name.
+        let odd = "x\nf 9 forged.dat";
+        if sh(&format!("printf 55555 > {}", sh_quote(&format!("{dir}/{odd}")))).0 {
+            want.push(entry(odd, EntryKind::File, 5));
+        }
+        // A link is `Other`, never what it names (Git Bash may copy instead of linking).
+        let link = format!("{dir}/link");
+        if sh(&format!("ln -s {} {}", sh_quote(&format!("{dir}/sub")), sh_quote(&link))).0 && sh(&format!("[ -L {} ]", sh_quote(&link))).0 {
+            want.push(entry("link", EntryKind::Other, 0));
+        } else {
+            let _ = sh(&format!("rm -rf -- {}", sh_quote(&link)));
+        }
+        want.sort_by(|a, b| a.name.cmp(&b.name));
+        // `sh`, and `dash` (strictly POSIX, as mksh is) where there is one.
+        let dash = std::process::Command::new("dash").arg("-c").arg("true").output().is_ok_and(|o| o.status.success());
+        for shell in ["sh", "dash"].into_iter().filter(|s| *s == "sh" || dash) {
+            let list = |dir: &str| list_in(shell, dir);
+            assert_eq!(list(&dir).unwrap(), want, "{shell}");
+            assert_eq!(list(&format!("{dir}/empty")).unwrap(), vec![], "{shell}");
+            assert_eq!(list(&format!("{dir}/nope")).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+            let e = list(&format!("{dir}/a b.dat")).unwrap_err();
+            assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{shell}: a file is not a folder: {e}");
+            assert_ne!(list(&format!("{dir}/a b.dat/x")).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}: through a file");
+        }
+        // The same through one root shell session.
+        let (launch, shells) = sh_shells();
+        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
+        let mut got = fs.list_entries(Path::new(&dir)).unwrap();
+        got.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(got, want);
+        assert_eq!(fs.list_entries(Path::new(&format!("{dir}/nope"))).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(shells.load(Ordering::Relaxed), 1);
+        assert!(sh(&remove_dir_script(Path::new(&root))).0);
     }
 }
