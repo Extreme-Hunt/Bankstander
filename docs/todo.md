@@ -1,6 +1,27 @@
 # Todo
 
-Active plan: [Review fixes (2026-12-09)](superpowers/plans/2026-12-09-review-fixes.md).
+Active plan: [Review fixes (2026-12-14)](superpowers/plans/2026-12-14-review-fixes.md).
+The findings are in `.superpowers/review-2026-12-14/`, which git ignores.
+
+## Review fixes (2026-12-14)
+
+- [ ] T1 An unkillable root shell can't hang a job (KernelSU)
+- [ ] T2 Push and Pull validate swap files and account names up front
+- [ ] T3 Drafts: one per source, retried, out of Android backups
+- [ ] T4 Failed checks are errors everywhere; unreadable removed list
+- [ ] T5 Backup listings cost one root command per folder
+- [ ] T6 Backup and restore integrity
+- [ ] T7 Warn before Push or Pull overwrites changes since the last sync
+- [ ] T8 Sync folder guard, ignore rules and docs
+- [ ] T9 Desktop: wait for jobs on close, screen reader, log file
+- [ ] T10 Long backup lists stay fast and readable
+- [ ] T11 Hardening and reproducible builds
+- [ ] T12 Split ops.rs (no behaviour change)
+- [ ] T13 osrs-sync API: private modules, dead code, one wording owner
+- [ ] T14 Domain logic out of the UI, small structure fixes
+- [ ] T15 Final review and bookkeeping
+
+Previous plan: [Review fixes (2026-12-09)](superpowers/plans/2026-12-09-review-fixes.md).
 The per-task ledgers (reviews, rulings, parked minors) are in `.superpowers/sdd/`, which
 git ignores.
 
