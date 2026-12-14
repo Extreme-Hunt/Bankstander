@@ -405,6 +405,11 @@ impl Keeper {
         self.dir.join(file_name_of(source))
     }
 
+    /// Whether a draft of `source` is in its own file (not the old single one).
+    pub(crate) fn has_named(&self, source: &SaveTarget) -> bool {
+        self.path(source).exists()
+    }
+
     /// The old single file's places.
     fn legacy_paths(&self) -> impl Iterator<Item = PathBuf> + '_ {
         std::iter::once(&self.dir).chain(self.old_dir.as_ref()).map(|d| d.join(LEGACY_FILE))
@@ -596,6 +601,11 @@ impl Keeper {
         let _w = self.writing();
         let source = &stored.draft.source;
         if stored.legacy {
+            // The source's own file may hold newer edits: never written over.
+            if self.path(source).exists() {
+                log::warn!("legacy draft not moved: its source already has a draft file");
+                return;
+            }
             let moved = stored.draft.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&self.path(source), &b));
             match moved {
                 Ok(()) => self.legacy_paths().for_each(|p| Self::delete_file(&p)),
@@ -1030,7 +1040,7 @@ mod tests {
     #[test]
     fn a_new_draft_replaces_only_its_own_source() {
         let dir = scratch("per-source");
-        let (mut a, mut b) = (sample(), sample());
+        let (a, mut b) = (sample(), sample());
         b.source = other_source();
         write_atomic(&dir.join(file_name_of(&a.source)), &a.to_bytes().unwrap()).unwrap();
         write_atomic(&dir.join(file_name_of(&b.source)), &b.to_bytes().unwrap()).unwrap();
@@ -1047,7 +1057,6 @@ mod tests {
         assert_eq!(all.len(), 2, "the other source's draft stays: {}", all.len());
         let mine = all.iter().find(|s| s.draft.source == w.session.source).unwrap();
         assert_eq!(mine.draft.files[0].bytes, w.session.encode().unwrap()[0].1, "replaced");
-        a.shown = "unused".into();
         assert!(all.iter().any(|s| s.draft.source == b.source && s.draft.files == b.files), "untouched");
     }
 
@@ -1092,6 +1101,27 @@ mod tests {
         let legacy = k.load().into_iter().find(|s| s.legacy).unwrap();
         k.remove(&legacy);
         assert!(!dir.join(LEGACY_FILE).exists());
+    }
+
+    /// Restoring the old file never overwrites a newer draft of the same source.
+    #[test]
+    fn a_legacy_restore_never_overwrites_the_sources_own_draft() {
+        let dir = scratch("legacy-newer");
+        let old = sample();
+        let mut newer = sample();
+        newer.files[0].bytes = b"1\nNewer,Drop\n".to_vec();
+        let named = dir.join(file_name_of(&old.source));
+        write_atomic(&dir.join(LEGACY_FILE), &old.to_bytes().unwrap()).unwrap();
+        write_atomic(&named, &newer.to_bytes().unwrap()).unwrap();
+        let k = Keeper::new(dir.clone());
+        let all = k.load();
+        assert_eq!(all.len(), 2);
+        let legacy = all.iter().find(|s| s.legacy).unwrap();
+        let before = std::fs::read(&named).unwrap();
+        k.adopt(legacy, 1);
+        assert_eq!(std::fs::read(&named).unwrap(), before, "the newer draft is untouched");
+        assert!(dir.join(LEGACY_FILE).exists(), "and the old one is kept");
+        assert!(k.has_named(&old.source));
     }
 
     /// A write that fails for I/O is tried again by the next flush, with no temporary

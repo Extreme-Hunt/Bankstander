@@ -202,6 +202,8 @@ pub(crate) const DRAFT_CHANGED: &str =
     "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual.";
 /// Said of a draft that can't be restored over other unsaved edits.
 pub(crate) const DRAFT_BUSY: &str = "Other unsaved edits are open. Save or discard them first; Cancel keeps this draft for the next start.";
+/// Said of the old single draft file when its source has a newer draft of its own.
+pub(crate) const DRAFT_OLDER: &str = "A newer draft of this source is also kept. Discard this older one, or Cancel to keep both for the next start.";
 /// The start-up question's last line when none of the draft's files can be restored.
 pub(crate) const DRAFT_NOTHING: &str = "None of them can be restored.";
 /// After a restore, when the copy open in the editor was edited while it ran.

@@ -374,3 +374,25 @@ fn a_restore_never_replaces_other_unsaved_edits() {
     assert!(h.query_by_label("Restore").is_none());
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the open edits stay");
 }
+
+/// The old file of a source that has a newer draft of its own can't be restored over
+/// it; Cancel keeps both.
+#[test]
+fn an_older_legacy_draft_is_not_restorable_beside_a_newer_one() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("draft-legacy-newer", fs, l);
+    let d = put_game_draft(&h, None);
+    // The old file is the older draft, so it is asked about first.
+    let legacy_file = file_of(&h, &d.source).with_file_name("draft.bin");
+    let mut old = put_game_draft(&h, Some("draft.bin"));
+    old.at -= chrono::Duration::days(1);
+    std::fs::write(&legacy_file, old.to_bytes().unwrap()).unwrap();
+    let named = std::fs::read(file_of(&h, &d.source)).unwrap();
+    restart(&mut h);
+    assert!(h.query_by_label(crate::ui::sync::DRAFT_OLDER).is_some());
+    assert!(h.query_by_label("Restore").is_none());
+    press_label(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert_eq!(std::fs::read(file_of(&h, &d.source)).unwrap(), named, "the newer draft is untouched");
+    assert!(legacy_file.exists(), "both are kept");
+}

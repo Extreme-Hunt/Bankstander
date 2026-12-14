@@ -362,8 +362,8 @@ impl SyncScreen {
         let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
         let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != d.source);
         let (title, actions): (String, &[&str]) = match &ask.found {
-            Found::Ready { .. } if busy => {
-                lines.push(DRAFT_BUSY.into());
+            Found::Ready { .. } if busy || (ask.stored.legacy && self.drafts.has_named(&d.source)) => {
+                lines.push(if busy { DRAFT_BUSY } else { DRAFT_OLDER }.into());
                 (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
             }
             Found::Ready { changed, skip, .. } => {
