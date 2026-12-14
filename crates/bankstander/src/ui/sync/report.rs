@@ -229,7 +229,7 @@ mod tests {
         for a in fixture() {
             for k in FileKind::ALL {
                 let base = a.base(&l).unwrap().to_string_lossy().replace('\\', "/");
-                let (game, copy): (&[u8], &[u8]) = if k == FileKind::Preferences2 { (PREFS, PREFS) } else { (b"data", b"old") };
+                let (game, copy): (&[u8], &[u8]) = if k == FileKind::Preferences2 { (PREFS, PREFS) } else { (b"1\ndata\n", b"1\nold\n") };
                 fs.put(&format!("{base}/{}", k.file_name()), game);
                 fs.put(&l.current_path(&a, k).to_string_lossy(), copy);
             }
@@ -286,7 +286,7 @@ mod tests {
         let (fs, l) = seeded();
         let alt = AccountId::new(Place::U0, "1234567890123456789");
         let base = alt.base(&l).unwrap().to_string_lossy().replace('\\', "/");
-        fs.put(&format!("{base}/preferences2.dat"), b"p");
+        fs.put(&format!("{base}/preferences2.dat"), PREFS);
         // Its own copy: it has none, so there is nothing to make entryswaps.dat from.
         let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), at()).unwrap();
         let lines = texts(&rep, &l);

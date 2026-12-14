@@ -337,8 +337,8 @@ fn read_if_there(fs: &dyn Fs, p: &Path) -> Bytes {
 /// Why `data`, a `kind` file, looks damaged, if it does: empty, or a preferences2.dat cut
 /// short or not in the known format (malformed, or more bytes after its end). A version
 /// or record type the parser doesn't know is not damage: such files still move (a game
-/// update may write them). An entry swap file is damaged only when empty: any other text
-/// reads as one.
+/// update may write them). An entry swap file is also damaged when its first line isn't
+/// `1` or its bytes don't end in a newline (cut short); the parser itself stays lenient.
 fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     use osrs_formats::FormatError;
     if data.is_empty() {
@@ -350,7 +350,15 @@ fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
             Err(e @ FormatError::Malformed { .. }) => Some(format!("it is not in the known format: {e}")),
             _ => None,
         },
-        FileKind::EntrySwaps | FileKind::EntrySwapsAlt => None,
+        FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {
+            if data.split(|b| *b == b'\n').next() != Some(b"1") {
+                Some("its first line is not 1".into())
+            } else if !data.ends_with(b"\n") {
+                Some("it is cut short: it does not end in a newline".into())
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -616,6 +624,28 @@ fn push_to(
                 continue;
             }
         };
+        // Another account's preferences2.dat keeps this account's own name: worked out
+        // before anything is written, so a name that can't be read stops the whole account.
+        let mut renamed: Option<Vec<u8>> = None;
+        let prefs_copy = srcs.iter().find(|(k, _, _)| *k == FileKind::Preferences2);
+        if let (Some((_, p, Some(data))), true) = (prefs_copy, from != t) {
+            let dst = base.join(FileKind::Preferences2.file_name());
+            let target = match fs.read(&dst) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => {
+                    rep.fail(format!("{}: nothing pushed: could not read {} for its account name: {}", t.key(), shown(&dst), why(&e)));
+                    continue;
+                }
+            };
+            match with_name_of(data, target.as_deref()) {
+                Ok(d) => renamed = Some(d),
+                Err(e) => {
+                    rep.fail(format!("{}: nothing pushed: could not keep the account name of {} or {}: {e}", t.key(), shown(&dst), shown(p)));
+                    continue;
+                }
+            }
+        }
         let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| base.join(k.file_name())).collect();
         let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
         for (kind, src, data) in srcs {
@@ -640,25 +670,9 @@ fn push_to(
                     continue;
                 }
             };
-            // Another account's preferences2.dat keeps this account's own name.
-            let data = if kind == FileKind::Preferences2 && from != t {
-                let target = match fs.read(&dst) {
-                    Ok(b) => Some(b),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => {
-                        rep.fail(format!("Could not read {} for its account name: {}; not copying over it", shown(&dst), why(&e)));
-                        continue;
-                    }
-                };
-                match with_name_of(&data, target.as_deref()) {
-                    Ok(d) => d,
-                    Err(_) => {
-                        rep.fail(format!("Could not read {} (not a valid preferences file), not copying it", shown(&src)));
-                        continue;
-                    }
-                }
-            } else {
-                data
+            let data = match (kind, &renamed) {
+                (FileKind::Preferences2, Some(d)) => d.clone(),
+                _ => data,
             };
             let ends = (End::Copy { account: from.clone(), path: src.clone() }, End::Game { account: t.clone(), name: kind.file_name().into() });
             put(fs, ends, &dst, &data, &label, bk, now, &mut rep, missing);
@@ -1336,11 +1350,11 @@ mod tests {
         let rep = push(&fs, &l, &PushSource::From(a()), &[b()], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert_eq!(game_and_backups(&fs, &l, &b()), before_b);
-        // An unknown version is not damage: it moves as before.
-        fs.put(&cur_file(&l, &a(), FileKind::EntrySwapsAlt), b"2\nNew,format\n");
+        // A swap file with no swaps is valid.
+        fs.put(&cur_file(&l, &a(), FileKind::EntrySwapsAlt), b"1\n");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), b"2\nNew,format\n");
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), b"1\n");
     }
 
     /// T5: a target folder that is gone is named with what to do, not as a bare path.
@@ -1481,7 +1495,7 @@ mod tests {
     }
 
     /// C7: a cross-account push that can't read the target's preferences2.dat (for its
-    /// name) fails that file; it never writes it with the name blanked.
+    /// name) fails that account; it never writes it with the name blanked.
     #[test]
     fn push_never_blanks_a_name_it_could_not_read() {
         let (fs, l) = seeded();
@@ -1492,7 +1506,55 @@ mod tests {
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert!(fail_texts(&rep)[0].contains("transient failure"), "{:#?}", rep.lines);
         assert_eq!(fs.fs.get(&dst).unwrap(), bytes("game", &a(), FileKind::Preferences2), "not written");
-        assert_eq!(fs.fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &b(), FileKind::EntrySwaps));
+        assert_eq!(fs.fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "the whole account waits");
+    }
+
+    /// Q5: a swap copy with no final newline, or a header other than 1, is refused for its
+    /// account: nothing is written and the line names the file.
+    #[test]
+    fn push_refuses_a_cut_short_swap_copy() {
+        for bad in [&b"1\nBank,Withdraw-1"[..], &b"2\nBank,Withdraw-1\n"[..]] {
+            let (fs, l) = seeded();
+            seed_current(&fs, &l, "cur");
+            fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), bad);
+            let before = game_and_backups(&fs, &l, &a());
+            let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
+            assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+            let t = &fail_texts(&rep)[0];
+            assert!(t.contains(&a().key()) && t.contains(&shown(&l.current_path(&a(), FileKind::EntrySwaps))) && t.contains("looks damaged"), "{t}");
+            assert_eq!(game_and_backups(&fs, &l, &a()), before);
+        }
+    }
+
+    /// Q5: Pull doesn't copy a game swap file that is cut short; the game may be writing it.
+    #[test]
+    fn pull_skips_a_cut_short_game_swap_file() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        fs.set_running(true);
+        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nBank,Withdraw-1");
+        let rep = pull(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        let t = &fail_texts(&rep)[0];
+        assert!(t.contains(&a().key()) && t.contains("looked mid-write") && t.contains("after closing the game"), "{t}");
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &a(), FileKind::EntrySwaps));
+    }
+
+    /// Q4: a source preferences2.dat that can't be parsed stops the whole target before
+    /// any write, swap files included (here: an unknown file version).
+    #[test]
+    fn push_from_other_account_is_all_or_nothing_on_unknown_prefs() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        // An unknown version is not damage (it moves as is), but it has no name to keep.
+        let mut p = bytes("cur", &b(), FileKind::Preferences2);
+        p[0] = 6;
+        fs.put(&cur_file(&l, &b(), FileKind::Preferences2), &p);
+        let before = game_and_backups(&fs, &l, &a());
+        let rep = push(&fs, &l, &PushSource::From(b()), &[a()], now()).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert!(fail_texts(&rep)[0].contains("nothing pushed") && fail_texts(&rep)[0].contains(&a().key()));
+        assert_eq!(game_and_backups(&fs, &l, &a()), before, "neither swap file is written");
     }
 
     #[test]
@@ -1510,7 +1572,7 @@ mod tests {
     }
 
     #[test]
-    fn unparseable_source_prefs_fails_that_file_only() {
+    fn unparseable_source_prefs_fails_the_whole_account() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         fs.put(&cur_file(&l, &b(), FileKind::Preferences2), b"\x09garbage");
@@ -1518,11 +1580,7 @@ mod tests {
         let rep = push(&fs, &l, &PushSource::From(b()), &[a()], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.contains("preferences2.dat")));
-        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("game", &a(), FileKind::Preferences2));
-        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &b(), FileKind::EntrySwaps));
-        // No backup was made for the file that wasn't written.
-        assert_eq!(count_under(&fs, &backups(&a())), 2);
-        assert_ne!(before, snapshot(&fs));
+        assert_eq!(before, snapshot(&fs), "nothing written or backed up");
     }
 
     fn count_under(fs: &MemFs, prefix: &str) -> usize {

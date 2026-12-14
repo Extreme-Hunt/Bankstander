@@ -71,12 +71,21 @@ pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
 }
 
 /// `src` (a preferences2.dat) with the account name (key `0x0234`) replaced by the one
-/// in `target_prefs`, byte for byte as stored there. Empty when the target has no file
-/// or no name. Fails if `src` can't be parsed, so a half-changed file is never produced.
+/// in `target_prefs`, mirroring the target's name record: copied byte for byte when it
+/// has one, left out when it parses without one, empty when the target has no file.
+/// Fails if `src` or the target can't be parsed, so a half-changed file is never
+/// produced and an unreadable name is never blanked.
 pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, osrs_formats::FormatError> {
     let mut p = osrs_formats::Prefs::parse(src)?;
-    let name = target_prefs.and_then(|t| osrs_formats::Prefs::read_str(t, NAME_KEY)).unwrap_or_default();
-    p.set(NAME_KEY, osrs_formats::Value::Str(name));
+    match target_prefs {
+        None => p.set(NAME_KEY, osrs_formats::Value::Str(String::new())),
+        Some(t) => match osrs_formats::Prefs::parse(t)?.get(NAME_KEY) {
+            Some(v) => p.set(NAME_KEY, v.clone()),
+            None => {
+                p.remove(NAME_KEY);
+            }
+        },
+    }
     p.to_bytes()
 }
 
@@ -164,10 +173,22 @@ pub(crate) mod tests {
 
     #[test]
     fn with_name_of_no_target_is_empty_name() {
-        for t in [None, Some(&b"junk"[..])] {
-            let out = with_name_of(PREFS_U0, t).unwrap();
-            assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some(""));
-        }
+        let out = with_name_of(PREFS_U0, None).unwrap();
+        assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn with_name_of_keeps_missing_name_missing() {
+        let mut target = osrs_formats::Prefs::parse(PREFS_U10).unwrap();
+        target.remove(NAME_KEY);
+        let out = with_name_of(PREFS_U0, Some(&target.to_bytes().unwrap())).unwrap();
+        assert!(osrs_formats::Prefs::parse(&out).unwrap().get(NAME_KEY).is_none());
+    }
+
+    #[test]
+    fn with_name_of_refuses_unreadable_target() {
+        assert!(with_name_of(PREFS_U0, Some(b"junk")).is_err());
+        assert!(with_name_of(PREFS_U0, Some(&PREFS_U10[..PREFS_U10.len() - 3])).is_err());
     }
 
     pub fn now() -> DateTime<Utc> {
@@ -214,7 +235,7 @@ pub(crate) mod tests {
             p.set(NAME_KEY, osrs_formats::Value::Str(format!("{tag}:{}", a.key())));
             return p.to_bytes().unwrap();
         }
-        format!("{tag}:{}:{}", a.key(), k.file_name()).into_bytes()
+        format!("1\n{tag}:{}:{}\n", a.key(), k.file_name()).into_bytes()
     }
 
     /// The four accounts' game files, plus folders that must not count.
