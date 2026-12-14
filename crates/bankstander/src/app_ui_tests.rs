@@ -607,7 +607,7 @@ fn with_sync_content(app: &mut App) {
     let report = osrs_sync::pull(&fs, &l, at).unwrap();
     let status = FileKind::ALL
         .iter()
-        .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Some(FileInfo { size: 1234, modified: None }), dir_found: true })
+        .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Ok(Some(FileInfo { size: 1234, modified: None })) })
         .collect();
     app.sync.show_for_test(status, "Pull", "22:45:05", l.sync_dir.clone(), report);
 }

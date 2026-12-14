@@ -65,8 +65,7 @@ fn phone_setup(h: &mut AppHarness) {
             FileKind::ALL.iter().map(move |&kind| StatusRow {
                 account: account.clone(),
                 kind,
-                info: Some(FileInfo { size: 123_456, modified: Some(at) }),
-                dir_found: true,
+                info: Ok(Some(FileInfo { size: 123_456, modified: Some(at) })),
             })
         })
         .collect();

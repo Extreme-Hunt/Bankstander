@@ -124,9 +124,29 @@ pub fn mkdir_script(p: &Path) -> String {
     format!("{}mkdir -p -- {}", guard(p), q(p))
 }
 
-/// Succeeds if `p` is a folder (and not a link to one).
+/// Printed (on stderr) by `is_dir_script` when `p` is there but not a folder.
+pub const NOT_A_DIR: &str = "OSRS_NOT_A_DIR";
+
+/// Succeeds if `p` is a folder (and not a link to one). If it is missing, or there but
+/// not a folder, it says so ([`NOT_FOUND`], [`NOT_A_DIR`]) and fails; any other failure
+/// of the `stat` (see `missing_check`) is an error, never "not a folder".
 pub fn is_dir_script(p: &Path) -> String {
-    format!("{}test -d {}", guard(p), q(p))
+    let g = guard(p);
+    let p = q(p);
+    format!("{g}{}test -d {p} || {{ echo {NOT_A_DIR} >&2; exit 5; }}", missing_check(&p))
+}
+
+/// The result of running `is_dir_script`: `false` only when the script said `p` is
+/// missing or not a folder; any other failure (su refused, stat failed) is an error.
+pub fn interpret_is_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<bool> {
+    let said = |marker: &str| stderr.lines().any(|l| l.trim() == marker) || String::from_utf8_lossy(stdout).trim() == marker;
+    if success {
+        Ok(true)
+    } else if said_not_found(stdout, stderr) || said(NOT_A_DIR) {
+        Ok(false)
+    } else {
+        Err(su_failure("su stat failed", stdout, stderr))
+    }
 }
 
 /// Why a root script failed: a symlink it refused (the marker on stderr, or on stdout for
@@ -740,8 +760,10 @@ impl Fs for RootFs {
         interpret_info(out.success(), &out.stdout, &out.stderr_text())
     }
 
-    fn is_dir(&self, p: &Path) -> bool {
-        shell_path(p).is_ok() && self.run(&is_dir_script(p)).map(|o| o.success()).unwrap_or(false)
+    fn is_dir(&self, p: &Path) -> std::io::Result<bool> {
+        shell_path(p)?;
+        let out = self.run(&is_dir_script(p))?;
+        interpret_is_dir(out.success(), &out.stdout, &out.stderr_text())
     }
 
     fn create_dir_all(&self, p: &Path) -> std::io::Result<()> {
@@ -904,6 +926,18 @@ mod tests {
         assert!(interpret_read(false, b"OSRS_SYMLINK\n".to_vec(), "").unwrap_err().to_string().contains("symlink"));
     }
 
+    /// `is_dir` says no only when the script said so: a failed `su` or `stat` is an error.
+    #[test]
+    fn is_dir_tells_no_from_a_failed_check() {
+        assert!(interpret_is_dir(true, b"", "").unwrap());
+        assert!(!interpret_is_dir(false, b"", "OSRS_NOT_FOUND\n").unwrap());
+        assert!(!interpret_is_dir(false, b"", "OSRS_NOT_A_DIR\n").unwrap());
+        assert!(!interpret_is_dir(false, b"OSRS_NOT_A_DIR\n", "").unwrap(), "an su that merges stderr into stdout");
+        assert!(interpret_is_dir(false, b"", "stat: Permission denied\n").is_err());
+        assert!(interpret_is_dir(false, b"", "").is_err(), "su itself failed");
+        assert!(interpret_is_dir(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
+    }
+
     /// A write never changes the target until the new file is whole: it is written to
     /// `<target>.osrs-tmp` in the same folder (a stale one removed first, a new one made
     /// exclusively), given the target's owner, mode and SELinux context, synced, and only
@@ -974,6 +1008,15 @@ mod tests {
         assert!(interpret_info(ok, out.as_bytes(), &err).is_err(), "not missing: {err}");
         let (ok, out, err) = sh(&read_script(&under_file));
         assert_ne!(interpret_read(ok, out.into_bytes(), &err).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{err}");
+        // is_dir: no only for a missing path or a file; a path through a file is an error.
+        let isd = |path: &PathBuf| {
+            let (ok, out, err) = sh(&is_dir_script(path));
+            interpret_is_dir(ok, out.as_bytes(), &err)
+        };
+        assert!(isd(&p(&dir)).unwrap());
+        assert!(!isd(&p(&format!("{dir}/nope"))).unwrap(), "missing");
+        assert!(!isd(&p(&format!("{dir}/plain"))).unwrap(), "a file");
+        assert!(isd(&under_file).is_err(), "not 'no': {:?}", isd(&under_file));
         assert!(sh(&format!("rm -f -- {}", sh_quote(&format!("{dir}/plain")))).0);
         // A new file, then over an old one with a stale temporary file there.
         assert!(sh(&format!("printf one > {}", sh_quote(&staged))).0);
@@ -1080,8 +1123,8 @@ mod tests {
         drop(fs);
         let (launch, counts) = fakes(|_, s| if s == NS_PROBE { panic!("probed again") } else { ok("") });
         let fs = root_fs(launch, state, Duration::from_secs(10));
-        assert!(fs.is_dir(Path::new("/data/x")));
-        assert!(fs.is_dir(Path::new("/data/y")));
+        assert!(fs.is_dir(Path::new("/data/x")).unwrap());
+        assert!(fs.is_dir(Path::new("/data/y")).unwrap());
         assert_eq!(started(&counts), (1, 0));
     }
 
@@ -1344,7 +1387,7 @@ mod tests {
         let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
         assert!(fs.root_ok());
         fs.create_dir_all(&p("a b/it's")).unwrap();
-        assert!(fs.is_dir(&p("a b/it's")));
+        assert!(fs.is_dir(&p("a b/it's")).unwrap());
         let mut data: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
         data.extend_from_slice(b"\nOSRS_FRAME_x 0 0 0\nOSRS_NOT_FOUND\nOSRS_SYMLINK\n");
         fs.write(&p("a b/it's/f.dat"), &data).unwrap();
@@ -1375,7 +1418,7 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
         quick.recheck_root();
         state.set_pick(Some(Pick::Use(NsMode::MountMaster)));
-        assert!(quick.is_dir(&p("a b")));
+        assert!(quick.is_dir(&p("a b")).unwrap());
         // A new shell removes folders older shells left behind (after a kill), but only
         // old ones: a running job's stays.
         let pid = std::process::id();
@@ -1385,8 +1428,8 @@ mod tests {
         assert!(made.success(), "{}", made.stderr_text());
         drop(shell);
         let next = root_fs(sh_shells().0, state, Duration::from_secs(20));
-        assert!(next.is_dir(Path::new(&young)));
-        assert!(!next.is_dir(Path::new(&stale)), "stale folder removed");
+        assert!(next.is_dir(Path::new(&young)).unwrap());
+        assert!(!next.is_dir(Path::new(&stale)).unwrap(), "stale folder removed");
         next.remove_dir_all(Path::new(&young)).unwrap();
         // A shell whose private folder is gone (or replaced) stops rather than write
         // through whatever is there now.
@@ -1398,7 +1441,7 @@ mod tests {
         assert!(out.stderr_text().contains("folder was replaced"), "{}", out.stderr_text());
         drop(shell);
         fs.remove_dir_all(&PathBuf::from(&root)).unwrap();
-        assert!(!fs.is_dir(&PathBuf::from(&root)));
+        assert!(!fs.is_dir(&PathBuf::from(&root)).unwrap());
     }
 
     /// A real shell that ignores its stdin: the job falls back to one `sh -c` per command,
@@ -1451,7 +1494,7 @@ mod tests {
             self.count();
             self.fs.info(p)
         }
-        fn is_dir(&self, p: &Path) -> bool {
+        fn is_dir(&self, p: &Path) -> std::io::Result<bool> {
             self.count();
             self.fs.is_dir(p)
         }
@@ -1513,7 +1556,7 @@ mod tests {
                 fs.create_dir_all(&base).unwrap();
                 fs.create_dir_all(&l.current_copies(a)).unwrap();
                 for k in FileKind::ALL {
-                    let data = if k == FileKind::Preferences2 { PREFS.to_vec() } else { format!("game {}", a.key()).into_bytes() };
+                    let data = if k == FileKind::Preferences2 { PREFS.to_vec() } else { format!("1\ngame {}\n", a.key()).into_bytes() };
                     fs.write(&base.join(k.file_name()), &data).unwrap();
                     let old = if k == FileKind::Preferences2 { PREFS.to_vec() } else { b"old copy".to_vec() };
                     fs.write(&l.current_path(a, k), &old).unwrap();
@@ -1533,7 +1576,7 @@ mod tests {
         let status = job(&|fs| {
             assert!(fs.root_ok());
             let removed = crate::removed::read(fs, &l);
-            let found: Vec<AccountId> = crate::discover(fs, &l).into_iter().filter(|a| !removed.contains(a)).collect();
+            let found: Vec<AccountId> = crate::discover(fs, &l).accounts.into_iter().filter(|a| !removed.contains(a)).collect();
             assert_eq!(found.len(), 4);
             let rows = crate::status_for(fs, &l, &found);
             assert_eq!(rows.len(), 12);
@@ -1545,7 +1588,7 @@ mod tests {
         });
         let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
         let save_one = job(&|fs| {
-            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"edited".to_vec())], now).unwrap();
+            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"1\nedited\n".to_vec())], now).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
         let mut p = osrs_formats::Prefs::parse(PREFS).unwrap();
@@ -1553,8 +1596,8 @@ mod tests {
         let edited_prefs = p.to_bytes().unwrap();
         let save_all = job(&|fs| {
             let files: Vec<(FileKind, Vec<u8>)> = vec![
-                (FileKind::EntrySwaps, b"edited 2".to_vec()),
-                (FileKind::EntrySwapsAlt, b"edited alt".to_vec()),
+                (FileKind::EntrySwaps, b"1\nedited 2\n".to_vec()),
+                (FileKind::EntrySwapsAlt, b"1\nedited alt\n".to_vec()),
                 (FileKind::Preferences2, edited_prefs.clone()),
             ];
             let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[1].clone()), &files, now + chrono::Duration::seconds(1)).unwrap();

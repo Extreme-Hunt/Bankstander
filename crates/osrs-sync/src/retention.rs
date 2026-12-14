@@ -187,7 +187,15 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
     let mut gone: Vec<(AccountId, FileKind, Vec<String>)> = Vec::new();
     for b in doomed {
-        if !deletable(l, b) || fs.is_dir(&b.path) {
+        // A folder, or a check that fails, is never deleted.
+        let is_dir = match fs.is_dir(&b.path) {
+            Ok(d) => d,
+            Err(e) => {
+                rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
+                continue;
+            }
+        };
+        if !deletable(l, b) || is_dir {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
             continue;
         }
@@ -306,7 +314,9 @@ pub fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTim
     for name in names {
         let leftover = name.strip_suffix(crate::fs::TMP_SUFFIX).is_some_and(|b| crate::backup::parse_backup_name(b).is_some());
         let path = dir.join(&name);
-        if !leftover || fs.is_dir(&path) {
+        // Lenient on purpose: this is clean-up, and a leftover that can't be confirmed
+        // as a file is kept for the next run.
+        if !leftover || !matches!(fs.is_dir(&path), Ok(false)) {
             continue;
         }
         let stale = match fs.info(&path) {
@@ -354,13 +364,13 @@ pub enum Scope<'a> {
 
 /// Whether the folder `dir` is there, told by `info` (which says "missing" only when it
 /// surely is: on the phone, by the script's marker), never by a failed listing or
-/// `is_dir` alone. Something there that isn't a folder, or a check that fails, is an
-/// error.
+/// `is_dir` alone. Something there that isn't a folder, or a check that fails (`info` or
+/// `is_dir`), is an error.
 fn folder_there(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
     match fs.info(dir)? {
         None => Ok(false),
-        Some(_) if fs.is_dir(dir) => Ok(true),
-        Some(_) => Err(io::Error::other(format!("{} is not a folder, or could not be checked", dir.display()))),
+        Some(_) if fs.is_dir(dir)? => Ok(true),
+        Some(_) => Err(io::Error::other(format!("{} is not a folder", dir.display()))),
     }
 }
 
@@ -394,7 +404,7 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
         for name in names {
             let Some((kind, at, round)) = crate::backup::parse_backup_name(&name) else { continue };
             let path = dir.join(&name);
-            if fs.is_dir(&path) {
+            if fs.is_dir(&path).map_err(unreadable)? {
                 continue;
             }
             match fs.info(&path) {
@@ -590,7 +600,7 @@ mod tests {
         assert!(fs.get(&fresh).is_some(), "maybe a write in progress");
         assert!(fs.get(&ageless).is_some(), "age unknown: kept");
         assert!(kept_names.iter().all(|p| fs.get(p).is_some()), "other names kept");
-        assert!(fs.is_dir(Path::new(&folder)), "a folder is kept");
+        assert!(fs.is_dir(Path::new(&folder)).unwrap(), "a folder is kept");
         assert!(fs.get(&other).is_some(), "an account the run didn't back up is left alone");
         assert_eq!(list(&fs, &l, &[a()]).len(), 3, "no backup deleted");
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
@@ -682,7 +692,7 @@ mod tests {
         for o in &others {
             assert_eq!(fs.get(o).unwrap(), b"keep me", "{o}");
         }
-        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000.dat"))));
+        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000.dat"))).unwrap());
         // A path that isn't in an account's own folder is refused even if asked.
         let stray = Backup { path: PathBuf::from(&others[4]), ..swaps[1].clone() };
         let mut rep = Report::default();
@@ -775,7 +785,7 @@ mod tests {
 
     /// A `MemFs` that answers as `RootFs` does: a missing folder's listing fails as a
     /// plain error (su's), not `NotFound`; and a check of `flaky` fails (`info` an
-    /// error, `is_dir` false), as a refused or timed-out `su` does.
+    /// error, `is_dir` too), as a refused or timed-out `su` does.
     struct RootLike {
         fs: MemFs,
         flaky: Option<PathBuf>,
@@ -794,8 +804,11 @@ mod tests {
             }
             self.fs.info(p)
         }
-        fn is_dir(&self, p: &Path) -> bool {
-            self.flaky.as_deref() != Some(p) && self.fs.is_dir(p)
+        fn is_dir(&self, p: &Path) -> io::Result<bool> {
+            if self.flaky.as_deref() == Some(p) {
+                return Err(io::Error::other("su: timed out"));
+            }
+            self.fs.is_dir(p)
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
             self.fs.create_dir_all(p)

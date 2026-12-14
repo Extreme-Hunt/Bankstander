@@ -4,27 +4,65 @@ use std::collections::HashMap;
 
 use crate::fs::Fs;
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
+use crate::ops::why;
 
 /// The preferences2 key holding the account's name (e.g. "Test Main" in the test fixtures).
 pub const NAME_KEY: u16 = 0x0234;
 
+/// What [`discover`] found, and where it couldn't look.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Discovered {
+    /// Every account folder that holds at least one of the three files, sorted by place
+    /// and then id.
+    pub accounts: Vec<AccountId>,
+    /// Each place (with why) where a listing or check failed, so accounts may be missing
+    /// from `accounts`: never to be read as "no accounts there". A users root that
+    /// doesn't exist is not a failure (no profile there).
+    pub failed: Vec<(Place, String)>,
+}
+
 /// Every account folder on every place in `l` that holds at least one of the three
-/// files, sorted by place and then id. Folders the game hasn't made are never listed,
-/// so nothing built from this creates `users/<id>`. Unreadable roots are skipped.
-pub fn discover(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
-    let mut found = Vec::new();
+/// files. Folders the game hasn't made are never listed, so nothing built from this
+/// creates `users/<id>`. A root that can't be listed, or a folder where no file was seen
+/// and one couldn't be checked, is reported in `failed`; a root that is not there is
+/// skipped.
+pub fn discover(fs: &dyn Fs, l: &Layout) -> Discovered {
+    let mut found = Discovered::default();
     for place in Place::ALL {
         let Some(root) = l.users_root(place) else { continue };
-        let Ok(names) = fs.list_dir(root) else { continue };
+        let names = match fs.list_dir(root) {
+            Ok(n) => n,
+            // A listing that fails on a root that isn't there is no profile; one that
+            // fails on a root that is there (or can't be told) is a failed check.
+            Err(e) => {
+                if !matches!(fs.is_dir(root), Ok(false)) {
+                    found.failed.push((place, why(&e)));
+                }
+                continue;
+            }
+        };
         for id in names.into_iter().filter(|n| is_account_id(n)) {
             let dir = root.join(&id);
-            let has_file = FileKind::ALL.iter().any(|k| matches!(fs.info(&dir.join(k.file_name())), Ok(Some(_))));
+            let mut has_file = false;
+            let mut unchecked = None;
+            for k in FileKind::ALL {
+                match fs.info(&dir.join(k.file_name())) {
+                    Ok(Some(_)) => has_file = true,
+                    Ok(None) => {}
+                    Err(e) => unchecked = Some(why(&e)),
+                }
+            }
             if has_file {
-                found.push(AccountId { place, id });
+                // Found by another file; a file whose check failed is reported by whatever
+                // reads it.
+                found.accounts.push(AccountId { place, id });
+            } else if let Some(e) = unchecked {
+                // Nothing seen, and something couldn't be checked: it may be an account.
+                found.failed.push((place, format!("{id}: {e}")));
             }
         }
     }
-    sort_accounts(&mut found);
+    sort_accounts(&mut found.accounts);
     found
 }
 
@@ -36,7 +74,9 @@ fn sort_accounts(v: &mut Vec<AccountId>) {
 
 /// Every account that has at least one working copy in the sync folder (in
 /// `current/<key>/`), whether or not its game folder is on this machine: the desktop
-/// pushes the phone accounts' copies to the PC client.
+/// pushes the phone accounts' copies to the PC client. Lenient: a listing or check that
+/// fails leaves accounts out of this list, which only fills the Sync screen's lists;
+/// nothing is written or deleted from it.
 pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let has_copy = |a: &AccountId| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))));
     let names = fs.list_dir(&l.current_dir()).unwrap_or_default();
@@ -47,7 +87,8 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
 
 /// Every account with at least one backup the app can restore in `osrs_backups/<key>/`
 /// (see `backup::parse_backup_name`), whether or not it still has a game folder or a
-/// copy. Folders that aren't account keys (opened plain folders back up into
+/// copy. Lenient like [`accounts_with_copies`]: a failed listing leaves accounts out of
+/// this display list. Folders that aren't account keys (opened plain folders back up into
 /// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the names.
 pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let root = l.backups_root();
@@ -267,13 +308,29 @@ pub(crate) mod tests {
         // A folder with just one of the three files counts.
         let d = AccountId::new(Place::U10, "42");
         fs.put(&game_file(&l, &d, FileKind::Preferences2), b"p");
-        assert_eq!(discover(&fs, &l), vec![b(), a(), d, c(), pc_a()]);
+        assert_eq!(discover(&fs, &l).accounts, vec![b(), a(), d, c(), pc_a()]);
         // No PC client: only the phone's.
         let mut phone = l.clone();
         phone.pc_users = None;
-        assert!(!discover(&fs, &phone).iter().any(|x| x.place == Place::Pc));
+        assert!(!discover(&fs, &phone).accounts.iter().any(|x| x.place == Place::Pc));
         // A missing users root is skipped, not an error.
-        assert!(discover(&MemFs::new(), &l).is_empty());
+        assert_eq!(discover(&MemFs::new(), &l), Discovered::default());
+    }
+
+    #[test]
+    fn discover_reports_a_root_it_could_not_list() {
+        let (fs, l) = seeded();
+        fs.fail_reads_under(&norm(l.users_root(Place::U10).unwrap()));
+        let d = discover(&fs, &l);
+        assert_eq!(d.accounts, vec![b(), a(), pc_a()], "the other roots are still found");
+        assert_eq!(d.failed.len(), 1);
+        assert_eq!(d.failed[0].0, Place::U10);
+        // One account folder whose files can't be checked: reported, with its id.
+        let (fs, l) = seeded();
+        fs.fail_reads_under(&norm(&c().base(&l).unwrap()));
+        let d = discover(&fs, &l);
+        assert!(!d.accounts.contains(&c()));
+        assert!(!d.failed.is_empty() && d.failed.iter().all(|(p, why)| *p == Place::U10 && why.starts_with(&format!("{}: ", c().id))), "{:?}", d.failed);
     }
 
     #[test]

@@ -8,7 +8,7 @@ pub mod retention;
 pub mod rootfs;
 pub mod rootshell;
 
-pub use accounts::{account_name, accounts_with_backups, accounts_with_copies, discover, display_names, read_names};
+pub use accounts::{account_name, Discovered, accounts_with_backups, accounts_with_copies, discover, display_names, read_names};
 #[cfg(any(test, feature = "testing"))]
 pub use backup::backup;
 pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};

@@ -237,7 +237,9 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
         let Some(Parsed { kind, at, round, utc }) = parse(&name) else { continue };
         let path = dir.join(&name);
         let Ok(Some(info)) = fs.info(&path) else { continue };
-        if fs.is_dir(&path) {
+        // Lenient on purpose, like the listing above: a file that can't be confirmed as
+        // a file is not offered, and offering fewer backups loses nothing.
+        if !matches!(fs.is_dir(&path), Ok(false)) {
             continue;
         }
         match sets.iter_mut().find(|(u, s)| s.at == at && s.round == round && *u == utc) {
@@ -256,7 +258,7 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
 /// `a`'s backups of its `kind` file, newest first, by the instants their names say
 /// (folders so named are skipped).
 pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKind) -> Vec<PathBuf> {
-    newest_first(fs, &l.backup_dir_for(a), kind).into_iter().filter(|p| !fs.is_dir(p)).collect()
+    newest_first(fs, &l.backup_dir_for(a), kind).into_iter().filter(|p| matches!(fs.is_dir(p), Ok(false))).collect()
 }
 
 /// The backups of `kind` in `dir`, newest first, by the instants their names say (then
@@ -381,7 +383,7 @@ mod tests {
         let fs = MemFs::new();
         fs.put("/c/a.dat", b"1");
         backup(&fs, "/c/a.dat".as_ref(), "/new/dir".as_ref(), now()).unwrap();
-        assert!(fs.is_dir("/new/dir".as_ref()));
+        assert!(fs.is_dir("/new/dir".as_ref()).unwrap());
         fs.fail_writes_under("/ro");
         assert!(backup(&fs, "/c/a.dat".as_ref(), "/ro".as_ref(), now()).is_err());
     }
@@ -400,7 +402,7 @@ mod tests {
         assert!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).is_empty());
         assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
         fs.put(&tmp(a().base(&l).unwrap().join("entryswaps.dat")), b"half");
-        assert!(crate::accounts::discover(&fs, &l).is_empty());
+        assert!(crate::accounts::discover(&fs, &l).accounts.is_empty());
         fs.put(&tmp(l.current_path(&a(), FileKind::EntrySwaps)), b"half");
         assert!(crate::accounts::accounts_with_copies(&fs, &l).is_empty());
     }

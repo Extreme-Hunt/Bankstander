@@ -155,6 +155,9 @@ struct Accounts {
     labels: HashMap<AccountId, String>,
     /// An account read has finished, so a side without accounts really has none.
     read: bool,
+    /// What the last read couldn't read: a users folder that couldn't be listed, a
+    /// removed-accounts.txt that couldn't be read. Accounts may be missing from the lists.
+    problems: Vec<String>,
 }
 
 impl Accounts {
@@ -323,6 +326,8 @@ enum Job {
         root: bool,
         /// "Keep backups" as saved in the sync folder (`None`: no sync folder, or no root).
         keep: Option<Keep>,
+        /// What couldn't be read (a failed check is shown, never read as "nothing there").
+        problems: Vec<String>,
     },
     /// A smaller N, or bringing back the removed account `back`, would delete these
     /// backups: the confirm asks first.
@@ -606,7 +611,7 @@ fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
 const GAP: f32 = 8.0;
 
 fn modified(row: &StatusRow) -> String {
-    match row.info.as_ref().and_then(|i| i.modified) {
+    match row.info.as_ref().ok().and_then(Option::as_ref).and_then(|i| i.modified) {
         Some(t) => chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string(),
         None => String::new(),
     }
@@ -811,12 +816,24 @@ impl SyncScreen {
                     names: None,
                     root: false,
                     keep: None,
+                    problems: Vec::new(),
                 };
             }
             // Removed accounts are left out of every list, and read again with them.
-            let removed_set = if has_sync_dir { osrs_sync::removed::read(fs, &l) } else { Default::default() };
+            let mut problems = Vec::new();
+            let removed_set = if has_sync_dir {
+                osrs_sync::removed::try_read(fs, &l).unwrap_or_else(|e| {
+                    // Shown, and every account is listed meanwhile; Pull and Push refuse to run.
+                    problems.push(format!("Could not read removed-accounts.txt: {e}"));
+                    Default::default()
+                })
+            } else {
+                Default::default()
+            };
             let kept = |v: Vec<AccountId>| -> Vec<AccountId> { v.into_iter().filter(|a| !removed_set.contains(a)).collect() };
-            let discovered: Vec<AccountId> = osrs_sync::discover(fs, &l).into_iter().filter(|a| a.place.is_phone() == phone).collect();
+            let d = osrs_sync::discover(fs, &l);
+            problems.extend(d.failed.iter().filter(|(p, _)| p.is_phone() == phone).map(|(p, e)| format!("Could not read the accounts on {}: {e}", p.label())));
+            let discovered: Vec<AccountId> = d.accounts.into_iter().filter(|a| a.place.is_phone() == phone).collect();
             let removed_found = discovered.iter().filter(|a| removed_set.contains(a)).cloned().collect();
             let found = kept(discovered);
             let rows = osrs_sync::status_for(fs, &l, &found);
@@ -834,7 +851,7 @@ impl SyncScreen {
                 osrs_sync::read_names(fs, &l, &all)
             });
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep }
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep, problems }
         });
     }
 
@@ -1148,7 +1165,9 @@ impl SyncScreen {
                     .list_dir(&dir)
                     .map(|mut names| {
                         names.sort();
-                        names.into_iter().map(|n| if fs.is_dir(&dir.join(&n)) { format!("{n}/") } else { n }).collect()
+                        // Cosmetic: a folder whose check fails is shown without its "/";
+                        // the listing itself was strict, and nothing is deleted by this.
+                        names.into_iter().map(|n| if fs.is_dir(&dir.join(&n)).unwrap_or(false) { format!("{n}/") } else { n }).collect()
                     })
                     .map_err(|e| e.to_string());
                 DeletePart { path, files }
@@ -1320,7 +1339,7 @@ impl SyncScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep } => {
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep, problems } => {
                 self.no_root = !root;
                 self.keep = keep;
                 self.status = rows;
@@ -1329,6 +1348,7 @@ impl SyncScreen {
                 self.accounts.backups = backups;
                 self.accounts.removed = removed;
                 self.accounts.removed_found = removed_found;
+                self.accounts.problems = problems;
                 if let Some(names) = names {
                     self.accounts.names = names.into_iter().collect();
                 }
@@ -1861,8 +1881,12 @@ impl SyncScreen {
         widgets::panel(ui, None, |ui| {
             widgets::collapsible(ui, "sync-status", "Game files", true, |ui| {
                 let sides: &[Place] = if self.phone { &[Place::U0, Place::U10] } else { &[Place::Pc] };
+                for problem in &self.accounts.problems {
+                    ui.label(RichText::new(problem).color(FAIL));
+                }
                 for p in sides {
-                    if self.accounts.read && !self.accounts.found.iter().any(|a| a.place == *p) {
+                    // A failed read isn't "no accounts": the problem is shown above.
+                    if self.accounts.read && self.accounts.problems.is_empty() && !self.accounts.found.iter().any(|a| a.place == *p) {
                         if self.accounts.removed_found.iter().any(|a| a.place == *p) {
                             widgets::muted(ui, format!("All accounts on {} are removed.", p.label()));
                         } else {
@@ -1877,8 +1901,9 @@ impl SyncScreen {
                     egui::Grid::new(("status", a.key())).striped(true).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
                         for r in self.status.iter().filter(|r| r.account == *a) {
                             let (size, note) = match &r.info {
-                                Some(i) => (RichText::new(format!("{} B", i.size)).color(theme::TEXT), modified(r)),
-                                None => (RichText::new("missing").color(theme::MUTED), String::new()),
+                                Ok(Some(i)) => (RichText::new(format!("{} B", i.size)).color(theme::TEXT), modified(r)),
+                                Ok(None) => (RichText::new("missing").color(theme::MUTED), String::new()),
+                                Err(e) => (RichText::new("couldn't check").color(FAIL), e.clone()),
                             };
                             ui.vertical(|ui| {
                                 let line = |ui: &mut egui::Ui, t: RichText| ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend));

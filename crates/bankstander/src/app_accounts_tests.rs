@@ -510,7 +510,7 @@ fn delete_needs_tick() {
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
     assert!(game_files(&fs, &l, &main).is_empty(), "{:?}", game_files(&fs, &l, &main));
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &main.base(&l).unwrap()));
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &main.base(&l).unwrap()).unwrap());
     assert!(shown(&h, "Test Main · u0: deleted users/5555555555555555555/"));
     assert_eq!(results(&h)[0], "Delete Test Main · u0");
     // The other accounts are untouched.
@@ -685,7 +685,7 @@ fn delete_closes_clean_session_and_relists() {
     for gone in ["Open Test Main · u0 copy", "Open Test Main · u0 game folder", "Delete Test Main · u0"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&main)), "the copy is deleted");
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&main)).unwrap(), "the copy is deleted");
 }
 
 #[test]
@@ -736,6 +736,16 @@ fn sync_shows_no_root_note_and_check_again() {
     for label in four_labels() {
         assert!(shown(&h, &label), "{label} is listed");
     }
+}
+
+/// A users folder that can't be listed is shown as a problem, not as "No accounts found".
+#[test]
+fn sync_shows_a_failed_listing_not_no_accounts() {
+    let (fs, l) = accounts_fs();
+    fs.fail_reads_under(&l.u10_users.to_string_lossy().replace('\\', "/"));
+    let h = phone_on("acct-failed-listing", fs.clone(), l);
+    assert!(h.query_all_by_label_contains("Could not read the accounts on u10: ").next().is_some(), "the failed listing is shown");
+    assert!(!shown(&h, "No accounts found on u10"), "not read as none");
 }
 
 #[test]
@@ -907,8 +917,8 @@ fn deleted_account_absent_from_pull_and_push_without_restart() {
     let pulled = newest_run(&h);
     assert!(pulled.iter().any(|t| t.starts_with("Test Alt · u10: ")), "{pulled:#?}");
     assert!(!pulled.iter().any(|t| t.contains("Test Alt · u0") || t.contains(&x.key())), "{pulled:#?}");
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&x)));
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()));
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&x)).unwrap());
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap());
     // Push offers it neither as a target nor as a source.
     press_label(&mut h, "Push…");
     h.run_steps(4);
@@ -1012,7 +1022,7 @@ fn other_side_copy_only_says_game_folder_untouched() {
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
     assert_eq!(newest_run(&h)[0], "Test Main · PC: deleted current/pc-5555555555555555555/");
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&pc)));
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&pc)).unwrap());
     // A phone account's own row never says it.
     ask_delete(&mut h, "Test Main · u0");
     assert!(!h.query_all_by_label_contains("is not touched").any(|_| true));
@@ -1188,7 +1198,7 @@ fn backups_only_account_listed() {
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(fs.get(&norm(&l.current_path(&x, FileKind::EntrySwaps))).unwrap(), SWAPS);
-    assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()), "no game folder made");
+    assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap(), "no game folder made");
     assert_eq!(newest_run(&h).last().unwrap(), "Test Alt · u0: restored entryswaps.dat, preferences2.dat from 2026-12-05 10:00:00 to current/u0-12222222222222222222/. Push to put them in the game.");
     assert!(h.query_by_label("Open Test Alt · u0 copy").is_some());
     assert!(!shown(&h, "Test Alt · u0 (backups only)"));
@@ -1465,11 +1475,11 @@ fn delete_dialog_lists_all_three() {
         format!("Test Main · u0: deleted users/5555555555555555555/, current/{MAIN_KEY}/ and osrs_backups/{MAIN_KEY}/")
     );
     for dir in [main.base(&l).unwrap(), l.current_copies(&main), l.backup_dir_for(&main)] {
-        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir), "{dir:?}");
+        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir).unwrap(), "{dir:?}");
     }
     assert!(!shown(&h, "Test Main · u0"), "gone from the list");
     // Another account's copy is untouched.
-    assert!(osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&AccountId::fixture(Place::U10))));
+    assert!(osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&AccountId::fixture(Place::U10))).unwrap());
 }
 
 #[test]
@@ -1526,7 +1536,7 @@ fn removed_account_can_be_deleted() {
     wait_idle(&mut h);
     assert_eq!(results(&h)[0], "Delete Test Main · u0");
     for dir in [main.base(&l).unwrap(), l.current_copies(&main), l.backup_dir_for(&main)] {
-        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir), "{dir:?}");
+        assert!(!osrs_sync::Fs::is_dir(&*fs, &dir).unwrap(), "{dir:?}");
     }
     // Its line is gone, the other's kept; gone from every list at once.
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));

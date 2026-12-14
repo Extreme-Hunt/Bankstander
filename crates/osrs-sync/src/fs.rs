@@ -14,7 +14,9 @@ pub trait Fs {
     /// `None` means the file is missing; a check that fails for any other reason is an
     /// error, never `None`.
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>>;
-    fn is_dir(&self, p: &Path) -> bool;
+    /// `Ok(false)` when `p` is missing or is not a folder; a check that fails for any
+    /// other reason is an error, never `Ok(false)`.
+    fn is_dir(&self, p: &Path) -> io::Result<bool>;
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
     /// `Some(warning)` carries a non-fatal warning.
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>>;
@@ -61,7 +63,7 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
         (**self).info(p)
     }
-    fn is_dir(&self, p: &Path) -> bool {
+    fn is_dir(&self, p: &Path) -> io::Result<bool> {
         (**self).is_dir(p)
     }
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
@@ -181,8 +183,12 @@ impl Fs for LocalFs {
             Err(e) => Err(e),
         }
     }
-    fn is_dir(&self, p: &Path) -> bool {
-        p.is_dir()
+    fn is_dir(&self, p: &Path) -> io::Result<bool> {
+        match std::fs::metadata(p) {
+            Ok(m) => Ok(m.is_dir()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         std::fs::create_dir_all(p)
@@ -347,8 +353,8 @@ mod mem {
         pub fn fail_writes_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_prefixes.push(norm(prefix));
         }
-        /// Makes `read`, `info` and `list_dir` fail (not as "not found") under `prefix`,
-        /// and `is_dir` say no.
+        /// Makes `read`, `info`, `list_dir` and `is_dir` fail (not as "not found") under
+        /// `prefix`.
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
         }
@@ -410,11 +416,13 @@ mod mem {
             let modified = st.modified.get(&p).copied();
             Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified }).or(folder))
         }
-        /// False under `fail_reads_under` too, as a failed check through `su` is.
-        fn is_dir(&self, p: &Path) -> bool {
+        fn is_dir(&self, p: &Path) -> io::Result<bool> {
             let p = pnorm(p);
             let st = self.state.lock().unwrap();
-            !under(&st.fail_read_prefixes, &p) && st.dirs.contains(&p)
+            if under(&st.fail_read_prefixes, &p) {
+                return Err(io::Error::other("MemFs: check blocked"));
+            }
+            Ok(st.dirs.contains(&p))
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
             let p = pnorm(p);
@@ -534,8 +542,8 @@ mod tests {
         fs.put("/u/1.dat", b"w");
         fs.remove_dir_all(Path::new("/u/1")).unwrap();
         assert_eq!(fs.paths(), vec!["/u/1.dat", "/u/12/a.dat"]);
-        assert!(!fs.is_dir(Path::new("/u/1")) && !fs.is_dir(Path::new("/u/1/sub")));
-        assert!(fs.is_dir(Path::new("/u")));
+        assert!(!fs.is_dir(Path::new("/u/1")).unwrap() && !fs.is_dir(Path::new("/u/1/sub")).unwrap());
+        assert!(fs.is_dir(Path::new("/u")).unwrap());
         assert!(fs.remove_dir_all(Path::new("/u/1")).is_err(), "gone");
         fs.fail_writes_under("/u/12");
         assert!(fs.remove_dir_all(Path::new("/u/12")).is_err());
