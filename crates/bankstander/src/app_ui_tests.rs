@@ -402,7 +402,14 @@ fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
     }
     let mut last = None;
     for _ in 0..20 {
-        let r = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect());
+        // A row of a long list that is not in view isn't laid out at all: scroll down to it.
+        let Some(node) = h.query_all_by_label(label).next() else {
+            h.hover_at(screen.center());
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), phase: TouchPhase::Move, modifiers: Default::default() });
+            h.run_steps(3);
+            continue;
+        };
+        let r = points(h, node.rect());
         // On screen and settled (wheel scrolling glides).
         if screen.contains_rect(r) && last == Some(r) {
             return r;

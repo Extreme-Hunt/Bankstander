@@ -880,9 +880,21 @@ fn backups_list_fits_and_scrolls() {
         out.extend(buttons_on_screen(&h, &scene, &["Cancel"]));
         let screen = h.ctx.content_rect();
         let oldest = "Restore from 2026-11-01 23:59:59";
-        let r = points(&h, h.get_by_role_and_label(Role::Button, oldest).rect());
-        assert!(!screen.contains_rect(r), "{scene}: the list is longer than the screen");
-        let r = bring_into_view(&mut h, oldest);
+        // Rows out of view aren't laid out (the list shows only what is in view).
+        let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(points(&h, n.rect())));
+        assert!(hidden, "{scene}: the list is longer than the screen");
+        let mut r = bring_into_view(&mut h, oldest);
+        // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of Cancel.
+        for _ in 0..10 {
+            let cancel = points(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect());
+            if r.bottom() <= cancel.top() {
+                break;
+            }
+            h.hover_at(screen.center());
+            h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -100.0), phase: TouchPhase::Move, modifiers: Default::default() });
+            h.run_steps(4);
+            r = bring_into_view(&mut h, oldest);
+        }
         click(&h, r.center(), PointerButton::Primary);
         h.run_steps(4);
         let title = format!("Restore these files to {} · u10's copy in current/?", super::accounts_tests::LONG);

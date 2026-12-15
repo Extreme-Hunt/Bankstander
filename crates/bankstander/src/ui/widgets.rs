@@ -346,6 +346,11 @@ fn button_size(g: &Galley, min_width: f32) -> egui::Vec2 {
     vec2((g.size().x + pad.x * 2.0).max(min_width), (g.size().y + pad.y * 2.0).max(min_touch()))
 }
 
+/// The height of a button (of one line of text).
+pub(crate) fn button_height(ui: &Ui) -> f32 {
+    button_size(&galley(ui, "0", font(ui, label_style()), 0.0), 0.0).y
+}
+
 /// The height of a wrapped row of buttons labelled `labels` in `width`.
 pub(crate) fn button_row_height(ui: &Ui, labels: &[&str], width: f32) -> f32 {
     let gap = ui.spacing().item_spacing;
@@ -712,11 +717,19 @@ pub fn confirm(ctx: &egui::Context, title: &str, lines: &[String], confirm_label
 /// plain buttons before Cancel. `Some(Some(i))` when `actions[i]` is pressed,
 /// `Some(None)` when cancelled or dismissed, `None` while open.
 pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
-    dialog_choice(ctx, "widgets-confirm", title, actions, true, false, |ui| {
-        for l in lines {
-            ui.label(egui::RichText::new(l).color(theme::TEXT));
-        }
-    })
+    dialog_choice(
+        ctx,
+        "widgets-confirm",
+        title,
+        actions,
+        true,
+        false,
+        scrolled(|ui| {
+            for l in lines {
+                ui.label(egui::RichText::new(l).color(theme::TEXT));
+            }
+        }),
+    )
 }
 
 /// A modal with a title, `body` (scrolled when taller than the screen allows), a
@@ -730,13 +743,54 @@ pub fn dialog(
     can_confirm: bool,
     body: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, body).map(|c| c == Some(0))
+    dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, scrolled(body)).map(|c| c == Some(0))
 }
 
 /// A modal that only shows `body` (scrolled when taller than the screen allows), whose
 /// own buttons act; its one button, Cancel, closes it. `true` once closed or dismissed.
 pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
+    dialog_choice(ctx, id, title, &[], true, false, scrolled(body)).is_some()
+}
+
+/// [`list_dialog`] for a long list of `count` rows of the same height `row_h`: `header`
+/// stays above, and only the rows in view are laid out (`ScrollArea::show_rows`), so a
+/// list of thousands costs no more per frame than a screenful. `row` shows row `i` and
+/// must take exactly `row_h` (worked out with the dialog's `Ui`) of height (the gap between rows is added). `true` once
+/// closed or dismissed.
+pub fn rows_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    header: impl FnOnce(&mut Ui),
+    count: usize,
+    row_h: impl FnOnce(&Ui) -> f32,
+    mut row: impl FnMut(&mut Ui, usize),
+) -> bool {
+    let body = move |ui: &mut Ui, width: f32, max_h: f32| {
+        ui.set_max_width(width);
+        let row_h = row_h(ui);
+        let top = ui.cursor().top();
+        header(ui);
+        let used = ui.cursor().top() - top;
+        egui::ScrollArea::vertical().max_height((max_h - used).max(48.0)).show_rows(ui, row_h, count, |ui, range| {
+            ui.set_max_width(width);
+            for i in range {
+                row(ui, i);
+            }
+        });
+    };
     dialog_choice(ctx, id, title, &[], true, false, body).is_some()
+}
+
+/// A dialog body that scrolls when taller than the room: `body` in a vertical
+/// `ScrollArea` of at most that height.
+fn scrolled(body: impl FnOnce(&mut Ui)) -> impl FnOnce(&mut Ui, f32, f32) {
+    move |ui, width, max_h| {
+        egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
+            ui.set_max_width(width);
+            body(ui);
+        });
+    }
 }
 
 /// [`dialog`] for an action that destroys something for good: `danger_label` is a red
@@ -750,10 +804,11 @@ pub fn danger_dialog(
     can_confirm: bool,
     body: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, body).map(|c| c == Some(0))
+    dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, scrolled(body)).map(|c| c == Some(0))
 }
 
 /// [`dialog`] with several actions, as [`confirm_choice`]; `can_confirm` greys them all.
+/// `body` gets the dialog's width and the most height it may use (see [`scrolled`]).
 /// With `danger`, `actions[0]` is red and Cancel is the default (see [`danger_dialog`]).
 fn dialog_choice(
     ctx: &egui::Context,
@@ -762,7 +817,7 @@ fn dialog_choice(
     actions: &[&str],
     can_confirm: bool,
     danger: bool,
-    body: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui, f32, f32),
 ) -> Option<Option<usize>> {
     let mut choice = None;
     let modal = modal(ctx, Id::new(id), false, |ui, screen| {
@@ -780,10 +835,7 @@ fn dialog_choice(
         // over several frames (with its buttons moving under the finger).
         let room = Rect::from_min_size(ui.cursor().min, vec2(width, max_h));
         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
-            egui::ScrollArea::vertical().max_height(max_h).show(ui, |ui| {
-                ui.set_max_width(width);
-                body(ui);
-            });
+            body(ui, width, max_h);
         });
         ui.add_space(10.0);
         ui.horizontal_wrapped(|ui| {

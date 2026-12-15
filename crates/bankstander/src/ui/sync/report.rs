@@ -100,8 +100,8 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
         Some(Subject::RestoreStopped { account, file, done, backups }) => restore_stopped_text(&label(account), account, file, done, backups),
         Some(Subject::BackedUp { name, to, made: true }) => format!("backed up {name} -> {}", rel_to(base, to)),
         Some(Subject::BackedUp { name, to, made: false }) => format!("{name} already backed up: {}", rel_to(base, to)),
-        Some(Subject::Pruned { account, kind, files }) => {
-            format!("{}: deleted old backups of {}: {}", label(account), kind.file_name(), files.join(", "))
+        Some(Subject::Pruned { account, kind, count, oldest, newest }) => {
+            osrs_sync::retention::pruned_text(&label(account), *kind, *count, *oldest, *newest)
         }
         Some(Subject::PruneSkipped { account, kind }) => format!(
             "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
@@ -185,14 +185,13 @@ mod tests {
     }
 
     #[test]
-    fn pruned_line_names_the_account_and_files() {
-        let subject = Subject::Pruned {
-            account: AccountId::new(Place::U0, "42"),
-            kind: FileKind::EntrySwaps,
-            files: vec!["entryswaps_20261102_100000.dat".into(), "entryswaps_20261101_100000.dat".into()],
-        };
+    fn pruned_line_counts_the_backups_and_gives_their_dates() {
+        let at = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
+        let subject = Subject::Pruned { account: AccountId::new(Place::U0, "42"), kind: FileKind::EntrySwaps, count: 2, oldest: at(1), newest: at(2) };
         let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
-        assert_eq!(text, "N: deleted old backups of entryswaps.dat: entryswaps_20261102_100000.dat, entryswaps_20261101_100000.dat");
+        let shown = |d| osrs_sync::shown_time(at(d));
+        assert_eq!(text, format!("N: deleted 2 old backups of entryswaps.dat, {} … {}", shown(1), shown(2)));
+        assert!(!text.contains("entryswaps_2026"), "the names are logged, not shown");
     }
 
     #[test]

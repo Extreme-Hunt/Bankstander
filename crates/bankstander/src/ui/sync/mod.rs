@@ -27,9 +27,11 @@ use osrs_fonts::Face;
 use crate::ui::widgets;
 
 mod dialogs;
+#[cfg(test)]
+pub(crate) use dialogs::{set_time_calls, set_time_calls_reset};
 mod report;
 
-use dialogs::{delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
+use dialogs::{backups_part, delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
 pub(crate) use report::line_text;
 use report::{refusal_line, rel_to};
 
@@ -1264,13 +1266,13 @@ impl SyncScreen {
                         entries.into_iter().map(|e| if e.kind == EntryKind::Dir { format!("{}/", e.name) } else { e.name }).collect()
                     })
                     .map_err(|e| e.to_string());
-                DeletePart { path, files }
+                DeletePart { path, files, summary: None }
             };
             let plan = osrs_sync::delete_plan(fs, &l, &a, phone).map(|p| {
                 let listed = [
                     p.game.clone().map(|d| part(d, game_slash)),
                     p.copy.clone().map(|d| part(d, copy_slash)),
-                    p.backups.clone().map(|d| part(d, copy_slash)),
+                    p.backups.clone().map(|d| backups_part(part(d, copy_slash), &a)),
                 ];
                 (p, listed)
             });
@@ -1543,7 +1545,7 @@ impl SyncScreen {
                 refresh = false;
             }
             Job::BackupsListed { account, folder, sets } => {
-                self.backups = Some(BackupsDialog { account, folder, sets });
+                self.backups = Some(BackupsDialog::new(account, folder, sets));
                 refresh = false;
             }
             Job::Restored(mut run, a, reloaded) => {

@@ -498,3 +498,8 @@ Accessible names follow the labels.
 - Closing the window while a job runs is cancelled; the top bar shows "Will close when this finishes: <label>", with the job's busy line unchanged as <label> (e.g. "Will close when this finishes: Pushing to the PC client…"), and the window closes by itself when the job ends. No question is asked. Android is unchanged.
 - The Windows build exposes the UI to screen readers (AccessKit). The Android build still has none.
 - The Windows build logs Info and above to `%LOCALAPPDATA%\bankstander\log.txt`, beside the drafts folder; past 1 MB the file becomes `log.old.txt` (replacing an older one). The log never holds text the user typed.
+
+**Long backup lists (T10):**
+- The Backups list words each set once when it is opened and lays out only the rows in view, so a list of thousands scrolls as fast as a short one. Every row has the height of a set with all three files.
+- The Delete dialog does not list the backups folder's files. Under the folder's path it shows "Files that will be deleted:" and "  osrs_backups/<key>/: <N> backup files, <oldest> … <newest>" ("1 backup file" for one): <N> counts every entry in the folder, and the times are the oldest and newest of the names that are backup names, shown as everywhere else. With no name that is a backup name the line is only "  osrs_backups/<key>/: <N> backup files". An empty folder gets no summary line, and the dialog says "  (none)" as before. The game folder and the copy are still listed by name.
+- A prune's line in Results is "<account>: deleted <N> old backups of <file>, <oldest> … <newest>" ("1 old backup" for one), the times those backups were made, shown as everywhere else. The names of the deleted files are in the log, one line each, not in Results.

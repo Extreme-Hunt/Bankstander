@@ -186,7 +186,15 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 /// file that could not be (counted in `prune_failures` too, so that it never makes the
 /// operation before the prune fail).
 pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
-    let mut gone: Vec<(AccountId, FileKind, Vec<String>)> = Vec::new();
+    // Per account and kind: how many, and the range of times their names say.
+    struct Gone {
+        account: AccountId,
+        kind: FileKind,
+        count: usize,
+        oldest: DateTime<Utc>,
+        newest: DateTime<Utc>,
+    }
+    let mut gone: Vec<Gone> = Vec::new();
     for b in doomed {
         if !deletable(l, b) {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
@@ -197,16 +205,31 @@ pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
             continue;
         }
         log::info!("deleted the old backup {}", b.path.display());
-        let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match gone.iter_mut().find(|g| g.0 == b.account && g.1 == b.kind) {
-            Some(g) => g.2.push(name),
-            None => gone.push((b.account.clone(), b.kind, vec![name])),
+        match gone.iter_mut().find(|g| g.account == b.account && g.kind == b.kind) {
+            Some(g) => {
+                g.count += 1;
+                g.oldest = g.oldest.min(b.at);
+                g.newest = g.newest.max(b.at);
+            }
+            None => gone.push(Gone { account: b.account.clone(), kind: b.kind, count: 1, oldest: b.at, newest: b.at }),
         }
     }
-    for (account, kind, files) in gone {
-        let text = format!("{}: deleted old backups of {}: {}", account.key(), kind.file_name(), files.join(", "));
-        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Pruned { account, kind, files }) });
+    for Gone { account, kind, count, oldest, newest } in gone {
+        let text = pruned_text(&account.key(), kind, count, oldest, newest);
+        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Pruned { account, kind, count, oldest, newest }) });
     }
+}
+
+/// "<who>: deleted <n> old backups of <file>, <oldest> … <newest>": a prune's line in
+/// Results. The names of the files are in the log (`delete`), not here.
+pub fn pruned_text(who: &str, kind: FileKind, count: usize, oldest: DateTime<Utc>, newest: DateTime<Utc>) -> String {
+    let s = if count == 1 { "" } else { "s" };
+    format!(
+        "{who}: deleted {count} old backup{s} of {}, {} … {}",
+        kind.file_name(),
+        crate::shown_time(oldest),
+        crate::shown_time(newest)
+    )
 }
 
 /// The account whose backup folder `dir` is (`osrs_backups/<key>`), if it is one.
@@ -708,8 +731,10 @@ mod tests {
         assert!(fs.get(&norm(&a_swaps[0].path)).is_some(), "not shown: kept");
         assert!(fs.get(&norm(&a_swaps[1].path)).is_none() && fs.get(&norm(&a_swaps[2].path)).is_none());
         assert!(c_swaps.iter().all(|x| fs.get(&norm(&x.path)).is_some()), "removed account untouched");
-        let files = vec![name(FileKind::EntrySwaps, at(3, 10), 1), name(FileKind::EntrySwaps, at(2, 10), 1)];
-        assert_eq!(rep.lines.last().unwrap().subject, Some(Subject::Pruned { account: a(), kind: FileKind::EntrySwaps, files }));
+        assert_eq!(
+            rep.lines.last().unwrap().subject,
+            Some(Subject::Pruned { account: a(), kind: FileKind::EntrySwaps, count: 2, oldest: at(2, 10), newest: at(3, 10) })
+        );
         // The setting can't be saved: nothing deleted.
         fs.fail_writes_under(&norm(&l.sync_dir.join(FILE)));
         let rep = apply(&fs, &l, Keep::Last(6), &[a_swaps[0].path.clone()]);

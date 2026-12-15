@@ -168,12 +168,13 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert_eq!((kept(&fs, &main_swaps), kept(&fs, &main_prefs), kept(&fs, &alt_swaps)), (5, 5, 5));
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
     let lines = newest_run(&h);
+    let day = |stem: &str, d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("{stem}_202611{d:02}_100000.dat")).unwrap().1);
     assert_eq!(
         lines,
         [
             "Keep backups: the last 5",
-            "Test Main · u0: deleted old backups of entryswaps.dat: entryswaps_20261103_100000.dat, entryswaps_20261102_100000.dat, entryswaps_20261101_100000.dat",
-            "Test Main · u0: deleted old backups of preferences2.dat: preferences2_20261101_100000.dat",
+            &format!("Test Main · u0: deleted 3 old backups of entryswaps.dat, {} … {}", day("entryswaps", 1), day("entryswaps", 3)),
+            &format!("Test Main · u0: deleted 1 old backup of preferences2.dat, {} … {}", day("preferences2", 1), day("preferences2", 1)),
         ]
     );
 }
@@ -212,9 +213,11 @@ fn pull_prunes_to_the_setting() {
     assert_eq!(kept(&fs, &old), 4, "two of the old ones went");
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);
-    let want = "Test Main · u0: deleted old backups of entryswaps.dat: entryswaps_20261102_100000.dat, entryswaps_20261101_100000.dat";
-    assert!(lines.iter().any(|x| x == want), "{lines:#?}");
-    assert!(shown(&h, want));
+    // The count and the dates, not the names (those are in the log).
+    let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000.dat")).unwrap().1);
+    let want = format!("Test Main · u0: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
+    assert!(lines.contains(&want), "{lines:#?}");
+    assert!(shown(&h, &want));
 }
 
 /// A listing that fails is never "no backups": Apply says it couldn't read them, and
@@ -271,7 +274,8 @@ fn bring_back_asks_before_pruning_the_account() {
     assert_eq!((kept(&fs, &alt), kept(&fs, &main)), (5, 9), "only its own");
     let lines = newest_run(&h);
     assert_eq!(lines[0], format!("{label} is back."));
-    assert!(lines[1].starts_with(&format!("{label}: deleted old backups of entryswaps.dat: entryswaps_20261104_100000.dat, ")), "{lines:#?}");
+    let day = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000.dat")).unwrap().1);
+    assert!(lines[1].starts_with(&format!("{label}: deleted 4 old backups of entryswaps.dat, {} … ", day(1))), "{lines:#?}");
     // Forever: back at once, nothing deleted.
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
     seed(&fs, &l, &alt_u0(), FileKind::Preferences2, 9);

@@ -19,6 +19,9 @@ pub(super) struct DeletePart {
     pub(super) path: String,
     /// Its names (a folder's ending in `/`), or why they couldn't be listed.
     pub(super) files: Result<Vec<String>, String>,
+    /// For a folder too long to list (the backups): "<n> backup files, <oldest> … <newest>"
+    /// instead of its names (`backups_summary`).
+    pub(super) summary: Option<String>,
 }
 
 /// The open delete dialog: whose folders (the game folder, the copy in `current/`, the
@@ -41,12 +44,50 @@ pub(super) struct DeleteDialog {
     pub(super) understood: bool,
 }
 
+/// One backup set of the Backups list, worded once when the list is opened (a list of
+/// thousands is not worded again every frame).
+pub(super) struct BackupRow {
+    /// When it was made, as shown (`set_time`).
+    pub(super) time: String,
+    /// Its files, each as `set_file` shows it.
+    pub(super) files: Vec<String>,
+}
+
 /// The open Backups list: one account's backup sets, newest first.
 pub(super) struct BackupsDialog {
     pub(super) account: AccountId,
     /// The backup folder, as shown.
     pub(super) folder: String,
     pub(super) sets: Vec<BackupSet>,
+    /// `sets`, worded; the same order.
+    pub(super) rows: Vec<BackupRow>,
+}
+
+impl BackupsDialog {
+    pub(super) fn new(account: AccountId, folder: String, sets: Vec<BackupSet>) -> Self {
+        let rows = sets
+            .iter()
+            .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
+            .collect();
+        Self { account, folder, sets, rows }
+    }
+}
+
+/// The folder line of the Delete dialog for a folder of `names` that is too long to list:
+/// "<folder>: <n> backup files, <oldest> … <newest>", the times of those names that
+/// are backup names. None (no line) for no names; with no time to show, just the count.
+pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let times = names.iter().filter_map(|n| osrs_sync::parse_backup_name(n)).map(|p| p.1);
+    let range = times.clone().min().zip(times.max());
+    let n = names.len();
+    let s = if n == 1 { "" } else { "s" };
+    Some(match range {
+        Some((a, b)) => format!("{folder}: {n} backup file{s}, {} … {}", osrs_sync::shown_time(a), osrs_sync::shown_time(b)),
+        None => format!("{folder}: {n} backup file{s}"),
+    })
 }
 
 /// The confirm before backups are deleted for the setting: the setting, the backups it
@@ -81,15 +122,45 @@ pub(super) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&Accou
         .collect()
 }
 
+/// `part`, the backups folder of `a`, with its names replaced by their summary
+/// (`backups_summary`), made once here (off the UI thread), not every frame.
+pub(super) fn backups_part(mut part: DeletePart, a: &AccountId) -> DeletePart {
+    if let Ok(files) = &mut part.files {
+        part.summary = backups_summary(&format!("osrs_backups/{}/", a.key()), files);
+        if part.summary.is_some() {
+            files.clear();
+        }
+    }
+    part
+}
+
 /// When a backup set was made, as shown: in local time, "2026-12-07 18:52:04", with
 /// " (2)" for a second set in the same second.
 pub(super) fn set_time(s: &BackupSet) -> String {
+    #[cfg(test)]
+    SET_TIME_CALLS.with(|c| c.set(c.get() + 1));
     let at = osrs_sync::shown_time(s.at);
     if s.round > 1 {
         format!("{at} ({})", s.round)
     } else {
         at
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `set_time` ran on this thread, for the test that it is not once a frame.
+    static SET_TIME_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_time_calls() -> usize {
+    SET_TIME_CALLS.with(|c| c.get())
+}
+
+#[cfg(test)]
+pub(crate) fn set_time_calls_reset() {
+    SET_TIME_CALLS.with(|c| c.set(0));
 }
 
 /// A backup's file as listed: "entryswaps.dat (1234 B)".
@@ -167,23 +238,43 @@ impl SyncScreen {
         let Some(d) = &self.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
         let mut chosen = None;
-        let closed = widgets::list_dialog(ctx, "sync-backups", &title, |ui| {
-            widgets::muted(ui, &d.folder);
-            if d.sets.is_empty() {
-                widgets::muted(ui, "No backups found.");
-            }
-            widgets::muted(ui, "Tap a time to restore its files to the copy in current/.");
-            for (i, s) in d.sets.iter().enumerate() {
-                ui.add_space(4.0);
-                let t = set_time(s);
-                if big_named(ui, &t, &format!("Restore from {t}")) {
-                    chosen = Some(i);
+        let gap = 4.0;
+        // Every row is as tall as one with all the kinds of file: the list is laid out by
+        // row number, only the rows in view.
+        let height = move |ui: &egui::Ui| {
+            let line = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+            gap + ui.spacing().item_spacing.y + widgets::button_height(ui) + FileKind::ALL.len() as f32 * line
+        };
+        let closed = widgets::rows_dialog(
+            ctx,
+            "sync-backups",
+            &title,
+            |ui| {
+                widgets::muted(ui, &d.folder);
+                if d.sets.is_empty() {
+                    widgets::muted(ui, "No backups found.");
                 }
-                for (k, _, size) in &s.files {
-                    ui.label(RichText::new(set_file(*k, *size)).color(theme::TEXT));
-                }
-            }
-        });
+                widgets::muted(ui, "Tap a time to restore its files to the copy in current/.");
+            },
+            d.rows.len(),
+            height,
+            |ui, i| {
+                let r = &d.rows[i];
+                // The row's room is taken whole, so the rows keep to the stride the list assumes
+                // whatever their content measures.
+                let (room, _) = ui.allocate_exact_size(vec2(ui.available_width(), height(ui)), egui::Sense::hover());
+                let rows = egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min));
+                ui.scope_builder(rows, |ui| {
+                    ui.add_space(gap);
+                    if big_named(ui, &r.time, &format!("Restore from {}", r.time)) {
+                        chosen = Some(i);
+                    }
+                    for f in &r.files {
+                        ui.label(RichText::new(f).color(theme::TEXT));
+                    }
+                });
+            },
+        );
         if let Some(i) = chosen {
             let d = self.backups.take().unwrap();
             let set = d.sets[i].clone();
@@ -262,6 +353,10 @@ impl SyncScreen {
             for part in [&d.game, &d.copy, &d.backups].into_iter().flatten() {
                 ui.label(RichText::new(&part.path).color(theme::TEXT));
                 match &part.files {
+                    Ok(_) if part.summary.is_some() => {
+                        widgets::muted(ui, "Files that will be deleted:");
+                        ui.label(RichText::new(format!("  {}", part.summary.as_deref().unwrap_or_default())).color(theme::TEXT));
+                    }
                     Ok(files) => {
                         widgets::muted(ui, "Files that will be deleted:");
                         if files.is_empty() {
@@ -417,5 +512,24 @@ impl SyncScreen {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No names, no line; names none of which is a backup's, only the count; else the
+    /// count and the oldest and newest times.
+    #[test]
+    fn backups_summary_wording() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(backups_summary("f/", &[]), None);
+        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 backup files"));
+        let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_name(n).unwrap().1);
+        let (a, b) = ("entryswaps_20261101_100000Z.dat", "entryswapsalt_20261205_100000Z.dat");
+        let got = backups_summary("f/", &names(&[b, "notes.txt", a])).unwrap();
+        assert_eq!(got, format!("f/: 3 backup files, {} … {}", t(a), t(b)));
+        assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup file, {} … {}", t(a), t(a)));
     }
 }

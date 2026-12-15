@@ -1080,9 +1080,10 @@ fn copy_only_account_has_delete() {
     assert!(shown(&h, &copy), "the copy's path");
     assert!(shown(&h, &norm(&l.backup_dir_for(&x))), "the backups' path");
     assert!(!shown(&h, &norm(&x.base(&l).unwrap())), "no game folder to list");
-    for f in ["entryswaps.dat", "preferences2.dat", "entryswaps_20261207_120000.dat"] {
+    for f in ["entryswaps.dat", "preferences2.dat"] {
         assert!(shown(&h, &format!("  {f}")), "lists {f}");
     }
+    assert!(h.query_all_by_label_contains(" backup file").next().is_some(), "the backups are summed up, not listed");
     assert!(shown(&h, BACKUPS_GO));
     // No game folder in it: the short warning, and no note about another side's folder.
     assert!(shown(&h, UNDONE) && !shown(&h, WARNING));
@@ -1191,6 +1192,37 @@ fn main_with_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     press_label(&mut h, "Open Test Main · u0 copy");
     wait_idle(&mut h);
     (h, fs, l)
+}
+
+/// A list of 2,000 backup sets is worded once when it is opened, not once a frame, and
+/// only the rows in view are laid out.
+#[test]
+fn backups_dialog_words_a_long_list_once() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    for i in 0..2000u32 {
+        let (day, secs) = (1 + i / 86_400, i % 86_400);
+        let name = format!("entryswaps_202601{day:02}_{:02}{:02}{:02}Z.dat", secs / 3600, secs / 60 % 60, secs % 60);
+        fs.put(&backup_file(&l, &main, &name), b"x");
+    }
+    let mut h = phone_on("acct-backups-long", fs.clone(), l.clone());
+    crate::ui::sync::set_time_calls_reset();
+    show_backups(&mut h, "Test Main · u0");
+    assert!(shown(&h, "Backups of Test Main · u0"), "the dialog renders");
+    let words = crate::ui::sync::set_time_calls();
+    assert_eq!(words, 2000, "each set worded once");
+    h.run_steps(10);
+    assert_eq!(crate::ui::sync::set_time_calls(), words, "no wording per frame");
+    // Only the rows in view are laid out: the newest is there, the oldest is not.
+    let buttons = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).count();
+    assert!((1..100).contains(&buttons), "{buttons} rows laid out");
+    // Every row has the same stride, and its file line is clear of the next row's button.
+    let tops: Vec<f32> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).map(|n| points(&h, n.rect()).top()).collect();
+    let stride = tops[1] - tops[0];
+    assert!(tops.windows(2).all(|w| (w[1] - w[0] - stride).abs() < 0.5), "{tops:?}");
+    let file = points(&h, h.query_all_by_label_contains("entryswaps.dat (1 B)").next().unwrap().rect());
+    assert!(file.bottom() <= tops[1] - 4.0 + 0.5 && file.top() > tops[0], "{file:?} {tops:?}");
+    assert!(shown(&h, "Cancel"));
 }
 
 /// A backup named in UTC (`…Z.dat`, since 2026-12-10) is listed in the device's local
@@ -1591,7 +1623,9 @@ fn delete_dialog_lists_all_three() {
         path(&h, norm(&l.backup_dir_for(&main))),
     );
     assert!(game < copy && copy < backups, "game folder, copy, backups");
-    assert!(shown(&h, "  entryswaps_20261207_120000.dat"), "the backups' files");
+    let t = osrs_sync::shown_time(osrs_sync::parse_backup_name("entryswaps_20261207_120000.dat").unwrap().1);
+    assert!(shown(&h, &format!("  osrs_backups/{MAIN_KEY}/: 1 backup file, {t} … {t}")), "the backups, summed up");
+    assert!(!shown(&h, "  entryswaps_20261207_120000.dat"), "not listed by name");
     assert!(shown(&h, WARNING) && shown(&h, BACKUPS_GO));
     // No per-part choice: the dialog's only tick box is "I understand".
     assert_eq!(boxes(&h), before + 1);
@@ -1609,6 +1643,35 @@ fn delete_dialog_lists_all_three() {
     assert!(!shown(&h, "Test Main · u0"), "gone from the list");
     // Another account's copy is untouched.
     assert!(osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&AccountId::fixture(Place::U10))).unwrap());
+}
+
+/// The Delete dialog sums up a backups folder instead of listing it: how many files, and the
+/// oldest and newest times of those whose names are backup names. A name that isn't one
+/// counts but gives no time; with none that are, only the count.
+#[test]
+fn delete_dialog_summarises_the_backups_folder() {
+    let x = other_u0();
+    let time = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_name(n).unwrap().1);
+    // Whether the dialog for the folder with `names` shows exactly `want` as its summary.
+    let summary = |tag: &str, names: &[String], want: String| {
+        let (fs, l) = accounts_fs();
+        // A copy gives the account a name and a Delete… button.
+        fs.put(&format!("{}/preferences2.dat", norm(&l.current_copies(&x))), &prefs_named("Test Alt"));
+        for n in names {
+            fs.put(&backup_file(&l, &x, n), b"x");
+        }
+        let mut h = phone_on(tag, fs, l);
+        ask_delete(&mut h, "Test Alt · u0");
+        assert!(h.query_all_by_label_contains("entryswaps_2026").next().is_none(), "no names listed");
+        assert!(shown(&h, &want), "{want}");
+        assert_eq!(h.query_all_by_label_contains(" backup file").count(), 1, "one summary line");
+    };
+    let day = |d: u32| format!("entryswaps_202611{d:02}_100000.dat");
+    let mut names: Vec<String> = (1..=30).map(day).collect();
+    names.push("notes.txt".into());
+    let key = x.key();
+    summary("acct-delete-sum-many", &names, format!("  osrs_backups/{key}/: 31 backup files, {} … {}", time(&day(1)), time(&day(30))));
+    summary("acct-delete-sum-junk", &["notes.txt".into()], format!("  osrs_backups/{key}/: 1 backup file"));
 }
 
 #[test]
