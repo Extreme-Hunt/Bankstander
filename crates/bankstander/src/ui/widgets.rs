@@ -734,11 +734,12 @@ pub const DIALOG_PAD: f32 = DIALOG_MARGIN as f32;
 /// It fits the screen: the title and lines wrap, and when the lines are taller than
 /// the room left they scroll while the title and buttons stay in view.
 pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
-    confirm_choice_with(ctx, title, lines, actions, true, false)
+    confirm_choice_with(ctx, title, lines, actions, true, false, None)
 }
 
-/// [`confirm_choice`] with `can_confirm` (greys every action) and `danger` (`actions[0]`
-/// red, Cancel the default so Enter cancels; see [`danger_dialog`]).
+/// [`confirm_choice`] with `can_confirm` (greys every action), `danger` (`actions[0]`
+/// red, Cancel the default so Enter cancels; see [`danger_dialog`]) and `red` (the index
+/// of one more action drawn red, with Cancel left as it is).
 pub fn confirm_choice_with(
     ctx: &egui::Context,
     title: &str,
@@ -746,6 +747,7 @@ pub fn confirm_choice_with(
     actions: &[&str],
     can_confirm: bool,
     danger: bool,
+    red: Option<usize>,
 ) -> Option<Option<usize>> {
     dialog_choice(
         ctx,
@@ -754,6 +756,7 @@ pub fn confirm_choice_with(
         actions,
         can_confirm,
         danger,
+        red,
         scrolled(|ui| {
             for l in lines {
                 ui.label(egui::RichText::new(l).color(theme::TEXT));
@@ -773,13 +776,13 @@ pub fn dialog(
     can_confirm: bool,
     body: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, scrolled(body)).map(|c| c == Some(0))
+    dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, None, scrolled(body)).map(|c| c == Some(0))
 }
 
 /// A modal that only shows `body` (scrolled when taller than the screen allows), whose
 /// own buttons act; its one button, Cancel, closes it. `true` once closed or dismissed.
 pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
-    dialog_choice(ctx, id, title, &[], true, false, scrolled(body)).is_some()
+    dialog_choice(ctx, id, title, &[], true, false, None, scrolled(body)).is_some()
 }
 
 /// [`list_dialog`] for a long list of `count` rows of the same height `row_h`: `header`
@@ -809,7 +812,7 @@ pub fn rows_dialog(
             }
         });
     };
-    dialog_choice(ctx, id, title, &[], true, false, body).is_some()
+    dialog_choice(ctx, id, title, &[], true, false, None, body).is_some()
 }
 
 /// A dialog body that scrolls when taller than the room: `body` in a vertical
@@ -834,12 +837,13 @@ pub fn danger_dialog(
     can_confirm: bool,
     body: impl FnOnce(&mut Ui),
 ) -> Option<bool> {
-    dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, scrolled(body)).map(|c| c == Some(0))
+    dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, None, scrolled(body)).map(|c| c == Some(0))
 }
 
 /// [`dialog`] with several actions, as [`confirm_choice`]; `can_confirm` greys them all.
 /// `body` gets the dialog's width and the most height it may use (see [`scrolled`]).
 /// With `danger`, `actions[0]` is red and Cancel is the default (see [`danger_dialog`]).
+/// `red` is the index of one more red action (Cancel is not the default for it).
 fn dialog_choice(
     ctx: &egui::Context,
     id: &str,
@@ -847,6 +851,7 @@ fn dialog_choice(
     actions: &[&str],
     can_confirm: bool,
     danger: bool,
+    red: Option<usize>,
     body: impl FnOnce(&mut Ui, f32, f32),
 ) -> Option<Option<usize>> {
     let mut choice = None;
@@ -873,8 +878,7 @@ fn dialog_choice(
                 let add = |ui: &mut Ui| match (i, danger) {
                     (0, true) => danger_button(ui, a),
                     (0, false) => primary_button(ui, a),
-                    // A later action that throws edits away is red too.
-                    _ if a.starts_with("Discard") => danger_button(ui, a),
+                    _ if red == Some(i) => danger_button(ui, a),
                     _ => button(ui, a),
                 };
                 if ui.add_enabled(can_confirm, add).clicked() {

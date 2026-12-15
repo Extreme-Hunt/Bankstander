@@ -54,12 +54,18 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Dat
 }
 
 /// Restores `set` into `a`'s copy (see [`restore`]) and then pushes the copy to `a`'s game
-/// files, which are backed up first. Refused while the game runs (or without root) before
-/// anything is written. If the restore fails, the push is not run. One report: the
-/// restore's lines, then the push's.
+/// files, which are backed up first. Refused before anything is written while the game
+/// runs (or without root), and for an account with no game folder (`UnknownAccount`:
+/// there is nothing to restore into). If the restore fails, the push is not run. One
+/// report: the restore's lines, then the push's. Without `restore`'s closing "Push to put
+/// them in the game" line, which would be wrong here.
 pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>) -> Result<Report, Refused> {
     check_closed(fs)?;
+    if !crate::accounts::discover(fs, l).accounts.contains(a) {
+        return Err(Refused::UnknownAccount(a.key()));
+    }
     let mut rep = restore(fs, l, a, set, now)?;
+    rep.lines.retain(|x| !matches!(x.subject, Some(Subject::Restored { .. })));
     if rep.op_failures() > 0 {
         return Ok(rep);
     }
@@ -416,9 +422,23 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
         // Restore then push: in that order in one report.
         let pos = |f: &dyn Fn(&ReportLine) -> bool| rep.lines.iter().position(f).unwrap();
-        let restored = pos(&|x| matches!(x.subject, Some(Subject::Restored { .. })));
+        let restored = pos(&|x| matches!(x.subject, Some(Subject::Copied { .. })));
         let pushed = pos(&|x| x.text.contains("entryswaps_20261203_100000Z_2.dat"));
         assert!(restored < pushed, "{:#?}", rep.lines);
+        // `restore`'s "Push to put them in the game" hint is wrong after a push: it is left out.
+        assert!(!rep.lines.iter().any(|x| x.text.contains("Push") || matches!(x.subject, Some(Subject::Restored { .. }))), "{:#?}", rep.lines);
+    }
+
+    /// An account with backups but no game folder is refused before anything is written.
+    #[test]
+    fn restore_to_game_refuses_an_account_without_a_game_folder() {
+        let (fs, l) = seeded();
+        let gone = AccountId::new(Place::U10, "42");
+        put_set(&fs, &gone, "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &gone, "20261201_120000Z");
+        let before = snapshot(&fs);
+        assert_eq!(restore_to_game(&fs, &l, &gone, &set, now()), Err(Refused::UnknownAccount(gone.key())));
+        assert_eq!(before, snapshot(&fs), "nothing written, not even a copy");
     }
 
     #[test]

@@ -241,6 +241,8 @@ impl SyncScreen {
         let Some(d) = &self.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
         let mut chosen = None;
+        // An account with no game folder can't be restored into: its list is only shown.
+        let read_only = self.accounts.read && !self.accounts.found.contains(&d.account);
         let gap = 4.0;
         // Every row is as tall as one with all the kinds of file: the list is laid out by
         // row number, only the rows in view.
@@ -257,7 +259,11 @@ impl SyncScreen {
                 if d.sets.is_empty() {
                     widgets::muted(ui, "No backups found.");
                 }
-                widgets::muted(ui, "Tap a time to put those files back into the game.");
+                if read_only {
+                    widgets::muted(ui, NO_GAME_FOLDER);
+                } else {
+                    widgets::muted(ui, "Tap a time to put those files back into the game.");
+                }
             },
             d.rows.len(),
             height,
@@ -269,7 +275,8 @@ impl SyncScreen {
                 let rows = egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min));
                 ui.scope_builder(rows, |ui| {
                     ui.add_space(gap);
-                    if widgets::button_named(ui, &r.time, &format!("Restore from {}", r.time)).clicked() {
+                    let time = |ui: &mut egui::Ui| widgets::button_named(ui, &r.time, &format!("Restore from {}", r.time));
+                    if ui.add_enabled(!read_only, time).clicked() {
                         chosen = Some(i);
                     }
                     for f in &r.files {
@@ -300,9 +307,9 @@ impl SyncScreen {
             Some(w) => {
                 lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
                 let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
-                Confirm { title, lines, button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false }
+                Confirm { title, lines, button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false, red_alt: true }
             }
-            None => Confirm { title, lines, button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false },
+            None => Confirm { title, lines, button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false, red_alt: false },
         });
     }
 
@@ -435,7 +442,7 @@ impl SyncScreen {
         let mut out = Outcome::default();
         let Some(c) = &self.confirm else { return out };
         let actions: Vec<&str> = std::iter::once(c.button).chain(c.alt.as_ref().map(|a| a.0)).collect();
-        if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, &actions, c.can_confirm, c.danger) {
+        if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, &actions, c.can_confirm, c.danger, c.red_alt.then_some(1)) {
             let c = self.confirm.take().unwrap();
             match choice {
                 Some(0) if matches!(c.action, Action::Discard) => {

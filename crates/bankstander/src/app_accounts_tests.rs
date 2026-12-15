@@ -1367,19 +1367,19 @@ fn backups_only_account_listed() {
     assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u0 copy").is_none());
     press_last(&mut h, "Cancel");
     h.run_steps(2);
-    // Restored: it has a copy now, made with its folder.
+    // Its backups are listed, but can't be restored: there is no game folder to restore into.
     show_backups(&mut h, "Test Alt · u0");
-    press_label(&mut h, "Restore from 2026-12-05 10:00:00");
-    h.run_steps(3);
-    press_last(&mut h, "Restore");
+    assert!(shown(&h, "There's no game folder for this account, so these can't be restored."));
+    assert!(!shown(&h, "Tap a time to put those files back into the game."));
+    let row = h.get_by_role_and_label(Role::Button, "Restore from 2026-12-05 10:00:00");
+    assert!(row.accesskit_node().is_disabled(), "the time is not a button to press");
+    let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
+    press_last(&mut h, "Cancel");
     wait_idle(&mut h);
-    // There is no game folder to restore into: it is refused, and none is made.
+    assert_eq!(fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>(), before, "nothing written");
     assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap(), "no game folder made");
-    assert!(shown(&h, "Refused: No game folder for Test Alt · u0; log in with it there once first"), "the toast");
 }
 
-/// The open copy was edited while the restore ran: it is not read again, its edits stay,
-/// and Results says how to see the restored files.
 #[test]
 fn copy_edited_during_restore_is_not_reloaded() {
     let (mut h, fs, l) = main_with_backups("acct-backups-edited-meanwhile");

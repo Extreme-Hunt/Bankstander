@@ -226,6 +226,8 @@ const NOT_RELOADED_RUN: &str =
     "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
 /// After a save, when the session was edited while it ran (on another screen).
 const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
+/// Over the Backups list of an account with no game folder.
+const NO_GAME_FOLDER: &str = "There's no game folder for this account, so these can't be restored.";
 const RESTORE_BACKS_UP: &str = "The game's current files are backed up first.";
 
 const DELETE_WARNING: &str =
@@ -323,6 +325,8 @@ struct Confirm {
     can_confirm: bool,
     /// The main button is red and Cancel the default (Enter cancels).
     danger: bool,
+    /// The `alt` button is red (it throws something away), Cancel not the default.
+    red_alt: bool,
 }
 
 struct Run {
@@ -1050,6 +1054,7 @@ impl SyncScreen {
                 alt: None,
                 can_confirm: true,
                 danger: true,
+                red_alt: false,
             });
         }
     }
@@ -1211,7 +1216,7 @@ impl SyncScreen {
         lines.push(PULL_BACKS_UP.into());
         let title = if found.conflicts.is_empty() { PULL_UNCHECKED_TITLE } else { PULL_CONFLICT_TITLE };
         let button = if matches!(op, SyncOp::PullPc) { "Pull PC" } else { "Pull" };
-        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None, can_confirm: true, danger: false });
+        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None, can_confirm: true, danger: false, red_alt: false });
     }
 
     /// The confirm for what the push dialog chose: every target and file, after the game
@@ -1258,8 +1263,9 @@ impl SyncScreen {
                 alt: Some(("Push without them", Action::Sync(push))),
                 can_confirm: true,
                 danger: false,
+                red_alt: false,
             },
-            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None, can_confirm: true, danger: false },
+            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None, can_confirm: true, danger: false, red_alt: false },
         });
     }
 
@@ -1436,6 +1442,7 @@ impl SyncScreen {
             alt: None,
             can_confirm: true,
             danger: false,
+            red_alt: false,
         });
     }
 
@@ -1492,6 +1499,7 @@ impl SyncScreen {
             alt: None,
             can_confirm: true,
             danger: true,
+            red_alt: false,
         });
     }
 
