@@ -470,7 +470,7 @@ Accessible names follow the labels.
 - Each backups folder is listed in one go (on the phone one root command, whatever the number of backups): the Backups list, the Delete dialog's file lists, the "Keep backups" preview and apply, the prune after an operation, and the accounts known only from backups.
 - Only plain files count as backups. A folder or a link named like a backup is not listed, counted or deleted.
 - Backups list: a folder that can't be read in full lists no backups, as a folder that can't be read did before.
-- "Keep backups" preview and bring-back: an entry that can't be checked is an error, shown as before: "Could not read the backups: <why>". On the PC the reason for an entry that went away mid-listing is "<path> changed while it was listed". On the phone it is "su listing failed: <what the shell said>", for example "can't check <name>".
+- "Keep backups" preview and bring-back: an entry that can't be checked is an error, shown as before: "Could not read the backups: <why>". On the PC the reason for an entry that went away mid-listing is "<path> changed while it was listed". On the phone it is "su listing failed: <what stat said>".
 - Delete dialog: an entry that can't be checked fails that folder's list, and the reading step's error is shown. Before, the entry was shown without its "/".
 - An account's name from its backups is read from at most its 5 newest preferences2 backups, newest first, stopping at the first that has a name.
 - Deleting an old backup no longer checks it first; removing it refuses anything but a plain file. Such a refusal is the existing failed line "Could not delete the old backup <path>: <why>".

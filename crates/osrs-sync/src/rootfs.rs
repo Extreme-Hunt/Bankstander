@@ -247,53 +247,75 @@ pub fn parse_ls(out: &str) -> Vec<String> {
         .collect()
 }
 
-/// Lists folder `dir` in one script, hidden names included, `.` and `..` left out: one
-/// record per entry, `<t> <size> <name>/` and a newline, `t` being `f` (a plain file,
-/// with its size), `d` (a folder) or `o` (anything else; a symlink, never followed). A
-/// name can't hold a `/`, so a name with a newline can't break a record (see
-/// [`parse_entries`]). The sizes come from one `stat` for all files. A missing `dir`
-/// says [`NOT_FOUND`] (see `missing_check`); `dir` not a folder, or an entry that can't
-/// be checked or `stat`ed, fails the script: an error, never an entry left out.
+/// Lists folder `dir` in one script, hidden names included, `.` and `..` left out. Each
+/// of the three name patterns (`*`, `.[!.]*`, `..?*`) that matches is one group, handled
+/// with no per-file shell loop (linear in the number of entries): one `printf` prints its
+/// names, each as `<name>/` and a newline, then an empty record (`/` and a newline); one
+/// `stat -c '%F|%s'` then prints a line `<type>|<size>` per name, in the same order
+/// (`stat` doesn't follow a link: a symlink says so). A name can't hold a `/`, so a name
+/// with a newline can't break a record (see [`parse_entries`]). A missing `dir` says
+/// [`NOT_FOUND`] (see `missing_check`); `dir` not a folder, or an entry `stat` can't
+/// check, fails the script: an error, never an entry left out.
+///
+/// Builtins used: `cd`, `[`, `return`, `exit`, a shell function (its own `$@`, so the
+/// names are never copied per file); external (toybox on the phone): `stat` and `printf`,
+/// at most three of each per listing.
 pub fn list_entries_script(dir: &Path) -> String {
     let g = guard(dir);
     let d = q(dir);
     format!(
-        "{g}{}cd -- {d} || exit 1; set --; for f in * .[!.]* ..?*; do if [ -L \"$f\" ]; then printf 'o 0 %s/\\n' \"$f\"; \
-         elif [ -d \"$f\" ]; then printf 'd 0 %s/\\n' \"$f\"; elif [ -f \"$f\" ]; then set -- \"$@\" \"$f\"; \
-         elif [ -e \"$f\" ]; then printf 'o 0 %s/\\n' \"$f\"; \
-         else case $f in '*'|'.[!.]*'|'..?*') ;; *) echo \"can't check $f\" >&2; exit 1;; esac; fi; done; \
-         [ $# -eq 0 ] && exit 0; s=$(stat -c %s -- \"$@\") || exit 1; \
-         for n in $s; do [ $# -gt 0 ] || exit 1; printf 'f %s %s/\\n' \"$n\" \"$1\"; shift; done; [ $# -eq 0 ]",
+        "{g}{}cd -- {d} || exit 1; \
+         __osrs_ls() {{ if [ $# -eq 1 ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
+         printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }}; \
+         __osrs_ls * && __osrs_ls .[!.]* && __osrs_ls ..?*",
         missing_check(&d)
     )
 }
 
-/// The entries in `list_entries_script` output: records end in `/` and a newline (which
-/// a name can't hold, so a newline in a name stays in it). A name that isn't UTF-8 is
-/// left out (it can't be an account id or one of our files, as in `LocalFs`); anything
-/// else unexpected is an `InvalidData` error.
+/// The entries in `list_entries_script` output: groups of name records, each ending in
+/// `/` and a newline (which a name can't hold, so a newline in a name stays in it), closed
+/// by an empty record, then one `<stat %F>|<size>` line per name, in order. A regular
+/// file is a file, a directory a folder, anything else (a symlink, a device) `Other`;
+/// only a file keeps its size. A name that isn't UTF-8 is left out (it can't be an
+/// account id or one of our files, as in `LocalFs`); anything else unexpected (a group
+/// cut short, a line too few) is an `InvalidData` error.
 pub fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
     let mut entries = Vec::new();
     let mut rest = out;
     while !rest.is_empty() {
-        let end = rest.windows(2).position(|w| w == b"/\n").ok_or_else(bad)?;
-        let (record, after) = (&rest[..end], &rest[end + 2..]);
-        rest = after;
-        let (kind, record) = match record {
-            [b'f', b' ', r @ ..] => (EntryKind::File, r),
-            [b'd', b' ', r @ ..] => (EntryKind::Dir, r),
-            [b'o', b' ', r @ ..] => (EntryKind::Other, r),
-            _ => return Err(bad()),
-        };
-        let space = record.iter().position(|&b| b == b' ').ok_or_else(bad)?;
-        let (size, name) = (&record[..space], &record[space + 1..]);
-        if size.is_empty() || !size.iter().all(u8::is_ascii_digit) || name.is_empty() {
+        let mut names = Vec::new();
+        loop {
+            let end = rest.windows(2).position(|w| w == b"/\n").ok_or_else(bad)?;
+            let name = &rest[..end];
+            rest = &rest[end + 2..];
+            if name.is_empty() {
+                break;
+            }
+            names.push(name);
+        }
+        if names.is_empty() {
             return Err(bad());
         }
-        let size = std::str::from_utf8(size).ok().and_then(|s| s.parse().ok()).ok_or_else(bad)?;
-        if let Ok(name) = String::from_utf8(name.to_vec()) {
-            entries.push(Entry { name, kind, size });
+        for name in names {
+            let end = rest.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
+            let line = std::str::from_utf8(&rest[..end]).map_err(|_| bad())?;
+            rest = &rest[end + 1..];
+            let (kind, size) = line.rsplit_once('|').ok_or_else(bad)?;
+            if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            let size: u64 = size.parse().map_err(|_| bad())?;
+            let (kind, size) = match kind {
+                // GNU stat says "regular empty file" for an empty one.
+                "regular file" | "regular empty file" => (EntryKind::File, size),
+                "directory" => (EntryKind::Dir, 0),
+                "" => return Err(bad()),
+                _ => (EntryKind::Other, 0),
+            };
+            if let Ok(name) = String::from_utf8(name.to_vec()) {
+                entries.push(Entry { name, kind, size });
+            }
         }
     }
     Ok(entries)
@@ -1885,25 +1907,38 @@ mod tests {
         Entry { name: name.into(), kind, size }
     }
 
-    /// Each record ends in `/` and a newline; names can't hold a `/`, so a name with
-    /// spaces or a newline (even one that looks like a record) stays one name.
+    /// Names end in `/` and a newline; names can't hold a `/`, so a name with spaces or a
+    /// newline (even one that looks like a record or a stat line) stays one name. The
+    /// stat lines pair with the names in order, group by group.
     #[test]
     fn parse_entries_records() {
-        let out = b"f 12 a b.dat/\nd 0 sub/\no 0 link/\nf 3 x\nf 99 forged.dat/\nf 0 .tmp/\n";
+        let out = b"a b.dat/\nsub/\nlink/\nx\nforged.dat/\n/\nregular file|12\ndirectory|4096\nsymbolic link|7\nregular empty file|0\n\
+                    .tmp/\n/\nregular file|3\n";
         assert_eq!(
             parse_entries(out).unwrap(),
             vec![
                 entry("a b.dat", EntryKind::File, 12),
                 entry("sub", EntryKind::Dir, 0),
                 entry("link", EntryKind::Other, 0),
-                entry("x\nf 99 forged.dat", EntryKind::File, 3),
-                entry(".tmp", EntryKind::File, 0),
+                entry("x\nforged.dat", EntryKind::File, 0),
+                entry(".tmp", EntryKind::File, 3),
             ]
         );
         assert_eq!(parse_entries(b"").unwrap(), vec![]);
+        assert_eq!(parse_entries(b"p/\n/\nfifo|0\n").unwrap(), vec![entry("p", EntryKind::Other, 0)]);
         // A name that isn't UTF-8 can't be one of ours: left out, as `LocalFs` does.
-        assert_eq!(parse_entries(b"f 1 \xff/\nf 2 ok/\n").unwrap(), vec![entry("ok", EntryKind::File, 2)]);
-        for bad in [&b"f 12 cut"[..], b"x 1 a/\n", b"f nan a/\n", b"f 1 /\n", b"f1 a/\n", b"f 1 a/\nf 2 b"] {
+        assert_eq!(parse_entries(b"\xff/\nok/\n/\nregular file|1\nregular file|2\n").unwrap(), vec![entry("ok", EntryKind::File, 2)]);
+        for bad in [
+            &b"a/\n"[..],
+            b"a/\n/\n",
+            b"a/\nb/\n/\nregular file|1\n",
+            b"a/\n/\nregular file|1",
+            b"a/\n/\nregular file 1\n",
+            b"a/\n/\nregular file|x\n",
+            b"a/\n/\n|1\n",
+            b"/\n",
+            b"a/\n/\nregular file|1\nleftover",
+        ] {
             assert_eq!(parse_entries(bad).unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{:?}", String::from_utf8_lossy(bad));
         }
     }
@@ -1912,10 +1947,10 @@ mod tests {
     /// is an error, never "missing" or an entry left out.
     #[test]
     fn list_entries_tells_missing_from_a_failed_check() {
-        assert_eq!(interpret_list_entries(true, b"f 1 a/\n", "").unwrap(), vec![entry("a", EntryKind::File, 1)]);
+        assert_eq!(interpret_list_entries(true, b"a/\n/\nregular file|1\n", "").unwrap(), vec![entry("a", EntryKind::File, 1)]);
         assert_eq!(interpret_list_entries(false, b"", "OSRS_NOT_FOUND\n").unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(interpret_list_entries(false, b"OSRS_NOT_FOUND\n", "").unwrap_err().kind(), std::io::ErrorKind::NotFound);
-        let e = interpret_list_entries(false, b"f 1 a/\n", "stat: 'b': Permission denied\n").unwrap_err();
+        let e = interpret_list_entries(false, b"a/\nb/\n/\nregular file|1\n", "stat: 'b': Permission denied\n").unwrap_err();
         assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
         assert!(e.to_string().contains("Permission denied"), "{e}");
         assert_ne!(interpret_list_entries(false, b"", "").unwrap_err().kind(), std::io::ErrorKind::NotFound, "su itself failed");
@@ -1923,15 +1958,18 @@ mod tests {
     }
 
     /// One script lists the folder: the symlink guard first, the folder quoted, hidden
-    /// names included, a link never followed, and one `stat` for every file's size.
+    /// names included, no per-file loop, and one `stat` (which never follows a link) per
+    /// group of names.
     #[test]
     fn list_entries_script_shape() {
         let p = Path::new(GAME_FILE).parent().unwrap();
         let s = list_entries_script(p);
         assert!(s.starts_with(&no_symlinks(&path_str(p))), "{s}");
         assert!(s.contains(&format!("cd -- {} || exit 1; ", q(p))), "{s}");
-        assert!(s.contains("for f in * .[!.]* ..?*; do if [ -L \"$f\" ]; then "), "{s}");
-        assert_eq!(s.matches("stat -c %s").count(), 1, "{s}");
+        assert!(s.ends_with("__osrs_ls * && __osrs_ls .[!.]* && __osrs_ls ..?*"), "{s}");
+        assert!(s.contains("printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }; "), "{s}");
+        let after_guard = &s[no_symlinks(&path_str(p)).len()..];
+        assert!(!after_guard.contains("stat -L") && !after_guard.contains("for "), "no per-file loop: {s}");
         assert!(list_entries_script(Path::new("/a/it's")).contains(r"cd -- '/a/it'\''s' || exit 1; "));
     }
 
@@ -2004,5 +2042,35 @@ mod tests {
         assert_eq!(fs.list_entries(Path::new(&format!("{dir}/nope"))).unwrap_err().kind(), std::io::ErrorKind::NotFound);
         assert_eq!(shells.load(Ordering::Relaxed), 1);
         assert!(sh(&remove_dir_script(Path::new(&root))).0);
+    }
+
+    /// Listing a big folder is linear: 5 000 files (more than a year of backups at the
+    /// default "keep forever") list well within a few seconds, under `sh` and `dash`.
+    /// The script has no per-file shell loop. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore]
+    fn sh_list_entries_is_linear() {
+        let s = list_entries_script(Path::new("/a/b"));
+        assert!(!s.contains("\"$@\" \"$f\"") && !s.contains("for f in"), "{s}");
+        let root = format!("/tmp/osrs-sync-entries-big-{}", std::process::id());
+        let dir = format!("{root}/d");
+        let made = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("mkdir -p {d} && cd {d} && i=0; while [ $i -lt 5000 ]; do : > entryswaps_$i.dat; i=$((i+1)); done", d = sh_quote(&dir)))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let dash = std::process::Command::new("dash").arg("-c").arg("true").output().is_ok_and(|o| o.status.success());
+        for shell in ["sh", "dash"].into_iter().filter(|s| *s == "sh" || dash) {
+            let t = std::time::Instant::now();
+            let out = std::process::Command::new(shell).arg("-c").arg(list_entries_script(Path::new(&dir))).output().unwrap();
+            let took = t.elapsed();
+            let got = interpret_list_entries(out.status.success(), &out.stdout, &String::from_utf8_lossy(&out.stderr)).unwrap();
+            assert_eq!(got.len(), 5000, "{shell}");
+            assert!(got.iter().all(|e| e.kind == EntryKind::File && e.size == 0), "{shell}");
+            println!("{shell}: 5000 files listed in {took:?}");
+            assert!(took < Duration::from_secs(4), "{shell}: {took:?}");
+        }
+        let _ = std::process::Command::new("sh").arg("-c").arg(format!("rm -rf -- {}", sh_quote(&root))).output();
     }
 }
