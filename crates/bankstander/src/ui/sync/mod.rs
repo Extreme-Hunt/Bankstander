@@ -13,8 +13,10 @@ use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
 use osrs_sync::retention::{self, Keep};
-use osrs_sync::{AccountId, BackupSet, Conflict, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
+// What a check before Pull or Push found (`drafts::Found` is the start-up draft's).
+use osrs_sync::Found as Checked;
 use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
@@ -237,6 +239,8 @@ const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 const CHECKING: &str = "Checking for changes since the last sync…";
 /// The title of the confirm before a pull replaces copies changed since the last sync.
 const PULL_CONFLICT_TITLE: &str = "Replace copies changed since the last sync?";
+/// Its title when it only has files that could not be checked.
+const PULL_UNCHECKED_TITLE: &str = "Pull without checking every copy?";
 /// Under that confirm's file lines.
 const PULL_BACKS_UP: &str = "Each copy is backed up before it is replaced.";
 
@@ -365,11 +369,13 @@ enum Job {
     /// The draft found at start-up, and its source read afresh.
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
     /// The push dialog's choice, and the game files it would replace although they
-    /// changed since the last sync (or why that couldn't be checked).
-    PushChecked { dialog: PushDialog, conflicts: Result<Vec<Conflict>, Refused> },
+    /// changed since the last sync, and those that couldn't be checked (or why nothing
+    /// could be).
+    PushChecked { dialog: PushDialog, found: Result<Checked, Refused> },
     /// A pull (`Action::Pull` or `Action::PullPc`), and the copies it would replace
-    /// although they changed since the last sync (or why that couldn't be checked).
-    PullChecked { action: Action, conflicts: Result<Vec<Conflict>, Refused> },
+    /// although they changed since the last sync, and those that couldn't be checked (or
+    /// why nothing could be).
+    PullChecked { action: Action, found: Result<Checked, Refused> },
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -1020,40 +1026,50 @@ impl SyncScreen {
         let Some(l) = self.known_layout() else { return };
         let (src, to) = Self::push_choice(&d);
         self.start(ctx, CHECKING, move |fs| {
-            let conflicts = osrs_sync::push_conflicts(fs, &l, &to, &src);
-            Job::PushChecked { dialog: d, conflicts }
+            let found = osrs_sync::push_conflicts(fs, &l, &to, &src);
+            Job::PushChecked { dialog: d, found }
         });
     }
 
-    /// Pull or Pull PC: checks which copies it would replace although they changed since
-    /// the last sync; with none it pulls at once, else it asks first.
+    /// Pull or Pull PC: checks which copies of the accounts it pulls (found afresh, as the
+    /// pull finds them) it would replace although they changed since the last sync; with
+    /// nothing to say it pulls at once, else it asks first.
     fn ask_pull(&mut self, ctx: &egui::Context, action: Action) {
         let Some(l) = self.known_layout() else { return };
         let pc = matches!(action, Action::PullPc);
-        let accounts: Vec<AccountId> = self.accounts.found.iter().filter(|a| (a.place == Place::Pc) == pc).cloned().collect();
         self.start(ctx, CHECKING, move |fs| {
-            let conflicts = osrs_sync::pull_conflicts(fs, &l, &accounts);
-            Job::PullChecked { action, conflicts }
+            let found = osrs_sync::pull_conflicts(fs, &l, pc);
+            Job::PullChecked { action, found }
         });
     }
 
-    /// The confirm before a pull that replaces `conflicts`, copies changed since the
-    /// last sync.
-    fn pull_confirm(&mut self, action: Action, conflicts: &[Conflict]) {
-        let mut lines: Vec<String> = conflicts
+    /// The confirm lines for the files a check `found` couldn't check: "<account>: <file>
+    /// could not be checked: <why>".
+    fn unchecked_lines(&self, found: &Checked) -> Vec<String> {
+        let line = |u: &osrs_sync::Unchecked| format!("{}: {} could not be checked: {}", self.accounts.label(&u.account), u.kind.file_name(), u.why);
+        found.unchecked.iter().map(line).collect()
+    }
+
+    /// The confirm before a pull that replaces `found`'s copies changed since the last
+    /// sync, or copies that could not be checked.
+    fn pull_confirm(&mut self, action: Action, found: &Checked) {
+        let mut lines: Vec<String> = found
+            .conflicts
             .iter()
             .map(|c| format!("{}: {} changed in its copy since the last sync; pulling replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
             .collect();
+        lines.extend(self.unchecked_lines(found));
         lines.push(PULL_BACKS_UP.into());
+        let title = if found.conflicts.is_empty() { PULL_UNCHECKED_TITLE } else { PULL_CONFLICT_TITLE };
         let button = if matches!(action, Action::PullPc) { "Pull PC" } else { "Pull" };
-        self.confirm = Some(Confirm { title: PULL_CONFLICT_TITLE.into(), lines, button, action, alt: None });
+        self.confirm = Some(Confirm { title: title.into(), lines, button, action, alt: None });
     }
 
     /// The confirm for what the push dialog chose: every target and file, after the game
-    /// files it replaces although they changed since the last sync (`conflicts`). When
-    /// the open session has unsaved changes in a copy being pushed, it says first that
-    /// they are not included, and offers to save them first.
-    fn push_confirm(&mut self, d: PushDialog, ws: &Option<Workspace>, conflicts: &[Conflict]) {
+    /// files it replaces although they changed since the last sync, and those that could
+    /// not be checked (`found`). When the open session has unsaved changes in a copy being
+    /// pushed, it says first that they are not included, and offers to save them first.
+    fn push_confirm(&mut self, d: PushDialog, ws: &Option<Workspace>, found: &Checked) {
         let (src, to) = Self::push_choice(&d);
         let from: Vec<&AccountId> = match &src {
             PushSource::Each => to.iter().collect(),
@@ -1064,10 +1080,11 @@ impl SyncScreen {
         if let Some(open) = &unsaved {
             lines.push(format!("Unsaved changes in {open} are not included."));
         }
-        for c in conflicts {
+        for c in &found.conflicts {
             let (label, file) = (self.accounts.label(&c.account), c.kind.file_name());
             lines.push(format!("{label}: {file} changed in the game since the last sync; pushing replaces those changes"));
         }
+        lines.extend(self.unchecked_lines(found));
         let close = if d.pc { "Close the PC client first." } else { "Close the game first." };
         lines.push(format!(
             "{close} Each game file is backed up before it is replaced; a file an account doesn't have yet is made from the copy."
@@ -1546,9 +1563,9 @@ impl SyncScreen {
                 refresh = false;
             }
             // Without root the run itself writes nothing and says so: nothing to warn about.
-            Job::PushChecked { dialog, conflicts } => {
-                match conflicts.or_else(|r| if r == Refused::NoRoot { Ok(Vec::new()) } else { Err(r) }) {
-                    Ok(c) => self.push_confirm(dialog, ws, &c),
+            Job::PushChecked { dialog, found } => {
+                match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
+                    Ok(f) => self.push_confirm(dialog, ws, &f),
                     Err(r) => {
                         let (src, to) = Self::push_choice(&dialog);
                         let (_, title) = self.op_titles(&Action::Push { pc: dialog.pc, src, to });
@@ -1557,10 +1574,10 @@ impl SyncScreen {
                 }
                 refresh = false;
             }
-            Job::PullChecked { action, conflicts } => {
-                match conflicts.or_else(|r| if r == Refused::NoRoot { Ok(Vec::new()) } else { Err(r) }) {
-                    Ok(c) if c.is_empty() => self.run(ctx, ws, action),
-                    Ok(c) => self.pull_confirm(action, &c),
+            Job::PullChecked { action, found } => {
+                match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
+                    Ok(f) if f.is_empty() => self.run(ctx, ws, action),
+                    Ok(f) => self.pull_confirm(action, &f),
                     Err(r) => {
                         let (_, title) = self.op_titles(&action);
                         self.refuse(title, Refusal::Sync(r));

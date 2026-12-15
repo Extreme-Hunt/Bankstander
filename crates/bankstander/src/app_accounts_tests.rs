@@ -303,8 +303,9 @@ fn pull_without_changed_copies_runs_without_a_confirm() {
     assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::EntrySwaps))).unwrap(), b"1\nplayed\n");
 }
 
+/// A file the check can't read is named in the confirm, and the run is still offered.
 #[test]
-fn a_copy_that_cannot_be_checked_refuses_the_pull() {
+fn a_copy_that_cannot_be_checked_asks_before_the_pull() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-pull-check-fails", fs.clone(), l.clone());
     press_label(&mut h, "Pull");
@@ -314,11 +315,36 @@ fn a_copy_that_cannot_be_checked_refuses_the_pull() {
     let before = snapshot(&fs);
     press_label(&mut h, "Pull");
     wait_idle(&mut h);
-    assert!(!shown(&h, "Replace copies changed since the last sync?"));
-    let refused = app(&h).sync.run_lines_for_test(0);
-    assert!(refused.len() == 1 && refused[0].starts_with("Refused: Could not read ") && refused[0].contains("entryswaps.dat"), "{refused:?}");
-    assert_eq!(results(&h)[0], "Pull");
-    assert_eq!(snapshot(&fs), before, "nothing written");
+    assert!(shown(&h, "Pull without checking every copy?"));
+    assert!(h.query_all_by_label_contains("Test Main · u0: entryswaps.dat could not be checked: ").any(|_| true));
+    assert!(!h.query_all_by_label_contains("changed in its copy").any(|_| true));
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+    assert_eq!(snapshot(&fs), before, "Cancel writes nothing");
+    assert_eq!(results(&h), ["Pull"], "and runs nothing");
+    // Pull anyway: the other accounts are pulled; that file fails on its own, as before.
+    fs.put(&game_file(&l, &alt_u0(), FileKind::EntrySwaps), b"1\nplayed\n");
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    press_last(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert_eq!(results(&h), ["Pull", "Pull"]);
+    assert_eq!(fs.get(&norm(&l.current_path(&alt_u0(), FileKind::EntrySwaps))).unwrap(), b"1\nplayed\n");
+}
+
+#[test]
+fn a_game_file_that_cannot_be_checked_is_named_in_the_push_confirm() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-push-check-fails", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    fs.fail_reads_under(&game_file(&l, &alt_u0(), FileKind::EntrySwaps));
+    main_to_all(&mut h);
+    assert!(shown(&h, "Push the Test Main · u0 copy to 4 accounts?"));
+    assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · u0: entryswaps.dat could not be checked: ")).any(|_| true));
+    assert!(h.query_by_role_and_label(Role::Button, "Push").is_some(), "it can still be pushed");
+    press_label(&mut h, "Cancel");
+    h.run_steps(3);
 }
 
 #[test]

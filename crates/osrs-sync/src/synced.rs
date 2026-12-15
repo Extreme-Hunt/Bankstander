@@ -42,6 +42,29 @@ pub struct Conflict {
     pub side: Side,
 }
 
+/// A file whose check failed: `why` it couldn't be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unchecked {
+    pub account: AccountId,
+    pub kind: FileKind,
+    pub why: String,
+}
+
+/// What a conflict check found: the files changed since the last sync that the run would
+/// replace, and the files it could not check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub conflicts: Vec<Conflict>,
+    pub unchecked: Vec<Unchecked>,
+}
+
+impl Found {
+    /// Nothing to say before the run.
+    pub fn is_empty(&self) -> bool {
+        self.conflicts.is_empty() && self.unchecked.is_empty()
+    }
+}
+
 /// One file's line: the hashes after its last sync (`copy`: `None` when not known).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Synced {
@@ -59,6 +82,16 @@ pub(crate) fn record_path(l: &Layout, a: &AccountId) -> PathBuf {
 /// `a`'s record; empty when there is none, it can't be read or it is damaged.
 pub(crate) fn read(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Record {
     fs.read(&record_path(l, a)).ok().and_then(|b| parse(&b)).unwrap_or_default()
+}
+
+/// `a`'s record before a run writes it: empty when there is none or it is damaged, an
+/// error when it can't be read (missing is told by `Fs::info`, never by a failed read).
+pub(crate) fn read_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> io::Result<Record> {
+    let p = record_path(l, a);
+    if fs.info(&p)?.is_none() {
+        return Ok(Record::new());
+    }
+    Ok(parse(&fs.read(&p)?).unwrap_or_default())
 }
 
 /// Writes `a`'s record (atomically, as every `Fs::write`).

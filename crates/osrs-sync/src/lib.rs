@@ -20,7 +20,7 @@ pub use layout::{is_account_id, AccountId, FileKind, Layout, Place};
 #[cfg(any(test, feature = "testing"))]
 pub use layout::FIXTURE_IDS;
 pub use rootfs::RootFs;
-pub use synced::{content_hash, Conflict, Side};
+pub use synced::{content_hash, Conflict, Found, Side, Unchecked};
 pub use ops::{
     delete_account, delete_plan, force_close_game, restore, DeleteParts, DeletePlan, pull, pull_pc, push, push_pc, pull_conflicts, push_conflicts, save_profile, status, status_for, End, PushSource, Refused, Report, ReportLine, Subject, NO_ROOT,
     SaveTarget, StatusRow,
