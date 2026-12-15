@@ -510,3 +510,14 @@ Accessible names follow the labels.
 - On the phone, a folder listing whose only entry can't be checked (an I/O or SELinux error) fails, never lists the folder as without it.
 - The Sync screen's "Could not read removed-accounts.txt: <why>" gives <why> as Results does (e.g. "root access did not answer in time; tap Check again").
 - `sync-folder.md`'s folder tree lists `current/<place>-<id>/synced.txt`.
+
+## Addendum (2026-12-15): Keep backups wording, a number field
+
+The owner: "make it a togglable button which says Custom … there shouldn't be an N before the input field … the input field should only accept nummeric values and show only a nummeric keyboard".
+
+- **The choice:** the segmented button reads "Forever" | "Custom" (was "The last N"). A saved `last <n>` shows as Custom with its number.
+- **The field:** shown with Custom, with no "N" label; its hint is "5 or more"; 20 to start. It takes ASCII digits only, typed or pasted (anything else is dropped), and typing stops at 4 digits (up to 9999). A longer saved number (e.g. `last 10000`, valid for `retention`) is shown as it is, not cut, and doesn't count as a change. On the phone it brings up the number keyboard (`InputType.TYPE_CLASS_NUMBER`, a digits filter and a length filter on the native field); text fields keep the text keyboard. Below 5: "Keep at least 5 backups." and Apply stays disabled. "N is too large." is gone (typed numbers always fit). Apply, the confirm before backups are deleted and the "×" are unchanged.
+- **The note above:** "Counted per account and per file (entryswaps, entryswapsalt, preferences2). With Custom, Pull, Push, Save and Restore keep this many and delete older ones."
+- **A setting file that says nothing valid:** Results now says "it doesn't say "forever" or "last <number>" (5 or more)" (was "… last N (N at least 5)"). The file format (`forever` or `last <n>`) is unchanged.
+- The confirm ("Keep only the last 5 backups?", "Keep backups is the last 5: bringing it back deletes these backups.") and Results ("Keep backups: the last 5") already name the number, not N, and are unchanged.
+- Shared field: `text_input::number_field` (an `Input::Digits(max)` option of the shared field), not a one-off.

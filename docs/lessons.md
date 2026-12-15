@@ -109,7 +109,11 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **When MSVC is missing, test with GNU.** `cargo +stable-x86_64-pc-windows-gnu` with
   llvm-mingw as linker runs every `--lib` suite. The editor's cdylib can't link that way
   (PE allows at most 65,535 exports), and nothing replaces `cargo apk check`: say what
-  wasn't run.
+  wasn't run. Rust's GNU target asks for `-lgcc`/`-lgcc_eh`, which llvm-mingw lacks: link
+  through a wrapper that adds a folder of empty stand-ins plus libunwind
+  (`x86_64-w64-mingw32-clang %* -L<stubs> -lunwind`, stubs made with
+  `llvm-ar rc libgcc.a` and `libgcc_eh.a`), set as
+  `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER`, with its own `--target-dir`.
 
 ## Root shells (2026-12-15)
 

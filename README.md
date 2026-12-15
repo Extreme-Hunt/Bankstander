@@ -67,19 +67,20 @@ any other folder into `osrs_backups/<folder name>/` of the sync folder.
   keeps them in order; older names without the `Z` are read as the device's local time.
   Times are shown in local time. Update the app on both the phone and the PC: an older
   build doesn't list `Z` backups (it leaves them alone).
-- **Keep backups**: "Forever" (the default: no backup is ever deleted) or "The last N"
-  (N at least 5), kept in the sync folder's `backup-retention.txt` so the phone and the
-  PC share it. N counts per account and per file. Choosing a smaller N lists what it
-  would delete (per account and file, from which date) and deletes only that after
-  "Delete old backups". After that, Pull, Push, Save and Restore delete the oldest
-  backups beyond N of the accounts they backed up; never a backup the run made or
+- **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
+  number of backups to keep (5 or more, digits only), kept in the sync folder's
+  `backup-retention.txt` so the phone and the PC share it. The number counts per account
+  and per file. Choosing a smaller number lists what it would delete (per account and
+  file, from which date) and deletes only that after "Delete old backups". After that,
+  Pull, Push, Save and Restore delete the oldest backups beyond that number of the
+  accounts they backed up; never a backup the run made or
   restored from, never a removed account's, and none of a file whose fresh backup is
   named older than the ones kept (a clock set back). A backup that can't be deleted is
   a failed line in Results, but the run itself still succeeded.
 - **Remove…**: hides an account from the app (listed in the sync folder's
   `removed-accounts.txt`); Pull and Push skip it. **Bring back** under Removed accounts
-  undoes it. Remove deletes nothing. Under "The last N", bringing back an account
-  that has more backups than N first asks before its oldest backups are deleted.
+  undoes it. Remove deletes nothing. Under "Custom", bringing back an account
+  that has more backups than that number first asks before its oldest backups are deleted.
 - **Delete…**: deletes the account's game folder on this device, its copy and its
   backups, after listing exactly those folders and a tick.
 - **Refresh item list** (OSRS Wiki), **Refresh fonts** (the RuneScape fonts) and
