@@ -202,8 +202,9 @@ impl SaveTarget {
     /// and the layout it belongs to:
     /// - `current/<key>/` backs up into `osrs_backups/<key>/` beside it;
     /// - any other folder into the sync folder `sync_dir`'s `osrs_backups/pc-<id>/`
-    ///   when it is named like an account (`users/<id>`), else `osrs_backups/<folder name>/`
-    ///   (`None` without a `sync_dir`).
+    ///   when it is named like an account (`users/<id>`); a folder named like an account key
+    ///   (`u0-<id>`) elsewhere goes into `osrs_backups/folder-<name>/`; else
+    ///   `osrs_backups/<folder name>/` (`None` without a `sync_dir`).
     pub fn for_folder(dir: &Path, sync_dir: Option<&Path>) -> Option<(SaveTarget, Layout)> {
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let account = AccountId::from_key(&name(dir));
@@ -215,6 +216,9 @@ impl SaveTarget {
         let l = Layout::windows_default(sync_dir?.to_path_buf());
         let backup_dir = match name(dir) {
             id if is_account_id(&id) => l.backup_dir_for(&AccountId::new(Place::Pc, &id)),
+            // Named like an account but not one of ours: apart, so it is never taken for
+            // that account's backups (`folder-…` is not an account key).
+            n if AccountId::from_key(&n).is_some() => l.backups_root().join(format!("folder-{n}")),
             n if n.is_empty() => l.backups_root().join("folder"),
             n => l.backups_root().join(n),
         };
@@ -1167,6 +1171,17 @@ fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: D
     if !ensure_current(fs, l, a, &mut rep) {
         return Ok(rep);
     }
+    // A copy that already holds the set's bytes is left alone: no backup, no write.
+    files.retain(|(kind, _, data)| {
+        let same = unchanged(fs, &dir.join(kind.file_name()), data);
+        if same {
+            rep.ok(format!("Unchanged: {} in {label}", kind.file_name()));
+        }
+        !same
+    });
+    if files.is_empty() {
+        return Ok(rep);
+    }
     let backup_dir = l.backup_dir_for(a);
     let dsts: Vec<PathBuf> = files.iter().map(|(k, _, _)| dir.join(k.file_name())).collect();
     let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { return Ok(rep) };
@@ -1220,6 +1235,20 @@ mod tests {
     use crate::accounts::tests::{a, b, bytes, c, cur_file, game_file, layout, norm, now, pc_a, seed_current, seeded, SYNC};
     use crate::fs::MemFs;
     use std::io;
+
+    #[test]
+    fn folder_named_like_an_account_backs_up_apart() {
+        let sync = Some(Path::new("/s"));
+        let backup_of = |dir: &str| match SaveTarget::for_folder(Path::new(dir), sync).unwrap().0 {
+            SaveTarget::Folder { backup_dir, .. } => backup_dir,
+            t => panic!("{t:?}"),
+        };
+        let root = Path::new("/s").join("osrs_backups");
+        assert_eq!(backup_of("/home/Desktop/u0-123"), root.join("folder-u0-123"));
+        assert_eq!(backup_of("/x/current/other/u0-123"), root.join("folder-u0-123"));
+        assert_eq!(backup_of("/x/users/123"), root.join("pc-123"), "the PC game folder");
+        assert!(AccountId::from_key("folder-u0-123").is_none(), "never an account's backups");
+    }
 
     #[test]
     fn opened_folder_backs_up_under_its_own_name() {
@@ -2896,6 +2925,27 @@ mod tests {
         assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000.dat", backups(&a()))).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
     }
 
+    /// M6: restoring what the copy already holds backs up and writes nothing.
+    #[test]
+    fn restore_twice_makes_no_duplicate_backup() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000");
+        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let before = snapshot(&fs);
+        let later = now() + chrono::Duration::seconds(5);
+        let rep = restore(&fs, &l, &a(), &set, later).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let key = a().key();
+        for f in ["entryswaps.dat", "preferences2.dat"] {
+            assert!(rep.lines.iter().any(|x| x.text == format!("Unchanged: {f} in current/{key}/")), "{:#?}", rep.lines);
+        }
+        assert!(!rep.lines.iter().any(|x| x.text.starts_with("backed up") || x.text.starts_with("Restored")), "{:#?}", rep.lines);
+        assert_eq!(before, snapshot(&fs), "nothing written");
+    }
+
     #[test]
     fn restore_backs_up_current_before_writing() {
         let (fs, l) = seeded();
@@ -2985,9 +3035,11 @@ mod tests {
             assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z_2.dat")).unwrap(), bytes("cur", &a(), k), "a name of its own");
             assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
         }
-        // Restored again in the same second: _3, still nothing overwritten.
+        // The copy changed, then restored again in the same second: _3, still nothing
+        // overwritten.
+        seed_current(&fs, &l, "cur3");
         restore(&fs, &l, &a(), &set, now()).unwrap();
-        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_3.dat")).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_3.dat")).unwrap(), bytes("cur3", &a(), FileKind::EntrySwaps));
         assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
     }
 

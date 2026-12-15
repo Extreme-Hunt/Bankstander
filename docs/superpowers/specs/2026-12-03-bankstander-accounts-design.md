@@ -474,3 +474,9 @@ Accessible names follow the labels.
 - Delete dialog: an entry that can't be checked fails that folder's list, and the reading step's error is shown. Before, the entry was shown without its "/".
 - An account's name from its backups is read from at most its 5 newest preferences2 backups, newest first, stopping at the first that has a name.
 - Deleting an old backup no longer checks it first; removing it refuses anything but a plain file. Such a refusal is the existing failed line "Could not delete the old backup <path>: <why>".
+
+**Backup and restore integrity (T6):**
+- Restore leaves a file alone when the copy already holds exactly the set's bytes: the line "Unchanged: <file> in current/<key>/", no backup and no write. If every file is unchanged nothing is backed up or written and there is no "restored" summary line; the summary names only the files that were written.
+- A folder opened on the desktop whose name is an account key (e.g. `u0-123`) but that is not inside `current/` backs up into `osrs_backups/folder-<name>/`, never into that account's own backups. A digits-only folder keeps `osrs_backups/pc-<digits>/`.
+- Two operations in the same second never share a round: a round is taken when a backup of any file in the folder has that second and round, so one backup set always comes from one operation.
+- A backup name with a leading-zero round (`_02`) or second 60 is not a backup name.

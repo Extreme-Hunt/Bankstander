@@ -1042,7 +1042,7 @@ fn backup_files(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<String> {
 }
 
 const MAIN_KEY: &str = "u0-5555555555555555555";
-const RESTORED: &str = "Test Main · u0: restored entryswaps.dat, preferences2.dat from 2026-12-07 18:52:04 to current/u0-5555555555555555555/. Push to put them in the game.";
+const RESTORED: &str = "Test Main · u0: restored entryswaps.dat from 2026-12-07 18:52:04 to current/u0-5555555555555555555/. Push to put them in the game.";
 
 /// After a Pull, the main account has two backup sets and some names that are no
 /// backups; the accounts are read again, and its copy is open (clean).
@@ -1134,7 +1134,9 @@ fn backups_dialog_lists_and_confirms() {
     assert!(backup_files(&fs, &l, &main).iter().any(|p| !p.ends_with("_20261206_100000.dat") && fs.get(p).unwrap() == old && p.contains("/entryswaps_")));
     assert_eq!(results(&h)[0], "Restore Test Main · u0");
     let lines = newest_run(&h);
-    assert!(lines[0].starts_with(&format!("backed up entryswaps.dat -> osrs_backups/{MAIN_KEY}/entryswaps_")), "{lines:#?}");
+    // preferences2.dat already held the set's bytes: left alone, neither backed up nor written.
+    assert_eq!(lines[0], format!("Unchanged: preferences2.dat in current/{MAIN_KEY}/"), "{lines:#?}");
+    assert!(lines[1].starts_with(&format!("backed up entryswaps.dat -> osrs_backups/{MAIN_KEY}/entryswaps_")), "{lines:#?}");
     assert_eq!(lines.last().unwrap(), RESTORED);
     assert!(shown(&h, RESTORED));
     // Never the game folders.

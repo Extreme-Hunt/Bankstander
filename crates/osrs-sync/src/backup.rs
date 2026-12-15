@@ -42,24 +42,26 @@ pub struct BackupTo<'a> {
 
 impl<'a> BackupTo<'a> {
     /// The first round, at least `from`, whose names at `now` are free in `dir` for
-    /// every one of `files` (the files an operation may back up there), and that no old
-    /// local-time backup name in `dir` has for the same instant (it names that instant
-    /// under another name).
+    /// every one of `files` (the files an operation may back up there), and that no
+    /// backup of any kind in `dir`, UTC or old local-time (it names the same instant
+    /// under another name), has for the same instant: two operations in one second never
+    /// share a round, so a set always comes from one operation.
     pub fn free(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: DateTime<Utc>, from: u32) -> io::Result<BackupTo<'a>> {
         let second = to_the_second(now);
-        let taken: Vec<u32> =
-            fs.list_dir(dir).unwrap_or_default().iter().filter_map(|n| parse(n)).filter(|p| !p.utc && p.at == second).map(|p| p.round).collect();
+        // One listing: a missing folder has nothing taken, one that can't be read is an error.
+        let names: Vec<String> = match fs.list_entries(dir) {
+            Ok(entries) => entries.into_iter().map(|e| e.name).collect(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
+        };
+        let taken: Vec<u32> = names.iter().filter_map(|n| parse(n)).filter(|p| p.at == second).map(|p| p.round).collect();
         let mut round = from.max(1);
         loop {
-            let mut free = !taken.contains(&round);
-            for f in files {
-                if !free {
-                    break;
-                }
-                if fs.info(&dir.join(backup_name(f, now, round)))?.is_some() {
-                    free = false;
-                }
-            }
+            let free = !taken.contains(&round)
+                && !files.iter().any(|f| {
+                    let name = backup_name(f, now, round);
+                    names.contains(&name)
+                });
             if free {
                 return Ok(BackupTo { dir, round });
             }
@@ -181,14 +183,17 @@ fn parse_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<Parsed> {
     let round = match parts.as_slice() {
         [.., d, t, n] if digits(d, 8) && time(t).is_some() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
             let n: u32 = n.parse().ok()?;
+            // Canonical rounds only: 2 and up, no leading zero (`_02`).
+            let canonical = n >= 2 && !parts.last().is_some_and(|t| t.starts_with('0'));
             parts.pop();
-            (n >= 2).then_some(n)?
+            canonical.then_some(n)?
         }
         _ => 1,
     };
     let [stem, d, t] = parts.as_slice() else { return None };
     let (t, utc) = time(t)?;
-    if !digits(d, 8) {
+    // chrono reads second 60 as a leap second; a name never has one.
+    if !digits(d, 8) || t[4..] >= *"60" {
         return None;
     }
     let kind = FileKind::ALL.into_iter().find(|k| k.file_name().strip_suffix(".dat") == Some(*stem))?;
@@ -412,6 +417,33 @@ mod tests {
     }
 
     #[test]
+    fn parse_rejects_leading_zero_round_and_second_60() {
+        for bad in [
+            "entryswaps_20261207_185204Z_02.dat",
+            "entryswaps_20261207_185204Z_0.dat",
+            "entryswaps_20261207_185204_02.dat",
+            "entryswaps_20261207_185260Z.dat",
+            "entryswaps_20261207_185260.dat",
+        ] {
+            assert_eq!(parse_backup_name(bad), None, "{bad}");
+        }
+        assert!(parse_backup_name("entryswaps_20261207_185259Z_10.dat").is_some());
+    }
+
+    /// M7: two operations in one second that back up different files must not share a
+    /// round, or their files would list as one set.
+    #[test]
+    fn two_saves_in_one_second_get_different_rounds() {
+        let fs = MemFs::new();
+        fs.put("/c/entryswaps.dat", b"x");
+        fs.put("/c/preferences2.dat", b"y");
+        let first = BackupTo::free(&fs, "/b".as_ref(), &["/c/entryswaps.dat".into()], now(), 1).unwrap();
+        backup_to(&fs, "/c/entryswaps.dat".as_ref(), first, now()).unwrap();
+        let second = BackupTo::free(&fs, "/b".as_ref(), &["/c/preferences2.dat".into()], now(), 1).unwrap();
+        assert_eq!((first.round, second.round), (1, 2));
+    }
+
+    #[test]
     fn parse_backup_names() {
         let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S").unwrap().and_utc();
         // UTC names.
@@ -515,10 +547,11 @@ mod tests {
         assert_eq!(norm(&backup_to(&fs, f, to(12), at(12)).unwrap().unwrap().path), "/b/entryswaps_20261202_120000Z.dat");
         fs.put("/c/entryswaps.dat", b"one");
         assert_eq!(norm(&backup_to(&fs, f, to(13), at(13)).unwrap().unwrap().path), "/b/entryswaps_20261202_130000Z.dat");
-        // Another file's backups don't count.
+        // Another file's backups don't count as its newest, but the same second is taken:
+        // it gets round 2, so the two never list as one set.
         fs.put("/c/entryswapsalt.dat", b"one");
         let alt = backup(&fs, "/c/entryswapsalt.dat".as_ref(), "/b".as_ref(), at(13)).unwrap().unwrap();
-        assert_eq!(norm(&alt), "/b/entryswapsalt_20261202_130000Z.dat");
+        assert_eq!(norm(&alt), "/b/entryswapsalt_20261202_130000Z_2.dat");
         assert_eq!(fs.paths().len(), 6);
     }
 
