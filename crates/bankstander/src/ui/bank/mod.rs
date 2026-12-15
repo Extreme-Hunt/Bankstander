@@ -13,7 +13,7 @@ use osrs_sync::FileKind;
 use crate::add_dialog::AddDialog;
 use crate::app::count_label;
 use crate::bank_state::{BankState, GRID_COLS};
-use crate::session::{Parsed, Session};
+use crate::session::{Area, Parsed, Session};
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
 use crate::ui::theme;
@@ -332,6 +332,7 @@ impl BankView {
             if let Some(m) = session.prefs_mut() {
                 *m = trial.clone();
             }
+            session.note_edit(Area::BankTags);
         }
         // Read back, so a new tag knows the slot it was written to.
         let open = next.open;

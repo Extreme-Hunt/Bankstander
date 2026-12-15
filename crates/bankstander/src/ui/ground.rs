@@ -15,7 +15,7 @@ use osrs_sync::FileKind;
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::app::count_label;
 use crate::icons::Icons;
-use crate::session::{Parsed, Session};
+use crate::session::{Area, Parsed, Session};
 use crate::text_input;
 use crate::ui::picker::{ItemSearch, LIMIT};
 use crate::ui::theme;
@@ -195,6 +195,7 @@ impl GroundView {
             if let Some(m) = session.prefs_mut() {
                 *m = trial;
             }
+            session.note_edit(Area::GroundItems);
         }
     }
 }

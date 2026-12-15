@@ -16,6 +16,46 @@ use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, SaveTarget}
 
 use crate::swaps_state::sort_lines;
 
+/// A part of the editor where edits are made, for counting them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Area {
+    Swaps,
+    ShiftSwaps,
+    BankTags,
+    GroundItems,
+}
+
+impl Area {
+    pub const ALL: [Area; 4] = [Area::Swaps, Area::ShiftSwaps, Area::BankTags, Area::GroundItems];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Area::Swaps => "Swaps",
+            Area::ShiftSwaps => "Shift-click swaps",
+            Area::BankTags => "Bank tags",
+            Area::GroundItems => "Ground items",
+        }
+    }
+
+    /// The file this area's edits land in.
+    fn file(self) -> FileKind {
+        match self {
+            Area::Swaps => FileKind::EntrySwaps,
+            Area::ShiftSwaps => FileKind::EntrySwapsAlt,
+            Area::BankTags | Area::GroundItems => FileKind::Preferences2,
+        }
+    }
+
+    /// The area an edit to `kind` is counted in when its source isn't known (a draft).
+    fn of_file(kind: FileKind) -> Area {
+        match kind {
+            FileKind::EntrySwaps => Area::Swaps,
+            FileKind::EntrySwapsAlt => Area::ShiftSwaps,
+            FileKind::Preferences2 => Area::BankTags,
+        }
+    }
+}
+
 /// A file the editor may change (`Ok`), one it must leave alone (`Locked`, with the
 /// reason), or one that isn't there.
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +104,8 @@ pub struct Session {
     revision: u64,
     /// Files whose read failed (not "missing": su refused, say).
     unread: HashSet<FileKind>,
+    /// Edits made since load, by area; see `note_edit`.
+    counts: HashMap<Area, usize>,
 }
 
 /// An open session and the layout its save uses (where `current/` and the backups are).
@@ -149,6 +191,7 @@ impl Session {
             changed: HashSet::new(),
             revision: next_revision(),
             unread,
+            counts: HashMap::new(),
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -193,6 +236,74 @@ impl Session {
                 None => self.original.remove(&k),
             };
         }
+        // What was counted is saved now. A file edited since is still unsaved, but the
+        // edits since can't be told apart: it counts as one.
+        self.counts.clear();
+        for k in self.dirty() {
+            self.counts.insert(Area::of_file(k), 1);
+        }
+    }
+
+    /// Counts one edit in `area`; call it right after the change was made.
+    pub fn note_edit(&mut self, area: Area) {
+        *self.counts.entry(area).or_insert(0) += 1;
+    }
+
+    /// Edits not yet saved, over all areas; see `changes_by_area`.
+    pub fn changes(&self) -> usize {
+        self.changes_by_area().iter().map(|(_, n)| n).sum()
+    }
+
+    /// Edits not yet saved, per area (non-zero areas only, in `Area::ALL` order). An area
+    /// whose file encodes to its loaded bytes counts 0: edited back is not an edit.
+    pub fn changes_by_area(&self) -> Vec<(Area, usize)> {
+        let same = |k: FileKind| matches!(self.encoded(k), Some(Ok(b)) if self.baseline.get(&k) == Some(&b));
+        Area::ALL
+            .into_iter()
+            .filter_map(|a| {
+                let n = self.counts.get(&a).copied().unwrap_or(0);
+                (n > 0 && !same(a.file())).then_some((a, n))
+            })
+            .collect()
+    }
+
+    /// The files whose bytes on disk now differ from what this session read (or that
+    /// appeared or went away). A read that fails counts as unchanged, so a flaky read
+    /// never makes a reload.
+    pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
+        FileKind::ALL
+            .into_iter()
+            .filter(|k| matches!(read(fs, l, &self.source, *k), Ok(now) if now.as_ref() != self.original.get(k)))
+            .collect()
+    }
+
+    /// Reads just `kinds` again (model, original and baseline), dropping their edits and
+    /// counts; other files keep theirs.
+    pub fn reload_kinds(&mut self, fs: &dyn Fs, l: &Layout, kinds: &[FileKind]) {
+        for &k in kinds {
+            let r = read(fs, l, &self.source, k);
+            match &r {
+                Ok(Some(b)) => self.original.insert(k, b.clone()),
+                _ => self.original.remove(&k),
+            };
+            if r.is_err() {
+                self.unread.insert(k);
+            } else {
+                self.unread.remove(&k);
+            }
+            match k {
+                FileKind::EntrySwaps => self.swaps = parse(&r, parse_sorted),
+                FileKind::EntrySwapsAlt => self.swaps_alt = parse(&r, parse_sorted),
+                FileKind::Preferences2 => self.prefs = parse(&r, Prefs::parse),
+            }
+            match self.encoded(k) {
+                Some(Ok(b)) => self.baseline.insert(k, b),
+                _ => self.baseline.remove(&k),
+            };
+            self.changed.remove(&k);
+            self.counts.retain(|a, _| a.file() != k);
+        }
+        self.revision = next_revision();
     }
 
     /// Records that `kind`'s parsed model was edited. This is the one way to mark a
@@ -227,10 +338,12 @@ impl Session {
             }
         }
         self.changed.clear();
+        self.counts.clear();
         self.revision = next_revision();
     }
 
-    /// Applies a draft's edited bytes as unsaved edits (see `drafts`): each file's model
+    /// Applies a draft's edited bytes as unsaved edits (see `drafts`), counting one per
+    /// file (preferences2 as bank tags): each file's model
     /// becomes what its bytes parse to, marked changed, over the file read now. A locked
     /// file is never made an edit (it is never written), and bytes that don't parse are
     /// left out; their kinds are returned. The caller decides whether a missing file may
@@ -249,6 +362,7 @@ impl Session {
             };
             if ok {
                 self.mark_changed(kind);
+                self.note_edit(Area::of_file(kind));
             } else {
                 bad.push(kind);
             }
@@ -732,5 +846,107 @@ mod tests {
         s.swaps_mut().unwrap().upsert(new_line());
         fs.set_running(true);
         assert!(matches!(s.save(&fs, &l, now()), Err(Refused::GameRunning)));
+    }
+
+    fn game() -> SaveTarget {
+        SaveTarget::Game(AccountId::fixture(Place::U0))
+    }
+
+    fn edit_ground(s: &mut Session, name: &str) {
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push(name.to_string());
+        s.note_edit(Area::GroundItems);
+    }
+
+    fn edit_swaps(s: &mut Session, name: &str) {
+        s.swaps_mut().unwrap().upsert(SwapLine::from_csv(&format!("{name},Drop,Use")));
+        s.note_edit(Area::Swaps);
+    }
+
+    #[test]
+    fn edit_count_by_area() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        assert_eq!(s.changes(), 0);
+        edit_swaps(&mut s, "Zz one");
+        edit_swaps(&mut s, "Zz two");
+        edit_ground(&mut s, "Zz ground");
+        assert_eq!(s.changes(), 3);
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 2), (Area::GroundItems, 1)]);
+        assert_eq!(Area::ShiftSwaps.label(), "Shift-click swaps");
+    }
+
+    #[test]
+    fn edit_back_to_baseline_counts_zero() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz ground");
+        assert_eq!(s.changes(), 1);
+        s.prefs_mut().unwrap().hidden_ground_items_mut().pop();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes(), 0);
+        assert!(s.changes_by_area().is_empty());
+    }
+
+    #[test]
+    fn count_resets_on_discard_and_load() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz one");
+        assert_eq!(s.changes(), 1);
+        s.discard();
+        assert_eq!(s.changes(), 0);
+        edit_swaps(&mut s, "Zz one");
+        let fresh = Session::load(&fs, &l, game());
+        assert_eq!(fresh.changes(), 0);
+    }
+
+    #[test]
+    fn apply_edits_counts_one_per_file() {
+        let (fs, l) = seeded(PREFS);
+        let mut e = Session::load(&fs, &l, game());
+        edit_swaps(&mut e, "Zz one");
+        edit_ground(&mut e, "Zz ground");
+        let files = e.encode().unwrap();
+        let mut s = Session::load(&fs, &l, game());
+        s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice())));
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::BankTags, 1)]);
+    }
+
+    #[test]
+    fn adopt_saved_resets_counts() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz one");
+        s.save(&fs, &l, now()).unwrap();
+        let back = Session::load(&fs, &l, game());
+        s.adopt_saved(&back);
+        assert_eq!(s.changes(), 0);
+    }
+
+    #[test]
+    fn changed_on_disk_sees_game_writes() {
+        let (fs, l) = seeded(PREFS);
+        let s = Session::load(&fs, &l, game());
+        assert!(s.changed_on_disk(&fs, &l).is_empty());
+        fs.put(&game_file(&l, FileKind::Preferences2), b"other bytes");
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::Preferences2]);
+    }
+
+    #[test]
+    fn reload_kinds_keeps_other_edits() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz one");
+        edit_ground(&mut s, "Zz ground");
+        let rev = s.revision();
+        let mut p = Prefs::parse(PREFS).unwrap();
+        p.hidden_ground_items_mut().push("Zz game wrote".into());
+        fs.put(&game_file(&l, FileKind::Preferences2), &p.to_bytes().unwrap());
+        s.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
+        assert_ne!(s.revision(), rev);
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1)]);
+        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
+        assert!(s.prefs().ok().unwrap().hidden_ground_items().contains(&"Zz game wrote".to_string()));
+        assert!(s.changed_on_disk(&fs, &l).is_empty());
     }
 }

@@ -17,7 +17,7 @@ use osrs_sync::FileKind;
 
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::icons::Icons;
-use crate::session::{Parsed, Session};
+use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, OptionsKind, SwapsState};
 use crate::text_input;
 use crate::ui::picker::LIMIT;
@@ -173,6 +173,7 @@ pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
     if let Some(f) = target {
         *f = trial;
     }
+    session.note_edit(if alt { Area::ShiftSwaps } else { Area::Swaps });
     shifted
 }
 
