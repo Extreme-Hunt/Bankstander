@@ -218,7 +218,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
     let button = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| {
-        widgets::button(ui, "Remove")
+        widgets::button_named(ui, "Remove", &format!("Remove {name}"))
     });
     // The sprite slot is always reserved, so names line up with or without one.
     let slot = egui::Rect::from_min_size(

@@ -61,7 +61,7 @@ fn ground_hand_check() {
     // 3. Remove the first row with its button, and another through its menu.
     let first = before[0].clone();
     assert_eq!(first, "Gold ring");
-    let remove = points(&h, h.get_all_by_label("Remove").next().unwrap().rect()).center();
+    let remove = points(&h, h.get_all_by_label(&format!("Remove {first}")).next().unwrap().rect()).center();
     tap(&mut h, remove, PointerButton::Primary);
     h.run_steps(2);
     assert!(!hidden(&h).contains(&first));
@@ -70,7 +70,7 @@ fn ground_hand_check() {
     tap(&mut h, row, PointerButton::Secondary);
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_some());
-    h.get_by_label(&format!("Remove {second}")).click();
+    h.get_all_by_label(&format!("Remove {second}")).last().unwrap().click(); // the menu is on top
     h.run_steps(2);
     assert!(!hidden(&h).contains(&second));
     assert_eq!(hidden(&h).len(), 97 + 1 - 2);
@@ -266,6 +266,13 @@ fn name_x(h: &AppHarness, row: usize) -> f32 {
 }
 
 #[test]
+fn repeated_buttons_are_named_ground() {
+    let h = sprite_harness("ground-named-buttons", true);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Remove Bucket").next().is_some() || h.query_all_by_role_and_label(Role::Button, "Remove bucket").next().is_some());
+    assert!(h.query_all_by_role_and_label(Role::Button, "Remove").next().is_none(), "no bare Remove");
+}
+
+#[test]
 fn ground_row_shows_item_sprite() {
     let h = sprite_harness("ground-sprite", true);
     // Matching ignores case and surrounding spaces.
@@ -280,7 +287,7 @@ fn ground_row_shows_item_sprite() {
 fn ground_sprite_waits_for_icon() {
     let h = sprite_harness("ground-sprite-loading", false);
     assert_eq!(h.query_all_by_label_contains(" sprite").count(), 0, "still loading: empty slot");
-    assert!(h.query_by_label_contains("Zzz").is_some(), "rows still drawn");
+    assert!(h.query_all_by_label_contains("Zzz").next().is_some(), "rows still drawn");
 }
 
 #[test]

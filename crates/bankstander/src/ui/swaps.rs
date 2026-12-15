@@ -801,7 +801,7 @@ impl LineEditor {
                 edit = Some(e);
             }
             if editing {
-                if widgets::button(ui, "Delete line").clicked() {
+                if widgets::button_named(ui, "Delete line", &format!("Delete line {}", l.name)).clicked() {
                     edit = Some(Edit::Delete(i));
                 }
                 if widgets::button(ui, "Done").clicked() {
@@ -865,7 +865,7 @@ impl LineEditor {
         // Edit mode (the options as a list, with the menu's other options to add) has
         // its own row, never wrapped in with the chips.
         ui.horizontal(|ui| {
-            if widgets::button(ui, "Edit").clicked() {
+            if widgets::button_named(ui, "Edit", &format!("Edit {}", l.name)).clicked() {
                 self.set_editing(Some(i));
             }
         });

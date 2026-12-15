@@ -111,9 +111,15 @@ fn line_rects(h: &AppHarness, i: usize) -> (Rect, Vec<Rect>) {
     let chips = l
         .options
         .iter()
-        .map(|o| {
+        .enumerate()
+        .map(|(k, o)| {
             let shown = o.strip_prefix('-').unwrap_or(o);
-            h.get_all_by_label(shown)
+            let kind = match (k, o.starts_with('-')) {
+                (_, true) => crate::ui::widgets::ChipKind::Deprioritised,
+                (0, false) => crate::ui::widgets::ChipKind::LeftClick,
+                _ => crate::ui::widgets::ChipKind::Normal,
+            };
+            h.get_all_by_label(&crate::ui::widgets::chip_name(shown, kind))
                 .map(|n| points(h, n.rect()))
                 .filter(|r| r.top() >= name.bottom() - 1.0)
                 .min_by(|a, b| a.top().total_cmp(&b.top()))
@@ -214,7 +220,7 @@ fn secondary_click_on_line_opens_menu_and_deletes_it() {
     h.get_all_by_label(&name).next().unwrap().click_secondary();
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_some(), "menu open");
-    assert!(h.query_by_label(&format!("Edit {name}")).is_some());
+    assert!(h.query_all_by_label(&format!("Edit {name}")).next().is_some());
     assert!(h.query_by_label("Cancel").is_some());
     h.get_by_label(&format!("Delete line {name}")).click();
     h.run_steps(2);
@@ -840,9 +846,10 @@ fn edit_button_on_its_own_row() {
     to_swaps(&mut h);
     let i = first_line_with_options(&h, 3);
     let (name, chips) = line_rects(&h, i);
+    let line_name = swaps(&h).lines[i].name.clone();
     let chips_bottom = chips.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
     let edit = h
-        .query_all_by_role_and_label(eframe::egui::accesskit::Role::Button, "Edit")
+        .query_all_by_role_and_label(eframe::egui::accesskit::Role::Button, &format!("Edit {line_name}"))
         .map(|n| points(&h, n.rect()))
         .filter(|r| r.top() >= name.bottom() - 1.0)
         .min_by(|a, b| a.top().total_cmp(&b.top()))

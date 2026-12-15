@@ -339,6 +339,17 @@ fn sub_ops_are_offered_in_both_item_menus() {
     assert!(offered(&h, "Draynor Village"), "worn: offered too");
 }
 
+/// Each line's Edit and Delete line buttons carry the line's name.
+#[test]
+fn repeated_buttons_are_named_swaps() {
+    let mut h = swaps_harness("swaps-named-buttons", vec2(412.0, 915.0), None);
+    let name = swaps(&h).lines[0].name.clone();
+    assert!(has_button(&h, &format!("Edit {name}")), "Edit {name}");
+    assert!(!has_button(&h, "Edit"), "no bare Edit");
+    edit_line(&mut h, 0);
+    assert!(has_button(&h, &format!("Delete line {name}")), "Delete line {name}");
+}
+
 /// A name that already has lines says so before a second line is added.
 #[test]
 fn add_swap_names_existing_lines() {
@@ -366,7 +377,7 @@ fn bank_panel_withdraw_offers_bank_set() {
     tap_on(&mut h, "Withdraw-1", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(last_named(&h, "Magic secateurs"), SwapLine::from_csv("Magic secateurs,Withdraw-1"));
-    tap_on(&mut h, "Edit", PointerButton::Primary);
+    tap_on(&mut h, "Edit Magic secateurs", PointerButton::Primary);
     h.run_steps(2);
     assert!(has_button(&h, "Remove Withdraw-1"), "edit mode rows in the panel");
     for o in ["Withdraw-5", "Withdraw-10", "Withdraw-X", "Withdraw-All", "Withdraw-All-but-1", "Placeholder", "Examine"] {
@@ -434,7 +445,7 @@ fn shop_filter_tab_lists_shop_lines() {
     h.run_steps(2);
     let count = format!("{} of {} lines.", shop.len(), f.lines.len());
     assert!(h.query_by_label_contains(&count).is_some(), "{count}");
-    assert!(h.query_by_label("Buy 50").is_some(), "the shop line's chips");
+    assert!(h.query_by_label("Buy 50, left-click").is_some(), "the shop line's chips");
 }
 
 /// "+ New swap" with "Buy": the shop's stock menu in the game's order, Examine offered.

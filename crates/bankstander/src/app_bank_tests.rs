@@ -299,7 +299,7 @@ fn bank_hand_check() {
     let mut sorted = f.clone();
     crate::swaps_state::sort_lines(&mut sorted);
     assert_eq!(f, sorted, "the new line lands in its A-Z place");
-    assert!(h.query_by_label("Withdraw-All").is_some(), "the new line is shown in the panel");
+    assert!(h.query_by_label("Withdraw-All, left-click").is_some(), "the new line is shown in the panel");
     assert_eq!(dirty(&h), [FileKind::EntrySwaps, FileKind::Preferences2]);
 
     // 5. Save (Sync screen, confirm).
@@ -722,7 +722,7 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label("Tap the option that should come first:").is_some());
-    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1"], "only the line's own chip, no withdraw chips to add");
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1, left-click"], "only the line's own chip, no withdraw chips to add");
     assert!(has_button(&h, "Deposit-All") && has_button(&h, "Deposit-1"), "the deposit menu is offered");
     tap_on(&mut h, "Deposit-All", PointerButton::Primary);
     h.run_steps(2);
@@ -773,10 +773,10 @@ fn other_option_refuses_non_bank_text_on_a_new_item() {
 #[test]
 fn two_withdraw_lines_are_kept_and_shown() {
     let mut h = secateurs_panel("bank-two-withdraw", &["Magic secateurs,Withdraw-14", "Magic secateurs,Withdraw-500"]);
-    assert!(h.query_by_label("Withdraw-14").is_some() && h.query_by_label("Withdraw-500").is_some());
+    assert!(h.query_by_label("Withdraw-14, left-click").is_some() && h.query_by_label("Withdraw-500, left-click").is_some());
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-14", "Withdraw-500"], "the lines' chips only");
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-14, left-click", "Withdraw-500, left-click"], "the lines' chips only");
     assert!(has_button(&h, "Deposit-All"));
     h.run_steps(4);
     assert_eq!(secateurs_lines(&h), ["Withdraw-14", "Withdraw-500"], "kept as they are");
@@ -789,8 +789,8 @@ fn a_case_variant_line_is_listed_and_editable() {
     let mut h = secateurs_panel("bank-case-variant", &["magic secateurs,Withdraw-1"]);
     let lower = |h: &AppHarness| swaps(h).lines.iter().filter(|l| l.name == "magic secateurs").map(|l| l.options.join(",")).collect::<Vec<_>>();
     assert!(h.query_by_label("No bank swaps for Magic secateurs yet.").is_none());
-    assert!(has_button(&h, "Edit"), "the line is listed");
-    tap_on(&mut h, "Edit", PointerButton::Primary);
+    assert!(has_button(&h, "Edit magic secateurs"), "the line is listed");
+    tap_on(&mut h, "Edit magic secateurs", PointerButton::Primary);
     h.run_steps(2);
     assert!(has_button(&h, "Remove Withdraw-1"), "in edit mode");
     tap_on(&mut h, "Placeholder", PointerButton::Primary);
@@ -800,7 +800,7 @@ fn a_case_variant_line_is_listed_and_editable() {
     h.run_steps(2);
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1"], "the line's chip only: no withdraw chips to add");
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1, left-click"], "the line's chip only: no withdraw chips to add");
     assert!(has_button(&h, "Deposit-All"), "the deposit menu is offered");
     assert!(secateurs_lines(&h).is_empty(), "no exact-name line was made");
 }
@@ -809,7 +809,7 @@ fn a_case_variant_line_is_listed_and_editable() {
 #[test]
 fn edit_cannot_turn_a_line_into_a_second_of_a_kind() {
     let mut h = secateurs_panel("bank-edit-kind", &["Magic secateurs,Withdraw-1", "Magic secateurs,Deposit-All"]);
-    let edits = h.get_all_by_role_and_label(Role::Button, "Edit").map(|n| points(&h, n.rect()).center()).collect::<Vec<_>>();
+    let edits = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| points(&h, n.rect()).center()).collect::<Vec<_>>();
     assert_eq!(edits.len(), 2);
     let deposit = *edits.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     tap(&mut h, deposit, PointerButton::Primary);

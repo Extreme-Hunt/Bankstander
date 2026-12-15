@@ -752,7 +752,7 @@ fn swap_editor_screenshots() {
         tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
         tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
         h.run_steps(2);
-        let edit = h.get_all_by_label("Edit").map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+        let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
         tap(&mut h, edit, PointerButton::Primary);
         h.remove_cursor();
         super::bank_tests::settle_icons(&mut h);

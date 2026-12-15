@@ -210,6 +210,24 @@ pub enum ChipKind {
     Deprioritised,
 }
 
+/// What assistive tech (and the UI tests) read for a chip: its state is in its name.
+pub(crate) fn chip_name(text: &str, kind: ChipKind) -> String {
+    match kind {
+        ChipKind::Normal => text.to_string(),
+        ChipKind::LeftClick => format!("{text}, left-click"),
+        ChipKind::Deprioritised => format!("{text}, moved to the bottom"),
+    }
+}
+
+/// A 2 px gold ring just outside a focused widget; returns whether it painted.
+pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
+    if !resp.has_focus() {
+        return false;
+    }
+    ui.painter().rect_stroke(resp.rect, theme::RADIUS, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
+    true
+}
+
 /// A swap option (click and drag).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
     let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
@@ -217,11 +235,12 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let bar = if kind == ChipKind::LeftClick { 4.0 } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, text));
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, chip_name(text, kind)));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let hovered = resp.hovered();
+    focus_ring(ui, &resp);
     let (fill, border, ink) = match kind {
         _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
         _ if hovered => (theme::HOVER_FILL, theme::HOVER_EDGE, theme::TEXT),
@@ -388,6 +407,7 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
     }
     let pressed = resp.is_pointer_button_down_on();
     let hovered = resp.hovered();
+    focus_ring(ui, &resp);
     use theme::*;
     let primary = look == Look::Primary;
     let (fill, border, ink) = match (ui.is_enabled(), look) {
@@ -475,6 +495,7 @@ fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOn
         return resp;
     }
     let hovered = resp.hovered();
+    focus_ring(ui, &resp);
     let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(16.0, 16.0));
     mark(ui.painter(), b, hovered);
     let ink = if hovered { theme::TEXT } else { theme::LABEL };
@@ -580,6 +601,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
             *value = *v;
             changed = true;
         }
+        focus_ring(ui, &resp);
         let (fill, border, ink) = if *value == *v {
             (theme::SELECTED_FILL, Some(theme::GOLD), theme::GOLD_INK)
         } else if resp.hovered() {
@@ -647,6 +669,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
         ui.data_mut(|d| d.insert_temp(id, open));
     }
     let hovered = resp.hovered();
+    focus_ring(ui, &resp);
     let (chevron, ink) = match (open, hovered) {
         (true, _) => (theme::GOLD, theme::GOLD),
         (false, true) => (theme::LABEL, theme::GOLD_INK),
@@ -1568,5 +1591,29 @@ mod tests {
             }
         }
         assert!(buttons >= 2, "both buttons drawn");
+    }
+
+    #[test]
+    fn chip_name_carries_the_state() {
+        assert_eq!(chip_name("Deposit-All", ChipKind::LeftClick), "Deposit-All, left-click");
+        assert_eq!(chip_name("Trade", ChipKind::Deprioritised), "Trade, moved to the bottom");
+        assert_eq!(chip_name("Wield", ChipKind::Normal), "Wield");
+    }
+
+    #[test]
+    fn focus_ring_draws_only_when_focused() {
+        let mut painted = [false; 2];
+        for (k, focus) in [false, true].into_iter().enumerate() {
+            let mut h = egui_kittest::Harness::new_ui(|ui| {
+                let r = ui.button("Go");
+                if focus {
+                    r.request_focus();
+                }
+                painted[k] = focus_ring(ui, &r);
+            });
+            h.run();
+            h.run();
+        }
+        assert_eq!(painted, [false, true]);
     }
 }
