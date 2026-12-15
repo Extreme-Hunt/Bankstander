@@ -190,11 +190,17 @@ command again; the crates build fine on retry.
 
 Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
 
+On Windows the app writes its log (Info and above, never text you typed) to
+`%LOCALAPPDATA%\bankstander\log.txt`; at 1 MB it becomes `log.old.txt` and a new file
+starts. Closing the window while a job runs waits for the job: the top bar says
+"Waiting for <job> to finish…" and the window closes when it is done.
+
 ### Known limits
 
 - No screen reader on the phone: accesskit's Android adapter needs Java classes
   cargo-apk can't package, so TalkBack sees only the native text fields and the add
-  dialog. The accessible names in the UI serve desktop screen readers.
+  dialog. The accessible names in the UI serve the desktop screen readers (Narrator,
+  NVDA), which the Windows build supports through AccessKit.
 - The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
 - No cloud backup: the sync folder is plain files, so for an off-device copy point a

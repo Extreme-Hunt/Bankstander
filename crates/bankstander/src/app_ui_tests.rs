@@ -796,3 +796,48 @@ fn manual_refresh_blocked_while_items_load() {
     app.db_rx = None;
     assert!(!app.items_busy());
 }
+
+/// The viewport commands the last frame asked for.
+fn viewport_commands(h: &AppHarness) -> Vec<egui::ViewportCommand> {
+    h.output().viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default()
+}
+
+/// Asks for the window to close, as its close button does.
+fn request_close(h: &mut AppHarness) {
+    h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+}
+
+/// Closing the window while a job runs is put off: the close is cancelled, the screen
+/// says what it waits for, and the window closes by itself once the job is done.
+#[test]
+#[cfg(not(target_os = "android"))]
+fn close_while_busy_waits_then_closes() {
+    let mut h = harness("close-busy", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    let held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    request_close(&mut h);
+    assert!(viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose), "{:?}", viewport_commands(&h));
+    h.run_steps(1);
+    assert!(h.query_by_label("Waiting for holding to finish…").is_some(), "the note");
+    assert!(!viewport_commands(&h).contains(&egui::ViewportCommand::Close), "not closed yet");
+    drop(held);
+    let mut closed = false;
+    crate::test_support::wait_until("the window never closed", || {
+        h.run_steps(1);
+        closed |= viewport_commands(&h).contains(&egui::ViewportCommand::Close);
+        closed
+    });
+    h.run_steps(1);
+    assert!(h.query_by_label("Waiting for holding to finish…").is_none(), "note gone");
+}
+
+/// With nothing running, the close goes through untouched.
+#[test]
+#[cfg(not(target_os = "android"))]
+fn close_when_idle_is_not_cancelled() {
+    let mut h = harness("close-idle", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    request_close(&mut h);
+    assert!(!viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose));
+}

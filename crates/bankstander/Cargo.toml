@@ -20,7 +20,8 @@ osrs-sync = { path = "../osrs-sync" }
 osrs-items = { path = "../osrs-items" }
 osrs-fonts = { path = "../osrs-fonts" }
 osrs-menus = { path = "../osrs-menus" }
-# No accesskit: its Android adapter needs Java classes that cargo-apk can't package.
+# No accesskit here: its Android adapter needs Java classes that cargo-apk can't package
+# (the desktop entry below adds it).
 eframe = { version = "0.35", default-features = false, features = ["default_fonts", "wgpu"] }
 # Window handles for the wgpu surface (eframe's default features would add this).
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
@@ -36,7 +37,8 @@ egui_kittest = { version = "0.35", features = ["wgpu"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.18"
 # Remembers the sync folder (and window size) between runs on desktop.
-eframe = { version = "0.35", default-features = false, features = ["persistence"] }
+# AccessKit makes the accessible names of the widgets reach Narrator and NVDA.
+eframe = { version = "0.35", default-features = false, features = ["persistence", "accesskit"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.35", default-features = false, features = ["android-native-activity"] }

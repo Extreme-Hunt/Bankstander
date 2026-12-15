@@ -116,6 +116,9 @@ pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
     sync: SyncScreen,
+    /// Desktop: the window was asked to close while a job ran; it closes when that ends.
+    #[cfg(not(target_os = "android"))]
+    close_when_idle: bool,
     swaps_view: SwapsView,
     bank: BankView,
     ground: GroundView,
@@ -199,6 +202,8 @@ impl App {
             menus_unchecked: false,
             menus_source: menus::Source::OPENRS2,
             backgrounded: 0,
+            #[cfg(not(target_os = "android"))]
+            close_when_idle: false,
             fonts,
             fonts_ppp: ctx.pixels_per_point(),
             labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
@@ -377,6 +382,11 @@ impl App {
             if widgets::segmented(ui, &mut screen, &Screen::ALL) {
                 self.screen = screen;
             }
+            #[cfg(not(target_os = "android"))]
+            if let (true, Some(label)) = (self.close_when_idle, self.sync.job_label()) {
+                let op = label.trim_end_matches('…').to_lowercase();
+                widgets::muted(ui, &format!("Waiting for {op} to finish…"));
+            }
             if let Some(w) = &self.ws {
                 let n = w.session.dirty().len();
                 if n > 0 {
@@ -435,8 +445,25 @@ impl App {
         let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
         self.keep_draft(ui.ctx());
+        #[cfg(not(target_os = "android"))]
+        self.hold_close(ui.ctx());
         if back == Back::Unclaimed {
             self.back_fallback(ui.ctx());
+        }
+    }
+
+    /// The window's close while a job runs (desktop): the close is cancelled, the top bar
+    /// says what is awaited, and the window closes by itself when the job ends. Closing
+    /// would end the process in the middle of a push, pull or delete.
+    #[cfg(not(target_os = "android"))]
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        if self.sync.busy() {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.close_when_idle = true;
+            }
+        } else if std::mem::take(&mut self.close_when_idle) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 

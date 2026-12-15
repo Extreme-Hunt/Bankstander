@@ -1,0 +1,120 @@
+//! The desktop log: `log.txt` beside the drafts folder, Info and above. It is
+//! the only trace of a failure there (a draft that could not be written, a job that
+//! stopped), since a desktop build has no console. Like every log line of this app it
+//! never holds text the user typed.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const NAME: &str = "log.txt";
+const OLD_NAME: &str = "log.old.txt";
+/// The size at which `log.txt` becomes `log.old.txt` (which the next rotation replaces).
+const MAX_BYTES: u64 = 1_000_000;
+
+/// Appends lines to `log.txt` in its folder. The file is opened for each line, so the
+/// logger holds nothing between lines, and every failure is ignored: logging never takes
+/// the app down.
+pub(crate) struct FileLog {
+    dir: PathBuf,
+    max_bytes: u64,
+    /// One line at a time, so rotation and append don't interleave across threads.
+    write: std::sync::Mutex<()>,
+}
+
+impl FileLog {
+    fn new(dir: &Path, max_bytes: u64) -> FileLog {
+        FileLog { dir: dir.to_path_buf(), max_bytes, write: std::sync::Mutex::new(()) }
+    }
+
+    fn append(&self, line: &str) -> std::io::Result<()> {
+        let _one = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let path = self.dir.join(NAME);
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() >= self.max_bytes) {
+            let old = self.dir.join(OLD_NAME);
+            let _ = std::fs::remove_file(&old);
+            std::fs::rename(&path, &old)?;
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+        file.write_all(line.as_bytes())
+    }
+}
+
+impl log::Log for FileLog {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= log::Level::Info
+    }
+
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            let _ = self.append(&format!("{at} {:<5} {}: {}\n", record.level(), record.target(), record.args()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Makes the file in `dir` the logger of this process, at Info. Another logger already
+/// installed is left alone.
+pub(crate) fn install(dir: &Path) {
+    if log::set_boxed_logger(Box::new(FileLog::new(dir, MAX_BYTES))).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::Log;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("bankstander-log-tests").join(format!("{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn write(l: &FileLog, level: log::Level, text: &str) {
+        l.log(&log::Record::builder().level(level).target("t").args(format_args!("{text}")).build());
+    }
+
+    #[test]
+    fn writes_info_and_above_only() {
+        let dir = scratch("levels");
+        let l = FileLog::new(&dir, MAX_BYTES);
+        write(&l, log::Level::Debug, "quiet");
+        write(&l, log::Level::Info, "hello");
+        write(&l, log::Level::Error, "broken");
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        assert!(!text.contains("quiet"), "{text}");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert!(lines[0].ends_with("INFO  t: hello"), "{}", lines[0]);
+        assert!(lines[1].ends_with("ERROR t: broken"), "{}", lines[1]);
+    }
+
+    #[test]
+    fn rotates_to_the_old_file_past_the_limit() {
+        let dir = scratch("rotate");
+        let l = FileLog::new(&dir, 100);
+        for i in 0..3 {
+            write(&l, log::Level::Info, &format!("line number {i} of the test"));
+        }
+        let old = std::fs::read_to_string(dir.join(OLD_NAME)).expect("rotated");
+        let new = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        assert!(old.contains("line number 0 ") && old.contains("line number 1 "), "{old}");
+        assert_eq!(new.lines().count(), 1, "the new file starts afresh: {new}");
+        assert!(new.contains("line number 2 "), "{new}");
+    }
+
+    #[test]
+    fn an_unwritable_folder_never_panics() {
+        let dir = scratch("unwritable");
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        // A file where the folder should be: neither creating it nor writing in it can work.
+        std::fs::write(&dir, b"not a folder").unwrap();
+        let l = FileLog::new(&dir, MAX_BYTES);
+        write(&l, log::Level::Error, "lost");
+        assert!(l.append("x").is_err(), "the failure is reported to the caller, who ignores it");
+    }
+}

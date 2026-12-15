@@ -6,6 +6,8 @@ pub(crate) mod add_dialog;
 pub(crate) mod app;
 pub(crate) mod bank_state;
 pub(crate) mod drafts;
+#[cfg(not(target_os = "android"))]
+pub(crate) mod file_log;
 pub(crate) mod fonts;
 pub(crate) mod herb_labels;
 pub(crate) mod icons;
@@ -42,11 +44,15 @@ pub fn install_panic_hook() {
 /// Desktop entry point. An optional first argument opens that folder.
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result<()> {
-    install_panic_hook();
     let start = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     let cache = std::env::var_os("LOCALAPPDATA")
         .map(|d| std::path::PathBuf::from(d).join("bankstander").join("cache"))
         .unwrap_or_else(|| std::env::temp_dir().join("bankstander"));
+    // The log goes beside the drafts folder: %LOCALAPPDATA%\bankstander\log.txt.
+    if let Some(base) = drafts::dir_for(&cache).parent() {
+        file_log::install(base);
+    }
+    install_panic_hook();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)

@@ -739,6 +739,11 @@ impl SyncScreen {
         self.job.is_some()
     }
 
+    /// What the running job says it is doing ("Pulling…"), if one runs.
+    pub fn job_label(&self) -> Option<&str> {
+        self.job.as_ref().map(|(label, _)| label.as_str())
+    }
+
     /// The start: the drafts of unsaved edits are asked about one after another before
     /// anything else (each source is read first, to tell whether it changed or is gone);
     /// then `start_dir` (desktop: a folder from the command line) is opened, and the
