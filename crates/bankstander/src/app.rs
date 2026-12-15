@@ -384,7 +384,7 @@ impl App {
             }
             #[cfg(not(target_os = "android"))]
             if let (true, Some(label)) = (self.close_when_idle, self.sync.job_label()) {
-                widgets::muted(ui, &format!("Will close when this finishes: {label}"));
+                widgets::muted(ui, format!("Will close when this finishes: {label}"));
             }
             if let Some(w) = &self.ws {
                 let n = w.session.dirty().len();

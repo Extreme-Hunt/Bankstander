@@ -16,8 +16,8 @@ Crates:
 
 ## Desktop (Windows)
 
-Build with rustup's `cargo` (any shell): `rust-toolchain.toml` picks the stable MSVC
-toolchain. The GNU toolchain can't link the workspace (`-lgcc`).
+Build with rustup's `cargo` (any shell): `rust-toolchain.toml` pins the toolchain
+(Rust 1.100.1, MSVC; bump it on purpose). The GNU toolchain can't link the workspace (`-lgcc`).
 
 ```sh
 cargo test --workspace     # about a minute warm
@@ -25,7 +25,14 @@ cargo run -p bankstander   # starts on the Sync screen
 cargo run -p bankstander -- current/<place>-<id>   # or open a folder
 ```
 
-There is no CI (the repo has no remote): run the whole suite before each commit.
+There is no CI (the repo has no remote): before each commit run the whole suite, the
+root-script tests under bash (which the phone's own shell is not), and the dependency check:
+
+```sh
+cargo test --workspace
+cargo test -p osrs-sync -- --ignored sh_
+cargo deny check
+```
 
 The app starts on the **Sync** screen: every account's game folder and its copy in
 `current/`, Pull PC / Push PC (asks for the sync folder once and remembers it),
@@ -218,7 +225,7 @@ part):
 
 ```sh
 cargo about generate about.hbs | tr -d '\r' > THIRD-PARTY-NOTICES.txt
-cargo deny check advisories    # deny.toml: chrono's "unmaintained" is accepted
+cargo deny check    # deny.toml: licences mirror about.toml; chrono's "unmaintained" is accepted
 ```
 
 - Cache formats (`osrs-js5`, `osrs-menus`' archive and definition loaders,

@@ -18,6 +18,9 @@ pub(crate) mod session;
 pub(crate) mod swaps_state;
 pub(crate) mod text_input;
 #[cfg(test)]
+#[path = "../build_sdk.rs"]
+mod build_sdk;
+#[cfg(test)]
 mod test_support;
 pub(crate) mod ui;
 

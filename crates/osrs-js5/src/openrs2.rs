@@ -31,6 +31,7 @@ impl Default for OpenRs2 {
 impl OpenRs2 {
     pub fn new() -> OpenRs2 {
         let agent = ureq::AgentBuilder::new()
+            .https_only(true)
             .timeout_connect(Duration::from_secs(15))
             .timeout_read(Duration::from_secs(30))
             .timeout(DEADLINE)
@@ -104,6 +105,17 @@ pub fn latest_cache_id(caches_json: &str) -> Result<u32, Js5Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The client refuses a plain-http URL before connecting to anything.
+    #[test]
+    fn the_client_is_https_only() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let r = OpenRs2::new().get(&format!("http://127.0.0.1:{port}/x"));
+        assert!(matches!(r, Err(Js5Error::Http(_))), "{r:?}");
+        assert!(listener.accept().is_err(), "the client connected over plain http");
+    }
 
     #[test]
     fn user_agent_names_the_app_version_and_project() {

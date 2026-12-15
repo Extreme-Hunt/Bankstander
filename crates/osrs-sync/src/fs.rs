@@ -163,6 +163,17 @@ pub fn tasklist_lists(out: &str, process: &str) -> bool {
     out.lines().filter_map(|l| l.split_whitespace().next()).any(|image| image.eq_ignore_ascii_case(process))
 }
 
+/// The system's own `tasklist.exe`, `<SystemRoot>\System32\tasklist.exe`. A bare
+/// `tasklist` would be looked up in the app's folder first, so a planted `tasklist.exe`
+/// there would run instead. Without a `SystemRoot` it is an error, which callers treat as
+/// "the game is running" (the safe answer). `system_root` is the value of that variable.
+fn tasklist_path(system_root: Option<std::ffi::OsString>) -> io::Result<std::path::PathBuf> {
+    match system_root {
+        Some(root) if !root.is_empty() => Ok(Path::new(&root).join("System32").join("tasklist.exe")),
+        _ => Err(io::Error::other("SystemRoot is not set, so tasklist can't be found")),
+    }
+}
+
 /// What a file being written is called until it is complete: `<name>.osrs-tmp` in the same
 /// folder, renamed over `<name>` at the end. No listing the app reads matches it (account
 /// folders are digits, copies and backups have fixed or parsed `.dat` names), and the next
@@ -303,7 +314,7 @@ impl Fs for LocalFs {
     #[cfg(windows)]
     fn game_running(&self) -> io::Result<bool> {
         use std::os::windows::process::CommandExt;
-        let out = std::process::Command::new("tasklist")
+        let out = std::process::Command::new(tasklist_path(std::env::var_os("SystemRoot"))?)
             .args(["/FI", &format!("IMAGENAME eq {PC_CLIENT_PROCESS}"), "/NH"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
@@ -731,6 +742,20 @@ mod tests {
         // Another process whose name merely contains it is not the client.
         assert!(!tasklist_lists("notosclient.exe  1 Console  1  1 K\r\n", PC_CLIENT_PROCESS));
         assert!(!tasklist_lists("osrsclient.exe  1 Console  1  1 K\r\n", PC_CLIENT_PROCESS));
+    }
+
+    #[test]
+    fn tasklist_is_the_system_one() {
+        let p = tasklist_path(Some(r"C:\Windows".into())).unwrap();
+        assert_eq!(p, Path::new(r"C:\Windows").join("System32").join("tasklist.exe"));
+        assert!(p.ends_with("System32/tasklist.exe"));
+    }
+
+    /// No `SystemRoot` is an error (callers read it as "running"), never a bare `tasklist`.
+    #[test]
+    fn tasklist_without_a_system_root_is_an_error() {
+        assert!(tasklist_path(None).is_err());
+        assert!(tasklist_path(Some("".into())).is_err());
     }
 
     /// `tasklist` still runs, and answers, with no console window of its own.

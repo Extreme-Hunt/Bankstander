@@ -31,13 +31,18 @@ const MAX_ICON_BYTES: u64 = 1 << 20;
 /// deadline for the whole of it, so a server that trickles bytes can't hold it open.
 fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(30))
-            .user_agent(USER_AGENT)
-            .build()
-    })
+    AGENT.get_or_init(|| build_agent(true))
+}
+
+/// The client's settings. Only tests pass `https_only = false`, to talk to a local server;
+/// the app never follows or requests a plain-http URL.
+fn build_agent(https_only: bool) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .https_only(https_only)
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .user_agent(USER_AGENT)
+        .build()
 }
 
 fn check_plausible(count: usize) -> Result<(), String> {
@@ -284,12 +289,12 @@ impl std::fmt::Display for IconError {
 
 /// Fetches item `id`'s PNG from RuneLite, with [`USER_AGENT`].
 pub fn fetch_icon(id: i32) -> Result<Vec<u8>, IconError> {
-    fetch_icon_at(&icon_url(id), ICON_DEADLINE)
+    fetch_icon_at(agent(), &icon_url(id), ICON_DEADLINE)
 }
 
-/// [`fetch_icon`] from `url`, the whole request within `deadline`.
-fn fetch_icon_at(url: &str, deadline: Duration) -> Result<Vec<u8>, IconError> {
-    icon_body(agent().get(url).timeout(deadline).call())
+/// [`fetch_icon`] from `url` with `agent`, the whole request within `deadline`.
+fn fetch_icon_at(agent: &ureq::Agent, url: &str, deadline: Duration) -> Result<Vec<u8>, IconError> {
+    icon_body(agent.get(url).timeout(deadline).call())
 }
 
 /// The PNG of an icon response; a 404 is [`IconError::NotFound`].
@@ -429,7 +434,7 @@ mod tests {
             let _ = (&s).write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
             agent
         });
-        let r = fetch_icon_at(&format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(10));
+        let r = fetch_icon_at(&build_agent(false), &format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(10));
         assert_eq!(r, Err(IconError::NotFound));
         assert_eq!(server.join().unwrap().as_deref(), Some(USER_AGENT));
     }
@@ -453,9 +458,20 @@ mod tests {
             }
         });
         let t = std::time::Instant::now();
-        let r = fetch_icon_at(&format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(1));
+        let r = fetch_icon_at(&build_agent(false), &format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(1));
         assert!(matches!(r, Err(IconError::Failed(_))), "{r:?}");
         assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+    }
+
+    /// The shared client refuses a plain-http URL before connecting to anything.
+    #[test]
+    fn the_client_is_https_only() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let r = fetch_icon_at(agent(), &format!("http://127.0.0.1:{port}/1.png"), Duration::from_secs(5));
+        assert!(matches!(r, Err(IconError::Failed(_))), "{r:?}");
+        assert!(listener.accept().is_err(), "the client connected over plain http");
     }
 
     #[test]

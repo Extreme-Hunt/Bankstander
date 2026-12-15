@@ -24,7 +24,7 @@ pub fn split_group(data: &[u8], file_count: usize) -> Result<Vec<Vec<u8>>, MenuE
         .filter(|&n| n <= data.len())
         .ok_or_else(|| format_err(format!("group trailer for {file_count} files in {chunks} chunks is past its end")))?;
     let body = data.len() - trailer;
-    let mut sizes = data[body..data.len() - 1].chunks_exact(4).map(|b| i32::from_be_bytes(b.try_into().unwrap()));
+    let mut sizes = data[body..data.len() - 1].as_chunks::<4>().0.iter().map(|b| i32::from_be_bytes(*b));
     // piece[chunk][file]; the running sum of the deltas is each piece's size.
     let mut pieces = Vec::with_capacity(chunks);
     let mut total = 0usize;
