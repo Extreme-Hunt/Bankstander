@@ -197,7 +197,7 @@ impl Layout {
 /// the sync folder's own `current/` or `osrs_backups/` (a desktop run pointed at those
 /// would nest a second `current/` and `osrs_backups/` inside), else the folder itself.
 pub fn sync_root_for(picked: &Path) -> PathBuf {
-    let inner = picked.file_name().is_some_and(|n| n == "current" || n == "osrs_backups");
+    let inner = picked.file_name().is_some_and(|n| n.eq_ignore_ascii_case("current") || n.eq_ignore_ascii_case("osrs_backups"));
     match picked.parent() {
         Some(parent) if inner && !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => picked.to_path_buf(),
@@ -237,6 +237,7 @@ mod tests {
         let root = Path::new("sync");
         assert_eq!(sync_root_for(&root.join("current")), root);
         assert_eq!(sync_root_for(&root.join("osrs_backups")), root);
+        assert_eq!(sync_root_for(&root.join("Current")), root, "a Windows picker may change the case");
         assert_eq!(sync_root_for(root), root);
         assert_eq!(sync_root_for(&root.join("current").join("pc-1")), root.join("current").join("pc-1"));
         assert_eq!(sync_root_for(&root.join("my current")), root.join("my current"));

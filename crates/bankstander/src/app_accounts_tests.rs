@@ -1892,4 +1892,9 @@ fn choosing_current_as_the_sync_folder_uses_its_parent() {
     assert_eq!(app(&h).sync.sync_dir_for_test(), Some(sync.as_path()));
     let note = format!("Using {}: {} is inside the sync folder.", sync.display(), picked.display());
     assert!(shown(&h, &note), "the note is shown");
+    let ctx = h.ctx.clone();
+    let none = None;
+    h.state_mut().as_mut().unwrap().sync.save_for_test(&ctx, &none);
+    h.run_steps(2);
+    assert!(!shown(&h, &note), "the note goes when a job starts");
 }

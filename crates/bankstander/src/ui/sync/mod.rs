@@ -922,6 +922,11 @@ impl SyncScreen {
     }
 
     fn run(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, action: Action) {
+        // The pick's own refresh doesn't come through here, so the note outlives it.
+        #[cfg(not(target_os = "android"))]
+        {
+            self.sync_dir_note = None;
+        }
         match action {
             Action::Open(target, layout) => {
                 let shown = self.describe(&target, &layout, true);
