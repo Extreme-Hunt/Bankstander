@@ -435,7 +435,11 @@ impl BankView {
             format!("The tag and its list of {} go; the items stay in the bank.", count_label(t.items.len(), "item")),
             "Saving backs up the file first; if the game rejects the change, restore the backup.".to_owned(),
         ];
-        let confirmed = widgets::confirm(ctx, &title, &lines, "Delete")?;
+        let confirmed = widgets::danger_dialog(ctx, "bank-delete-tag", &title, "Delete", true, |ui| {
+            for l in &lines {
+                ui.label(egui::RichText::new(l).color(theme::TEXT));
+            }
+        })?;
         self.pending = None;
         confirmed.then_some(Op::DeleteTag(i))
     }

@@ -266,6 +266,71 @@ fn quick_tap_on_chip_toggles_it() {
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
+/// Whether the button labelled `label` is enabled.
+fn button_enabled(h: &AppHarness, label: &str) -> bool {
+    !h.get_all_by_role_and_label(egui::accesskit::Role::Button, label).next().unwrap().accesskit_node().is_disabled()
+}
+
+fn to_sync(h: &mut AppHarness) {
+    h.run_steps(1);
+    h.get_by_label("Sync").click();
+    h.run_steps(3);
+    assert_eq!(app(h).screen, Screen::Sync);
+}
+
+#[test]
+fn save_disabled_without_changes() {
+    let mut h = harness("save-disabled", vec2(1000.0, 720.0));
+    to_sync(&mut h);
+    assert!(dirty(&h).is_empty());
+    assert!(!button_enabled(&h, "Save"), "nothing to save");
+    // Edit, then edit back by hand to the loaded bytes (no Discard).
+    let before = swaps(&h);
+    let first = before.lines[0].name.clone();
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    w.session.swaps_mut().unwrap().lines[0].name = format!("{first}x");
+    h.run_steps(2);
+    assert!(button_enabled(&h, "Save"), "an edit");
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    w.session.swaps_mut().unwrap().lines[0].name = first;
+    h.run_steps(2);
+    assert_eq!(swaps(&h), before);
+    assert_eq!(button_enabled(&h, "Save"), !dirty(&h).is_empty(), "Save follows dirty()");
+}
+
+#[test]
+fn cant_save_disables_the_save_button() {
+    let mut h = harness("cant-save", vec2(1000.0, 720.0));
+    to_sync(&mut h);
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    w.session.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
+    h.run_steps(2);
+    assert!(app(&h).ws.as_ref().unwrap().session.encode().is_err(), "the edit can't be encoded");
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_label_contains("Can't save:").next().is_some(), "the dialog says so");
+    // The dialog is drawn last, so its Save is the last one.
+    let save = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Save").last().unwrap();
+    assert!(save.accesskit_node().is_disabled(), "its Save is greyed");
+}
+
+#[test]
+fn discard_is_a_danger_dialog() {
+    let mut h = harness("discard-danger", vec2(1000.0, 720.0));
+    to_sync(&mut h);
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    w.session.swaps_mut().unwrap().lines[0].options.reverse();
+    h.run_steps(2);
+    assert!(!dirty(&h).is_empty());
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Discard").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Cancel").unwrap().accesskit_node().is_focused(), "Cancel has focus");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Cancel").is_none(), "closed");
+    assert!(!dirty(&h).is_empty(), "Enter cancelled");
+}
+
 #[test]
 fn dragging_a_chip_reorders_options() {
     let mut h = harness("drag", vec2(1000.0, 720.0));

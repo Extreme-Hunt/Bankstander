@@ -517,6 +517,22 @@ fn deleting_a_tag_asks_first() {
     assert!(tags(&h).iter().all(|t| t.name != "Thieving"));
 }
 
+#[test]
+fn delete_tag_enter_cancels() {
+    let mut h = bank_harness("bank-delete-enter", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let thieving = tag_centre(&h, "Thieving");
+    tap(&mut h, thieving, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Delete Thieving").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete Thieving?").is_some());
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete Thieving?").is_none(), "closed");
+    assert_eq!(tags(&h).len(), 6, "Enter cancelled");
+}
+
 /// The session's prefs, as edited so far (not saved).
 pub(super) fn session_prefs(h: &AppHarness) -> Prefs {
     match app(h).ws.as_ref().unwrap().session.prefs() {

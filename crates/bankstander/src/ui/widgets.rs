@@ -689,14 +689,14 @@ pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 pub(crate) const DIALOG_GAP: f32 = 12.0;
 const DIALOG_MARGIN: i8 = 16;
 
-/// The widest a [`confirm`] dialog's content gets on a screen `screen_w` wide: the
+/// The widest a [`confirm_choice`] dialog's content gets on a screen `screen_w` wide: the
 /// screen minus a gap on both sides and the frame's margins, at most 528.
 pub fn dialog_width(screen_w: f32) -> f32 {
     (screen_w - 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32)).clamp(0.0, 528.0)
 }
 
 /// The whole dialog's width (content and margins) on a screen `screen_w` wide: the
-/// screen less the side gap, as wide as a [`confirm`] dialog gets.
+/// screen less the side gap, as wide as a [`confirm_choice`] dialog gets.
 pub fn dialog_panel_width(screen_w: f32) -> f32 {
     dialog_width(screen_w) + 2.0 * DIALOG_MARGIN as f32
 }
@@ -704,26 +704,33 @@ pub fn dialog_panel_width(screen_w: f32) -> f32 {
 /// A dialog's inner margin.
 pub const DIALOG_PAD: f32 = DIALOG_MARGIN as f32;
 
-/// A modal with `lines`, a primary `confirm_label` button and Cancel. `Some(true)`
-/// when confirmed, `Some(false)` when cancelled or dismissed, `None` while open.
+/// A modal with `lines`, a primary button for `actions[0]` and plain ones for the
+/// rest, before Cancel. `Some(Some(i))` when `actions[i]` is pressed, `Some(None)`
+/// when cancelled or dismissed, `None` while open.
 ///
 /// It fits the screen: the title and lines wrap, and when the lines are taller than
 /// the room left they scroll while the title and buttons stay in view.
-pub fn confirm(ctx: &egui::Context, title: &str, lines: &[String], confirm_label: &str) -> Option<bool> {
-    confirm_choice(ctx, title, lines, &[confirm_label]).map(|c| c == Some(0))
+pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
+    confirm_choice_with(ctx, title, lines, actions, true, false)
 }
 
-/// [`confirm`] with several actions: `actions[0]` is the primary button, the rest
-/// plain buttons before Cancel. `Some(Some(i))` when `actions[i]` is pressed,
-/// `Some(None)` when cancelled or dismissed, `None` while open.
-pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
+/// [`confirm_choice`] with `can_confirm` (greys every action) and `danger` (`actions[0]`
+/// red, Cancel the default so Enter cancels; see [`danger_dialog`]).
+pub fn confirm_choice_with(
+    ctx: &egui::Context,
+    title: &str,
+    lines: &[String],
+    actions: &[&str],
+    can_confirm: bool,
+    danger: bool,
+) -> Option<Option<usize>> {
     dialog_choice(
         ctx,
         "widgets-confirm",
         title,
         actions,
-        true,
-        false,
+        can_confirm,
+        danger,
         scrolled(|ui| {
             for l in lines {
                 ui.label(egui::RichText::new(l).color(theme::TEXT));
@@ -734,7 +741,7 @@ pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], action
 
 /// A modal with a title, `body` (scrolled when taller than the screen allows), a
 /// primary `confirm_label` button (greyed unless `can_confirm`) and Cancel; as
-/// [`confirm`]. `id` tells dialogs apart.
+/// [`confirm_choice`]. `id` tells dialogs apart.
 pub fn dialog(
     ctx: &egui::Context,
     id: &str,
@@ -1546,7 +1553,7 @@ mod tests {
         let title = "Save to /storage/emulated/0/Documents/bankstander/a/very/deep/folder/current/u0-5555555555555555555/?";
         for _ in 0..4 {
             h.run(vec![], 0.1, |ui| {
-                confirm(ui.ctx(), title, &lines, "Save");
+                confirm_choice(ui.ctx(), title, &lines, &["Save"]);
             });
         }
         assert!(h.texts_off_screen().is_empty(), "{:?}", h.texts_off_screen());

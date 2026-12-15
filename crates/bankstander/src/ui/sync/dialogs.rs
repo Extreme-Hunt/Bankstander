@@ -289,6 +289,8 @@ impl SyncScreen {
                 button: "Restore",
                 action: Action::Restore { account: d.account, set },
                 alt: None,
+                can_confirm: true,
+                danger: false,
             });
         } else if closed {
             self.backups = None;
@@ -422,7 +424,7 @@ impl SyncScreen {
     pub(super) fn confirm_dialog(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
         let Some(c) = &self.confirm else { return };
         let actions: Vec<&str> = std::iter::once(c.button).chain(c.alt.as_ref().map(|a| a.0)).collect();
-        if let Some(choice) = widgets::confirm_choice(ctx, &c.title, &c.lines, &actions) {
+        if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, &actions, c.can_confirm, c.danger) {
             let c = self.confirm.take().unwrap();
             match choice {
                 Some(0) if matches!(c.action, Action::Discard) => {

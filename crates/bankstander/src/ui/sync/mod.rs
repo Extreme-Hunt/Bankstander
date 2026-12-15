@@ -315,6 +315,10 @@ struct Confirm {
     action: Action,
     /// A second way to go on, shown after the main button (before Cancel).
     alt: Option<(&'static str, Action)>,
+    /// False greys every button but Cancel (nothing to confirm).
+    can_confirm: bool,
+    /// The main button is red and Cancel the default (Enter cancels).
+    danger: bool,
 }
 
 struct Run {
@@ -927,6 +931,8 @@ impl SyncScreen {
                 button: "Discard and open",
                 action: Action::Open(target, layout),
                 alt: None,
+                can_confirm: true,
+                danger: true,
             });
         }
     }
@@ -1079,7 +1085,7 @@ impl SyncScreen {
         lines.push(PULL_BACKS_UP.into());
         let title = if found.conflicts.is_empty() { PULL_UNCHECKED_TITLE } else { PULL_CONFLICT_TITLE };
         let button = if matches!(op, SyncOp::PullPc) { "Pull PC" } else { "Pull" };
-        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None });
+        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None, can_confirm: true, danger: false });
     }
 
     /// The confirm for what the push dialog chose: every target and file, after the game
@@ -1124,8 +1130,10 @@ impl SyncScreen {
                 button: "Save and push",
                 action: Action::SaveThen(push.clone()),
                 alt: Some(("Push without them", Action::Sync(push))),
+                can_confirm: true,
+                danger: false,
             },
-            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None },
+            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None, can_confirm: true, danger: false },
         });
     }
 
@@ -1287,6 +1295,8 @@ impl SyncScreen {
             button: "Remove",
             action: Action::Remove(a),
             alt: None,
+            can_confirm: true,
+            danger: false,
         });
     }
 
@@ -1341,6 +1351,8 @@ impl SyncScreen {
             button: "Discard",
             action: Action::Discard,
             alt: None,
+            can_confirm: true,
+            danger: true,
         });
     }
 
@@ -1374,6 +1386,8 @@ impl SyncScreen {
             button: "Save",
             action: Action::Save,
             alt: None,
+            can_confirm: s.encode().is_ok(),
+            danger: false,
         });
     }
 
@@ -1801,7 +1815,7 @@ impl SyncScreen {
                         ui.label(RichText::new(format!("Unsaved: {}", names.join(", "))).color(theme::GOLD_INK));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if primary_if(ui, idle, "Save") {
+                        if primary_if(ui, idle && !dirty.is_empty(), "Save") {
                             let w = w.clone();
                             self.save_confirm(&w);
                         }
