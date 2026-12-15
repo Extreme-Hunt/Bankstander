@@ -68,7 +68,7 @@ pub fn discover(fs: &dyn Fs, l: &Layout) -> Discovered {
 
 /// By place, then numerically by id; no repeats.
 fn sort_accounts(v: &mut Vec<AccountId>) {
-    v.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+    v.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
     v.dedup();
 }
 

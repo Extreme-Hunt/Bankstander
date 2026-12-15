@@ -28,7 +28,7 @@ fn game_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refu
 /// sync folder is set; refused unless it is exactly `<sync folder>/<parent>/<key>` with a
 /// valid key (never the parent itself).
 fn sync_dir_to_delete(l: &Layout, a: &AccountId, parent: &Path, dir: PathBuf) -> Result<Option<PathBuf>, Refused> {
-    if l.sync_dir.as_os_str().is_empty() {
+    if !l.has_sync_dir() {
         return Ok(None);
     }
     let key = a.key();

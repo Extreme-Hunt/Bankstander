@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
+use osrs_sync::removed::{self, BringBack};
 use osrs_sync::retention::{self, Keep};
 use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, SaveTarget, StatusRow, Subject};
 
@@ -21,7 +22,7 @@ use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::{LabelLength, LabelSettings};
-use crate::session::{file_path, Session};
+use crate::session::{file_path, Session, Workspace};
 use crate::ui::theme::{self, RsFonts, DANGER as FAIL, SUCCESS as OK};
 use osrs_fonts::Face;
 use crate::ui::widgets;
@@ -41,7 +42,7 @@ const LOG_LEN: usize = 12;
 /// File operations running now (each job counts from its start until its thread ends).
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
-/// How many file operations run now; a restart waits for them (see `drafts`).
+/// How many file operations run now; a restart waits for them (see `restart`).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn jobs_running() -> usize {
     RUNNING.load(Ordering::SeqCst)
@@ -61,13 +62,6 @@ impl Drop for Running {
     fn drop(&mut self) {
         RUNNING.fetch_sub(1, Ordering::SeqCst);
     }
-}
-
-/// An open session and the layout its save uses (where `current/` and the backups are).
-#[derive(Debug, Clone)]
-pub struct Workspace {
-    pub session: Session,
-    pub layout: Layout,
 }
 
 /// Makes the `Fs` for a background job: root access on Android, plain files elsewhere.
@@ -116,21 +110,28 @@ fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()
 }
 
-/// What a confirmed dialog (or a button without one) runs.
+/// A pull or a push: what [`sync_op`] runs, on its own or after a save.
 #[derive(Debug, Clone)]
-enum Action {
+enum SyncOp {
     Pull,
     /// Push `src` to exactly the accounts `to` the confirm listed: phone accounts, or
     /// with `pc` the PC client's.
     Push { pc: bool, src: PushSource, to: Vec<AccountId> },
     #[cfg_attr(target_os = "android", allow(dead_code))]
     PullPc,
+}
+
+/// What a confirmed dialog (or a button without one) runs.
+#[derive(Debug, Clone)]
+enum Action {
+    Sync(SyncOp),
     Save,
     /// Drop the open session's unsaved changes (writes nothing), then read its files
     /// again: a run may have written them since they were loaded.
     Discard,
-    /// Save the open session, then (only if every write succeeded) run the push.
-    SaveThen(Box<Action>),
+    /// Save the open session, then (only if every write succeeded) run the pull or push
+    /// ("Save and push").
+    SaveThen(SyncOp),
     Open(SaveTarget, Layout),
     /// Restore the backups `set` into `account`'s copy in `current/`.
     Restore { account: AccountId, set: BackupSet },
@@ -169,7 +170,7 @@ impl Accounts {
     fn all(&self) -> Vec<AccountId> {
         let mut v = self.found.clone();
         v.extend(self.copies.iter().filter(|a| !self.found.contains(a)).cloned());
-        v.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+        v.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
         v
     }
 
@@ -177,7 +178,7 @@ impl Accounts {
     fn listed(&self) -> Vec<AccountId> {
         let mut v = self.all();
         v.extend(self.backups.iter().filter(|a| !v.contains(a)).cloned().collect::<Vec<_>>());
-        v.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+        v.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
         v
     }
 
@@ -374,10 +375,10 @@ enum Job {
     /// changed since the last sync, and those that couldn't be checked (or why nothing
     /// could be).
     PushChecked { dialog: PushDialog, found: Result<Checked, Refused> },
-    /// A pull (`Action::Pull` or `Action::PullPc`), and the copies it would replace
+    /// A pull (`SyncOp::Pull` or `SyncOp::PullPc`), and the copies it would replace
     /// although they changed since the last sync, and those that couldn't be checked (or
     /// why nothing could be).
-    PullChecked { action: Action, found: Result<Checked, Refused> },
+    PullChecked { op: SyncOp, found: Result<Checked, Refused> },
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -581,15 +582,12 @@ fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper) -> (Run,
 }
 
 /// Runs a pull or push.
-fn sync_op(fs: &dyn Fs, l: &Layout, a: Action) -> Result<Report, Refused> {
-    match a {
-        Action::Pull => osrs_sync::pull(fs, l, now()),
-        Action::Push { pc: false, src, to } => osrs_sync::push(fs, l, &src, &to, now()),
-        Action::Push { pc: true, src, to } => osrs_sync::push_pc(fs, l, &src, &to, now()),
-        Action::PullPc => osrs_sync::pull_pc(fs, l, now()),
-        Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) | Action::Restore { .. } | Action::Remove(_) => {
-            unreachable!("not a pull or push")
-        }
+fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp) -> Result<Report, Refused> {
+    match op {
+        SyncOp::Pull => osrs_sync::pull(fs, l, now()),
+        SyncOp::Push { pc: false, src, to } => osrs_sync::push(fs, l, &src, &to, now()),
+        SyncOp::Push { pc: true, src, to } => osrs_sync::push_pc(fs, l, &src, &to, now()),
+        SyncOp::PullPc => osrs_sync::pull_pc(fs, l, now()),
     }
 }
 
@@ -616,21 +614,18 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
     Job::Fonts(Run { title: "Refresh fonts".into(), at: stamp(), base: dir, result: Ok(report) }, result.ok())
 }
 
-fn big(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
+/// A [`widgets::button`], enabled only if `enabled`: whether it was clicked.
+fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button(ui, text)).clicked()
 }
 
-/// `big` with a fuller accessible name than its text.
-fn button_named(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> bool {
+/// [`button_if`] with a fuller accessible name than its text.
+fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button_named(ui, text, name)).clicked()
 }
 
-/// An enabled `big` with a fuller accessible name (inside a dialog, which is never busy).
-fn big_named(ui: &mut egui::Ui, text: &str, name: &str) -> bool {
-    widgets::button_named(ui, text, name).clicked()
-}
-
-fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
+/// A [`widgets::primary_button`], enabled only if `enabled`: whether it was clicked.
+fn primary_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::primary_button(ui, text)).clicked()
 }
 
@@ -863,7 +858,7 @@ impl SyncScreen {
             // Removed accounts are left out of every list, and read again with them.
             let mut problems = Vec::new();
             let removed_set = if has_sync_dir {
-                osrs_sync::removed::try_read(fs, &l).unwrap_or_else(|e| {
+                removed::try_read(fs, &l).unwrap_or_else(|e| {
                     // Shown, and every account is listed meanwhile; Pull and Push refuse to run.
                     problems.push(format!("Could not read removed-accounts.txt: {e}"));
                     Default::default()
@@ -881,7 +876,7 @@ impl SyncScreen {
             let copies = if has_sync_dir { kept(osrs_sync::accounts_with_copies(fs, &l)) } else { Vec::new() };
             let backups = if has_sync_dir { kept(osrs_sync::accounts_with_backups(fs, &l)) } else { Vec::new() };
             let mut removed: Vec<AccountId> = removed_set.iter().cloned().collect();
-            removed.sort_by(|a, b| (a.place, a.id.len(), &a.id).cmp(&(b.place, b.id.len(), &b.id)));
+            removed.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
             let names = names.then(|| {
                 let mut all = found.clone();
                 for a in copies.iter().chain(&backups).chain(&removed) {
@@ -964,7 +959,7 @@ impl SyncScreen {
                         run.title.push_str("; nothing pushed");
                         return Job::Saved { run, reloaded: None, pushed: None, revision };
                     }
-                    let result = sync_op(fs, &l, *next).map_err(Refusal::from);
+                    let result = sync_op(fs, &l, next).map_err(Refusal::from);
                     // The push may write the saved session's files (its game folder).
                     let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
                     let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
@@ -972,16 +967,16 @@ impl SyncScreen {
                     Job::Saved { run, reloaded, pushed: Some(pushed), revision }
                 });
             }
-            other => {
+            Action::Sync(op) => {
                 let Some(l) = self.known_layout() else { return };
-                let (label, title) = self.op_titles(&other);
+                let (label, title) = self.op_titles(&op);
                 // A pull may bring new accounts and names: read the names again after it.
-                self.names_next = matches!(other, Action::Pull | Action::PullPc);
+                self.names_next = matches!(op, SyncOp::Pull | SyncOp::PullPc);
                 // A pull writes copies and a push game folders: the open session's files
                 // may be among them.
                 let open = OpenAtStart::of(ws);
                 self.start(ctx, label, move |fs| {
-                    let result = sync_op(fs, &l, other).map_err(Refusal::from);
+                    let result = sync_op(fs, &l, op).map_err(Refusal::from);
                     let reread = open.and_then(|o| o.after(fs, &result));
                     Job::Ran(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread)
                 });
@@ -1000,17 +995,14 @@ impl SyncScreen {
     }
 
     /// The busy label and the Results title of a pull or push.
-    fn op_titles(&self, a: &Action) -> (&'static str, String) {
-        match a {
-            Action::Pull => ("Pulling…", "Pull".to_string()),
-            Action::Push { pc, src, to } => {
+    fn op_titles(&self, op: &SyncOp) -> (&'static str, String) {
+        match op {
+            SyncOp::Pull => ("Pulling…", "Pull".to_string()),
+            SyncOp::Push { pc, src, to } => {
                 let label = if *pc { "Pushing to the PC client…" } else { "Pushing…" };
                 (label, format!("{}{}", if *pc { "PC: " } else { "" }, self.push_summary(src, to.len())))
             }
-            Action::PullPc => ("Pulling from the PC client…", "Pull PC".to_string()),
-            Action::Save | Action::Discard | Action::SaveThen(_) | Action::Open(..) | Action::Restore { .. } | Action::Remove(_) => {
-                unreachable!("not a pull or push")
-            }
+            SyncOp::PullPc => ("Pulling from the PC client…", "Pull PC".to_string()),
         }
     }
 
@@ -1056,12 +1048,12 @@ impl SyncScreen {
     /// Pull or Pull PC: checks which copies of the accounts it pulls (found afresh, as the
     /// pull finds them) it would replace although they changed since the last sync; with
     /// nothing to say it pulls at once, else it asks first.
-    fn ask_pull(&mut self, ctx: &egui::Context, action: Action) {
+    fn ask_pull(&mut self, ctx: &egui::Context, op: SyncOp) {
         let Some(l) = self.known_layout() else { return };
-        let pc = matches!(action, Action::PullPc);
+        let pc = matches!(op, SyncOp::PullPc);
         self.start(ctx, CHECKING, move |fs| {
             let found = osrs_sync::pull_conflicts(fs, &l, pc);
-            Job::PullChecked { action, found }
+            Job::PullChecked { op, found }
         });
     }
 
@@ -1074,7 +1066,7 @@ impl SyncScreen {
 
     /// The confirm before a pull that replaces `found`'s copies changed since the last
     /// sync, or copies that could not be checked.
-    fn pull_confirm(&mut self, action: Action, found: &Checked) {
+    fn pull_confirm(&mut self, op: SyncOp, found: &Checked) {
         let mut lines: Vec<String> = found
             .conflicts
             .iter()
@@ -1083,8 +1075,8 @@ impl SyncScreen {
         lines.extend(self.unchecked_lines(found));
         lines.push(PULL_BACKS_UP.into());
         let title = if found.conflicts.is_empty() { PULL_UNCHECKED_TITLE } else { PULL_CONFLICT_TITLE };
-        let button = if matches!(action, Action::PullPc) { "Pull PC" } else { "Pull" };
-        self.confirm = Some(Confirm { title: title.into(), lines, button, action, alt: None });
+        let button = if matches!(op, SyncOp::PullPc) { "Pull PC" } else { "Pull" };
+        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None });
     }
 
     /// The confirm for what the push dialog chose: every target and file, after the game
@@ -1121,16 +1113,16 @@ impl SyncScreen {
             }
         }
         let title = format!("{}?", self.push_summary(&src, to.len()));
-        let push = Action::Push { pc: d.pc, src, to };
+        let push = SyncOp::Push { pc: d.pc, src, to };
         self.confirm = Some(match unsaved {
             Some(_) => Confirm {
                 title,
                 lines,
                 button: "Save and push",
-                action: Action::SaveThen(Box::new(push.clone())),
-                alt: Some(("Push without them", push)),
+                action: Action::SaveThen(push.clone()),
+                alt: Some(("Push without them", Action::Sync(push))),
             },
-            None => Confirm { title, lines, button: "Push", action: push, alt: None },
+            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None },
         });
     }
 
@@ -1305,16 +1297,15 @@ impl SyncScreen {
         dirty
     }
 
-    /// Removes `a` from the app (`remove`) or brings it back, in a job: only
-    /// `removed-accounts.txt` in the sync folder is written (through root on the phone).
-    /// Every outcome is shown in Results and the accounts are read again; a clean open
-    /// session on a removed account is closed (see `poll`).
+    /// Removes `a` from the app (`remove`) or brings it back, in a job
+    /// (`osrs_sync::removed::{remove, bring_back}`): only `removed-accounts.txt` in the
+    /// sync folder is written (through root on the phone). Every outcome is shown in
+    /// Results and the accounts are read again; a clean open session on a removed account
+    /// is closed (see `poll`).
     ///
-    /// Bringing one back under "The last N" first checks its backups: if N would delete
-    /// some, the retention confirm asks (`RetentionAsk` with `back`), and only its
-    /// "Delete old backups" brings it back, with `confirmed` the backups it listed, which
-    /// are then deleted. Cancel leaves it removed. A setting that can't be read or says
-    /// nothing valid leaves it removed too, and Results says why.
+    /// Bringing one back under "The last N" may ask first: the retention confirm
+    /// (`RetentionAsk` with `back`), and only its "Delete old backups" brings it back,
+    /// with `confirmed` the backups it listed. Cancel leaves it removed.
     fn start_removal(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, remove: bool, confirmed: Option<Vec<PathBuf>>) {
         if remove && self.refuse_remove_if_unsaved(ws, &a) {
             return;
@@ -1325,59 +1316,16 @@ impl SyncScreen {
         let title = format!("{verb} {name}");
         self.names_next = false;
         self.start(ctx, busy, move |fs| {
-            let run = |report: Report| Run { title: title.clone(), at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
-            // Bringing back reads the setting strictly, for its check and its confirm alike: a
-            // setting that can't be read is no reason to skip the confirm (the next run might
-            // read it and prune).
-            let keep = if remove || !fs.root_ok() {
-                retention::read(fs, &l)
-            } else {
-                match retention::try_read(fs, &l) {
-                    Ok(keep) => keep,
-                    Err(e) => {
-                        let mut r = Report::default();
-                        r.fail(format!("Could not read {}: {e}; {name} is still removed", retention::FILE));
-                        return Job::Removed(run(r), a, false);
-                    }
-                }
-            };
-            if !remove && confirmed.is_none() && fs.root_ok() {
-                match retention::preview_in(fs, &l, keep, retention::Scope::Account(&a)) {
-                    Ok(doomed) if doomed.is_empty() => {}
-                    Ok(doomed) => return Job::RetentionAsk { keep, doomed, back: Some(a) },
-                    Err(e) => {
-                        let mut r = Report::default();
-                        r.fail(format!("{e}; {name} is still removed"));
-                        return Job::Removed(run(r), a, false);
-                    }
-                }
+            let run = |report: Report| Run { title, at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
+            if remove {
+                let report = removed::remove(fs, &l, &a);
+                let now_removed = report.op_failures() == 0;
+                return Job::Removed(run(report), a, now_removed);
             }
-            let result = if !fs.root_ok() {
-                Err(osrs_sync::NO_ROOT.to_string())
-            } else {
-                osrs_sync::removed::set_removed(fs, &l, &a, remove).map_err(|e| format!("Could not write removed-accounts.txt: {e}"))
-            };
-            let now_removed = remove && result.is_ok();
-            let report = match result {
-                Ok(()) if remove => {
-                    let mut r = Report::default();
-                    r.ok(format!("{name} is removed. Nothing was deleted."));
-                    r
-                }
-                Ok(()) => {
-                    let mut r = Report::default();
-                    r.ok(format!("{name} is back."));
-                    let shown = confirmed.unwrap_or_default();
-                    retention::delete_listed(fs, &l, keep, retention::Scope::Account(&a), &shown, &mut r);
-                    r
-                }
-                Err(text) => {
-                    let mut r = Report::default();
-                    r.fail(text);
-                    r
-                }
-            };
-            Job::Removed(run(report), a, now_removed)
+            match removed::bring_back(fs, &l, &a, confirmed.as_deref()) {
+                BringBack::Ask { keep, doomed } => Job::RetentionAsk { keep, doomed, back: Some(a) },
+                BringBack::Done(report) => Job::Removed(run(report), a, false),
+            }
         });
     }
 
@@ -1594,18 +1542,18 @@ impl SyncScreen {
                     Ok(f) => self.push_confirm(dialog, ws, &f),
                     Err(r) => {
                         let (src, to) = Self::push_choice(&dialog);
-                        let (_, title) = self.op_titles(&Action::Push { pc: dialog.pc, src, to });
+                        let (_, title) = self.op_titles(&SyncOp::Push { pc: dialog.pc, src, to });
                         self.refuse(title, Refusal::Sync(r));
                     }
                 }
                 refresh = false;
             }
-            Job::PullChecked { action, found } => {
+            Job::PullChecked { op, found } => {
                 match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
-                    Ok(f) if f.is_empty() => self.run(ctx, ws, action),
-                    Ok(f) => self.pull_confirm(action, &f),
+                    Ok(f) if f.is_empty() => self.run(ctx, ws, Action::Sync(op)),
+                    Ok(f) => self.pull_confirm(op, &f),
                     Err(r) => {
-                        let (_, title) = self.op_titles(&action);
+                        let (_, title) = self.op_titles(&op);
                         self.refuse(title, Refusal::Sync(r));
                     }
                 }
@@ -1758,19 +1706,19 @@ impl SyncScreen {
                     if let Some(id) = items.menus.available.filter(|_| items.menus.busy.is_none()) {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(crate::menus::offer(id)).color(theme::TEXT));
-                            if big(ui, true, "Update menus") {
+                            if button_if(ui, true, "Update menus") {
                                 out.refresh_menus = true;
                             }
                         });
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if big(ui, !items.busy, "Refresh item list") {
+                        if button_if(ui, !items.busy, "Refresh item list") {
                             out.refresh_items = true;
                         }
-                        if big(ui, idle, "Refresh fonts") {
+                        if button_if(ui, idle, "Refresh fonts") {
                             self.refresh_fonts(&ctx);
                         }
-                        if big(ui, items.menus.busy.is_none(), "Refresh menus") {
+                        if button_if(ui, items.menus.busy.is_none(), "Refresh menus") {
                             out.refresh_menus = true;
                         }
                     });
@@ -1798,7 +1746,7 @@ impl SyncScreen {
             ui.add_space(GAP);
             ui.horizontal_wrapped(|ui| {
                 widgets::muted(ui, crate::BUILD_LABEL);
-                if big(ui, true, "Licences") {
+                if button_if(ui, true, "Licences") {
                     self.licences = true;
                 }
             });
@@ -1850,11 +1798,11 @@ impl SyncScreen {
                         ui.label(RichText::new(format!("Unsaved: {}", names.join(", "))).color(theme::GOLD_INK));
                     }
                     ui.horizontal_wrapped(|ui| {
-                        if primary(ui, idle, "Save") {
+                        if primary_if(ui, idle, "Save") {
                             let w = w.clone();
                             self.save_confirm(&w);
                         }
-                        if big(ui, idle && !dirty.is_empty(), "Discard") {
+                        if button_if(ui, idle && !dirty.is_empty(), "Discard") {
                             let w = w.clone();
                             self.discard_confirm(&w);
                         }
@@ -1870,7 +1818,7 @@ impl SyncScreen {
             #[cfg(not(target_os = "android"))]
             {
                 ui.separator();
-                if big(ui, idle, "Open folder…") {
+                if button_if(ui, idle, "Open folder…") {
                     self.open_folder_dialog(&ctx, ws);
                 }
             }
@@ -1908,15 +1856,15 @@ impl SyncScreen {
             let has_backups = self.accounts.backups.contains(&a);
             ui.horizontal_wrapped(|ui| {
                 if found {
-                    game = button_named(ui, idle, "Game folder", &format!("Open {label} game folder"));
+                    game = named_button_if(ui, idle, "Game folder", &format!("Open {label} game folder"));
                 }
                 if !only_backups {
-                    copy = button_named(ui, idle, "Copy in current/", &format!("Open {label} copy"));
+                    copy = named_button_if(ui, idle, "Copy in current/", &format!("Open {label} copy"));
                 }
                 if has_backups {
-                    backups = button_named(ui, idle, "Backups…", &format!("Show backups of {label}"));
+                    backups = named_button_if(ui, idle, "Backups…", &format!("Show backups of {label}"));
                 }
-                remove = button_named(ui, idle, "Remove…", &format!("Remove {label}"));
+                remove = named_button_if(ui, idle, "Remove…", &format!("Remove {label}"));
             });
             if backups {
                 self.ask_backups(ctx, a);
@@ -1956,7 +1904,7 @@ impl SyncScreen {
                     ui.add_space(2.0);
                     ui.label(RichText::new(&label).color(theme::TEXT));
                     ui.horizontal_wrapped(|ui| {
-                        if button_named(ui, idle, "Bring back", &format!("Bring back {label}")) {
+                        if named_button_if(ui, idle, "Bring back", &format!("Bring back {label}")) {
                             back = Some(a.clone());
                         }
                     });
@@ -2052,7 +2000,7 @@ impl SyncScreen {
                     });
                     ui.add_space(4.0);
                 }
-                if big(ui, idle, "Refresh") {
+                if button_if(ui, idle, "Refresh") {
                     let ctx = ui.ctx().clone();
                     self.refresh_accounts(&ctx);
                 }
@@ -2075,7 +2023,7 @@ impl SyncScreen {
                         Some(d) => ui.label(RichText::new(d.display().to_string()).color(theme::TEXT)),
                         None => ui.label(RichText::new("not chosen").color(FAIL)),
                     };
-                    if big(ui, idle, "Choose…") && self.ask_sync_dir() {
+                    if button_if(ui, idle, "Choose…") && self.ask_sync_dir() {
                         // Its copies are push sources. The note outlives this refresh only.
                         let note = self.sync_dir_note.take();
                         self.refresh_accounts(&ctx);
@@ -2083,10 +2031,10 @@ impl SyncScreen {
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
-                    if big(ui, idle, "Pull PC") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
-                        self.ask_pull(&ctx, Action::PullPc);
+                    if button_if(ui, idle, "Pull PC") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
+                        self.ask_pull(&ctx, SyncOp::PullPc);
                     }
-                    if big(ui, idle, "Push PC…") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
+                    if button_if(ui, idle, "Push PC…") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
                         self.open_push(true);
                     }
                 });
@@ -2101,10 +2049,10 @@ impl SyncScreen {
     /// Pull and Push… (the phone).
     fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idle: bool) {
         ui.horizontal_wrapped(|ui| {
-            if big(ui, idle, "Pull") {
-                self.ask_pull(ctx, Action::Pull);
+            if button_if(ui, idle, "Pull") {
+                self.ask_pull(ctx, SyncOp::Pull);
             }
-            if big(ui, idle, "Push…") {
+            if button_if(ui, idle, "Push…") {
                 self.open_push(false);
             }
         });
@@ -2148,7 +2096,7 @@ impl SyncScreen {
                     }
                 }
                 let chosen = edit.keep();
-                if big(ui, idle && chosen.is_some_and(|k| k != saved), "Apply") {
+                if button_if(ui, idle && chosen.is_some_and(|k| k != saved), "Apply") {
                     apply = chosen;
                 }
                 self.keep_edit = (edit != KeepEdit::of(saved)).then_some(edit);
@@ -2212,7 +2160,7 @@ impl SyncScreen {
                 match &run.result {
                     Err(r) => {
                         ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
-                        if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && big(ui, idle, FORCE_BUTTON) {
+                        if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
                             ask_force = true;
                         }
                     }
@@ -2311,7 +2259,7 @@ impl SyncScreen {
 
     /// Starts pushing `src` to the phone accounts `to`, as a confirmed push does.
     pub(crate) fn push_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, src: PushSource, to: Vec<AccountId>) {
-        self.run(ctx, ws, Action::Push { pc: false, src, to });
+        self.run(ctx, ws, Action::Sync(SyncOp::Push { pc: false, src, to }));
     }
 
     /// The next folder pick answers `dir` instead of opening the dialog.

@@ -66,6 +66,13 @@ pub struct Session {
     unread: HashSet<FileKind>,
 }
 
+/// An open session and the layout its save uses (where `current/` and the backups are).
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub session: Session,
+    pub layout: Layout,
+}
+
 /// A new revision, never given out before in this run.
 fn next_revision() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);

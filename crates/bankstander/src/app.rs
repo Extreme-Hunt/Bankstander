@@ -19,7 +19,8 @@ use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::picker::Items;
 use crate::ui::swaps::SwapsView;
-use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, Outcome, SyncScreen, Workspace};
+use crate::session::Workspace;
+use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, Outcome, SyncScreen};
 use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.

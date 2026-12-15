@@ -14,6 +14,8 @@ pub(crate) mod icons;
 pub(crate) mod menus;
 pub(crate) mod native_bus;
 pub(crate) mod notices;
+#[cfg(any(target_os = "android", test))]
+mod restart;
 pub(crate) mod session;
 pub(crate) mod swaps_state;
 pub(crate) mod text_input;
@@ -94,7 +96,8 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         log::warn!("a new activity in a running process: restarting the app");
         // Unsaved edits are drafted, and a running file operation (a save, say) may end.
         // The user leaving (Destroy) meanwhile means no restart: the app just ends.
-        let restart = drafts::before_restart_installed(|d| {
+        let busy = || ui::sync::jobs_running() > 0;
+        let restart_app = restart::before_restart_installed(busy, |d| {
             use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
             // Answers Android's lifecycle calls; nothing is drawn, and nothing of the
             // half-started app is touched. Taps meanwhile are read and left unhandled,
@@ -112,7 +115,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
             }
             gone
         });
-        if restart {
+        if restart_app {
             android::restart(&app);
         }
         std::process::exit(0);

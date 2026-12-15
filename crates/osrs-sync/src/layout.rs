@@ -88,6 +88,12 @@ impl AccountId {
         Some(l.users_root(self.place)?.join(&self.id))
     }
 
+    /// How accounts are listed: by place, then by id as a number (a shorter id first,
+    /// then equal lengths in order); unlike the derived `Ord`, which compares ids as text.
+    pub fn order_key(&self) -> (Place, usize, &str) {
+        (self.place, self.id.len(), &self.id)
+    }
+
     /// The last 4 digits of the id, e.g. `5555`.
     pub fn short_id(&self) -> &str {
         &self.id[self.id.len().saturating_sub(4)..]
@@ -150,6 +156,12 @@ impl Layout {
             u10_users: PathBuf::from(U10_USERS),
             pc_users,
         }
+    }
+
+    /// Whether a sync folder is known: an empty `sync_dir` means none was chosen yet (the
+    /// desktop before one is), and then nothing in it may be read or written.
+    pub fn has_sync_dir(&self) -> bool {
+        !self.sync_dir.as_os_str().is_empty()
     }
 
     pub fn users_root(&self, p: Place) -> Option<&Path> {

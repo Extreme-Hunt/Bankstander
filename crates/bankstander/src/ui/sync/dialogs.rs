@@ -266,7 +266,7 @@ impl SyncScreen {
                 let rows = egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min));
                 ui.scope_builder(rows, |ui| {
                     ui.add_space(gap);
-                    if big_named(ui, &r.time, &format!("Restore from {}", r.time)) {
+                    if widgets::button_named(ui, &r.time, &format!("Restore from {}", r.time)).clicked() {
                         chosen = Some(i);
                     }
                     for f in &r.files {

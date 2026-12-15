@@ -63,6 +63,13 @@ pub enum Subject {
     /// operation made is not among the newest N by the instants their names say, so the
     /// clock looks set back (pruning would delete it next time).
     PruneSkipped { account: AccountId, kind: FileKind },
+    /// `account` was removed from the app (`removed-accounts.txt`, see `removed`).
+    Removed { account: AccountId },
+    /// The removed `account` was brought back.
+    BroughtBack { account: AccountId },
+    /// Bringing back `account` was refused: `why` (a setting or a check that failed), and
+    /// it stays removed.
+    StillRemoved { account: AccountId, why: String },
 }
 
 impl Subject {
@@ -125,6 +132,9 @@ impl Subject {
                 label(account),
                 kind.file_name()
             ),
+            Subject::Removed { account } => format!("{} is removed. Nothing was deleted.", label(account)),
+            Subject::BroughtBack { account } => format!("{} is back.", label(account)),
+            Subject::StillRemoved { account, why } => format!("{why}; {} is still removed", label(account)),
             Subject::Restored { account, files, at } => format!(
                 "{}: restored {} from {} to current/{}/. Push to put them in the game.",
                 label(account),
@@ -243,6 +253,13 @@ impl Report {
     /// Whether a Save, Pull, Push or Restore succeeded is decided by these alone.
     pub fn op_failures(&self) -> usize {
         self.failures - self.prune_failures - self.record_failures
+    }
+    /// A failed item about `subject` (see [`ReportLine::about`]); it is logged too.
+    pub(crate) fn fail_about(&mut self, subject: Subject, base: &Path) {
+        let line = ReportLine::about(false, subject, base);
+        log::warn!("{}", line.text);
+        self.failures += 1;
+        self.lines.push(line);
     }
     /// A failed item whose text holds what the user typed: `logged`, without it, is
     /// logged instead.

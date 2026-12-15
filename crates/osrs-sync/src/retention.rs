@@ -68,7 +68,7 @@ impl Keep {
 
 /// Where the setting is kept, or `None` when no sync folder is known (then: Forever).
 fn file(l: &Layout) -> Option<PathBuf> {
-    (!l.sync_dir.as_os_str().is_empty()).then(|| l.sync_dir.join(FILE))
+    l.has_sync_dir().then(|| l.sync_dir.join(FILE))
 }
 
 /// Why [`try_read`] refuses a file that doesn't say a valid setting.
@@ -172,7 +172,7 @@ pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>
 /// Whether `b` may be deleted: a file directly in its account's `osrs_backups/<key>/`,
 /// in a known sync folder, whose name parses as exactly this backup.
 fn deletable(l: &Layout, b: &Backup) -> bool {
-    if l.sync_dir.as_os_str().is_empty() {
+    if !l.has_sync_dir() {
         return false;
     }
     let dir = l.backup_dir_for(&b.account);
@@ -302,7 +302,7 @@ pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
 /// age can't be told is kept. Only logged: they are in no listing the user sees.
 pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
     let dir = l.backup_dir_for(a);
-    if l.sync_dir.as_os_str().is_empty() || dir.parent() != Some(l.backups_root().as_path()) {
+    if !l.has_sync_dir() || dir.parent() != Some(l.backups_root().as_path()) {
         return;
     }
     let names = match fs.list_dir(&dir) {
