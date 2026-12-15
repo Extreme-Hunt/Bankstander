@@ -819,7 +819,7 @@ fn close_while_busy_waits_then_closes() {
     request_close(&mut h);
     assert!(viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose), "{:?}", viewport_commands(&h));
     h.run_steps(1);
-    assert!(h.query_by_label("Waiting for holding to finish…").is_some(), "the note");
+    assert!(h.query_by_label("Will close when this finishes: Holding…").is_some(), "the note");
     assert!(!viewport_commands(&h).contains(&egui::ViewportCommand::Close), "not closed yet");
     drop(held);
     let mut closed = false;
@@ -829,7 +829,7 @@ fn close_while_busy_waits_then_closes() {
         closed
     });
     h.run_steps(1);
-    assert!(h.query_by_label("Waiting for holding to finish…").is_none(), "note gone");
+    assert!(h.query_by_label("Will close when this finishes: Holding…").is_none(), "note gone");
 }
 
 /// With nothing running, the close goes through untouched.

@@ -193,7 +193,7 @@ Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
 On Windows the app writes its log (Info and above, never text you typed) to
 `%LOCALAPPDATA%\bankstander\log.txt`; at 1 MB it becomes `log.old.txt` and a new file
 starts. Closing the window while a job runs waits for the job: the top bar says
-"Waiting for <job> to finish…" and the window closes when it is done.
+"Will close when this finishes: <job>" and the window closes when it is done.
 
 ### Known limits
 

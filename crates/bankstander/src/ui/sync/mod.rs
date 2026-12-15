@@ -740,6 +740,7 @@ impl SyncScreen {
     }
 
     /// What the running job says it is doing ("Pulling…"), if one runs.
+    #[cfg(not(target_os = "android"))]
     pub fn job_label(&self) -> Option<&str> {
         self.job.as_ref().map(|(label, _)| label.as_str())
     }

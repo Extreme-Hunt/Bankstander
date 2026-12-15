@@ -495,6 +495,6 @@ Accessible names follow the labels.
 - README, Known limits: "No cloud backup: the sync folder is plain files, so for an off-device copy point a folder-sync app at `Documents/bankstander/` on the phone."
 
 **Desktop: closing, screen reader, log file (T9):**
-- Closing the window while a job runs is cancelled; the top bar shows "Waiting for <job> to finish…" (<job> is the job's busy line without its final "…", in lower case, e.g. "Waiting for pulling to finish…"), and the window closes by itself when the job ends. No question is asked. Android is unchanged.
+- Closing the window while a job runs is cancelled; the top bar shows "Will close when this finishes: <label>", with the job's busy line unchanged as <label> (e.g. "Will close when this finishes: Pushing to the PC client…"), and the window closes by itself when the job ends. No question is asked. Android is unchanged.
 - The Windows build exposes the UI to screen readers (AccessKit). The Android build still has none.
 - The Windows build logs Info and above to `%LOCALAPPDATA%\bankstander\log.txt`, beside the drafts folder; past 1 MB the file becomes `log.old.txt` (replacing an older one). The log never holds text the user typed.
