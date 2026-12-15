@@ -238,6 +238,7 @@ mod tests {
         assert_eq!(sync_root_for(&root.join("current")), root);
         assert_eq!(sync_root_for(&root.join("osrs_backups")), root);
         assert_eq!(sync_root_for(&root.join("Current")), root, "a Windows picker may change the case");
+        assert_eq!(sync_root_for(&root.join("OSRS_BACKUPS")), root);
         assert_eq!(sync_root_for(root), root);
         assert_eq!(sync_root_for(&root.join("current").join("pc-1")), root.join("current").join("pc-1"));
         assert_eq!(sync_root_for(&root.join("my current")), root.join("my current"));

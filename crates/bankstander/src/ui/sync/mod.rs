@@ -794,6 +794,10 @@ impl SyncScreen {
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
         let maker = self.fs.clone();
         self.error = None;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.sync_dir_note = None;
+        }
         let title = label.to_string();
         let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
         let running = Running::start();
@@ -922,11 +926,6 @@ impl SyncScreen {
     }
 
     fn run(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, action: Action) {
-        // The pick's own refresh doesn't come through here, so the note outlives it.
-        #[cfg(not(target_os = "android"))]
-        {
-            self.sync_dir_note = None;
-        }
         match action {
             Action::Open(target, layout) => {
                 let shown = self.describe(&target, &layout, true);
@@ -2065,8 +2064,10 @@ impl SyncScreen {
                         None => ui.label(RichText::new("not chosen").color(FAIL)),
                     };
                     if big(ui, idle, "Choose…") && self.ask_sync_dir() {
-                        // Its copies are push sources.
+                        // Its copies are push sources. The note outlives this refresh only.
+                        let note = self.sync_dir_note.take();
                         self.refresh_accounts(&ctx);
+                        self.sync_dir_note = note;
                     }
                 });
                 ui.horizontal_wrapped(|ui| {
