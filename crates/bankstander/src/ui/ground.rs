@@ -62,6 +62,8 @@ pub struct GroundView {
     add_search: ItemSearch,
     /// Why the last add was refused (shown under "+ Hide items").
     error: Option<String>,
+    /// Ctrl+F: the search field takes keyboard focus on its next draw.
+    pub(crate) focus_search: bool,
 }
 
 enum Op {
@@ -98,7 +100,10 @@ impl GroundView {
         });
         let margin = Margin { left: 10, right: 10, top: 8, bottom: 0 };
         Frame::new().inner_margin(margin).show(ui, |ui| {
-            text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
+            let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
+            if std::mem::take(&mut self.focus_search) {
+                r.request_focus();
+            }
             let needle = self.filter.trim().to_lowercase();
             let shown: Vec<usize> =
                 (0..hidden.len()).filter(|&i| needle.is_empty() || hidden[i].to_lowercase().contains(&needle)).collect();

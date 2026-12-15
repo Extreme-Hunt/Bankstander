@@ -440,9 +440,12 @@ impl App {
         let safe = insets::shrink(full, self.safe_area);
         widgets::set_safe_rect(ui.ctx(), safe);
         let back = self.begin_back(ui.ctx());
+        self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
         let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
+        self.apply(ui.ctx(), out);
+        let out = self.sync.confirm_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
@@ -464,6 +467,36 @@ impl App {
             }
         } else if std::mem::take(&mut self.close_when_idle) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Desktop keyboard shortcuts: Ctrl+S opens the save confirm, Ctrl+1..4 pick a screen
+    /// and Ctrl+F focuses the search field of Swaps or Ground items. Screens are not
+    /// switched, and the search not focused, while a dialog is open.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let (save, find, screen) = ctx.input_mut(|i| {
+            let save = i.consume_key(Modifiers::COMMAND, Key::S);
+            let find = i.consume_key(Modifiers::COMMAND, Key::F);
+            let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
+            let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k));
+            (save, find, screen)
+        });
+        if save {
+            self.sync.request_save(&self.ws);
+        }
+        if ctx.memory(|m| m.top_modal_layer().is_some()) {
+            return;
+        }
+        if let Some(n) = screen {
+            self.screen = Screen::ALL[n].0;
+        }
+        if find {
+            match self.screen {
+                Screen::Swaps => self.swaps_view.focus_search = true,
+                Screen::Ground => self.ground.focus_search = true,
+                Screen::Sync | Screen::Bank => {}
+            }
         }
     }
 

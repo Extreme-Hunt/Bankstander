@@ -913,3 +913,88 @@ fn close_when_idle_is_not_cancelled() {
     request_close(&mut h);
     assert!(!viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose));
 }
+
+/// One edit on the open session, so there is something to save.
+fn edit_swaps(h: &mut AppHarness) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.swaps_mut().unwrap().lines.remove(0);
+    h.run_steps(2);
+}
+
+fn ctrl(h: &mut AppHarness, key: egui::Key) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+    h.run_steps(3);
+}
+
+fn save_dialogs(h: &AppHarness) -> usize {
+    h.query_all_by_label_contains("Save to ").count()
+}
+
+#[test]
+fn ctrl_s_opens_the_save_confirm() {
+    let mut h = harness("ctrl-s", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    edit_swaps(&mut h);
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 1, "the save confirm is open");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+}
+
+#[test]
+fn ctrl_s_does_nothing_without_changes_or_in_a_dialog() {
+    let mut h = harness("ctrl-s-none", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 0, "no changes: nothing opens");
+    edit_swaps(&mut h);
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 1);
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 1, "still one dialog");
+}
+
+#[test]
+fn ctrl_s_does_nothing_while_busy() {
+    let mut h = harness("ctrl-s-busy", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    edit_swaps(&mut h);
+    let _held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 0);
+}
+
+#[test]
+fn ctrl_digits_switch_screens() {
+    let mut h = harness("ctrl-digits", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    for (key, screen) in [
+        (egui::Key::Num2, Screen::Swaps),
+        (egui::Key::Num3, Screen::Bank),
+        (egui::Key::Num4, Screen::Ground),
+        (egui::Key::Num1, Screen::Sync),
+    ] {
+        ctrl(&mut h, key);
+        assert_eq!(app(&h).screen, screen);
+    }
+}
+
+#[test]
+fn ctrl_f_focuses_search() {
+    use eframe::egui::accesskit::Role;
+    let mut h = harness("ctrl-f", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    // The search box is the only text field on Swaps and on Ground items.
+    let focused = |h: &AppHarness| h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().is_focused());
+    for (key, hint) in [(egui::Key::Num2, "swaps"), (egui::Key::Num4, "ground items")] {
+        ctrl(&mut h, key);
+        assert!(!focused(&h), "{hint}: not before Ctrl+F");
+        ctrl(&mut h, egui::Key::F);
+        assert!(focused(&h), "{hint}: Ctrl+F focuses the search");
+    }
+    for key in [egui::Key::Num3, egui::Key::Num1] {
+        ctrl(&mut h, key);
+        ctrl(&mut h, egui::Key::F);
+        assert!(!focused(&h), "Ctrl+F changes nothing on {key:?}");
+    }
+}

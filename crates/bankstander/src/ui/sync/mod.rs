@@ -1356,6 +1356,25 @@ impl SyncScreen {
         });
     }
 
+    /// Ctrl+S: opens the save confirm, as the Save button does (same conditions: nothing
+    /// running or open, and the session has changes). Otherwise does nothing.
+    pub(crate) fn request_save(&mut self, ws: &Option<Workspace>) {
+        let free = self.job.is_none()
+            && self.draft_ask.is_none()
+            && self.confirm.is_none()
+            && self.push.is_none()
+            && self.delete.is_none()
+            && self.backups.is_none()
+            && self.retention_ask.is_none()
+            && !self.force_close
+            && !self.licences;
+        if let (true, Some(w)) = (free, ws) {
+            if !w.session.dirty().is_empty() {
+                self.save_confirm(w);
+            }
+        }
+    }
+
     fn save_confirm(&mut self, w: &Workspace) {
         let s = &w.session;
         let mut lines = Vec::new();
@@ -1774,7 +1793,6 @@ impl SyncScreen {
         self.retention_dialog(&ctx);
         self.licences_dialog(&ctx);
         self.force_close_dialog(&ctx);
-        self.confirm_dialog(&ctx, ws, &mut out);
         out
     }
 

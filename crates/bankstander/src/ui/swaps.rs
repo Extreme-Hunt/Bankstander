@@ -182,6 +182,8 @@ pub struct SwapsView {
     state: SwapsState,
     lines: LineEditor,
     new_swap: NewSwap,
+    /// Ctrl+F: the search field takes keyboard focus on its next draw.
+    pub(crate) focus_search: bool,
     /// Where the scrolling list was drawn last frame (tests aim at it).
     #[cfg(test)]
     list_rect: Option<Rect>,
@@ -280,16 +282,19 @@ impl SwapsView {
         self.tabs(ui);
         ui.add_space(4.0);
         // Side by side when there is room (landscape), saving a row for the lines.
-        let search = |ui: &mut egui::Ui, filter: &mut String| {
-            text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
+        let search = |ui: &mut egui::Ui, filter: &mut String, focus: &mut bool| {
+            let r = text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
+            if std::mem::take(focus) {
+                r.request_focus();
+            }
         };
         if ui.available_width() >= WIDE_HEADER {
             ui.horizontal(|ui| {
-                search(ui, &mut self.state.filter);
+                search(ui, &mut self.state.filter, &mut self.focus_search);
                 widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
             });
         } else {
-            search(ui, &mut self.state.filter);
+            search(ui, &mut self.state.filter, &mut self.focus_search);
             ui.add_space(2.0);
             widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
         }
