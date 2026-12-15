@@ -9,13 +9,15 @@ Patterns learned on this project, to avoid repeating its mistakes.
   link the workspace (`-lgcc`), so never point this repo at it.
 - **`ANDROID_SDK_HOME` points at the old adb folder.** Unset it and set
   `ANDROID_USER_HOME` before sdkmanager or cargo-apk, or they write into `C:\Android`.
-- **`cargo apk build` needs `--lib`.** Without it cargo-apk also builds the desktop
-  binary and panics after signing.
+- **cargo-apk builds `bankstander-android`.** The APK's settings and the `cdylib` live
+  in that crate (2026-12-15); bankstander is only a library and the desktop binary.
+  (Before, `cargo apk build -p bankstander` needed `--lib`, or cargo-apk built the
+  desktop binary too and panicked after signing.)
 - **A rustc internal compiler error during const evaluation** (seen in `crc32fast` and
   `moxcms`) went away on a rerun. Retry once before digging.
 - **Desktop tests don't compile the Android code.** Moving code out of a module dropped
   an import only `#[cfg(target_os = "android")]` code used, and every desktop test
-  still passed. After touching Android paths, run `cargo apk check -p bankstander --lib`
+  still passed. After touching Android paths, run `cargo apk check -p bankstander-android`
   (the build environment from the README) before committing.
 - **Commit before building the APK.** The build label is the commit, with `-dirty`
   for uncommitted changes; an APK from a dirty tree can't be traced back.

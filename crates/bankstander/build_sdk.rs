@@ -3,7 +3,7 @@
 //! tests run on the host.
 
 /// The `target_sdk_version` in the `[package.metadata.android.sdk]` table of `manifest`
-/// (this crate's Cargo.toml).
+/// (the Cargo.toml of crates/bankstander-android, which cargo-apk builds).
 pub fn parse_target_sdk(manifest: &str) -> Result<u32, String> {
     manifest
         .lines()
@@ -21,7 +21,7 @@ pub fn platform_dir(names: &[String], target_sdk: u32) -> Result<String, String>
         Ok(want)
     } else {
         Err(format!(
-            "the Android SDK has no platform {want} (target_sdk_version in Cargo.toml); install it with `sdkmanager \"platforms;{want}\"`"
+            "the Android SDK has no platform {want} (target_sdk_version in bankstander-android's Cargo.toml); install it with `sdkmanager \"platforms;{want}\"`"
         ))
     }
 }

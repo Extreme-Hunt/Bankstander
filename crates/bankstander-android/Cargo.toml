@@ -1,0 +1,47 @@
+[package]
+name = "bankstander-android"
+# The APK's versionName and versionCode come from here: keep it equal to bankstander's.
+version = "0.1.0"
+edition = "2021"
+# Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
+publish = false
+
+# The Android native library, `libbankstander_android.so`, which cargo-apk packages.
+# It is its own crate so that host builds never link bankstander as a `cdylib`: on the
+# Windows GNU toolchain that one exported too many symbols for a DLL (PE allows 65,535).
+# On every other target this crate is empty.
+[lib]
+crate-type = ["cdylib"]
+
+# The app itself, `android_main` included; android-activity's `ANativeActivity_onCreate`
+# calls it.
+[target.'cfg(target_os = "android")'.dependencies]
+bankstander = { path = "../bankstander" }
+
+[package.metadata.android]
+package = "dev.bankstander.app"
+apk_name = "bankstander"
+build_targets = ["aarch64-linux-android"]
+# The launcher icon (relative to this crate): adaptive, with a one-colour layer for themed icons.
+resources = "res"
+
+# bankstander's build.rs reads target_sdk_version from here.
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[package.metadata.android.application]
+label = "Bankstander"
+icon = "@mipmap/ic_launcher"
+
+# Follow the device rotation (all four ways; the system rotation lock still applies).
+# Every configuration change (rotation, split screen, keyboard, display size, font
+# size and weight, dark mode, language, SIM...) is handled in place: NativeActivity is
+# never recreated, which would restart the app and lose unsaved edits. The app only
+# sees a new window size or scale, and redraws.
+[package.metadata.android.application.activity]
+orientation = "fullUser"
+config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|touchscreen|density|fontScale|fontWeightAdjustment|uiMode|colorMode|layoutDirection|locale|grammaticalGender|mcc|mnc"

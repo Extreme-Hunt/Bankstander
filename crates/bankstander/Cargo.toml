@@ -5,10 +5,10 @@ edition = "2021"
 # Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
 publish = false
 
+# The desktop binary, the tests and the Android library (crates/bankstander-android,
+# which also holds the APK's settings) all build on this library.
 [lib]
 name = "bankstander_app"
-# `cdylib` is the Android native library; `lib` feeds the desktop binary and tests.
-crate-type = ["lib", "cdylib"]
 
 [[bin]]
 name = "bankstander"
@@ -46,30 +46,3 @@ android_logger = "0.15"
 libc = "0.2"
 jni = "0.21"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "android-native-activity"] }
-
-[package.metadata.android]
-package = "dev.bankstander.app"
-apk_name = "bankstander"
-build_targets = ["aarch64-linux-android"]
-# The launcher icon (relative to this crate): adaptive, with a one-colour layer for themed icons.
-resources = "res"
-
-[package.metadata.android.sdk]
-min_sdk_version = 26
-target_sdk_version = 34
-
-[[package.metadata.android.uses_permission]]
-name = "android.permission.INTERNET"
-
-[package.metadata.android.application]
-label = "Bankstander"
-icon = "@mipmap/ic_launcher"
-
-# Follow the device rotation (all four ways; the system rotation lock still applies).
-# Every configuration change (rotation, split screen, keyboard, display size, font
-# size and weight, dark mode, language, SIM...) is handled in place: NativeActivity is
-# never recreated, which would restart the app and lose unsaved edits. The app only
-# sees a new window size or scale, and redraws.
-[package.metadata.android.application.activity]
-orientation = "fullUser"
-config_changes = "orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation|touchscreen|density|fontScale|fontWeightAdjustment|uiMode|colorMode|layoutDirection|locale|grammaticalGender|mcc|mnc"

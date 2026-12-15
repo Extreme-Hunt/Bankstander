@@ -1,5 +1,8 @@
 # Review fixes (2026-12-14) Implementation Plan
 
+> **Note (2026-12-15):** the Android library moved to its own crate. Where this plan says
+> `cargo apk check -p bankstander --lib`, run `cargo apk check -p bankstander-android` now.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: use superpowers:subagent-driven-development. Steps use checkbox (`- [ ]`) syntax.
 
 **Goal:** fix the bugs, risks and structural issues found by the second whole-codebase review of the osrs-sync editor (2026-12-14).

@@ -12,12 +12,14 @@ mod build_sdk;
 /// The exe's icon.
 const ICON: &str = "assets/icon/bankstander.ico";
 const JAVA_SRC: &str = "java/dev/bankstander/app/AndroidUi.java";
+/// The APK's manifest (the Android library crate), which holds `target_sdk_version`.
+const APK_MANIFEST: &str = "../bankstander-android/Cargo.toml";
 
 fn main() {
     println!("cargo:rerun-if-changed={JAVA_SRC}");
     println!("cargo:rerun-if-env-changed=JAVA_HOME");
     println!("cargo:rerun-if-env-changed=ANDROID_HOME");
-    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed={APK_MANIFEST}");
     println!("cargo:rerun-if-changed=build_sdk.rs");
     git_commit();
     windows_icon();
@@ -27,7 +29,7 @@ fn main() {
     let java_home = PathBuf::from(std::env::var_os("JAVA_HOME").expect("JAVA_HOME must point at a JDK"));
     let sdk = PathBuf::from(std::env::var_os("ANDROID_HOME").expect("ANDROID_HOME must point at the Android SDK"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
-    let manifest = std::fs::read_to_string("Cargo.toml").expect("reading Cargo.toml");
+    let manifest = std::fs::read_to_string(APK_MANIFEST).unwrap_or_else(|e| panic!("reading {APK_MANIFEST}: {e}"));
     let target_sdk = build_sdk::parse_target_sdk(&manifest).unwrap_or_else(|e| panic!("{e}"));
     let platform = build_sdk::platform_dir(&dir_names(&sdk.join("platforms")), target_sdk).unwrap_or_else(|e| panic!("{e}"));
     let tools = build_sdk::newest_build_tools(&dir_names(&sdk.join("build-tools"))).unwrap_or_else(|e| panic!("{e}"));

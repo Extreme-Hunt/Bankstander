@@ -12,7 +12,14 @@ Crates:
 - `osrs-js5`: reads the game's JS5 cache from OpenRS2 (containers, reference tables).
 - `osrs-menus`: the game menus (item, NPC and object options) built from that cache.
 - `osrs-fonts`: the RuneScape fonts built from that cache, as TTFs.
-- `bankstander`: the egui app (desktop binary + Android `cdylib`).
+- `bankstander`: the egui app (the desktop binary, and the library the phone app runs).
+- `bankstander-android`: the Android native library (`cdylib`) and the APK's settings;
+  empty on other targets, so desktop builds never link the app as a DLL.
+
+The icon is in `crates/bankstander/assets/icon/` (`bankstander.ico`, which `build.rs`
+links into the Windows exe with MinGW's `windres`; `window.png` for the window and its
+taskbar button; the SVG) and `crates/bankstander-android/res/` (the launcher's adaptive
+icon, with a one-colour layer for themed icons). `docs/icon/` shows where it came from.
 
 ## Desktop (Windows)
 
@@ -105,7 +112,7 @@ fetched or built again.
 ## Android
 
 Packaging: **cargo-apk** (NativeActivity, no Gradle). The APK holds one
-`arm64-v8a` library, `libbankstander_app.so`. The Sync screen shows the status and runs
+`arm64-v8a` library, `libbankstander_android.so`. The Sync screen shows the status and runs
 Pull and Push for every account on both profiles, and
 opens an account's game folder or its `current/<place>-<id>/` copy for editing; all
 file access goes through `su` (grant the root prompt), one root shell per job, in the
@@ -178,11 +185,12 @@ export JAVA_HOME="$LOCALAPPDATA\\Programs\\jdk-17.0.21.1+2"   # a JDK: build.rs 
 export CARGO_APK_RELEASE_KEYSTORE="$LOCALAPPDATA\\bankstander\\signing\\release.keystore"
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(cat "$LOCALAPPDATA/bankstander/signing/release.password")"
 
-cargo apk build -p bankstander --lib --release
+cargo apk check -p bankstander-android            # after touching Android-only code
+cargo apk build -p bankstander-android --release  # the signed APK
 ```
 
-`--lib` is required: without it cargo-apk also tries the desktop binary and
-panics ("Bin is not compatible with Cdylib") after signing.
+Build the `bankstander-android` crate, not `bankstander`: it holds the APK's settings
+(`[package.metadata.android]`) and is the library cargo-apk packages.
 
 Output: `target/release/apk/bankstander.apk`.
 

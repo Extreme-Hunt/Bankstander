@@ -6,6 +6,7 @@ fn main() -> eframe::Result<()> {
     bankstander_app::run_desktop()
 }
 
-// The Android app starts from `android_main` in the library.
+// The Android app starts from `android_main` in the library, which the Android library
+// crate (crates/bankstander-android) links into the APK's `.so`.
 #[cfg(target_os = "android")]
 fn main() {}
