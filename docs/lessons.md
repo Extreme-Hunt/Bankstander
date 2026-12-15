@@ -99,3 +99,23 @@ Patterns learned on this project, to avoid repeating its mistakes.
   review claim otherwise was a misread.
 - **The user may run an old APK.** When phone feedback shows UI that no longer exists,
   check the installed build label before debugging.
+
+## Build environment (2026-12-15)
+
+- **A pinned toolchain downloads on first use.** rustup treats `channel = "1.100.1"`
+  as a separate toolchain from `stable`, even when the versions match. In scripted runs,
+  set `RUSTUP_AUTO_INSTALL=0` and name the toolchain (`+…` or `RUSTUP_TOOLCHAIN`) so
+  nothing is installed behind the user's back.
+- **When MSVC is missing, test with GNU.** `cargo +stable-x86_64-pc-windows-gnu` with
+  llvm-mingw as linker runs every `--lib` suite. The editor's cdylib can't link that way
+  (PE allows at most 65,535 exports), and nothing replaces `cargo apk check`: say what
+  wasn't run.
+
+## Root shells (2026-12-15)
+
+- **A `su` child may ignore kill.** KernelSU can leave the root shell alive after
+  `Child::kill`. Never wait on it inline: give it a short bounded wait, then hand it to
+  a reaper thread, and treat the session as hung.
+- **Shell loops that grow `"$@"` are quadratic.** `set -- "$@" "$f"` per file took 21 s
+  for 5,000 files. Pass a glob's matches as arguments to a single `printf` and a single
+  `stat`, then pair the outputs in Rust.

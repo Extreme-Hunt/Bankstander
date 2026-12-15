@@ -6,20 +6,20 @@ The findings are in `.superpowers/review-2026-12-14/`, which git ignores.
 ## Review fixes (2026-12-14)
 
 - [x] T1 An unkillable root shell can't hang a job (KernelSU)
-- [ ] T2 Push and Pull validate swap files and account names up front
-- [ ] T3 Drafts: one per source, retried, out of Android backups
-- [ ] T4 Failed checks are errors everywhere; unreadable removed list
-- [ ] T5 Backup listings cost one root command per folder
-- [ ] T6 Backup and restore integrity
-- [ ] T7 Warn before Push or Pull overwrites changes since the last sync
-- [ ] T8 Sync folder guard, ignore rules and docs
-- [ ] T9 Desktop: wait for jobs on close, screen reader, log file
-- [ ] T10 Long backup lists stay fast and readable
-- [ ] T11 Hardening and reproducible builds
-- [ ] T12 Split ops.rs (no behaviour change)
-- [ ] T13 osrs-sync API: private modules, dead code, one wording owner
-- [ ] T14 Domain logic out of the UI, small structure fixes
-- [ ] T15 Final review and bookkeeping
+- [x] T2 Push and Pull validate swap files and account names up front
+- [x] T3 Drafts: one per source, retried, out of Android backups
+- [x] T4 Failed checks are errors everywhere; unreadable removed list
+- [x] T5 Backup listings cost one root command per folder
+- [x] T6 Backup and restore integrity
+- [x] T7 Warn before Push or Pull overwrites changes since the last sync
+- [x] T8 Sync folder guard, ignore rules and docs
+- [x] T9 Desktop: wait for jobs on close, screen reader, log file
+- [x] T10 Long backup lists stay fast and readable
+- [x] T11 Hardening and reproducible builds
+- [x] T12 Split ops.rs (no behaviour change)
+- [x] T13 osrs-sync API: private modules, dead code, one wording owner
+- [x] T14 Domain logic out of the UI, small structure fixes
+- [x] T15 Final review and bookkeeping
 
 Previous plan: [Review fixes (2026-12-09)](superpowers/plans/2026-12-09-review-fixes.md).
 The per-task ledgers (reviews, rulings, parked minors) are in `.superpowers/sdd/`, which
@@ -89,7 +89,7 @@ wave. R10 (clean the git history) is left for the controller.
   - A clock set back stops that file's prune.
   - Leftover backup temporary files are removed when the folder is pruned.
 
-**Still needs a device check (phone):**
+**Still needs a device check (phone), from R1 to R9:**
 - mksh and toybox behaviour: `set -C` and umask in mksh, toybox `stat -c %F/%C` output,
   and `chcon -h`.
 - A hung root command ends with a timeout on KernelSU Next.
@@ -102,3 +102,38 @@ wave. R10 (clean the git history) is left for the controller.
 - `remove_file` through `su`, for pruning and for a leftover temporary file.
 - Keep backups and Bring back on the phone's root listing (a missing folder versus a
   failed check).
+
+### Review fixes T1 to T15 (2026-12-15)
+
+All fourteen tasks are done and reviewed, and a final whole-branch review added one fix
+wave.
+
+- **Robustness:** a root shell KernelSU can't kill no longer hangs a job (T1). A
+  failed check is an error in status, Pull, Push and Delete (T4). Push and Pull check
+  swap files and account names before writing anything (T2).
+- **Data integrity:** drafts are kept per source, retried, and stored in
+  `no_backup` (T3). Restore makes no duplicate backups. Two operations in one second
+  get separate backup rounds. Backup names are parsed strictly (T6).
+- **New: changes since the last sync (T7).** `current/<key>/synced.txt` records what
+  each Pull, Push and game-folder Save left on both sides. Push warns before replacing
+  a game file that changed since then, and Pull asks before replacing a changed copy.
+  A file that can't be checked is named in the confirm.
+- **Speed:** a backup folder is listed with one root command (5,000 files in 0.55 s
+  instead of 21 s). Long backup lists draw only the visible rows (T5, T10).
+- **Desktop:** choosing `current/` as the sync folder uses its parent (T8). Closing
+  waits for a running job, AccessKit is on, and there is a log file (T9).
+- **Build:** the toolchain is pinned to 1.100.1, and `cargo deny check` passes, scoped
+  to the targets we ship. Lookups use absolute paths and HTTPS only (T11).
+- **Structure:** `ops.rs` is split. osrs-sync's modules are private, and report wording
+  has one owner (`Subject::text`). Remove and Bring back moved out of the UI (T12–T14).
+
+**Not verified on this machine:** Visual Studio was uninstalled on 2026-12-14, so tests
+ran under the GNU toolchain (`--lib` plus the integration tests). Before merging, run
+`cargo apk check -p bankstander --lib` and `cargo test --workspace` with MSVC.
+
+**Still needs a device check (phone, KernelSU Next):**
+- A hung root command ends the job with a timeout.
+- The folder listing script under mksh and toybox: `stat -c %F` type names, a symlink,
+  and a lone file that can't be checked.
+- Drafts land in `no_backup/drafts`, and old drafts in `drafts/` are still offered.
+- The Pull and Push warnings after editing in the game, and after a Save to the game.
