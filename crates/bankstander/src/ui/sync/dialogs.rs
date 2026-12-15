@@ -64,7 +64,10 @@ pub(super) struct BackupsDialog {
 }
 
 impl BackupsDialog {
+    /// Lists only the first round of each time: the game files' sets. The copy's sets
+    /// (a game save's second round, a pull's or a restore's) are not restore points.
     pub(super) fn new(account: AccountId, folder: String, sets: Vec<BackupSet>) -> Self {
+        let sets: Vec<BackupSet> = sets.into_iter().filter(|s| s.round == 1).collect();
         let rows = sets
             .iter()
             .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
@@ -233,8 +236,8 @@ impl SyncScreen {
     }
 
     /// The Backups list: each set, newest first, with its files; tapping one asks to
-    /// restore it. The app draws it on every screen (a save's toast opens it).
-    pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context) {
+    /// restore it to the game. The app draws it on every screen.
+    pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
         let Some(d) = &self.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
         let mut chosen = None;
@@ -254,7 +257,7 @@ impl SyncScreen {
                 if d.sets.is_empty() {
                     widgets::muted(ui, "No backups found.");
                 }
-                widgets::muted(ui, "Tap a time to restore its files to the copy in current/.");
+                widgets::muted(ui, "Tap a time to put those files back into the game.");
             },
             d.rows.len(),
             height,
@@ -278,23 +281,29 @@ impl SyncScreen {
         if let Some(i) = chosen {
             let d = self.backups.take().unwrap();
             let set = d.sets[i].clone();
-            let name = self.accounts.label(&d.account);
-            let mut lines = vec![format!("From {}:", set_time(&set))];
-            lines.extend(set.files.iter().map(|(k, _, size)| set_file(*k, *size)));
-            lines.push(RESTORE_BACKS_UP.into());
-            lines.push(RESTORE_NOT_GAME.into());
-            self.confirm = Some(Confirm {
-                title: format!("Restore these files to {name}'s copy in current/?"),
-                lines,
-                button: "Restore",
-                action: Action::Restore { account: d.account, set },
-                alt: None,
-                can_confirm: true,
-                danger: false,
-            });
+            self.ask_restore_to_game(ctx, ws, d.account, set);
         } else if closed {
             self.backups = None;
         }
+    }
+
+    /// The confirm before `set` (a backup of `a`'s game files) is put back into the game:
+    /// the files it holds, and that the game's current files are backed up first. If `a`
+    /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
+    /// restore" or Cancel.
+    pub(crate) fn ask_restore_to_game(&mut self, _ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+        let name = self.accounts.label(&a);
+        let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
+        lines.push(RESTORE_BACKS_UP.into());
+        let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
+        self.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
+            Some(w) => {
+                lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
+                let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
+                Confirm { title, lines, button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false }
+            }
+            None => Confirm { title, lines, button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false },
+        });
     }
 
     /// The confirm before a smaller N deletes backups: per account and file kind how many

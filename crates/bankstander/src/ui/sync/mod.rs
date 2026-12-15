@@ -33,7 +33,7 @@ mod dialogs;
 pub(crate) use dialogs::{set_time_calls, set_time_calls_reset};
 mod report;
 
-use dialogs::{backups_part, delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
+use dialogs::{backups_part, delete_row, set_time, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
 pub(crate) use report::line_text;
 use report::refusal_line;
 
@@ -106,9 +106,11 @@ impl FsMaker {
     }
 }
 
-/// The instant an operation runs at: backups are named in UTC.
+/// The instant an operation runs at: backups are named in UTC, to the second, so the
+/// instant is too (a save's `at` finds its own backups again, see `restore_save`).
 fn now() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now()
+    use chrono::SubsecRound;
+    chrono::Utc::now().trunc_subsecs(0)
 }
 
 /// A pull or a push: what [`sync_op`] runs, on its own or after a save.
@@ -134,8 +136,10 @@ enum Action {
     /// ("Save and push").
     SaveThen(SyncOp),
     Open(SaveTarget, Layout),
-    /// Restore the backups `set` into `account`'s copy in `current/`.
+    /// Restore the backups `set` into `account`'s copy and then into its game files.
     Restore { account: AccountId, set: BackupSet },
+    /// Save the open session, then (only if every write succeeded) the same restore.
+    SaveThenRestore { account: AccountId, set: BackupSet },
     /// Remove the account from the app (`removed-accounts.txt`); nothing is deleted.
     Remove(AccountId),
 }
@@ -215,15 +219,14 @@ pub(crate) const DRAFT_BUSY: &str = "Other unsaved edits are open. Save or disca
 pub(crate) const DRAFT_OLDER: &str = "A newer draft of this source is also kept. Discard this older one, or Cancel to keep both for the next start.";
 /// The start-up question's last line when none of the draft's files can be restored.
 pub(crate) const DRAFT_NOTHING: &str = "None of them can be restored.";
-/// After a restore, when the copy open in the editor was edited while it ran.
-const NOT_RELOADED: &str = "your open copy has unsaved edits and was not reloaded; Discard to see the restored files.";
+/// After a restore, when the session open in the editor was edited while it ran.
+const NOT_RELOADED: &str = "your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
 /// After a pull or push wrote files of the open session, which has unsaved edits.
 const NOT_RELOADED_RUN: &str =
     "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
 /// After a save, when the session was edited while it ran (on another screen).
 const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
-const RESTORE_BACKS_UP: &str = "The copy's current files are backed up first.";
-const RESTORE_NOT_GAME: &str = "Nothing is written to the game: push afterwards to put them there.";
+const RESTORE_BACKS_UP: &str = "The game's current files are backed up first.";
 
 const DELETE_WARNING: &str =
     "This can't be undone. The game makes a new folder with default settings the next time this account logs in here.";
@@ -372,9 +375,12 @@ enum Job {
     DeleteAsk { account: AccountId, plan: Result<(DeletePlan, [Option<DeletePart>; 3]), Refused> },
     /// An account's backup sets, listed afresh for the Backups list.
     BackupsListed { account: AccountId, folder: String, sets: Vec<BackupSet> },
-    /// A restore into this account's copy: its run, and its open copy read again (when
-    /// it was open with no unsaved changes and the restore wrote something).
-    Restored(Run, AccountId, Option<Box<Workspace>>),
+    /// A restore of a backup (made `at`, as shown) into this account's game files: its
+    /// run, and the open session of the account read again (`reloaded`, when the restore
+    /// went through) if it is still at `revision`, the one it was at when the restore began.
+    Restored { run: Run, account: AccountId, at: String, reloaded: Option<Box<Workspace>>, revision: u64 },
+    /// The backups of a save's account, listed to find the one the save made at `at`.
+    SaveBackupListed { account: AccountId, at: chrono::DateTime<chrono::Utc>, sets: Vec<BackupSet> },
     /// Removing this account from the app (or bringing it back): its run, and whether
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
@@ -509,6 +515,8 @@ pub struct SyncScreen {
     push: Option<PushDialog>,
     delete: Option<DeleteDialog>,
     backups: Option<BackupsDialog>,
+    /// "Save first" in the restore confirm: the restore that follows the save, if it works.
+    restore_after_save: Option<(AccountId, BackupSet)>,
     confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     force_close: bool,
@@ -670,6 +678,7 @@ impl SyncScreen {
             push: None,
             delete: None,
             backups: None,
+            restore_after_save: None,
             confirm: None,
             force_close: false,
             licences: false,
@@ -791,12 +800,18 @@ impl SyncScreen {
         }
     }
 
-    /// Opens `a`'s backups (a toast's Restore, until it restores that save directly), if
-    /// nothing runs.
-    pub(crate) fn show_backups(&mut self, ctx: &egui::Context, a: AccountId) {
-        if !self.busy() {
-            self.ask_backups(ctx, a);
+    /// A toast's Restore: finds the game files' backup of the save of `a` made `at` and
+    /// asks to restore it (see `ask_restore_to_game`), if nothing runs.
+    pub(crate) fn restore_save(&mut self, ctx: &egui::Context, a: AccountId, at: chrono::DateTime<chrono::Utc>) {
+        let Some(l) = self.known_layout() else { return };
+        if self.busy() {
+            return;
         }
+        let label = format!("Reading the backups of {}…", self.accounts.label(&a));
+        self.start(ctx, &label, move |fs| {
+            let sets = osrs_sync::list_backups(fs, &l, &a);
+            Job::SaveBackupListed { account: a, at, sets }
+        });
     }
 
     /// Asks to force close the game (a toast's Force close), if nothing runs.
@@ -1059,6 +1074,13 @@ impl SyncScreen {
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
+            Action::SaveThenRestore { account, set } => {
+                self.restore_after_save = Some((account, set));
+                self.run(ctx, ws, Action::Save);
+                if self.job.is_none() {
+                    self.restore_after_save = None;
+                }
+            }
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
@@ -1298,30 +1320,43 @@ impl SyncScreen {
         });
     }
 
-    /// The open session if it is `a`'s copy in `current/`.
-    fn open_copy_of<'w>(ws: &'w Option<Workspace>, a: &AccountId) -> Option<&'w Workspace> {
-        ws.as_ref().filter(|w| w.session.source.is_current_of(&w.layout, a))
-    }
-
-    /// Restores `set` into `a`'s copy in a job; refused (in Results) while that copy is
-    /// open with unsaved changes. A clean open copy is read again afterwards.
+    /// Restores `set` into `a`'s copy and then its game files, in a job (the game's files
+    /// are backed up first; refused while the game runs). The open session of `a` is read
+    /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
+    /// any (the confirm asked), are discarded with it.
     fn start_restore(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
         let title = format!("Restore {}", self.accounts.label(&a));
-        let open = Self::open_copy_of(ws, &a);
-        if open.is_some_and(|w| !w.session.dirty().is_empty()) {
-            self.refuse(title, Refusal::Unsaved(self.accounts.label(&a)));
-            return;
-        }
+        let (at, open) = (set_time(&set), Self::open_for(ws, &a));
+        let revision = open.map(|w| w.session.revision()).unwrap_or_default();
         let reload = open.map(|w| (w.session.source.clone(), w.layout.clone()));
         let Some(l) = self.known_layout() else { return };
         // The name may come from the restored preferences2.dat.
         self.names_next = true;
         self.start(ctx, "Restoring…", move |fs| {
-            let result = osrs_sync::restore(fs, &l, &a, &set, now()).map_err(Refusal::from);
-            let wrote = matches!(&result, Ok(r) if r.lines.iter().any(|x| matches!(x.subject, Some(Subject::Copied { .. }))));
-            let reloaded = reload.filter(|_| wrote).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
-            Job::Restored(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, a, reloaded)
+            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, now()).map_err(Refusal::from);
+            let reloaded = reload.filter(|_| result.is_ok()).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
+            let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
+            Job::Restored { run, account: a, at, reloaded, revision }
         });
+    }
+
+    /// The toast for a finished restore of `name`'s backup of `at`.
+    fn restore_toast(&self, run: &Run, name: &str, at: &str) -> Toast {
+        let label = |a: &AccountId| self.accounts.label(a);
+        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => {
+                // Only the phone can stop the game (root).
+                let actions = if self.phone { vec![("Force close", ToastAction::ForceClose)] } else { Vec::new() };
+                failed("Not restored: the game is running".into(), actions)
+            }
+            Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
+            Ok(rep) if rep.op_failures() > 0 => {
+                let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
+                failed(first, vec![("Details", ToastAction::ShowResults)])
+            }
+            Ok(_) => Toast { text: format!("Restored {name} from {at}"), kind: ToastKind::Ok, actions: Vec::new() },
+        }
     }
 
     /// Refuses the delete in Results if `a` is open with unsaved changes; true if so.
@@ -1525,6 +1560,7 @@ impl SyncScreen {
                 self.show_result = true;
             }
             Job::Saved { mut run, reloaded, pushed, revision, source, at } => {
+                let restore_next = self.restore_after_save.take().filter(|_| reloaded.is_some());
                 out.toasts.push(self.save_toast(&run, &source, at));
                 if let Some(new) = reloaded {
                     match ws.as_mut() {
@@ -1553,6 +1589,12 @@ impl SyncScreen {
                 if let Some(p) = pushed {
                     self.log.insert(0, p);
                     self.show_result = true;
+                }
+                // "Save first": the restore follows a save that went through, unless the
+                // session was edited again meanwhile (those edits are not asked about).
+                if let Some((a, set)) = restore_next.filter(|_| ws.as_ref().is_none_or(|w| w.session.dirty().is_empty())) {
+                    refresh = false;
+                    self.start_restore(ctx, ws, a, set);
                 }
             }
             Job::Opened { ws: new, revision, title } => match ws.as_ref() {
@@ -1588,14 +1630,17 @@ impl SyncScreen {
                 self.backups = Some(BackupsDialog::new(account, folder, sets));
                 refresh = false;
             }
-            Job::Restored(mut run, a, reloaded) => {
-                // Read again only if it is still that copy, still with no unsaved changes.
-                let open = Self::open_copy_of(ws, &a);
-                let still_clean = open.is_some_and(|w| w.session.dirty().is_empty());
+            Job::Restored { mut run, account: a, at, reloaded, revision } => {
+                out.toasts.push(self.restore_toast(&run, &self.accounts.label(&a), &at));
+                // Read again only if it is still that session, as it was when the restore began.
+                let open = Self::open_for(ws, &a);
                 match reloaded {
-                    Some(w) if still_clean => {
-                        if let Some(note) = self.replace(ws, *w, out) {
-                            fail_in(&mut run, note);
+                    Some(w) if open.is_some_and(|o| o.session.revision() == revision && o.session.source == w.session.source) => {
+                        let source = w.session.source.clone();
+                        match self.replace(ws, *w, out) {
+                            // Unsaved edits it replaced were discarded (the confirm asked).
+                            None => self.drafts.discarded(&source, revision),
+                            Some(note) => fail_in(&mut run, note),
                         }
                     }
                     // Edited while the restore ran: the edits stay, and Results says so.
@@ -1608,7 +1653,14 @@ impl SyncScreen {
                     _ => {}
                 }
                 self.log.insert(0, run);
-                self.show_result = true;
+            }
+            Job::SaveBackupListed { account, at, sets } => {
+                match osrs_sync::game_set_of(&sets, at) {
+                    Some(set) => self.ask_restore_to_game(ctx, ws, account, set.clone()),
+                    // Pruned by "Keep backups" since.
+                    None => out.toasts.push(Toast { text: "That backup is no longer kept".into(), kind: ToastKind::Failed, actions: Vec::new() }),
+                }
+                refresh = false;
             }
             Job::Removed(run, a, removed) => {
                 // A clean open session on a removed account is closed; one edited
@@ -2286,12 +2338,12 @@ impl SyncScreen {
         Box::new(tx)
     }
 
-    /// Finishes a restore of `a`'s copy with `report`, as the background job would,
-    /// having read the open copy again (as it does when that copy was clean at the start).
-    pub(crate) fn finish_restore_for_test(&mut self, a: AccountId, report: Report, reloaded: Workspace) {
+    /// Finishes a restore of `a` with `report`, as the background job would, having read
+    /// the open session again; it was at `revision` when the restore began.
+    pub(crate) fn finish_restore_for_test(&mut self, a: AccountId, report: Report, reloaded: Workspace, revision: u64) {
         let (tx, rx) = std::sync::mpsc::channel();
         let run = Run { title: format!("Restore {}", self.accounts.label(&a)), at: stamp(), base: reloaded.layout.sync_dir.clone(), result: Ok(report) };
-        tx.send(Job::Restored(run, a, Some(Box::new(reloaded)))).unwrap();
+        tx.send(Job::Restored { run, account: a, at: "2026-12-07 18:52:04".into(), reloaded: Some(Box::new(reloaded)), revision }).unwrap();
         self.job = Some(("Restoring…".into(), rx));
     }
 

@@ -1172,7 +1172,6 @@ fn backup_files(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<String> {
 }
 
 const MAIN_KEY: &str = "u0-5555555555555555555";
-const RESTORED: &str = "Test Main · u0: restored entryswaps.dat from 2026-12-07 18:52:04 to current/u0-5555555555555555555/. Push to put them in the game.";
 
 /// After a Pull, the main account has two backup sets and some names that are no
 /// backups; the accounts are read again, and its copy is open (clean).
@@ -1272,36 +1271,33 @@ fn backups_dialog_lists_and_confirms() {
     let copy_before: Vec<Option<Vec<u8>>> = FileKind::ALL.iter().map(|k| fs.get(&norm(&l.current_path(&main, *k)))).collect();
     press_label(&mut h, "Restore from 2026-12-07 18:52:04");
     h.run_steps(3);
-    assert!(shown(&h, "Restore these files to Test Main · u0's copy in current/?"));
-    assert!(shown(&h, "The copy's current files are backed up first."));
+    assert!(shown(&h, "Restore Test Main · u0's files from 2026-12-07 18:52:04 to the game?"));
+    assert!(shown(&h, "The game's current files are backed up first."));
+    assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS_ALT.len())), "the files in the set");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some());
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
     let copy_now: Vec<Option<Vec<u8>>> = FileKind::ALL.iter().map(|k| fs.get(&norm(&l.current_path(&main, *k)))).collect();
     assert_eq!(copy_now, copy_before);
     assert!(!results(&h).iter().any(|r| r.starts_with("Restore")));
-    // Again, and Restore.
+    // Again, and Restore: the game gets the files, after a backup of what it had.
     show_backups(&mut h, "Test Main · u0");
     press_label(&mut h, "Restore from 2026-12-07 18:52:04");
     h.run_steps(3);
-    let games: Vec<String> = four().iter().flat_map(|(a, _)| game_files(&fs, &l, a)).collect();
-    let game_bytes: Vec<Option<Vec<u8>>> = games.iter().map(|p| fs.get(p)).collect();
+    let game_swaps = game_file(&l, &main, FileKind::EntrySwaps);
+    let game_before = fs.get(&game_swaps).unwrap();
+    assert_ne!(game_before, SWAPS_ALT);
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
-    assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::EntrySwaps))).unwrap(), SWAPS_ALT);
-    assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::Preferences2))).unwrap(), prefs_named("Test Main"));
-    // The copy's old files were backed up first, and reported before the restore.
-    let old = copy_before[0].clone().unwrap();
-    assert!(backup_files(&fs, &l, &main).iter().any(|p| !p.ends_with("_20261206_100000.dat") && fs.get(p).unwrap() == old && p.contains("/entryswaps_")));
+    assert_eq!(fs.get(&game_swaps).unwrap(), SWAPS_ALT, "in the game");
+    assert_eq!(fs.get(&game_file(&l, &main, FileKind::Preferences2)).unwrap(), prefs_named("Test Main"));
+    assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::EntrySwaps))).unwrap(), SWAPS_ALT, "and in the copy");
+    // What the game had was backed up first.
+    assert!(backup_files(&fs, &l, &main).iter().any(|p| p.contains("/entryswaps_") && fs.get(p).unwrap() == game_before));
     assert_eq!(results(&h)[0], "Restore Test Main · u0");
     let lines = newest_run(&h);
-    // preferences2.dat already held the set's bytes: left alone, neither backed up nor written.
-    assert_eq!(lines[0], format!("Unchanged: preferences2.dat in current/{MAIN_KEY}/"), "{lines:#?}");
-    assert!(lines[1].starts_with(&format!("backed up entryswaps.dat -> osrs_backups/{MAIN_KEY}/entryswaps_")), "{lines:#?}");
-    assert_eq!(lines.last().unwrap(), RESTORED);
-    assert!(shown(&h, RESTORED));
-    // Never the game folders.
-    assert_eq!(games.iter().map(|p| fs.get(p)).collect::<Vec<_>>(), game_bytes);
+    assert!(lines.iter().any(|l| l.starts_with(&format!("backed up entryswaps.dat -> osrs_backups/{MAIN_KEY}/entryswaps_"))), "{lines:#?}");
+    assert!(shown(&h, "Restored Test Main · u0 from 2026-12-07 18:52:04"), "the toast");
     // The clean open copy was read again.
     let w = app(&h).ws.as_ref().expect("still open");
     assert!(w.session.source.is_current_of(&l, &main));
@@ -1309,8 +1305,23 @@ fn backups_dialog_lists_and_confirms() {
     assert!(w.session.dirty().is_empty());
 }
 
+/// The Backups list shows the game files' sets only: a set the copy's backup made (round
+/// 2 of a time) is not offered.
 #[test]
-fn restore_refused_with_unsaved_copy() {
+fn backups_list_hides_the_copys_sets() {
+    let (mut h, fs, l) = main_with_backups("acct-backups-rounds");
+    let main = AccountId::fixture(Place::U0);
+    fs.put(&backup_file(&l, &main, "entryswaps_20261207_185204_2.dat"), SWAPS);
+    show_backups(&mut h, "Test Main · u0");
+    let rows: Vec<String> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).collect();
+    assert_eq!(rows, ["Restore from 2026-12-07 18:52:04", "Restore from 2026-12-06 10:00:00"]);
+    assert!(shown(&h, "Tap a time to put those files back into the game."));
+}
+
+/// An open copy with unsaved edits is asked about, not restored over: Cancel changes
+/// nothing.
+#[test]
+fn restore_asks_about_an_open_copy_with_unsaved_edits() {
     let (mut h, fs, l) = main_with_backups("acct-backups-unsaved");
     let main = AccountId::fixture(Place::U0);
     let a = h.state_mut().as_mut().unwrap();
@@ -1320,10 +1331,12 @@ fn restore_refused_with_unsaved_copy() {
     show_backups(&mut h, "Test Main · u0");
     press_label(&mut h, "Restore from 2026-12-07 18:52:04");
     h.run_steps(3);
-    press_last(&mut h, "Restore");
+    assert!(shown(&h, "Restore Test Main · u0's files from 2026-12-07 18:52:04 to the game?"));
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none());
+    press_last(&mut h, "Cancel");
     wait_idle(&mut h);
-    assert_eq!(results(&h)[0], "Restore Test Main · u0");
-    assert!(shown(&h, "Refused: Test Main · u0 is open with unsaved changes; Save or Discard them first"));
     assert_eq!(fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>(), before, "nothing written");
     let w = app(&h).ws.as_ref().unwrap();
     assert!(w.session.source.is_current_of(&l, &main) && !w.session.dirty().is_empty(), "edits kept");
@@ -1360,11 +1373,9 @@ fn backups_only_account_listed() {
     h.run_steps(3);
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
-    assert_eq!(fs.get(&norm(&l.current_path(&x, FileKind::EntrySwaps))).unwrap(), SWAPS);
+    // There is no game folder to restore into: it is refused, and none is made.
     assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap(), "no game folder made");
-    assert_eq!(newest_run(&h).last().unwrap(), "Test Alt · u0: restored entryswaps.dat, preferences2.dat from 2026-12-05 10:00:00 to current/u0-12222222222222222222/. Push to put them in the game.");
-    assert!(h.query_by_label("Open Test Alt · u0 copy").is_some());
-    assert!(!shown(&h, "Test Alt · u0 (backups only)"));
+    assert!(shown(&h, "Refused: No game folder for Test Alt · u0; log in with it there once first"), "the toast");
 }
 
 /// The open copy was edited while the restore ran: it is not read again, its edits stay,
@@ -1375,10 +1386,11 @@ fn copy_edited_during_restore_is_not_reloaded() {
     let main = AccountId::fixture(Place::U0);
     let reloaded = Workspace { session: bankstander_session_load(&fs, &l, &main), layout: l.clone() };
     let a = h.state_mut().as_mut().unwrap();
+    let revision = a.ws.as_ref().unwrap().session.revision();
     a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    a.sync.finish_restore_for_test(main.clone(), osrs_sync::Report::default(), reloaded);
+    a.sync.finish_restore_for_test(main.clone(), osrs_sync::Report::default(), reloaded, revision);
     wait_idle(&mut h);
-    let note = "Test Main · u0: your open copy has unsaved edits and was not reloaded; Discard to see the restored files.";
+    let note = "Test Main · u0: your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
     assert_eq!(newest_run(&h), [note]);
     assert!(shown(&h, note));
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the edits are kept");

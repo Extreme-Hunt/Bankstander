@@ -113,8 +113,7 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, label: &str) {
 /// What a toast's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToastAction {
-    /// Restore the game files' backup of the save made `at` (Task 4; until then it opens
-    /// the account's backups).
+    /// Restore the game files' backup of the save made `at` (asks first).
     RestoreSave { account: AccountId, at: DateTime<Utc> },
     ForceClose,
     RetrySave,
@@ -141,7 +140,7 @@ pub(crate) struct Toast {
 /// How long an `Ok` toast stays, in seconds; it fades out over the last [`FADE`].
 const SHOWN_FOR: f64 = 4.0;
 const FADE: f64 = 0.5;
-/// Toasts kept at once (the oldest goes first).
+/// Toasts kept at once (the oldest Ok one goes first, a Failed one only if all are).
 const MOST: usize = 3;
 /// Room left under the toasts for a screen's action bar.
 const LIFT: f32 = 72.0;
@@ -163,11 +162,14 @@ impl Toasts {
         debug_assert!(t.actions.len() <= 2, "a toast has at most two actions");
         self.shown.push(Shown { toast: t, since: None });
         if self.shown.len() > MOST {
-            self.shown.remove(0);
+            // A failure stays until dismissed: the oldest Ok toast goes first.
+            let i = self.shown.iter().position(|s| s.toast.kind == ToastKind::Ok).unwrap_or(0);
+            self.shown.remove(i);
         }
     }
 
-    /// Shows the toasts; the action whose button was pressed (that toast goes).
+    /// Shows the toasts; the action whose button was pressed (that toast goes). While a
+    /// dialog is open a toast's action button does nothing (the toast stays).
     pub(crate) fn ui(&mut self, ctx: &egui::Context) -> Option<ToastAction> {
         let now = ctx.input(|i| i.time);
         for s in &mut self.shown {
@@ -234,7 +236,39 @@ impl Toasts {
                 }
             });
         let (i, action) = pressed?;
+        if action.is_some() && ctx.memory(|m| m.top_modal_layer().is_some()) {
+            return None;
+        }
         self.shown.remove(i);
         action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn toast(text: &str, kind: ToastKind) -> Toast {
+        Toast { text: text.into(), kind, actions: Vec::new() }
+    }
+
+    fn texts(t: &Toasts) -> Vec<&str> {
+        t.shown.iter().map(|s| s.toast.text.as_str()).collect()
+    }
+
+    /// Past the most, the oldest Ok toast goes first; a Failed one only when all are Failed.
+    #[test]
+    fn eviction_keeps_failed_toasts() {
+        let mut t = Toasts::default();
+        t.push(toast("failed 1", ToastKind::Failed));
+        t.push(toast("ok 1", ToastKind::Ok));
+        t.push(toast("ok 2", ToastKind::Ok));
+        t.push(toast("failed 2", ToastKind::Failed));
+        assert_eq!(texts(&t), ["failed 1", "ok 2", "failed 2"], "the oldest Ok toast went");
+        t.push(toast("ok 3", ToastKind::Ok));
+        assert_eq!(texts(&t), ["failed 1", "failed 2", "ok 3"]);
+        t.push(toast("failed 3", ToastKind::Failed));
+        t.push(toast("failed 4", ToastKind::Failed));
+        assert_eq!(texts(&t), ["failed 2", "failed 3", "failed 4"], "all Failed: the oldest goes");
     }
 }

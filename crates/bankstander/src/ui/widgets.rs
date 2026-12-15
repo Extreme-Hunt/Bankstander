@@ -873,6 +873,8 @@ fn dialog_choice(
                 let add = |ui: &mut Ui| match (i, danger) {
                     (0, true) => danger_button(ui, a),
                     (0, false) => primary_button(ui, a),
+                    // A later action that throws edits away is red too.
+                    _ if a.starts_with("Discard") => danger_button(ui, a),
                     _ => button(ui, a),
                 };
                 if ui.add_enabled(can_confirm, add).clicked() {

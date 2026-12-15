@@ -393,9 +393,7 @@ impl App {
     /// Does what a toast's button asks.
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
         match action {
-            // Task 4 restores that save's backup directly; until then its account's
-            // backups are listed.
-            ToastAction::RestoreSave { account, at: _ } => self.sync.show_backups(ctx, account),
+            ToastAction::RestoreSave { account, at } => self.sync.restore_save(ctx, account, at),
             ToastAction::ForceClose => self.sync.ask_force_close(),
             ToastAction::RetrySave => self.sync.save_now(ctx, &mut self.ws),
             ToastAction::ShowResults => {
@@ -517,7 +515,7 @@ impl App {
         self.change_sheet(ui.ctx());
         let out = self.sync.confirm_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
-        self.sync.backups_dialog(ui.ctx());
+        self.sync.backups_dialog(ui.ctx(), &self.ws);
         self.sync.force_close_dialog(ui.ctx());
         if let Some(action) = self.toasts.ui(ui.ctx()) {
             self.toast_action(ui.ctx(), action);

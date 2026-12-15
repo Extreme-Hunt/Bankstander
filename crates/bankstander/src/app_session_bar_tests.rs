@@ -2,7 +2,8 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, phone_on};
+use super::accounts_tests::{accounts_fs, phone_on, press_last};
+use std::sync::Arc;
 use super::*;
 use crate::session::Area;
 use eframe::egui::accesskit::Role;
@@ -151,4 +152,185 @@ fn change_sheet_discard_is_danger() {
     h.run_steps(3);
     assert!(h.query_by_label("Cancel").is_none(), "closed");
     assert!(!dirty(&h).is_empty(), "Enter cancelled");
+}
+
+// ---- Restore straight to the game (UX step 2, task 4) ---------------------------------
+
+/// Edits and saves the open game folder, waiting out the save.
+fn edit_and_save(h: &mut AppHarness) {
+    edit(h);
+    press_button(h, "Save");
+    wait_idle(h);
+}
+
+/// The Restore buttons of the Backups list, newest first.
+fn restore_rows(h: &AppHarness) -> Vec<String> {
+    h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+/// Two saves a second apart (so each has its own backup time), then the Backups list.
+fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>) {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on(tag, fs.clone(), l.clone());
+    // A Pull makes the copies (the push of a restore needs the account's copy files).
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    open_main_game(&mut h);
+    let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    edit_and_save(&mut h);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    edit_and_save(&mut h);
+    // The saves' toasts (with their own Restore buttons) fade.
+    h.run_steps(50);
+    press_label(&mut h, "Show backups of Test Main · u0");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    (h, fs, l, original)
+}
+
+#[test]
+fn restore_puts_backup_into_the_game() {
+    let (mut h, fs, l, original) = two_saves_then_backups("bar-restore");
+    let rows = restore_rows(&h);
+    assert_eq!(rows.len(), 2, "one row per save, the copies' sets hidden: {rows:?}");
+    assert!(rows.iter().all(|r| !r.contains('(')), "round 1 only: {rows:?}");
+    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_some());
+    assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original);
+    // The oldest is the first save's: the file as it was before.
+    press_label(&mut h, rows.last().unwrap());
+    h.run_steps(3);
+    let title = h.query_by_label_contains("Restore Test Main · u0's files from ").expect("the confirm").value().unwrap();
+    assert!(title.ends_with(" to the game?"), "{title}");
+    assert!(h.query_by_label("The game's current files are backed up first.").is_some());
+    assert!(h.query_by_label_contains("Nothing is written to the game").is_none(), "no copy wording");
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the game file is the first save's backup");
+    let time = rows.last().unwrap().strip_prefix("Restore from ").unwrap();
+    assert!(h.query_by_label(&format!("Restored Test Main · u0 from {time}")).is_some(), "the toast");
+    let w = app(&h).ws.as_ref().unwrap();
+    assert_eq!(w.session.changes(), 0);
+    assert_eq!(w.session.original.get(&FileKind::EntrySwaps).map(|b| b.as_slice()), Some(original.as_slice()), "the open game folder was read again");
+}
+
+#[test]
+fn restore_asks_when_open_account_has_edits() {
+    let (mut h, fs, l, _) = two_saves_then_backups("bar-restore-edits");
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    edit(&mut h);
+    press_label(&mut h, "Show backups of Test Main · u0");
+    wait_idle(&mut h);
+    let rows = restore_rows(&h);
+    press_label(&mut h, rows.last().unwrap());
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_some());
+    // Cancel changes nothing.
+    let game = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    press_last(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), game);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
+    // Discard and restore drops the edit and restores.
+    press_label(&mut h, "Show backups of Test Main · u0");
+    wait_idle(&mut h);
+    let oldest = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &oldest);
+    h.run_steps(3);
+    press_last(&mut h, "Discard and restore");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the edit is gone");
+    assert!(h.query_by_label_contains("Restored Test Main · u0 from ").is_some());
+}
+
+#[test]
+fn save_first_saves_then_restores() {
+    let (mut h, fs, l, original) = two_saves_then_backups("bar-restore-save-first");
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    edit(&mut h);
+    press_label(&mut h, "Show backups of Test Main · u0");
+    wait_idle(&mut h);
+    let oldest = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &oldest);
+    h.run_steps(3);
+    press_last(&mut h, "Save first");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "restored after the save");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
+    assert!(h.query_by_label_contains("Restored Test Main · u0 from ").is_some());
+}
+
+#[test]
+fn toast_restore_opens_the_confirm() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-restore", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_and_save(&mut h);
+    let saved = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Restore Test Main").is_some(), "the confirm");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some());
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), saved, "asked, not done");
+}
+
+#[test]
+fn toast_restore_of_a_pruned_backup_says_so() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-pruned", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_and_save(&mut h);
+    for p in fs.paths().into_iter().filter(|p| p.contains("osrs_backups")) {
+        fs.remove(&p);
+    }
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label("That backup is no longer kept").is_some());
+    assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no confirm");
+}
+
+#[test]
+fn restore_refused_while_running() {
+    let (mut h, fs, l, _) = two_saves_then_backups("bar-restore-running");
+    let before = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    fs.set_running(true);
+    let oldest = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &oldest);
+    h.run_steps(3);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), before, "nothing written");
+    assert!(h.query_by_label("Not restored: the game is running").is_some(), "the toast");
+    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
+}
+
+/// A toast's button does nothing while a dialog is open. The toast here arrives after the
+/// dialog (a save finishing under it), so it is above the dialog and gets the tap.
+#[test]
+fn toast_actions_do_nothing_under_a_dialog() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-modal", fs, l);
+    open_main_game(&mut h);
+    edit(&mut h);
+    let ctx = h.ctx.clone();
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        let ws = a.ws.clone();
+        let (source, layout) = (ws.as_ref().unwrap().session.source.clone(), ws.as_ref().unwrap().layout.clone());
+        a.sync.save_for_test(&ctx, &ws);
+        // The save is still running: the confirm asks about the edits it was started with.
+        a.sync.request_open(&ctx, &ws, source, layout);
+    }
+    wait_idle(&mut h);
+    assert!(modal_open(&h) && h.query_by_label_contains("Discard unsaved changes").is_some(), "the dialog is open");
+    assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no restore confirm");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "the toast stays");
 }

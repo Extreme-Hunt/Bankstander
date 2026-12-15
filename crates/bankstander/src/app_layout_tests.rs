@@ -915,7 +915,7 @@ fn backups_list_fits_and_scrolls() {
         }
         click(&h, r.center(), PointerButton::Primary);
         h.run_steps(4);
-        let title = format!("Restore these files to {} · u10's copy in current/?", super::accounts_tests::LONG);
+        let title = restore_title(1);
         assert!(h.query_by_label(&title).is_some(), "{scene}: the confirm");
         out.extend(overflows(&h, &format!("{scene} confirm")));
         out.extend(buttons_on_screen(&h, &format!("{scene} confirm"), &["Restore", "Cancel"]));
@@ -953,6 +953,12 @@ fn dialog_stays_above_nav_bar() {
 "));
 }
 
+/// The title of the long-named account's restore confirm for the set of `day`
+/// (November) of `open_many_backups`.
+fn restore_title(day: u32) -> String {
+    format!("Restore {} · u10's files from 2026-11-{day:02} 23:59:59 to the game?", super::accounts_tests::LONG)
+}
+
 /// Back over the Restore confirm (opened from the Backups list, which it replaces)
 /// cancels it and does nothing more: nothing is restored, the app stays on Sync.
 #[test]
@@ -963,7 +969,7 @@ fn back_cancels_the_restore_confirm() {
     let r = bring_into_view(&mut h, newest);
     click(&h, r.center(), PointerButton::Primary);
     h.run_steps(4);
-    let title = format!("Restore these files to {} · u10's copy in current/?", super::accounts_tests::LONG);
+    let title = restore_title(28);
     assert!(h.query_by_label(&title).is_some(), "the confirm");
     super::accounts_tests::back(&mut h);
     assert!(h.query_by_label(&title).is_none(), "the confirm closed");
