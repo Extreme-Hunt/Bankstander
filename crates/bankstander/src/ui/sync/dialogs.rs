@@ -1,16 +1,21 @@
-//! The Sync screen's dialogs: Push, Delete, Backups, Keep backups, Licences, Force close
+//! The Sync screen's dialogs: Copy settings, Delete, Backups, Keep backups, Licences, Force close
 //! and the confirmations.
 
 use super::*;
 
-/// The open push dialog: whose copies, and which accounts get them.
-pub(super) struct PushDialog {
-    /// Pushing to the PC client's accounts (else the phone's).
-    pub(super) pc: bool,
-    /// `None`: each account gets its own copy.
-    pub(super) source: Option<AccountId>,
-    pub(super) sources: Vec<AccountId>,
+/// The open Copy dialog: whose settings, and the other accounts on this device, each with
+/// its tick (none ticked when it opens).
+#[derive(Debug, Clone)]
+pub(super) struct CopyDialog {
+    pub(super) from: AccountId,
     pub(super) targets: Vec<(AccountId, bool)>,
+}
+
+impl CopyDialog {
+    /// The ticked accounts.
+    pub(super) fn ticked(&self) -> Vec<AccountId> {
+        self.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect()
+    }
 }
 
 /// One folder a delete removes: where, and what is in it.
@@ -221,37 +226,27 @@ pub(super) fn delete_row(ui: &mut egui::Ui, idle: bool, label: &str) -> bool {
 }
 
 impl SyncScreen {
-    /// The push dialog: whose copies, which accounts; Next checks what changed since the
-    /// last sync, then goes to the confirm.
-    pub(super) fn push_dialog(&mut self, ctx: &egui::Context) {
-        let (Some(d), accounts) = (&mut self.push, &self.accounts) else { return };
-        let title = if d.pc { "Push to the PC client" } else { "Push to the game" };
+    /// The Copy dialog: what is copied, and a tick per target; Next (with one ticked) checks
+    /// that the game is closed, then goes on (see `check_copy_closed`).
+    pub(super) fn copy_dialog(&mut self, ctx: &egui::Context) {
+        let (Some(d), accounts) = (&mut self.copy, &self.accounts) else { return };
+        let title = format!("Copy {}'s settings", accounts.label(&d.from));
         let any = d.targets.iter().any(|t| t.1);
-        let heading = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(4.0);
-            ui.label(RichText::new(text).text_style(theme::label_style()).color(theme::LABEL));
-        };
-        let choice = widgets::dialog(ctx, "sync-push", title, "Next", any, |ui| {
-            heading(ui, "Copy from");
-            if widgets::radio(ui, d.source.is_none(), "Each account's own copy").clicked() {
-                d.source = None;
+        let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, |ui| {
+            ui.label(RichText::new("Swaps, shift-click swaps, bank tags and ground items (all three files) go to:").color(theme::TEXT));
+            if d.targets.is_empty() {
+                widgets::muted(ui, "No other accounts on this device.");
             }
-            for s in &d.sources {
-                if widgets::radio(ui, d.source.as_ref() == Some(s), &format!("{} copy", accounts.label(s))).clicked() {
-                    d.source = Some(s.clone());
-                }
-            }
-            heading(ui, "To these accounts");
             for (t, on) in &mut d.targets {
                 widgets::checkbox(ui, on, &accounts.label(t));
             }
         });
         match choice {
             Some(true) => {
-                let d = self.push.take().unwrap();
-                self.check_push(ctx, d);
+                let d = self.copy.take().unwrap();
+                self.check_copy_closed(ctx, d);
             }
-            Some(false) => self.push = None,
+            Some(false) => self.copy = None,
             None => {}
         }
     }
@@ -337,15 +332,15 @@ impl SyncScreen {
     pub(crate) fn ask_restore_to_game(&mut self, _ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
         let name = self.accounts.label(&a);
         let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
-        lines.push(RESTORE_BACKS_UP.into());
+        lines.push(BACKS_UP.into());
         let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
         self.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
             Some(w) => {
                 lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
                 let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
-                Confirm { title, lines, button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false, red_alt: true }
+                Confirm { title, lines, folded: Vec::new(), button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false, red_alt: true }
             }
-            None => Confirm { title, lines, button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false, red_alt: false },
+            None => Confirm { title, lines, folded: Vec::new(), button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false, red_alt: false },
         });
     }
 
@@ -478,10 +473,16 @@ impl SyncScreen {
         let mut out = Outcome::default();
         let Some(c) = &self.confirm else { return out };
         let actions: Vec<&str> = std::iter::once(c.button).chain(c.alt.as_ref().map(|a| a.0)).collect();
-        if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, &actions, c.can_confirm, c.danger, c.red_alt.then_some(1)) {
+        let folded = (!c.folded.is_empty()).then_some(("Files", c.folded.as_slice()));
+        if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, folded, &actions, c.can_confirm, c.danger, c.red_alt.then_some(1)) {
             let c = self.confirm.take().unwrap();
-            match choice {
-                Some(0) if matches!(c.action, Action::Discard) => {
+            let action = match choice {
+                Some(0) => c.action,
+                Some(_) => c.alt.unwrap().1,
+                None => return out,
+            };
+            match action {
+                Action::Discard => {
                     if let Some(w) = ws {
                         self.drafts.discarded(&w.session.source, w.session.revision());
                         w.session.discard();
@@ -493,9 +494,16 @@ impl SyncScreen {
                         self.start_open(ctx, ws, target, layout, &label, format!("Discard changes to {shown}"));
                     }
                 }
-                Some(0) => self.run(ctx, ws, c.action),
-                Some(_) => self.run(ctx, ws, c.alt.unwrap().1),
-                None => {}
+                Action::DiscardThenCheckCopy(d) => {
+                    // The edits go now; the copy reads the target again once it has run.
+                    if let Some(w) = ws {
+                        self.drafts.discarded(&w.session.source, w.session.revision());
+                        w.session.discard();
+                        out.opened = true;
+                    }
+                    self.check_copy(ctx, d);
+                }
+                a => self.run(ctx, ws, a),
             }
         }
         out

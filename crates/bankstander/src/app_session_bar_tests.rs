@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, phone_on, press_last, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, make_copies, phone_on, press_last, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -172,9 +172,8 @@ fn restore_rows(h: &AppHarness) -> Vec<String> {
 fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>) {
     let (fs, l) = accounts_fs();
     let mut h = phone_on(tag, fs.clone(), l.clone());
-    // A Pull makes the copies (the push of a restore needs the account's copy files).
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    // The copies made (as every save keeps them).
+    make_copies(&mut h, &fs, &l);
     open_main_game(&mut h);
     let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
     edit_and_save(&mut h);
@@ -356,22 +355,21 @@ fn restore_time(h: &mut AppHarness, time: &str) {
     h.run_steps(50);
 }
 
-/// Real operations, then the list: a pull's copy backup, a save's two sets (the game's and
-/// the copy's, one state) and a restore's two sets (likewise) are one row each, and after
-/// a restore the state before it is listed and can be restored.
+/// Real operations, then the list: a copy's backup of its source's copy, a save's two sets
+/// (the game's and the copy's, one state) and a restore's two sets (likewise) are one row
+/// each, and after a restore the state before it is listed and can be restored.
 #[test]
 fn backups_list_has_one_row_per_distinct_state() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bar-rows", fs.clone(), l.clone());
     let game = game_file(&l, FileKind::EntrySwaps);
     let original = fs.get(&game).unwrap();
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    // Copying from Test Main makes its copy first.
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
     wait_a_second();
-    // The game changes outside the app; the next Pull backs up the copy (round 1).
+    // The game changes outside the app; the next copy backs up the copy (round 1).
     fs.put(&game, SWAPS_ALT);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
     wait_a_second();
     // A save backs up the game's file and the copy's, which now match.
     open_main_game(&mut h);
@@ -380,12 +378,12 @@ fn backups_list_has_one_row_per_distinct_state() {
     assert_ne!(edited, SWAPS_ALT);
     h.run_steps(50);
     let times = backup_times(&mut h);
-    assert_eq!(times.len(), 2, "the pull's and the save's: {times:?}");
+    assert_eq!(times.len(), 2, "the copy's and the save's: {times:?}");
     assert!(!times.iter().any(|t| t.contains('(')), "no round marks: {times:?}");
-    // The oldest holds what the copy had before the second pull: the original.
+    // The oldest holds what the copy had before the second copy: the original.
     wait_a_second();
     restore_time(&mut h, &times[1]);
-    assert_eq!(fs.get(&game).unwrap(), original, "the pull's backup is in the game");
+    assert_eq!(fs.get(&game).unwrap(), original, "the copy's backup is in the game");
     wait_a_second();
     // The restore backed up the game and the copy as they were: that state is one row.
     let times = backup_times(&mut h);

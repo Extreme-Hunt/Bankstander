@@ -1,4 +1,4 @@
-//! The Sync screen: status, pull, push and PC pull/push for every account,
+//! The Sync screen: status and "Copy settings to accounts…" for every account,
 //! plus opening files for editing and saving them.
 //!
 //! Every file operation runs on a background thread (root commands and disk access
@@ -16,7 +16,7 @@ use osrs_sync::removed::{self, BringBack};
 use osrs_sync::retention::{self, Keep};
 use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, SaveTarget, StatusRow, Subject};
 
-// What a check before Pull or Push found (`drafts::Found` is the start-up draft's).
+// What a check before a copy found (`drafts::Found` is the start-up draft's).
 use osrs_sync::Found as Checked;
 use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
@@ -33,7 +33,7 @@ mod dialogs;
 pub(crate) use dialogs::{set_time_calls, set_time_calls_reset};
 mod report;
 
-use dialogs::{backups_part, delete_row, set_time, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
+use dialogs::{backups_part, delete_row, set_time, BackupsDialog, CopyDialog, DeleteDialog, DeletePart, RetentionAsk};
 pub(crate) use report::line_text;
 use report::refusal_line;
 
@@ -113,15 +113,12 @@ fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now().trunc_subsecs(0)
 }
 
-/// A pull or a push: what [`sync_op`] runs, on its own or after a save.
+/// What [`sync_op`] runs, on its own or after a save.
 #[derive(Debug, Clone)]
 enum SyncOp {
-    Pull,
-    /// Push `src` to exactly the accounts `to` the confirm listed: phone accounts, or
-    /// with `pc` the PC client's.
-    Push { pc: bool, src: PushSource, to: Vec<AccountId> },
-    #[cfg_attr(target_os = "android", allow(dead_code))]
-    PullPc,
+    /// "Copy settings to accounts…": `from`'s copy refreshed from its game files, then
+    /// pushed to exactly the accounts `to` the confirm listed (of `from`'s side).
+    Copy { from: AccountId, to: Vec<AccountId> },
 }
 
 /// What a confirmed dialog (or a button without one) runs.
@@ -132,9 +129,14 @@ enum Action {
     /// Drop the open session's unsaved changes (writes nothing), then read its files
     /// again: a run may have written them since they were loaded.
     Discard,
-    /// Save the open session, then (only if every write succeeded) run the pull or push
-    /// ("Save and push").
+    /// Save the open session, then (only if every write succeeded) run the copy
+    /// ("Save and copy").
     SaveThen(SyncOp),
+    /// A copy target is open with unsaved edits: save them, then (if that went through)
+    /// go on to the copy's confirm.
+    SaveThenCheckCopy(CopyDialog),
+    /// A copy target is open with unsaved edits: drop them, then go on to the confirm.
+    DiscardThenCheckCopy(CopyDialog),
     Open(SaveTarget, Layout),
     /// Restore the backups `set` into `account`'s copy and then into its game files.
     Restore { account: AccountId, set: BackupSet },
@@ -159,7 +161,7 @@ struct Accounts {
     /// The removed accounts with a game folder on this side (so a profile whose every
     /// account is removed says so, not that it has none).
     removed_found: Vec<AccountId>,
-    /// The names read at the last refresh or Pull; kept until the next one.
+    /// The names read at the last refresh; kept until the next one.
     names: HashMap<AccountId, Option<String>>,
     /// What each account is called on screen (`osrs_sync::display_names`).
     labels: HashMap<AccountId, String>,
@@ -221,14 +223,15 @@ pub(crate) const DRAFT_OLDER: &str = "A newer draft of this source is also kept.
 pub(crate) const DRAFT_NOTHING: &str = "None of them can be restored.";
 /// After a restore, when the session open in the editor was edited while it ran.
 const NOT_RELOADED: &str = "your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
-/// After a pull or push wrote files of the open session, which has unsaved edits.
+/// After a copy wrote files of the open session, which has unsaved edits.
 const NOT_RELOADED_RUN: &str =
     "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
 /// After a save, when the session was edited while it ran (on another screen).
 const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
 /// Over the Backups list of an account with no game folder.
 const NO_GAME_FOLDER: &str = "There's no game folder for this account, so these can't be restored.";
-const RESTORE_BACKS_UP: &str = "The game's current files are backed up first.";
+/// In the confirms of a restore and of a copy.
+const BACKS_UP: &str = "The game's current files are backed up first.";
 
 const DELETE_WARNING: &str =
     "This can't be undone. The game makes a new folder with default settings the next time this account logs in here.";
@@ -241,20 +244,16 @@ const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 const FORCE_WARNING: &str = "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
 const DELETE_TICK: &str = "I understand this can't be undone";
 const REMOVE_HIDDEN: &str =
-    "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are.";
+    "It is hidden from the app and from Copy settings. Nothing is deleted: its game folder, copy and backups stay as they are.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
-/// While Push… or Pull checks what changed since the last sync.
-const CHECKING: &str = "Checking for changes since the last sync…";
-/// The title of the confirm before a pull replaces copies changed since the last sync.
-const PULL_CONFLICT_TITLE: &str = "Replace copies changed since the last sync?";
-/// Its title when it only has files that could not be checked.
-const PULL_UNCHECKED_TITLE: &str = "Pull without checking every copy?";
-/// Under that confirm's file lines.
-const PULL_BACKS_UP: &str = "Each copy is backed up before it is replaced.";
+/// While Copy checks that the game is closed.
+const CHECKING_CLOSED: &str = "Checking that the game is closed…";
+/// While Copy checks what changed in the targets since the last copy.
+const CHECKING: &str = "Checking for changes since the last copy…";
 
 /// Under "Keep backups": what the Custom number counts.
-const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). With Custom, Pull, Push, Save and Restore keep this many and delete older ones.";
+const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). With Custom, Save, Copy settings and Restore keep this many and delete older ones.";
 /// The most digits the Custom number takes: up to 9999 backups, well within what
 /// `retention` parses (a `u32`).
 const KEEP_DIGITS: usize = 4;
@@ -317,6 +316,8 @@ const PER_ACCOUNT: &str =
 struct Confirm {
     title: String,
     lines: Vec<String>,
+    /// Lines folded under "Files" (a copy's per-file list), after `lines`.
+    folded: Vec<String>,
     button: &'static str,
     action: Action,
     /// A second way to go on, shown after the main button (before Cancel).
@@ -363,21 +364,23 @@ enum Job {
     RetentionAsk { keep: Keep, doomed: Vec<retention::Backup>, back: Option<AccountId> },
     /// A run, and the open session read again if the run wrote its files.
     Ran(Run, Option<Reread>),
+    /// A copy to `n` accounts: its run, and the open session read again if it wrote its files.
+    Copied { run: Run, reread: Option<Reread>, n: usize },
     /// A delete of this account's folders: its run (refused, failed or done).
     Deleted(Run, AccountId),
-    /// A save, the session read back from disk if every write succeeded, the push run
-    /// after it ("Save and push"), the saved session's revision and source, and the
-    /// instant the save ran at (its backups are named by it).
-    /// `then_restore`: the restore "Save first" asked for, run once the save has gone through
-    /// (it travels with the save job, so a save that ends without a result drops it).
+    /// A save, the session read back from disk if every write succeeded, the copy run
+    /// after it ("Save and copy", with its number of targets), the saved session's
+    /// revision and source, and the instant the save ran at (its backups are named by it).
+    /// `then`: what "Save first" asked for, run once the save has gone through (it travels
+    /// with the save job, so a save that ends without a result drops it).
     Saved {
         run: Run,
         reloaded: Option<Box<Workspace>>,
-        pushed: Option<Run>,
+        copied: Option<(Run, usize)>,
         revision: u64,
         source: SaveTarget,
         at: chrono::DateTime<chrono::Utc>,
-        then_restore: Option<(AccountId, BackupSet)>,
+        then: Option<Then>,
     },
     /// A session read: the open session's revision when the read started (`None`: none
     /// was open), and the run's title, should it not replace that session.
@@ -400,14 +403,20 @@ enum Job {
     Removed(Run, AccountId, bool),
     /// The draft found at start-up, and its source read afresh.
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
-    /// The push dialog's choice, and the game files it would replace although they
-    /// changed since the last sync, and those that couldn't be checked (or why nothing
+    /// The Copy dialog's choice, and whether the game is closed (`check_closed`).
+    CopyClosed { dialog: CopyDialog, closed: Result<(), Refused> },
+    /// The Copy dialog's choice, and the game files it would replace although they
+    /// changed since the last copy, and those that couldn't be checked (or why nothing
     /// could be).
-    PushChecked { dialog: PushDialog, found: Result<Checked, Refused> },
-    /// A pull (`SyncOp::Pull` or `SyncOp::PullPc`), and the copies it would replace
-    /// although they changed since the last sync, and those that couldn't be checked (or
-    /// why nothing could be).
-    PullChecked { op: SyncOp, found: Result<Checked, Refused> },
+    CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
+}
+
+/// What "Save first" goes on with once the save has gone through.
+enum Then {
+    /// That restore.
+    Restore(AccountId, BackupSet),
+    /// The copy's change check and confirm.
+    CheckCopy(CopyDialog),
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -426,7 +435,7 @@ struct Reread {
     ws: Option<Box<Workspace>>,
 }
 
-/// The open session as a pull or push starts, to read it again afterwards if the run
+/// The open session as a copy starts, to read it again afterwards if the run
 /// writes its files.
 struct OpenAtStart {
     source: SaveTarget,
@@ -478,7 +487,7 @@ pub struct Outcome {
     pub refresh_menus: bool,
     /// The Display switches were changed.
     pub labels: Option<LabelSettings>,
-    /// Toasts to show (a save finished).
+    /// Toasts to show (a save, a restore or a copy finished).
     pub toasts: Vec<Toast>,
 }
 
@@ -519,14 +528,14 @@ pub struct SyncScreen {
     picked_for_test: Option<PathBuf>,
     status: Vec<StatusRow>,
     accounts: Accounts,
-    /// Read the names again when the running job is done (a Pull).
+    /// Read the names again when the running job is done (a restore).
     names_next: bool,
     /// Used instead of the platform's layout (the UI tests' in-memory folders).
     #[cfg(test)]
     layout_override: Option<Layout>,
     job: Option<(String, Receiver<Job>)>,
     log: Vec<Run>,
-    push: Option<PushDialog>,
+    copy: Option<CopyDialog>,
     delete: Option<DeleteDialog>,
     backups: Option<BackupsDialog>,
     confirm: Option<Confirm>,
@@ -539,7 +548,7 @@ pub struct SyncScreen {
     show_result: bool,
     /// Where "Refresh fonts" saves the built fonts.
     fonts_dir: PathBuf,
-    /// Show the phone's controls (game profiles, Pull / Push): on Android, and in
+    /// Show the phone's controls (game profiles, root): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
     /// The last account read found that root access is missing or refused (Android).
@@ -612,14 +621,28 @@ fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chro
     (Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded)
 }
 
-/// Runs a pull or push.
+/// Runs a copy: refused while the game runs; `from`'s copy refreshed from its game files
+/// (`pull_account`), and only if that went through, pushed to `to` (the PC client's
+/// accounts for a PC source). One report for both steps; a refusal or a failure of the
+/// first stops it there.
 fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp) -> Result<Report, Refused> {
-    match op {
-        SyncOp::Pull => osrs_sync::pull(fs, l, now()),
-        SyncOp::Push { pc: false, src, to } => osrs_sync::push(fs, l, &src, &to, now()),
-        SyncOp::Push { pc: true, src, to } => osrs_sync::push_pc(fs, l, &src, &to, now()),
-        SyncOp::PullPc => osrs_sync::pull_pc(fs, l, now()),
+    let SyncOp::Copy { from, to } = op;
+    // Without root the steps say so themselves.
+    if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
+        return Err(Refused::GameRunning);
     }
+    let at = now();
+    let mut rep = osrs_sync::pull_account(fs, l, &from, at)?;
+    if rep.op_failures() > 0 {
+        return Ok(rep);
+    }
+    let src = PushSource::From(from.clone());
+    let pushed = if from.place == Place::Pc { osrs_sync::push_pc(fs, l, &src, &to, at) } else { osrs_sync::push(fs, l, &src, &to, at) }?;
+    rep.lines.extend(pushed.lines);
+    rep.failures += pushed.failures;
+    rep.prune_failures += pushed.prune_failures;
+    rep.record_failures += pushed.record_failures;
+    Ok(rep)
 }
 
 /// The finished "Refresh fonts" run: one line per built face, or the error.
@@ -687,7 +710,7 @@ impl SyncScreen {
             layout_override: None,
             job: None,
             log: Vec::new(),
-            push: None,
+            copy: None,
             delete: None,
             backups: None,
             confirm: None,
@@ -708,7 +731,7 @@ impl SyncScreen {
         }
     }
 
-    /// The layout for pull/push/status, if one is known.
+    /// The layout for copies, backups and status, if one is known.
     fn layout(&self) -> Option<Layout> {
         #[cfg(test)]
         if let Some(l) = &self.layout_override {
@@ -725,7 +748,7 @@ impl SyncScreen {
         l
     }
 
-    /// The layout for pull/push/open, asking for the desktop sync folder if it isn't
+    /// The layout for copies and opening, asking for the desktop sync folder if it isn't
     /// chosen yet; `None` (and said so) if there still is none.
     fn sync_layout(&mut self) -> Option<Layout> {
         #[cfg(not(target_os = "android"))]
@@ -762,7 +785,7 @@ impl SyncScreen {
         self.job.is_some()
     }
 
-    /// What the running job says it is doing ("Pulling…"), if one runs: the job strip
+    /// What the running job says it is doing ("Copying…"), if one runs: the job strip
     /// and the desktop's held close show it.
     pub fn job_label_any(&self) -> Option<&str> {
         self.job.as_ref().map(|(label, _)| label.as_str())
@@ -953,7 +976,7 @@ impl SyncScreen {
     }
 
     /// Finds the accounts again, reads their files and their names (start-up, the
-    /// Refresh button, after a Pull).
+    /// Refresh button).
     pub fn refresh_accounts(&mut self, ctx: &egui::Context) {
         self.read_accounts(ctx, true, false);
     }
@@ -994,7 +1017,7 @@ impl SyncScreen {
             let mut problems = Vec::new();
             let removed_set = if has_sync_dir {
                 removed::try_read(fs, &l).unwrap_or_else(|e| {
-                    // Shown, and every account is listed meanwhile; Pull and Push refuse to run.
+                    // Shown, and every account is listed meanwhile; Copy refuses to run.
                     problems.push(removed::unread(&e));
                     Default::default()
                 })
@@ -1056,6 +1079,7 @@ impl SyncScreen {
             self.confirm = Some(Confirm {
                 title: "Discard unsaved changes?".into(),
                 lines,
+                folded: Vec::new(),
                 button: "Discard and open",
                 action: Action::Open(target, layout),
                 alt: None,
@@ -1076,48 +1100,49 @@ impl SyncScreen {
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
-            Action::SaveThenRestore { account, set } => self.start_save(ctx, ws, Some((account, set))),
+            Action::SaveThenRestore { account, set } => self.start_save(ctx, ws, Some(Then::Restore(account, set))),
+            Action::SaveThenCheckCopy(d) => self.start_save(ctx, ws, Some(Then::CheckCopy(d))),
+            // `confirm_dialog` drops the edits (it has the workspace); then the check.
+            Action::DiscardThenCheckCopy(d) => self.check_copy(ctx, d),
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
-                let (_, next_title) = self.op_titles(&next);
+                let (_, next_title, n) = self.op_titles(&next);
                 let drafts = self.drafts.clone();
-                self.start(ctx, "Saving, then pushing…", move |fs| {
+                self.start(ctx, "Saving, then copying…", move |fs| {
                     let (revision, source, at) = (w.session.revision(), w.session.source.clone(), now());
                     let (mut run, reloaded) = save_run(fs, &w, title, &drafts, at);
                     if reloaded.is_none() {
-                        run.title.push_str("; nothing pushed");
-                        return Job::Saved { run, reloaded: None, pushed: None, revision, source, at, then_restore: None };
+                        run.title.push_str("; nothing copied");
+                        return Job::Saved { run, reloaded: None, copied: None, revision, source, at, then: None };
                     }
                     let result = sync_op(fs, &l, next).map_err(Refusal::from);
-                    // The push may write the saved session's files (its game folder).
+                    // The copy may write the saved session's files.
                     let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
                     let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
-                    let pushed = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-                    Job::Saved { run, reloaded, pushed: Some(pushed), revision, source, at, then_restore: None }
+                    let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
+                    Job::Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None }
                 });
             }
             Action::Sync(op) => {
                 let Some(l) = self.known_layout() else { return };
-                let (label, title) = self.op_titles(&op);
-                // A pull may bring new accounts and names: read the names again after it.
-                self.names_next = matches!(op, SyncOp::Pull | SyncOp::PullPc);
-                // A pull writes copies and a push game folders: the open session's files
-                // may be among them.
+                let (label, title, n) = self.op_titles(&op);
+                // A copy writes the source's copy and the targets' game folders: the open
+                // session's files may be among them.
                 let open = OpenAtStart::of(ws);
                 self.start(ctx, label, move |fs| {
                     let result = sync_op(fs, &l, op).map_err(Refusal::from);
                     let reread = open.and_then(|o| o.after(fs, &result));
-                    Job::Ran(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread)
+                    Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n }
                 });
             }
         }
     }
 
-    /// Saves the open session in a job; with `then_restore`, "Save first": that restore
-    /// follows if the save went through.
-    fn start_save(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, then_restore: Option<(AccountId, BackupSet)>) {
+    /// Saves the open session in a job; with `then`, "Save first": that follows if the
+    /// save went through.
+    fn start_save(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, then: Option<Then>) {
         let Some(w) = ws.clone() else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let drafts = self.drafts.clone();
@@ -1125,7 +1150,7 @@ impl SyncScreen {
             let at = now();
             let (run, reloaded) = save_run(fs, &w, title, &drafts, at);
             let source = w.session.source.clone();
-            Job::Saved { run, reloaded, pushed: None, revision: w.session.revision(), source, at, then_restore }
+            Job::Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then }
         });
     }
 
@@ -1139,66 +1164,69 @@ impl SyncScreen {
         });
     }
 
-    /// The busy label and the Results title of a pull or push.
-    fn op_titles(&self, op: &SyncOp) -> (&'static str, String) {
-        match op {
-            SyncOp::Pull => ("Pulling…", "Pull".to_string()),
-            SyncOp::Push { pc, src, to } => {
-                let label = if *pc { "Pushing to the PC client…" } else { "Pushing…" };
-                (label, format!("{}{}", if *pc { "PC: " } else { "" }, self.push_summary(src, to.len())))
-            }
-            SyncOp::PullPc => ("Pulling from the PC client…", "Pull PC".to_string()),
-        }
-    }
-
-    /// "Push the Test Main · u0 copy to 3 accounts", "Push each account's own copy
-    /// to 1 account".
-    fn push_summary(&self, src: &PushSource, n: usize) -> String {
+    /// The busy label, the Results title and the number of targets of a copy: "Copy
+    /// Test Main · u0 to 3 accounts".
+    fn op_titles(&self, op: &SyncOp) -> (&'static str, String, usize) {
+        let SyncOp::Copy { from, to } = op;
+        let n = to.len();
         let s = if n == 1 { "" } else { "s" };
-        match src {
-            PushSource::Each => format!("Push each account's own copy to {n} account{s}"),
-            PushSource::From(a) => format!("Push the {} copy to {n} account{s}", self.accounts.label(a)),
-        }
+        ("Copying…", format!("Copy {} to {n} account{s}", self.accounts.label(from)), n)
     }
 
-    /// Opens the push dialog on "each account's own copy": the phone's accounts, or with `pc` the
-    /// PC client's, each ticked; any account with copies can be the source.
-    fn open_push(&mut self, pc: bool) {
-        let targets: Vec<(AccountId, bool)> =
-            self.accounts.found.iter().filter(|a| (a.place == Place::Pc) == pc).map(|a| (a.clone(), true)).collect();
-        if targets.is_empty() {
-            self.error = Some("No accounts were found to push to. Log in to the game once with each, then Refresh.".into());
+    /// "Copy settings…" on `from`'s row: the Copy dialog, with the other accounts on this
+    /// device as targets, none ticked.
+    pub(crate) fn open_copy(&mut self, from: AccountId) {
+        let targets = self.accounts.found.iter().filter(|a| **a != from).map(|a| (a.clone(), false)).collect();
+        self.copy = Some(CopyDialog { from, targets });
+    }
+
+    /// Next in the Copy dialog: first checks that the game is closed (a running game is a
+    /// toast, and nothing else happens); see `Job::CopyClosed`.
+    fn check_copy_closed(&mut self, ctx: &egui::Context, d: CopyDialog) {
+        if self.sync_layout().is_none() {
             return;
         }
-        self.push = Some(PushDialog { pc, source: None, sources: self.accounts.all(), targets });
+        self.start(ctx, CHECKING_CLOSED, move |fs| Job::CopyClosed { closed: osrs_sync::check_closed(fs), dialog: d });
     }
 
-    /// What the push dialog chose: whose copies, and the ticked accounts.
-    fn push_choice(d: &PushDialog) -> (PushSource, Vec<AccountId>) {
-        let src = d.source.clone().map_or(PushSource::Each, PushSource::From);
-        (src, d.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect())
-    }
-
-    /// Next in the push dialog: checks which game files the push would replace although
-    /// they changed since the last sync, then shows the confirm.
-    fn check_push(&mut self, ctx: &egui::Context, d: PushDialog) {
-        let Some(l) = self.known_layout() else { return };
-        let (src, to) = Self::push_choice(&d);
-        self.start(ctx, CHECKING, move |fs| {
-            let found = osrs_sync::push_conflicts(fs, &l, &to, &src);
-            Job::PushChecked { dialog: d, found }
+    /// The game is closed: if a target is open with unsaved edits, asks to save or discard
+    /// them first; else goes on to the change check.
+    fn ask_copy_target(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, d: CopyDialog) {
+        let open = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && d.ticked().iter().any(|t| Self::is_game_of(w, t)));
+        let Some(w) = open else {
+            self.check_copy(ctx, d);
+            return;
+        };
+        let shown = self.describe(&w.session.source, &w.layout, true);
+        self.confirm = Some(Confirm {
+            title: format!("{shown} has unsaved edits"),
+            lines: vec!["Copying replaces its files. Save first writes your edits to the game (its backup keeps them); Discard drops them.".into()],
+            folded: Vec::new(),
+            button: "Save first",
+            action: Action::SaveThenCheckCopy(d.clone()),
+            alt: Some(("Discard", Action::DiscardThenCheckCopy(d))),
+            can_confirm: true,
+            danger: false,
+            red_alt: true,
         });
     }
 
-    /// Pull or Pull PC: checks which copies of the accounts it pulls (found afresh, as the
-    /// pull finds them) it would replace although they changed since the last sync; with
-    /// nothing to say it pulls at once, else it asks first.
-    fn ask_pull(&mut self, ctx: &egui::Context, op: SyncOp) {
+    /// Whether `w` is `a`'s game folder (as an account, or opened as a folder).
+    fn is_game_of(w: &Workspace, a: &AccountId) -> bool {
+        match &w.session.source {
+            SaveTarget::Game(g) => g == a,
+            SaveTarget::Folder { dir, .. } => a.base(&w.layout).as_deref() == Some(dir.as_path()),
+        }
+    }
+
+    /// Checks which game files the copy would replace although they changed since the
+    /// last copy, then shows the confirm.
+    fn check_copy(&mut self, ctx: &egui::Context, d: CopyDialog) {
         let Some(l) = self.known_layout() else { return };
-        let pc = matches!(op, SyncOp::PullPc);
+        let (src, to) = (PushSource::From(d.from.clone()), d.ticked());
         self.start(ctx, CHECKING, move |fs| {
-            let found = osrs_sync::pull_conflicts(fs, &l, pc);
-            Job::PullChecked { op, found }
+            let found = osrs_sync::push_conflicts(fs, &l, &to, &src);
+            Job::CopyChecked { dialog: d, found }
         });
     }
 
@@ -1209,81 +1237,62 @@ impl SyncScreen {
         found.unchecked.iter().map(line).collect()
     }
 
-    /// The confirm before a pull that replaces `found`'s copies changed since the last
-    /// sync, or copies that could not be checked.
-    fn pull_confirm(&mut self, op: SyncOp, found: &Checked) {
+    /// The confirm of a copy: the game files it replaces although they changed since the
+    /// last copy, and those that could not be checked (`found`), first; the files, folded.
+    /// When the source is open with unsaved edits, it says they are not included, and
+    /// offers to save them first ("Save and copy").
+    fn copy_confirm(&mut self, d: CopyDialog, ws: &Option<Workspace>, found: &Checked) {
+        let to = d.ticked();
+        let from = self.accounts.label(&d.from);
+        let names: Vec<String> = to.iter().map(|t| self.accounts.label(t)).collect();
+        let title = format!("Copy {from} to {}?", names.join(", "));
         let mut lines: Vec<String> = found
             .conflicts
             .iter()
-            .map(|c| format!("{}: {} changed in its copy since the last sync; pulling replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
+            .map(|c| format!("{}: {} changed in the game since the last copy; copying replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
             .collect();
         lines.extend(self.unchecked_lines(found));
-        lines.push(PULL_BACKS_UP.into());
-        let title = if found.conflicts.is_empty() { PULL_UNCHECKED_TITLE } else { PULL_CONFLICT_TITLE };
-        let button = if matches!(op, SyncOp::PullPc) { "Pull PC" } else { "Pull" };
-        self.confirm = Some(Confirm { title: title.into(), lines, button, action: Action::Sync(op), alt: None, can_confirm: true, danger: false, red_alt: false });
-    }
-
-    /// The confirm for what the push dialog chose: every target and file, after the game
-    /// files it replaces although they changed since the last sync, and those that could
-    /// not be checked (`found`). When the open session has unsaved changes in a copy being
-    /// pushed, it says first that they are not included, and offers to save them first.
-    fn push_confirm(&mut self, d: PushDialog, ws: &Option<Workspace>, found: &Checked) {
-        let (src, to) = Self::push_choice(&d);
-        let from: Vec<&AccountId> = match &src {
-            PushSource::Each => to.iter().collect(),
-            PushSource::From(a) => vec![a],
-        };
-        let mut lines = Vec::new();
-        let unsaved = self.unsaved_in(ws, &from);
+        let unsaved = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && Self::is_game_of(w, &d.from));
+        let unsaved = unsaved.map(|w| self.describe(&w.session.source, &w.layout, true));
         if let Some(open) = &unsaved {
             lines.push(format!("Unsaved changes in {open} are not included."));
         }
-        for c in &found.conflicts {
-            let (label, file) = (self.accounts.label(&c.account), c.kind.file_name());
-            lines.push(format!("{label}: {file} changed in the game since the last sync; pushing replaces those changes"));
-        }
-        lines.extend(self.unchecked_lines(found));
-        let close = if d.pc { "Close the PC client first." } else { "Close the game first." };
-        lines.push(format!(
-            "{close} Each game file is backed up before it is replaced; a file an account doesn't have yet is made from the copy."
-        ));
-        for t in &to {
-            let from = match &src {
-                PushSource::Each => t,
-                PushSource::From(a) => a,
-            };
-            for k in FileKind::ALL {
-                lines.push(format!("{} copy -> {}: {}", self.accounts.label(from), self.accounts.label(t), k.file_name()));
-            }
-        }
-        let title = format!("{}?", self.push_summary(&src, to.len()));
-        let push = SyncOp::Push { pc: d.pc, src, to };
-        self.confirm = Some(match unsaved {
-            Some(_) => Confirm {
-                title,
-                lines,
-                button: "Save and push",
-                action: Action::SaveThen(push.clone()),
-                alt: Some(("Push without them", Action::Sync(push))),
-                can_confirm: true,
-                danger: false,
-                red_alt: false,
-            },
-            None => Confirm { title, lines, button: "Push", action: Action::Sync(push), alt: None, can_confirm: true, danger: false, red_alt: false },
-        });
+        lines.push(BACKS_UP.into());
+        let folded = names.iter().flat_map(|t| FileKind::ALL.map(|k| format!("{from} -> {t}: {}", k.file_name()))).collect();
+        let op = SyncOp::Copy { from: d.from, to };
+        let (button, action, alt) = match unsaved {
+            Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
+            None => ("Copy", Action::Sync(op), None),
+        };
+        self.confirm = Some(Confirm { title, lines, folded, button, action, alt, can_confirm: true, danger: false, red_alt: false });
     }
 
-    /// How the open session is shown ("Test Main · u0 copy") if it has unsaved
-    /// changes in one of `accounts`' copies: its copy, or its game folder (whose save
-    /// also writes the copy).
-    fn unsaved_in(&self, ws: &Option<Workspace>, accounts: &[&AccountId]) -> Option<String> {
-        let w = ws.as_ref().filter(|w| !w.session.dirty().is_empty())?;
-        let pushed = accounts.iter().any(|a| match &w.session.source {
-            SaveTarget::Game(g) => g == *a,
-            t @ SaveTarget::Folder { .. } => t.is_current_of(&w.layout, a),
-        });
-        pushed.then(|| self.describe(&w.session.source, &w.layout, true))
+    /// A toast's Force close, on the phone only (it stops the game through root).
+    fn force_close_action(&self) -> Vec<(&'static str, ToastAction)> {
+        if self.phone { vec![("Force close", ToastAction::ForceClose)] } else { Vec::new() }
+    }
+
+    /// The toast when Copy's Next finds the game running.
+    fn close_game_toast(&self) -> Toast {
+        Toast { text: "Close the game first".into(), kind: ToastKind::Failed, actions: self.force_close_action() }
+    }
+
+    /// The toast for a finished copy to `n` accounts.
+    fn copy_toast(&self, run: &Run, n: usize) -> Toast {
+        let label = |a: &AccountId| self.accounts.label(a);
+        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => failed("Not copied: the game is running".into(), self.force_close_action()),
+            Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
+            Ok(rep) if rep.op_failures() > 0 => {
+                let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
+                failed(first, vec![("Details", ToastAction::ShowResults)])
+            }
+            Ok(_) => {
+                let s = if n == 1 { "" } else { "s" };
+                Toast { text: format!("Copied to {n} account{s}"), kind: ToastKind::Ok, actions: Vec::new() }
+            }
+        }
     }
 
     /// "Delete Test Main · u0": the Results title of a delete.
@@ -1382,8 +1391,8 @@ impl SyncScreen {
     /// Deletes `a`'s folders in a job, then its line in `removed-accounts.txt` (osrs-sync
     /// refuses while the game runs if the game folder is part of it, and for an account or
     /// path that isn't right). Every outcome is shown in Results; the accounts and the
-    /// removed ones are read again afterwards, so a deleted account leaves every list, the
-    /// Push dialog and Pull at once. Only `parts`, the folders the dialog showed, are deleted.
+    /// removed ones are read again afterwards, so a deleted account leaves every list and
+    /// the Copy dialog at once. Only `parts`, the folders the dialog showed, are deleted.
     fn start_delete(&mut self, ctx: &egui::Context, a: AccountId, parts: DeleteParts) {
         let l = self.delete_layout();
         let title = self.delete_title(&a);
@@ -1442,6 +1451,7 @@ impl SyncScreen {
         self.confirm = Some(Confirm {
             title: format!("Remove {name}?"),
             lines: vec![REMOVE_HIDDEN.into(), REMOVE_BACK.into()],
+            folded: Vec::new(),
             button: "Remove",
             action: Action::Remove(a),
             alt: None,
@@ -1499,6 +1509,7 @@ impl SyncScreen {
         self.confirm = Some(Confirm {
             title: format!("Discard unsaved changes to {}?", self.describe(&s.source, &w.layout, true)),
             lines,
+            folded: Vec::new(),
             button: "Discard",
             action: Action::Discard,
             alt: None,
@@ -1545,6 +1556,14 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
+            // A copy says how it went in a toast (Details brings Results into view).
+            Job::Copied { mut run, reread, n } => {
+                if let Some(r) = reread {
+                    self.apply_reread(ws, out, &mut run, r);
+                }
+                out.toasts.push(self.copy_toast(&run, n));
+                self.log.insert(0, run);
+            }
             Job::Deleted(run, a) => {
                 // Which of its folders are gone.
                 let (game, copy) = run
@@ -1572,8 +1591,8 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
-            Job::Saved { mut run, reloaded, pushed, revision, source, at, then_restore } => {
-                let restore_next = then_restore.filter(|_| reloaded.is_some());
+            Job::Saved { mut run, reloaded, copied, revision, source, at, then } => {
+                let then = then.filter(|_| reloaded.is_some());
                 out.toasts.push(self.save_toast(&run, &source, at));
                 if let Some(new) = reloaded {
                     match ws.as_mut() {
@@ -1598,16 +1617,19 @@ impl SyncScreen {
                     }
                 }
                 self.log.insert(0, run);
-                // A save says how it went in a toast; Results come into view for a push.
-                if let Some(p) = pushed {
-                    self.log.insert(0, p);
-                    self.show_result = true;
+                // A save says how it went in a toast, and so does the copy after it.
+                if let Some((c, n)) = copied {
+                    out.toasts.push(self.copy_toast(&c, n));
+                    self.log.insert(0, c);
                 }
-                // "Save first": the restore follows a save that went through, unless the
+                // "Save first": what it was for follows a save that went through, unless the
                 // session was edited again meanwhile (those edits are not asked about).
-                if let Some((a, set)) = restore_next.filter(|_| ws.as_ref().is_none_or(|w| w.session.dirty().is_empty())) {
+                if let Some(next) = then.filter(|_| ws.as_ref().is_none_or(|w| w.session.dirty().is_empty())) {
                     refresh = false;
-                    self.start_restore(ctx, ws, a, set);
+                    match next {
+                        Then::Restore(a, set) => self.start_restore(ctx, ws, a, set),
+                        Then::CheckCopy(d) => self.check_copy(ctx, d),
+                    }
                 }
             }
             Job::Opened { ws: new, revision, title } => match ws.as_ref() {
@@ -1689,25 +1711,24 @@ impl SyncScreen {
                 self.retention_ask = Some(RetentionAsk { keep, doomed, back });
                 refresh = false;
             }
-            // Without root the run itself writes nothing and says so: nothing to warn about.
-            Job::PushChecked { dialog, found } => {
-                match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
-                    Ok(f) => self.push_confirm(dialog, ws, &f),
-                    Err(r) => {
-                        let (src, to) = Self::push_choice(&dialog);
-                        let (_, title) = self.op_titles(&SyncOp::Push { pc: dialog.pc, src, to });
-                        self.refuse(title, Refusal::Sync(r));
-                    }
+            Job::CopyClosed { dialog, closed } => {
+                match closed {
+                    Err(Refused::GameRunning) => out.toasts.push(self.close_game_toast()),
+                    // Without root the run itself writes nothing and says so.
+                    _ => self.ask_copy_target(ctx, ws, dialog),
                 }
                 refresh = false;
             }
-            Job::PullChecked { op, found } => {
+            // Without root the run itself writes nothing and says so: nothing to warn about.
+            Job::CopyChecked { dialog, found } => {
                 match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
-                    Ok(f) if f.is_empty() => self.run(ctx, ws, Action::Sync(op)),
-                    Ok(f) => self.pull_confirm(op, &f),
+                    Ok(f) => self.copy_confirm(dialog, ws, &f),
                     Err(r) => {
-                        let (_, title) = self.op_titles(&op);
-                        self.refuse(title, Refusal::Sync(r));
+                        let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), from: dialog.from });
+                        let r = Refusal::Sync(r);
+                        let label = |a: &AccountId| self.accounts.label(a);
+                        out.toasts.push(Toast { text: refusal_line(&r, &label), kind: ToastKind::Failed, actions: vec![("Details", ToastAction::ShowResults)] });
+                        self.refuse(title, r);
                     }
                 }
                 refresh = false;
@@ -1793,7 +1814,7 @@ impl SyncScreen {
         let idle = self.job.is_none()
             && self.draft_ask.is_none()
             && self.confirm.is_none()
-            && self.push.is_none()
+            && self.copy.is_none()
             && self.delete.is_none()
             && self.backups.is_none()
             && self.retention_ask.is_none()
@@ -1811,8 +1832,11 @@ impl SyncScreen {
             }
             self.editing_section(ui, ws, idle);
             ui.add_space(GAP);
-            self.actions_section(ui, idle);
-            ui.add_space(GAP);
+            #[cfg(not(target_os = "android"))]
+            if !self.phone {
+                self.sync_folder_section(ui, idle);
+                ui.add_space(GAP);
+            }
             self.status_section(ui, idle);
             ui.add_space(GAP);
             widgets::panel(ui, None, |ui| {
@@ -1894,7 +1918,7 @@ impl SyncScreen {
                 }
             });
         });
-        self.push_dialog(&ctx);
+        self.copy_dialog(&ctx);
         self.delete_dialog(&ctx, ws);
         self.retention_dialog(&ctx);
         self.licences_dialog(&ctx);
@@ -1974,7 +1998,7 @@ impl SyncScreen {
             let only_backups = self.accounts.backups_only(&a);
             let heading = if only_backups { format!("{label} (backups only)") } else { label.clone() };
             ui.label(RichText::new(heading).color(theme::TEXT));
-            let (mut game, mut copy, mut backups, mut remove) = (false, false, false, false);
+            let (mut game, mut copy, mut copy_to, mut backups, mut remove) = (false, false, false, false, false);
             let found = self.accounts.found.contains(&a);
             let has_backups = self.accounts.backups.contains(&a);
             ui.horizontal_wrapped(|ui| {
@@ -1984,11 +2008,19 @@ impl SyncScreen {
                 if !only_backups {
                     copy = named_button_if(ui, idle, "Copy in current/", &format!("Open {label} copy"));
                 }
+                // Only an account with its game folder here is copied from.
+                if found {
+                    copy_to = named_button_if(ui, idle, "Copy settings…", &format!("Copy settings from {label}"));
+                }
                 if has_backups {
                     backups = named_button_if(ui, idle, "Backups…", &format!("Show backups of {label}"));
                 }
                 remove = named_button_if(ui, idle, "Remove…", &format!("Remove {label}"));
             });
+            if copy_to {
+                self.open_copy(a);
+                continue;
+            }
             if backups {
                 self.ask_backups(ctx, a);
                 continue;
@@ -2131,55 +2163,25 @@ impl SyncScreen {
         });
     }
 
-    fn actions_section(&mut self, ui: &mut egui::Ui, idle: bool) {
+    /// The desktop's bankstander folder and its "Choose…".
+    #[cfg(not(target_os = "android"))]
+    fn sync_folder_section(&mut self, ui: &mut egui::Ui, idle: bool) {
         let ctx = ui.ctx().clone();
         widgets::panel(ui, Some("Sync"), |ui| {
-            if self.phone {
-                self.phone_sync_buttons(ui, &ctx, idle);
-                return;
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("bankstander folder").color(theme::LABEL));
-                    match &self.sync_dir {
-                        Some(d) => ui.label(RichText::new(d.display().to_string()).color(theme::TEXT)),
-                        None => ui.label(RichText::new("not chosen").color(FAIL)),
-                    };
-                    if button_if(ui, idle, "Choose…") && self.ask_sync_dir() {
-                        // Its copies are push sources. The note outlives this refresh only.
-                        let note = self.sync_dir_note.take();
-                        self.refresh_accounts(&ctx);
-                        self.sync_dir_note = note;
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if button_if(ui, idle, "Pull PC") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
-                        self.ask_pull(&ctx, SyncOp::PullPc);
-                    }
-                    if button_if(ui, idle, "Push PC…") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
-                        self.open_push(true);
-                    }
-                });
-                widgets::muted(
-                    ui,
-                    "Pull PC: each PC account -> current/pc-<id>/. Push PC: choose a copy (a phone account's too) and the PC accounts to write it to.",
-                );
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new("bankstander folder").color(theme::LABEL));
+                match &self.sync_dir {
+                    Some(d) => ui.label(RichText::new(d.display().to_string()).color(theme::TEXT)),
+                    None => ui.label(RichText::new("not chosen").color(FAIL)),
+                };
+                if button_if(ui, idle, "Choose…") && self.ask_sync_dir() {
+                    // Its copies and backups are listed. The note outlives this refresh only.
+                    let note = self.sync_dir_note.take();
+                    self.refresh_accounts(&ctx);
+                    self.sync_dir_note = note;
+                }
+            });
         });
-    }
-
-    /// Pull and Push… (the phone).
-    fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idle: bool) {
-        ui.horizontal_wrapped(|ui| {
-            if button_if(ui, idle, "Pull") {
-                self.ask_pull(ctx, SyncOp::Pull);
-            }
-            if button_if(ui, idle, "Push…") {
-                self.open_push(false);
-            }
-        });
-        widgets::muted(ui, "Pull: every account on both profiles -> its copy in current/. Push: choose a copy and the accounts to write it to (close the game first).");
     }
 
     /// "Keep backups": "Forever" or "Custom" (keep that many, at least 5), and Apply. A
@@ -2305,10 +2307,6 @@ impl SyncScreen {
 
 }
 
-/// The push dialog's source (`None`: each its own) and targets with their ticks.
-#[cfg(test)]
-pub(crate) type PushChoice = (Option<AccountId>, Vec<(AccountId, bool)>);
-
 #[cfg(test)]
 impl SyncScreen {
     /// Shows these status rows and a finished run, as if read and run (UI tests).
@@ -2371,11 +2369,6 @@ impl SyncScreen {
         self.run(ctx, ws, Action::Open(target, layout));
     }
 
-    /// Starts pushing `src` to the phone accounts `to`, as a confirmed push does.
-    pub(crate) fn push_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, src: PushSource, to: Vec<AccountId>) {
-        self.run(ctx, ws, Action::Sync(SyncOp::Push { pc: false, src, to }));
-    }
-
     /// The next folder pick answers `dir` instead of opening the dialog.
     pub(crate) fn pick_sync_dir_for_test(&mut self, dir: PathBuf) {
         self.picked_for_test = Some(dir);
@@ -2401,7 +2394,7 @@ impl SyncScreen {
         self.fs.shared = Some(fs);
     }
 
-    /// Every job uses `fs`, and pull/push/status use `l`, instead of the platform's.
+    /// Every job uses `fs`, and copies and status use `l`, instead of the platform's.
     pub(crate) fn use_fs_for_test(&mut self, fs: Arc<osrs_sync::MemFs>, l: Layout) {
         self.fs.shared = Some(fs);
         self.layout_override = Some(l);
@@ -2411,11 +2404,6 @@ impl SyncScreen {
     pub(crate) fn set_names_for_test(&mut self, names: Vec<(AccountId, Option<String>)>) {
         self.accounts.names = names.into_iter().collect();
         self.accounts.relabel();
-    }
-
-    /// The push dialog's source and targets, if it is open.
-    pub(crate) fn push_dialog_for_test(&self) -> Option<PushChoice> {
-        self.push.as_ref().map(|d| (d.source.clone(), d.targets.clone()))
     }
 
     /// The line texts of run `n` in Results (0 is the newest), as shown.

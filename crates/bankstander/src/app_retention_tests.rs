@@ -1,8 +1,8 @@
 //! "Keep backups" on the Sync screen (backup retention, spec addendum 2026-12-09): the
 //! setting, its minimum of 5, the confirm before a smaller number deletes backups, and the
-//! pruning after a Pull. Driven headless with egui_kittest on an in-memory phone layout.
+//! pruning after a copy. Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, alt_u0, phone_on, press_last, LONG};
+use super::accounts_tests::{accounts_fs, alt_u0, copy_to, phone_on, press_last, LONG};
 use super::bank_tests::retype;
 use super::*;
 use eframe::egui::accesskit::Role;
@@ -197,27 +197,24 @@ fn a_removed_accounts_backups_are_left_alone() {
     assert_eq!(kept(&fs, &alt), 9);
 }
 
-/// After a Pull that backs up, the oldest backups beyond the number go, and Results lists them.
+/// After a copy that backs up, the oldest backups beyond the number go, and Results lists them.
 #[test]
-fn pull_prunes_to_the_setting() {
+fn copy_prunes_to_the_setting() {
     let (fs, l): (Arc<MemFs>, Layout) = accounts_fs();
-    let main = AccountId::fixture(Place::U0);
-    let mut h = phone_on("keep-pull", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let old = seed(&fs, &l, &main, FileKind::EntrySwaps, 6);
-    fs.put(&setting_file(&l), b"last 5\n");
-    // The game's file changed: the next Pull backs up the copy.
-    let game = format!("{}/entryswaps.dat", norm(&main.base(&l).unwrap()));
+    let alt = AccountId::fixture(Place::U10);
+    // Test Alt's swaps differ from Test Main's: the copy backs them up.
+    let game = format!("{}/entryswaps.dat", norm(&alt.base(&l).unwrap()));
     fs.put(&game, b"1\nWalk here,Use\n");
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    let mut h = phone_on("keep-copy", fs.clone(), l.clone());
+    let old = seed(&fs, &l, &alt, FileKind::EntrySwaps, 6);
+    fs.put(&setting_file(&l), b"last 5\n");
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
     assert_eq!(kept(&fs, &old), 4, "two of the old ones went");
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);
     // The count and the dates, not the names (those are in the log).
     let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000.dat")).unwrap().1);
-    let want = format!("Test Main · u0: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
+    let want = format!("Test Alt · u10: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
     assert!(shown(&h, &want));
 }

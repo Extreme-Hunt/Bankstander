@@ -39,7 +39,7 @@ fn phone_fs() -> MemFs {
     fs
 }
 
-/// The phone's Sync screen: both profiles' status (with dates) and a finished Pull.
+/// The phone's Sync screen: both profiles' status (with dates) and a finished copy.
 /// With `BANKSTANDER_FONTS` set, in the RuneScape fonts (as on the phone).
 fn phone_harness(tag: &str, (w, h): (f32, f32)) -> AppHarness {
     let mut h = harness(tag, vec2(w, h));
@@ -82,7 +82,7 @@ fn phone_setup(h: &mut AppHarness) {
         ],
         ..Default::default()
     };
-    a.sync.show_for_test(status, "Push the Test Main · u0 copy to 4 accounts", "22:45:05", l.sync_dir, report);
+    a.sync.show_for_test(status, "Copy Test Main · u0 to 3 accounts", "22:45:05", l.sync_dir, report);
     a.sync.set_names_for_test(names);
     h.run_steps(3);
 }
@@ -177,20 +177,55 @@ fn screen_tab(h: &mut AppHarness, label: &str, screen: Screen) {
     assert_eq!(app(h).screen, screen);
 }
 
-/// Opens the push dialog, picks the main u0 copy for every account and goes on to the
-/// confirm; `out` gets what overflows on the way.
-fn push_dialog_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
-    let push = bring_into_view(h, "Push…");
-    click(h, push.center(), PointerButton::Primary);
+/// The accounts other than the main one, as shown (long names).
+fn copy_targets() -> Vec<String> {
+    super::accounts_tests::four_labels().into_iter().filter(|t| t != "Test Main · u0").collect()
+}
+
+/// Reads the accounts of `fs` (an in-memory phone); with `edited`, the main account's
+/// game folder is open with an unsaved edit.
+fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: bool) {
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.use_fs_for_test(fs.clone(), l.clone());
+    if edited {
+        let mut session = Session::load(fs.as_ref(), &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
+        session.note_edit(crate::session::Area::GroundItems);
+        a.ws = Some(Workspace { session, layout: l });
+        a.session_changed();
+    }
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(h);
+}
+
+/// Opens "Copy settings…" of the main account.
+fn open_copy_dialog(h: &mut AppHarness) {
+    let at = bring_into_view(h, "Copy settings from Test Main · u0");
+    click(h, at.center(), PointerButton::Primary);
     h.run_steps(4);
-    out.extend(overflows(h, "push dialog"));
-    out.extend(buttons_on_screen(h, "push dialog", &["Next", "Cancel"]));
-    let radio = h.query_all_by_role_and_label(Role::RadioButton, "Test Main · u0 copy").next().expect("source radio");
-    press_at(h, radio.rect(), PointerButton::Primary);
-    h.run_steps(2);
+}
+
+/// Copy settings from the main account of `fs` (see `copy_fs`): the dialog, every other
+/// account ticked, Next, and the confirm with its files unfolded; `out` gets what
+/// overflows on the way.
+fn copy_dialog_scenes(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: bool, out: &mut Vec<String>) {
+    copy_fs(h, fs, l, edited);
+    open_copy_dialog(h);
+    out.extend(overflows(h, "copy dialog"));
+    out.extend(buttons_on_screen(h, "copy dialog", &["Next", "Cancel"]));
+    let targets = copy_targets();
+    for t in &targets {
+        let tick = h.query_all_by_role_and_label(Role::CheckBox, t).next().unwrap_or_else(|| panic!("no tick for {t}"));
+        press_at(h, tick.rect(), PointerButton::Primary);
+        h.run_steps(2);
+    }
     press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
     wait_idle(h);
-    assert!(h.query_by_label("Push the Test Main · u0 copy to 4 accounts?").is_some(), "on to the confirm");
+    assert!(h.query_by_label(&format!("Copy Test Main · u0 to {}?", targets.join(", "))).is_some(), "on to the confirm");
+    let files = h.query_all_by_label("Files").next().expect("the folded files");
+    press_at(h, files.rect(), PointerButton::Primary);
+    h.run_steps(3);
 }
 
 /// The change sheet (the session bar's count), checked and cancelled.
@@ -207,23 +242,29 @@ fn change_sheet_scene(h: &mut AppHarness, out: &mut Vec<String>) {
 fn sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "sync"));
     change_sheet_scene(h, out);
-    push_dialog_scenes(h, out);
-    out.extend(overflows(h, "push confirm"));
-    // The open session has unsaved changes in the pushed copy.
-    assert!(h.query_by_label("Unsaved changes in Test Main · u0 copy are not included.").is_some());
-    out.extend(buttons_on_screen(h, "push confirm", &["Save and push", "Push without them", "Cancel"]));
+    // The copy scenes open the main account's game folder: the screens after them keep
+    // the session they had.
+    let kept = h.state_mut().as_mut().unwrap().ws.take();
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    copy_dialog_scenes(h, fs, l, true, out);
+    out.extend(overflows(h, "copy confirm"));
+    // The open session has unsaved changes in the source.
+    assert!(h.query_by_label("Unsaved changes in Test Main · u0 game are not included.").is_some());
+    out.extend(buttons_on_screen(h, "copy confirm", &["Save and copy", "Copy without them", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
     let open = format!("Open {} 6543 · u10 game folder", super::accounts_tests::LONG);
     check_confirm(h, "discard confirm", &open, "Discard and open", out);
     changed_since_sync_scenes(h, out);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = kept;
+    a.session_changed();
     delete_scene(h, out);
     removed_scene(h, out);
 }
 
-/// The push confirm naming game files changed since the last sync, and the pull confirm
-/// naming changed copies (long account names), from an in-memory phone pulled once and
-/// changed on both sides since; each cancelled.
+/// The copy confirm naming game files changed since the last copy (long account names),
+/// from an in-memory phone synced once and changed in the game since; cancelled.
 fn changed_since_sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let (fs, l) = super::accounts_tests::accounts_fs();
     osrs_sync::pull(fs.as_ref(), &l, chrono::Utc::now()).unwrap();
@@ -231,25 +272,11 @@ fn changed_since_sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     for a in [&u0, &u10] {
         fs.put(&a.base(&l).unwrap().join("entryswaps.dat").to_string_lossy(), b"1\nplayed\n");
     }
-    fs.put(&l.current_path(&u10, FileKind::Preferences2).to_string_lossy(), &super::accounts_tests::prefs_named("Edited"));
-    let ctx = h.ctx.clone();
-    let a = h.state_mut().as_mut().unwrap();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.refresh_accounts(&ctx);
-    wait_idle(h);
-    push_dialog_scenes(h, out);
-    let changed = format!("{} 6543 · u10: entryswaps.dat changed in the game since the last sync; pushing replaces those changes", super::accounts_tests::LONG);
-    assert!(h.query_by_label(&changed).is_some(), "the push confirm names it");
-    out.extend(overflows(h, "push confirm (changed in the game)"));
-    out.extend(buttons_on_screen(h, "push confirm (changed in the game)", &["Save and push", "Push without them", "Cancel"]));
-    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
-    h.run_steps(3);
-    let at = bring_into_view(h, "Pull");
-    click(h, at.center(), PointerButton::Primary);
-    wait_idle(h);
-    assert!(h.query_by_label("Replace copies changed since the last sync?").is_some(), "the pull confirm is open");
-    out.extend(overflows(h, "pull confirm"));
-    out.extend(buttons_on_screen(h, "pull confirm", &["Pull", "Cancel"]));
+    copy_dialog_scenes(h, fs, l, true, out);
+    let changed = format!("{} 6543 · u10: entryswaps.dat changed in the game since the last copy; copying replaces those changes", super::accounts_tests::LONG);
+    assert!(h.query_by_label(&changed).is_some(), "the copy confirm names it");
+    out.extend(overflows(h, "copy confirm (changed in the game)"));
+    out.extend(buttons_on_screen(h, "copy confirm (changed in the game)", &["Save and copy", "Copy without them", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
 }
@@ -315,7 +342,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
 }
 
-/// Every tappable thing on the Sync screen and in the push dialog is at least
+/// Every tappable thing on the Sync screen and in the Copy dialog is at least
 /// `min_touch()` tall.
 fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let min = crate::ui::widgets::min_touch() - 0.5;
@@ -334,15 +361,15 @@ fn account_controls_are_touch_sized() {
     for (i, size) in SIZES.into_iter().enumerate() {
         let mut h = phone_harness(&format!("touch-accounts-{i}"), size);
         let scene = |s: &str| format!("{s} at {size:?}");
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        copy_fs(&mut h, fs.clone(), l.clone(), false);
         out.extend(small_targets(&h, &scene("sync")));
-        let push = bring_into_view(&mut h, "Push…");
-        click(&h, push.center(), PointerButton::Primary);
-        h.run_steps(4);
-        out.extend(small_targets(&h, &scene("push dialog")));
-        press_at(&h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
+        open_copy_dialog(&mut h);
+        out.extend(small_targets(&h, &scene("copy dialog")));
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
         h.run_steps(3);
-        push_dialog_scenes(&mut h, &mut Vec::new());
-        out.extend(small_targets(&h, &scene("push confirm")));
+        copy_dialog_scenes(&mut h, fs, l, false, &mut Vec::new());
+        out.extend(small_targets(&h, &scene("copy confirm")));
     }
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
@@ -687,8 +714,9 @@ fn fit_screenshots() {
         save(&mut h, &format!("fix-layout-change-sheet-{name}.png"));
         press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
         h.run_steps(3);
-        push_dialog_scenes(&mut h, &mut Vec::new());
-        save(&mut h, &format!("fix-layout-push-confirm-{name}.png"));
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        copy_dialog_scenes(&mut h, fs, l, false, &mut Vec::new());
+        save(&mut h, &format!("fix-layout-copy-confirm-{name}.png"));
         press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
         h.run_steps(3);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
@@ -721,7 +749,7 @@ fn fit_screenshots() {
 }
 
 /// Task 12h review PNGs at 412x915: the Sync screen with four accounts (long names),
-/// the push dialog, and its confirm.
+/// the Copy dialog, and its confirm.
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn accounts_screenshots() {
@@ -729,16 +757,18 @@ fn accounts_screenshots() {
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "task-12h-sync-accounts.png");
-    press_at(&h, h.get_by_label("Push…").rect(), PointerButton::Primary);
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    copy_fs(&mut h, fs.clone(), l.clone(), true);
+    open_copy_dialog(&mut h);
     h.remove_cursor();
     h.run_steps(4);
-    save(&mut h, "task-12h-push-dialog.png");
+    save(&mut h, "task-12h-copy-dialog.png");
     press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
-    push_dialog_scenes(&mut h, &mut Vec::new());
+    copy_dialog_scenes(&mut h, fs, l, true, &mut Vec::new());
     h.remove_cursor();
     h.run_steps(2);
-    save(&mut h, "task-12h-push-confirm.png");
+    save(&mut h, "task-12h-copy-confirm.png");
 }
 
 /// Task 12c review PNGs: edit mode, the guided add and the bank swaps panel, on the

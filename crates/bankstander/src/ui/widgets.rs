@@ -483,7 +483,7 @@ pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) ->
     pressed
 }
 
-/// A 16 px inset mark (a box or, for `radio`, a circle) and a label that wraps to the
+/// A 16 px inset mark and a label that wraps to the
 /// room left; the whole row is the tap target. Paints the mark's state with `mark`.
 fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
     let gap = 8.0;
@@ -528,17 +528,6 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, text: &str) -> Response {
         resp.mark_changed();
     }
     resp
-}
-
-/// One choice of several: a 16 px inset circle, gold-filled when `selected`, and a
-/// label (wrapped if long). Clicked means "choose this one".
-pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    tick_row(ui, selected, text, WidgetType::RadioButton, |p, b, hovered| {
-        p.circle(b.center(), 7.5, theme::INSET, edge(mark_border(selected, hovered)));
-        if selected {
-            p.circle_filled(b.center(), 4.0, theme::GOLD);
-        }
-    })
 }
 
 fn segment_id(base: Id, i: usize) -> Id {
@@ -734,16 +723,19 @@ pub const DIALOG_PAD: f32 = DIALOG_MARGIN as f32;
 /// It fits the screen: the title and lines wrap, and when the lines are taller than
 /// the room left they scroll while the title and buttons stay in view.
 pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
-    confirm_choice_with(ctx, title, lines, actions, true, false, None)
+    confirm_choice_with(ctx, title, lines, None, actions, true, false, None)
 }
 
-/// [`confirm_choice`] with `can_confirm` (greys every action), `danger` (`actions[0]`
+/// [`confirm_choice`] with `folded` (a [`collapsible`] with that title and lines, closed at
+/// first, after `lines`), `can_confirm` (greys every action), `danger` (`actions[0]`
 /// red, Cancel the default so Enter cancels; see [`danger_dialog`]) and `red` (the index
 /// of one more action drawn red, with Cancel left as it is).
+#[allow(clippy::too_many_arguments)]
 pub fn confirm_choice_with(
     ctx: &egui::Context,
     title: &str,
     lines: &[String],
+    folded: Option<(&str, &[String])>,
     actions: &[&str],
     can_confirm: bool,
     danger: bool,
@@ -760,6 +752,13 @@ pub fn confirm_choice_with(
         scrolled(|ui| {
             for l in lines {
                 ui.label(egui::RichText::new(l).color(theme::TEXT));
+            }
+            if let Some((title, folded)) = folded {
+                collapsible(ui, "widgets-confirm-folded", title, false, |ui| {
+                    for l in folded {
+                        ui.label(egui::RichText::new(l).color(theme::TEXT));
+                    }
+                });
             }
         }),
     )

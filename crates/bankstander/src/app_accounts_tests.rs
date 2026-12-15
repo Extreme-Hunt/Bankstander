@@ -1,5 +1,5 @@
-//! Accounts on the Sync screen (Task 12h): the open list, Pull, the Push dialog and its
-//! confirm, and names read in a background job. Driven headless with egui_kittest
+//! Accounts on the Sync screen (Task 12h): the open list, "Copy settings to accounts…"
+//! and its confirm, and names read in a background job. Driven headless with egui_kittest
 //! (synthetic input into the app's own queue only) on an in-memory phone layout.
 
 use super::*;
@@ -83,17 +83,25 @@ fn source(h: &AppHarness) -> SaveTarget {
     app(h).ws.as_ref().expect("a session").session.source.clone()
 }
 
-type Dialog = (Option<AccountId>, Vec<(AccountId, bool)>);
-
-fn dialog(h: &AppHarness) -> Dialog {
-    app(h).sync.push_dialog_for_test().expect("the push dialog is open")
+/// Makes every account's copy in `current/` and its sync record (as the old Pull did),
+/// then reads the accounts again.
+pub(super) fn make_copies(h: &mut AppHarness, fs: &MemFs, l: &Layout) {
+    osrs_sync::pull(fs, l, chrono::Utc::now()).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
+    wait_idle(h);
 }
 
-fn all(ticked: bool) -> Vec<(AccountId, bool)> {
-    four().into_iter().map(|(a, _)| (a, ticked)).collect()
+/// The accounts other than Test Main · u0, as shown.
+fn others() -> Vec<String> {
+    four_labels().into_iter().filter(|t| t != "Test Main · u0").collect()
 }
 
-/// Clicks the checkbox or radio labelled `label` (not a status line of the same text).
+fn strs(v: &[String]) -> Vec<&str> {
+    v.iter().map(|s| s.as_str()).collect()
+}
+
+/// Clicks the checkbox labelled `label` (not a status line of the same text).
 fn press_role(h: &mut AppHarness, role: Role, label: &str) {
     let n = h.query_all_by_role_and_label(role, label).next().unwrap_or_else(|| panic!("no {role:?} {label:?}"));
     let at = points(h, n.rect()).center();
@@ -127,89 +135,52 @@ fn open_list_shows_all_accounts_by_name() {
 }
 
 #[test]
-fn push_dialog_has_no_presets() {
+fn copy_confirm_lists_targets() {
     let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-push-dialog", fs, l);
-    for old in ["Push each", "Push u0 -> both", "Push u10 -> both"] {
-        assert!(h.query_by_label(old).is_none(), "{old} is gone");
-    }
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    // It opens on "each account's own copy", every discovered account ticked.
-    assert_eq!(dialog(&h), (None, all(true)));
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Each account's own copy").is_some());
-    for label in four_labels() {
-        assert!(h.query_by_role_and_label(Role::CheckBox, &label).is_some(), "target {label}");
-        assert!(h.query_by_role_and_label(Role::RadioButton, &format!("{label} copy")).is_some(), "source {label}");
-    }
-    for gone in ["Each to itself", "This account to all"] {
-        assert!(h.query_by_label(gone).is_none(), "{gone} is gone");
-    }
-    press_role(&mut h, Role::CheckBox, "Test Alt · u10");
-    let mut want = all(true);
-    want[3].1 = false;
-    assert_eq!(dialog(&h), (None, want.clone()));
-    let node = h.query_all_by_role_and_label(Role::CheckBox, "Test Alt · u10").next().unwrap();
-    assert_eq!(node.accesskit_node().toggled(), Some(Toggled::False));
-    press_role(&mut h, Role::RadioButton, "Test Main · u0 copy");
+    let mut h = phone_on("acct-copy-confirm", fs.clone(), l.clone());
     let main = AccountId::fixture(Place::U0);
-    assert_eq!(dialog(&h), (Some(main.clone()), want));
-    // Nothing ticked: nothing to push (u10 is already unticked).
-    for label in &four_labels()[..3] {
-        press_role(&mut h, Role::CheckBox, label);
-    }
-    assert_eq!(dialog(&h), (Some(main), all(false)));
-    assert!(h.get_by_label("Next").accesskit_node().is_disabled());
-    press_label(&mut h, "Cancel");
-    h.run_steps(2);
-    assert!(app(&h).sync.push_dialog_for_test().is_none());
-}
-
-#[test]
-fn push_confirm_lists_targets() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-push-confirm", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let main = AccountId::fixture(Place::U0);
+    let targets = [format!("{LONG} 6789 · u0"), format!("{LONG} 6543 · u10")];
+    let t = strs(&targets);
     let choose = |h: &mut AppHarness| {
-        press_label(h, "Push…");
-        h.run_steps(4);
-        press_role(h, Role::RadioButton, "Test Main · u0 copy");
-        press_role(h, Role::CheckBox, "Test Alt · u10");
-        press_label(h, "Next");
-        wait_idle(h);
+        open_copy(h, "Test Main · u0");
+        copy_next(h, &t);
+        assert!(shown(h, &format!("Copy Test Main · u0 to {}?", t.join(", "))), "the confirm");
     };
     choose(&mut h);
-    assert!(shown(&h, "Push the Test Main · u0 copy to 3 accounts?"));
-    let labels = four_labels();
-    for t in &labels[..3] {
+    assert!(shown(&h, "The game's current files are backed up first."));
+    // The files are folded under "Files".
+    let line = |t: &str, k: FileKind| format!("Test Main · u0 -> {t}: {}", k.file_name());
+    assert!(!shown(&h, &line(t[0], FileKind::EntrySwaps)), "folded");
+    press_label(&mut h, "Files");
+    h.run_steps(2);
+    for t in &t {
         for k in FileKind::ALL {
-            let line = format!("Test Main · u0 copy -> {t}: {}", k.file_name());
-            assert!(shown(&h, &line), "{line}");
+            assert!(shown(&h, &line(t, k)), "{}", line(t, k));
         }
     }
     assert!(!h.query_all_by_label_contains("-> Test Alt · u10:").any(|_| true), "unticked: not listed");
-    // Refused while the game runs: nothing is written.
+    // The game started since Next: refused, and nothing is written.
     fs.set_running(true);
-    press_label(&mut h, "Push");
+    let before = snapshot(&fs);
+    press_last(&mut h, "Copy");
     wait_idle(&mut h);
-    assert!(shown(&h, "Refused: The game is running; close it first"));
-    assert_eq!(fs.get(&game_file(&l, &alt_u10(), FileKind::EntrySwapsAlt)), None);
+    assert!(shown(&h, "Not copied: the game is running"), "the toast");
+    assert!(shown(&h, "Refused: The game is running; close it first"), "Results");
+    assert_eq!(snapshot(&fs), before);
     fs.set_running(false);
     choose(&mut h);
-    press_label(&mut h, "Push");
+    press_last(&mut h, "Copy");
     wait_idle(&mut h);
-    let copy = |k| fs.get(&norm(&l.current_path(&main, k))).unwrap();
-    for t in [alt_u0(), alt_u10()] {
+    let game = |k| fs.get(&game_file(&l, &main, k)).unwrap();
+    for a in [alt_u0(), alt_u10()] {
         for k in FileKind::ALL {
-            let got = fs.get(&game_file(&l, &t, k)).unwrap();
+            let got = fs.get(&game_file(&l, &a, k)).unwrap();
             if k == FileKind::Preferences2 {
                 // Each account keeps its own name.
-                assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some(LONG), "{t:?}");
-                assert_eq!(got, osrs_sync::with_name_of(&copy(k), Some(&prefs_named(LONG))).unwrap());
+                assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some(LONG), "{a:?}");
+                assert_eq!(got, osrs_sync::with_name_of(&game(k), Some(&prefs_named(LONG))).unwrap());
             } else {
-                assert_eq!(got, copy(k), "{t:?} {k:?}");
+                assert_eq!(got, game(k), "{a:?} {k:?}");
             }
         }
     }
@@ -218,6 +189,7 @@ fn push_confirm_lists_targets() {
     assert_eq!(fs.get(&game_file(&l, &u10, FileKind::EntrySwapsAlt)), None);
     // A file the target lacked was created from the copy, and says so.
     assert!(shown(&h, &format!("Test Main · u0 copy -> {LONG} 6543 · u10: entryswapsalt.dat (new file)")));
+    assert!(shown(&h, "Copied to 2 accounts"));
 }
 
 /// Every file in `fs` and its bytes.
@@ -227,123 +199,44 @@ fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
     paths.into_iter().map(|p| (p.clone(), fs.get(&p))).collect()
 }
 
-const CHANGED_IN_GAME: &str = "changed in the game since the last sync; pushing replaces those changes";
+const CHANGED_IN_GAME: &str = "changed in the game since the last copy; copying replaces those changes";
 
 #[test]
-fn push_confirm_names_game_files_changed_since_the_last_sync() {
+fn copy_confirm_names_game_files_changed_since_the_last_copy() {
     let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-push-conflict", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    main_to_all(&mut h);
-    assert!(shown(&h, "Push the Test Main · u0 copy to 4 accounts?"));
-    assert!(!h.query_all_by_label_contains(CHANGED_IN_GAME).any(|_| true), "nothing changed since the pull");
-    press_label(&mut h, "Cancel");
+    let mut h = phone_on("acct-copy-conflict", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    let others = others();
+    main_to_others(&mut h);
+    assert!(shown(&h, &format!("Copy Test Main · u0 to {}?", others.join(", "))));
+    assert!(!h.query_all_by_label_contains(CHANGED_IN_GAME).any(|_| true), "nothing changed since the last sync");
+    press_last(&mut h, "Cancel");
     h.run_steps(3);
     // Played on the long-named u0 account since.
     fs.put(&game_file(&l, &alt_u0(), FileKind::EntrySwaps), b"1\nplayed\n");
-    main_to_all(&mut h);
+    main_to_others(&mut h);
     assert!(shown(&h, &format!("{LONG} 6789 · u0: entryswaps.dat {CHANGED_IN_GAME}")));
     assert_eq!(h.query_all_by_label_contains(CHANGED_IN_GAME).count(), 1, "only that file");
-    assert!(h.query_by_role_and_label(Role::Button, "Push").is_some(), "it can still be pushed");
-    press_label(&mut h, "Cancel");
-    h.run_steps(3);
-}
-
-const CHANGED_COPY: &str = "Test Main · u0: entryswaps.dat changed in its copy since the last sync; pulling replaces those changes";
-
-#[test]
-fn pull_asks_before_replacing_a_changed_copy_and_cancel_writes_nothing() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-pull-conflict", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let main = AccountId::fixture(Place::U0);
-    let copy = norm(&l.current_path(&main, FileKind::EntrySwaps));
-    // Edited and saved in the copy since the pull.
-    fs.put(&copy, b"1\nedited\n");
-    let before = snapshot(&fs);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(shown(&h, "Replace copies changed since the last sync?"));
-    assert!(shown(&h, CHANGED_COPY));
-    assert!(shown(&h, "Each copy is backed up before it is replaced."));
-    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Pull").count(), 2, "the screen's and the confirm's");
+    // Said first.
+    let top = |h: &AppHarness, text: &str| points(h, h.query_all_by_label_contains(text).next().unwrap().rect()).top();
+    assert!(top(&h, CHANGED_IN_GAME) < top(&h, "The game's current files are backed up first."));
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_some(), "it can still be copied");
     press_last(&mut h, "Cancel");
     h.run_steps(3);
-    assert!(!shown(&h, CHANGED_COPY), "closed");
-    assert_eq!(snapshot(&fs), before, "Cancel writes nothing");
-    assert_eq!(results(&h), ["Pull"], "and runs nothing");
-    // Pull anyway: the copy is backed up and replaced.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    press_last(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(results(&h), ["Pull", "Pull"]);
-    assert_eq!(fs.get(&copy).unwrap(), SWAPS);
 }
 
+/// A game file the check can't read is named in the confirm, and the copy is still offered.
 #[test]
-fn pull_without_changed_copies_runs_without_a_confirm() {
+fn a_game_file_that_cannot_be_checked_is_named_in_the_copy_confirm() {
     let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-pull-quiet", fs.clone(), l.clone());
-    // The first pull (no sync recorded yet), then one with the copies as pulled.
-    for n in 1..=2 {
-        press_label(&mut h, "Pull");
-        wait_idle(&mut h);
-        assert!(!shown(&h, "Replace copies changed since the last sync?"));
-        assert_eq!(results(&h).len(), n, "pulled at once");
-    }
-    // A game file that changed is no reason to ask: pulling it is what Pull is for.
-    let main = AccountId::fixture(Place::U0);
-    fs.put(&game_file(&l, &main, FileKind::EntrySwaps), b"1\nplayed\n");
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(results(&h).len(), 3);
-    assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::EntrySwaps))).unwrap(), b"1\nplayed\n");
-}
-
-/// A file the check can't read is named in the confirm, and the run is still offered.
-#[test]
-fn a_copy_that_cannot_be_checked_asks_before_the_pull() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-pull-check-fails", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let copy = norm(&l.current_path(&AccountId::fixture(Place::U0), FileKind::EntrySwaps));
-    fs.fail_reads_under(&copy);
-    let before = snapshot(&fs);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(shown(&h, "Pull without checking every copy?"));
-    assert!(h.query_all_by_label_contains("Test Main · u0: entryswaps.dat could not be checked: ").any(|_| true));
-    assert!(!h.query_all_by_label_contains("changed in its copy").any(|_| true));
-    press_last(&mut h, "Cancel");
-    h.run_steps(3);
-    assert_eq!(snapshot(&fs), before, "Cancel writes nothing");
-    assert_eq!(results(&h), ["Pull"], "and runs nothing");
-    // Pull anyway: the other accounts are pulled; that file fails on its own, as before.
-    fs.put(&game_file(&l, &alt_u0(), FileKind::EntrySwaps), b"1\nplayed\n");
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    press_last(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(results(&h), ["Pull", "Pull"]);
-    assert_eq!(fs.get(&norm(&l.current_path(&alt_u0(), FileKind::EntrySwaps))).unwrap(), b"1\nplayed\n");
-}
-
-#[test]
-fn a_game_file_that_cannot_be_checked_is_named_in_the_push_confirm() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-push-check-fails", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    let mut h = phone_on("acct-copy-check-fails", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
     fs.fail_reads_under(&game_file(&l, &alt_u0(), FileKind::EntrySwaps));
-    main_to_all(&mut h);
-    assert!(shown(&h, "Push the Test Main · u0 copy to 4 accounts?"));
+    main_to_others(&mut h);
+    assert!(shown(&h, &format!("Copy Test Main · u0 to {}?", others().join(", "))));
     assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · u0: entryswaps.dat could not be checked: ")).any(|_| true));
-    assert!(h.query_by_role_and_label(Role::Button, "Push").is_some(), "it can still be pushed");
-    press_label(&mut h, "Cancel");
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_some(), "it can still be copied");
+    press_last(&mut h, "Cancel");
     h.run_steps(3);
 }
 
@@ -351,14 +244,11 @@ fn a_game_file_that_cannot_be_checked_is_named_in_the_push_confirm() {
 fn results_use_display_names() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-results", fs, l);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    copy_to(&mut h, "Test Main · u0", &[&format!("{LONG} 6543 · u10")]);
     for line in [
         "Test Main · u0: entryswaps.dat -> current/u0-5555555555555555555/".to_string(),
         "Test Main · u0: entryswapsalt.dat -> current/u0-5555555555555555555/".to_string(),
-        "Test Alt · u10: preferences2.dat -> current/u10-12222222222222222222/".to_string(),
-        format!("{LONG} 6789 · u0: entryswaps.dat -> current/u0-1234567890123456789/"),
-        format!("{LONG} 6543 · u10: no entryswapsalt.dat (skipped)"),
+        format!("Test Main · u0 copy -> {LONG} 6543 · u10: entryswapsalt.dat (new file)"),
     ] {
         assert!(shown(&h, &line), "{line}");
     }
@@ -375,10 +265,9 @@ fn old_flat_copies_are_left_alone() {
     // Nothing is moved at start-up, and nothing reported.
     assert!(results(&h).is_empty());
     assert_eq!(fs.get(&flat).unwrap(), b"old flat");
-    // Pull runs as usual and leaves it where it is.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(results(&h), ["Pull"]);
+    // A copy runs as usual and leaves it where it is.
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
+    assert_eq!(results(&h), ["Copy Test Main · u0 to 1 account"]);
     assert!(!h.query_all_by_label_contains("Refused").any(|_| true));
     assert_eq!(fs.get(&flat).unwrap(), b"old flat");
 }
@@ -410,22 +299,16 @@ fn names_load_in_background_and_refresh() {
     press_label(&mut h, "Refresh");
     wait_idle(&mut h);
     assert!(h.query_by_label("Open Test Main · u0 game folder").is_some());
-    // So does Pull.
-    fs.put(&game_file(&l, &main, FileKind::Preferences2), &prefs_named("Iron Test"));
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(h.query_by_label("Open Iron Test · u0 game folder").is_some());
 }
 
-const UNSAVED: &str = "Unsaved changes in Test Main · u0 copy are not included.";
+const UNSAVED: &str = "Unsaved changes in Test Main · u0 game are not included.";
 
-/// After a Pull, opens the main account's copy and hides one more ground item in it
-/// without saving.
+/// With the copies made, opens the main account's copy and hides one more ground item in
+/// it without saving.
 pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     let (fs, l) = accounts_fs();
     let mut h = phone_on(tag, fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     press_label(&mut h, "Open Test Main · u0 copy");
     wait_idle(&mut h);
     let a = h.state_mut().as_mut().unwrap();
@@ -436,20 +319,28 @@ pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     (h, fs, l)
 }
 
-/// Push… with the main account's copy to every account, on to the confirm.
-fn main_to_all(h: &mut AppHarness) {
-    press_label(h, "Push…");
-    h.run_steps(4);
-    press_role(h, Role::RadioButton, "Test Main · u0 copy");
-    press_label(h, "Next");
-    wait_idle(h);
+/// Opens the main account's game folder and hides one more ground item in it without
+/// saving.
+fn dirty_main_game(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on(tag, fs.clone(), l.clone());
+    press_label(&mut h, "Open Test Main · u0 game folder");
+    wait_idle(&mut h);
+    edit_open(&mut h);
+    (h, fs, l)
+}
+
+/// Copy settings from the main account to every other account, on to the confirm.
+fn main_to_others(h: &mut AppHarness) {
+    open_copy(h, "Test Main · u0");
+    copy_next(h, &strs(&others()));
 }
 
 fn hides_unsaved(bytes: &[u8]) -> bool {
     Prefs::parse(bytes).unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test")
 }
 
-/// The titles of the runs in Results, newest first ("12:34:56  Pull" read as "Pull").
+/// The titles of the runs in Results, newest first ("12:34:56  Save to …" read as "Save to …").
 fn results(h: &AppHarness) -> Vec<String> {
     let stamp = |s: &str| s.len() > 10 && s.as_bytes()[2] == b':' && s.as_bytes()[5] == b':' && &s[8..10] == "  ";
     h.query_all_by(|n| n.role() == Role::Label && n.value().is_some_and(|s| stamp(&s))).map(|n| n.accesskit_node().value().unwrap()[10..].to_string()).collect()
@@ -459,95 +350,96 @@ fn main_copy(fs: &MemFs, l: &Layout) -> Vec<u8> {
     fs.get(&norm(&l.current_path(&AccountId::fixture(Place::U0), FileKind::Preferences2))).unwrap()
 }
 
+/// The main account's preferences2.dat in the game.
+fn main_game(fs: &MemFs, l: &Layout) -> Vec<u8> {
+    fs.get(&game_file(l, &AccountId::fixture(Place::U0), FileKind::Preferences2)).unwrap()
+}
+
+/// The accounts other than the main one, and their names.
+fn other_accounts() -> Vec<(AccountId, &'static str)> {
+    four().into_iter().filter(|(a, _)| *a != AccountId::fixture(Place::U0)).collect()
+}
+
 #[test]
-fn push_confirm_warns_of_unsaved_edits_in_a_pushed_copy() {
-    let (mut h, _fs, _l) = dirty_main_copy("acct-unsaved-warn");
-    // Each account's own copy pushes the main account's own copy too.
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    press_label(&mut h, "Next");
-    wait_idle(&mut h);
-    assert!(shown(&h, UNSAVED), "each account's own copy");
-    assert!(h.query_by_label("Save and push").is_some() && h.query_by_label("Push without them").is_some());
-    press_label(&mut h, "Cancel");
+fn copy_confirm_warns_of_unsaved_edits_in_the_source() {
+    let (mut h, _fs, _l) = dirty_main_game("acct-unsaved-warn");
+    main_to_others(&mut h);
+    assert!(shown(&h, UNSAVED), "the source has unsaved edits");
+    assert!(h.query_by_label("Save and copy").is_some() && h.query_by_label("Copy without them").is_some());
+    press_last(&mut h, "Cancel");
     h.run_steps(3);
-    // Not pushing that copy: no warning, a plain Push.
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    press_role(&mut h, Role::CheckBox, "Test Main · u0");
-    press_label(&mut h, "Next");
-    wait_idle(&mut h);
+    // Copying from another account: no warning, a plain Copy.
+    open_copy(&mut h, "Test Alt · u10");
+    copy_next(&mut h, &[&format!("{LONG} 6789 · u0")]);
     assert!(!shown(&h, UNSAVED));
-    assert!(h.query_by_label("Save and push").is_none());
-    assert!(h.query_by_role_and_label(Role::Button, "Push").is_some());
-    press_label(&mut h, "Cancel");
+    assert!(h.query_by_label("Save and copy").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_some());
+    press_last(&mut h, "Cancel");
     h.run_steps(3);
-    // The main account's copy to all.
-    main_to_all(&mut h);
-    assert!(shown(&h, UNSAVED), "this account to all");
 }
 
 #[test]
 fn confirm_has_no_name_note() {
-    let (mut h, _fs, _l) = dirty_main_copy("acct-no-name-note");
-    main_to_all(&mut h);
+    let (mut h, _fs, _l) = dirty_main_game("acct-no-name-note");
+    main_to_others(&mut h);
     assert!(h.query_all_by_label_contains("account name").next().is_none());
     assert!(h.query_all_by_label_contains("next log in").next().is_none());
 }
 
 #[test]
-fn push_without_unsaved_edits_pushes_the_copy_on_disk() {
-    let (mut h, fs, l) = dirty_main_copy("acct-unsaved-without");
-    main_to_all(&mut h);
-    press_label(&mut h, "Push without them");
+fn copy_without_them_copies_the_game_files_as_saved() {
+    let (mut h, fs, l) = dirty_main_game("acct-unsaved-without");
+    main_to_others(&mut h);
+    press_last(&mut h, "Copy without them");
     wait_idle(&mut h);
-    let copy = main_copy(&fs, &l);
-    assert!(!hides_unsaved(&copy), "the copy is not saved");
-    for (a, name) in four() {
-        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&copy, &a, name), "{a:?}");
+    let game = main_game(&fs, &l);
+    assert!(!hides_unsaved(&game), "the edits are not saved");
+    for (a, name) in other_accounts() {
+        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&game, &a, name), "{a:?}");
     }
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the edits stay unsaved in the editor");
 }
 
 #[test]
-fn save_and_push_saves_the_copy_then_pushes_it() {
-    let (mut h, fs, l) = dirty_main_copy("acct-unsaved-save");
-    main_to_all(&mut h);
-    press_label(&mut h, "Save and push");
+fn save_and_copy_saves_then_copies() {
+    let (mut h, fs, l) = dirty_main_game("acct-unsaved-save");
+    main_to_others(&mut h);
+    press_last(&mut h, "Save and copy");
     wait_idle(&mut h);
-    let copy = main_copy(&fs, &l);
-    assert!(hides_unsaved(&copy), "saved to the copy first");
-    for (a, name) in four() {
-        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&copy, &a, name), "{a:?}");
+    let game = main_game(&fs, &l);
+    assert!(hides_unsaved(&game), "saved to the game first");
+    for (a, name) in other_accounts() {
+        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&game, &a, name), "{a:?}");
     }
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved");
-    // Both runs are in Results, the push on top.
-    assert_eq!(results(&h)[..2], ["Push the Test Main · u0 copy to 4 accounts", "Save to Test Main · u0 copy"]);
+    // Both runs are in Results, the copy on top, and each has its toast.
+    assert_eq!(results(&h)[..2], ["Copy Test Main · u0 to 3 accounts", "Save to Test Main · u0 game"]);
+    assert!(shown(&h, "Copied to 3 accounts"));
+    assert!(h.query_by_label_contains("Saved to the game").is_some());
 }
 
 #[test]
-fn save_and_push_pushes_nothing_when_the_save_fails() {
-    let (mut h, fs, l) = dirty_main_copy("acct-unsaved-fail");
-    main_to_all(&mut h);
+fn save_and_copy_copies_nothing_when_the_save_fails() {
+    let (mut h, fs, l) = dirty_main_game("acct-unsaved-fail");
+    main_to_others(&mut h);
     let games: Vec<Vec<u8>> = four().iter().map(|(a, _)| fs.get(&game_file(&l, a, FileKind::Preferences2)).unwrap()).collect();
-    fs.fail_writes_under(&norm(&l.current_dir()));
-    press_label(&mut h, "Save and push");
+    fs.fail_writes_under(&norm(&AccountId::fixture(Place::U0).base(&l).unwrap()));
+    press_last(&mut h, "Save and copy");
     wait_idle(&mut h);
     for ((a, _), before) in four().iter().zip(games) {
         assert_eq!(fs.get(&game_file(&l, a, FileKind::Preferences2)).unwrap(), before, "{a:?}: untouched");
     }
-    assert!(!hides_unsaved(&main_copy(&fs, &l)));
-    // Only the failed save is in Results (above the Pull).
-    assert_eq!(results(&h)[..2], ["Save to Test Main · u0 copy; nothing pushed", "Pull"]);
+    // Only the failed save is in Results.
+    assert_eq!(results(&h), ["Save to Test Main · u0 game; nothing copied"]);
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the edits are still there");
 }
 
 /// An old backup that retention can't delete after the save (a locked file) is a failed
 /// line in Results, but the save itself succeeded: the session is read back, its draft
-/// goes, and the push still runs.
+/// goes, and the copy still runs.
 #[test]
-fn a_failed_prune_does_not_fail_save_and_push() {
-    let (mut h, fs, l) = dirty_main_copy("acct-unsaved-prune-fails");
+fn a_failed_prune_does_not_fail_save_and_copy() {
+    let (mut h, fs, l) = dirty_main_game("acct-unsaved-prune-fails");
     let main = AccountId::fixture(Place::U0);
     let dir = norm(&l.backup_dir_for(&main));
     let old: Vec<String> = (1..=6).map(|d| format!("{dir}/preferences2_202001{d:02}_100000.dat")).collect();
@@ -557,19 +449,19 @@ fn a_failed_prune_does_not_fail_save_and_push() {
     fs.put(&format!("{}/backup-retention.txt", norm(&l.sync_dir)), b"last 5\n");
     fs.fail_writes_under(&old[0]);
     eframe::App::on_exit(h.state_mut().as_mut().unwrap());
-    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&SaveTarget::current(&l, &main)));
+    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&SaveTarget::Game(main.clone())));
     assert!(draft.exists(), "a draft of the unsaved edits");
-    main_to_all(&mut h);
-    press_label(&mut h, "Save and push");
+    main_to_others(&mut h);
+    press_last(&mut h, "Save and copy");
     wait_idle(&mut h);
-    let copy = main_copy(&fs, &l);
-    assert!(hides_unsaved(&copy), "saved");
-    for (a, name) in four() {
-        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&copy, &a, name), "{a:?}: pushed");
+    let game = main_game(&fs, &l);
+    assert!(hides_unsaved(&game), "saved");
+    for (a, name) in other_accounts() {
+        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&game, &a, name), "{a:?}: copied");
     }
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "read back as saved");
     assert!(!draft.exists(), "the draft is gone");
-    assert_eq!(results(&h)[..2], ["Push the Test Main · u0 copy to 4 accounts", "Save to Test Main · u0 copy"]);
+    assert_eq!(results(&h)[..2], ["Copy Test Main · u0 to 3 accounts", "Save to Test Main · u0 game"]);
     let saved = app(&h).sync.run_lines_for_test(1);
     assert!(
         saved.iter().any(|x| x.starts_with("Could not delete the old backup ") && x.contains("preferences2_20200101_100000.dat")),
@@ -579,8 +471,8 @@ fn a_failed_prune_does_not_fail_save_and_push() {
     assert!(fs.get(&old[1]).is_none(), "the next oldest went");
 }
 
-/// The main account's `copy` as pushed over account `a` (named `name`): it keeps its
-/// own name, except the main account itself, which gets its copy unchanged.
+/// The main account's preferences2.dat `copy` as copied over account `a` (named `name`):
+/// it keeps its own name, except the main account itself, which gets it unchanged.
 fn pushed_prefs(copy: &[u8], a: &AccountId, name: &str) -> Vec<u8> {
     if *a == AccountId::fixture(Place::U0) {
         return copy.to_vec();
@@ -677,8 +569,7 @@ fn delete_refused_with_unsaved_edits() {
     let main = AccountId::fixture(Place::U0);
     let mut h = phone_on("acct-delete-unsaved", fs.clone(), l.clone());
     // Copies to open.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     let before = game_files(&fs, &l, &main);
     let refused = "Refused: Test Main · u0 is open with unsaved changes; Save or Discard them first";
     // Its game folder, then its copy, open with unsaved changes.
@@ -804,8 +695,7 @@ fn delete_closes_clean_session_and_relists() {
         assert!(h.query_by_label(&format!("Open {other} game folder")).is_some(), "{other}");
     }
     // An account with a copy: the copy goes too, so it leaves the list.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     let main = AccountId::fixture(Place::U0);
     ask_delete(&mut h, "Test Main · u0");
     press_role(&mut h, Role::CheckBox, TICK);
@@ -850,12 +740,6 @@ fn sync_shows_no_root_note_and_check_again() {
     assert!(shown(&h, NO_ROOT_NOTE), "the note shows without root");
     assert!(h.query_by_label("Check again").is_some());
     assert!(!h.query_all_by_label_contains("No accounts found yet").any(|_| true), "the note says why");
-    // Pull says so, not "No account folders found…".
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(shown(&h, "No root access"));
-    assert!(!h.query_all_by_label_contains("No account folders found").any(|_| true));
-    assert!(shown(&h, NO_ROOT_NOTE), "still no root after the pull");
     // Root allowed now: Check again hides the note and finds the accounts.
     fs.set_root(true);
     press_label(&mut h, "Check again");
@@ -914,7 +798,7 @@ fn desktop_never_shows_no_root_note() {
 const FORCE: &str = "Force close game";
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 
-/// A Delete refused because the game runs (Pull isn't guarded).
+/// A Delete refused because the game runs.
 fn refuse_delete_while_running(h: &mut AppHarness, fs: &MemFs) {
     ask_delete(h, "Test Main · u0");
     press_role(h, Role::CheckBox, TICK);
@@ -958,7 +842,7 @@ fn force_close_needs_confirm() {
     assert!(h.query_by_label(FORCE_TITLE).is_none());
     wait_idle(&mut h);
     assert_eq!(fs.stops(), 0);
-    // Confirmed: stops, checks again, says so, and does not retry the Pull.
+    // Confirmed: stops, checks again, says so, and does not retry the Delete.
     press_label(&mut h, FORCE);
     h.run_steps(2);
     press_last(&mut h, "Force close");
@@ -992,7 +876,7 @@ fn desktop_refusal_has_no_force_close() {
     assert!(!force_button(&h));
 }
 
-// ---- Delete covers the copy; deleted accounts leave Pull and Push (Task 12r) ---------
+// ---- Delete covers the copy; deleted accounts leave Copy settings (Task 12r) --------
 
 /// The Test Alt account on u0 too (the id of the u10 one), as in the user's screenshot.
 fn other_u0() -> AccountId {
@@ -1005,19 +889,17 @@ fn newest_run(h: &AppHarness) -> Vec<String> {
 }
 
 #[test]
-fn deleted_account_absent_from_pull_and_push_without_restart() {
+fn deleted_account_absent_from_copy_without_restart() {
     let (fs, l) = accounts_fs();
     let x = other_u0();
     fs.put(&game_file(&l, &x, FileKind::Preferences2), &prefs_named("Test Alt"));
     fs.put(&game_file(&l, &x, FileKind::EntrySwaps), SWAPS);
     let mut h = phone_on("acct-delete-then-sync", fs.clone(), l.clone());
-    // Pulled, then pulled again after the game changed its swaps, so it has a copy in
+    // Copied, then copied again after the game changed its swaps, so it has a copy in
     // current/ and a backup in osrs_backups/.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     fs.put(&game_file(&l, &x, FileKind::EntrySwaps), &[SWAPS, b"Zz test item,Drop,Use\n"].concat());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     let backups = format!("{}/", norm(&l.backup_dir_for(&x)));
     assert!(fs.paths().iter().any(|p| p.starts_with(&backups)), "a backup to delete");
     ask_delete(&mut h, "Test Alt · u0");
@@ -1039,24 +921,19 @@ fn deleted_account_absent_from_pull_and_push_without_restart() {
     for gone in ["Open Test Alt · u0 copy", "Open Test Alt · u0 game folder", "Delete Test Alt · u0", "Test Alt · u0"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
-    // Pull leaves it out, and makes no copy for it.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(results(&h)[0], "Pull");
-    let pulled = newest_run(&h);
-    assert!(pulled.iter().any(|t| t.starts_with("Test Alt · u10: ")), "{pulled:#?}");
-    assert!(!pulled.iter().any(|t| t.contains("Test Alt · u0") || t.contains(&x.key())), "{pulled:#?}");
+    // Copy offers it neither as a source nor as a target.
+    assert!(h.query_by_label("Copy settings from Test Alt · u0").is_none());
+    open_copy(&mut h, "Test Main · u0");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Alt · u0").is_none());
+    for t in others() {
+        assert!(h.query_by_role_and_label(Role::CheckBox, &t).is_some(), "{t}");
+    }
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    // A copy to every other account makes nothing for it.
+    copy_to(&mut h, "Test Main · u0", &strs(&others()));
     assert!(!osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&x)).unwrap());
     assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap());
-    // Push offers it neither as a target nor as a source.
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    let (_, targets) = dialog(&h);
-    assert!(!targets.iter().any(|(a, _)| *a == x), "{targets:?}");
-    assert_eq!(targets.len(), 4);
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u0 copy").is_none());
-    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Alt · u0").is_none());
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u10 copy").is_some());
     // The backups are gone too.
     assert!(!fs.paths().iter().any(|p| p.starts_with(&backups)));
 }
@@ -1173,16 +1050,15 @@ fn backup_files(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<String> {
 
 const MAIN_KEY: &str = "u0-5555555555555555555";
 
-/// After a Pull, the main account has two backup sets and some names that are no
-/// backups; the accounts are read again, and its copy is open (clean).
+/// With the copies made, the main account has two backup sets and some names that are
+/// no backups; the accounts are read again, and its copy is open (clean).
 fn main_with_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     let (fs, l) = accounts_fs();
     let mut h = phone_on(tag, fs.clone(), l.clone());
     let main = AccountId::fixture(Place::U0);
     assert!(h.query_by_label("Show backups of Test Main · u0").is_none(), "no backups yet");
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(backup_files(&fs, &l, &main).is_empty(), "the first pull had nothing to back up");
+    make_copies(&mut h, &fs, &l);
+    assert!(backup_files(&fs, &l, &main).is_empty(), "the first copies had nothing to back up");
     fs.put(&backup_file(&l, &main, "entryswaps_20261207_185204.dat"), SWAPS_ALT);
     fs.put(&backup_file(&l, &main, "preferences2_20261207_185204.dat"), &prefs_named("Test Main"));
     fs.put(&backup_file(&l, &main, "entryswaps_20261206_100000.dat"), SWAPS);
@@ -1346,12 +1222,8 @@ fn backups_only_account_listed() {
         assert!(h.query_by_label(none).is_none(), "{none}");
     }
     assert!(h.query_all_by_label_contains("stuff").next().is_none());
-    // Not a push source: it has no copy.
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u0 copy").is_none());
-    press_last(&mut h, "Cancel");
-    h.run_steps(2);
+    // Nothing to copy from: it has no game folder.
+    assert!(h.query_by_label("Copy settings from Test Alt · u0").is_none());
     // Its backups are listed, but can't be restored: there is no game folder to restore into.
     show_backups(&mut h, "Test Alt · u0");
     assert!(shown(&h, "There's no game folder for this account, so these can't be restored."));
@@ -1435,7 +1307,7 @@ fn back_closes_dialog_without_confirming() {
 // ---- Remove an account from the app, and bring it back (Task 12w) -------------------
 
 const REMOVE_HIDDEN: &str =
-    "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are.";
+    "It is hidden from the app and from Copy settings. Nothing is deleted: its game folder, copy and backups stay as they are.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
 fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
@@ -1458,13 +1330,12 @@ fn unfold_removed(h: &mut AppHarness, n: usize) {
 }
 
 #[test]
-fn remove_hides_row_and_push_targets() {
+fn remove_hides_row_and_copy_targets() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     let mut h = phone_on("acct-remove", fs.clone(), l.clone());
-    // Copies to push from, then the main account's game folder open (clean).
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    // Copies, then the main account's game folder open (clean).
+    make_copies(&mut h, &fs, &l);
     press_label(&mut h, "Open Test Main · u0 game folder");
     wait_idle(&mut h);
     assert!(app(&h).ws.is_some());
@@ -1490,22 +1361,13 @@ fn remove_hides_row_and_push_targets() {
     }
     assert!(!shown(&h, "Test Main · u0"));
     assert!(shown(&h, "Removed accounts (1)"));
-    // Push offers it neither as a source nor as a target.
-    press_label(&mut h, "Push…");
-    h.run_steps(4);
-    let (_, targets) = dialog(&h);
-    assert!(!targets.iter().any(|(a, _)| *a == main), "{targets:?}");
-    assert_eq!(targets.len(), 3);
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Main · u0 copy").is_none());
-    assert!(h.query_by_role_and_label(Role::RadioButton, "Test Alt · u10 copy").is_some());
+    // Copy offers it neither as a source nor as a target.
+    assert!(h.query_by_label("Copy settings from Test Main · u0").is_none());
+    open_copy(&mut h, "Test Alt · u10");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · u0").is_none());
+    assert!(h.query_by_role_and_label(Role::CheckBox, &format!("{LONG} 6789 · u0")).is_some());
     press_last(&mut h, "Cancel");
     h.run_steps(2);
-    // Pull leaves it out.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let pulled = newest_run(&h);
-    assert!(pulled.iter().any(|t| t.starts_with("Test Alt · u10: ")), "{pulled:#?}");
-    assert!(!pulled.iter().any(|t| t.contains("Test Main · u0") || t.contains(&main.key())), "{pulled:#?}");
     // Still removed after the game writes its folder again.
     fs.put(&game_file(&l, &main, FileKind::EntrySwaps), SWAPS_ALT);
     press_label(&mut h, "Refresh");
@@ -1539,10 +1401,11 @@ fn bring_back_restores_row() {
     assert_eq!(removed_file(&fs, &l).unwrap(), "");
     assert!(h.query_by_label("Open Test Alt · u10 game folder").is_some());
     assert!(h.query_all_by_label_contains("Removed accounts").next().is_none());
-    // Pull includes it again.
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert!(newest_run(&h).iter().any(|t| t.starts_with("Test Main · u0: ")));
+    // Copy offers it again.
+    open_copy(&mut h, "Test Alt · u10");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · u0").is_some());
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
 }
 
 #[test]
@@ -1607,8 +1470,7 @@ fn delete_dialog_lists_all_three() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     let mut h = phone_on("acct-delete-all-three", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     with_backup(&fs, &l, &main);
     let boxes = |h: &AppHarness| h.query_all_by_role(Role::CheckBox).count();
     let before = boxes(&h);
@@ -1705,8 +1567,7 @@ fn removed_account_can_be_deleted() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     let mut h = phone_on("acct-delete-removed", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    make_copies(&mut h, &fs, &l);
     with_backup(&fs, &l, &main);
     remove(&mut h, "Test Main · u0");
     remove(&mut h, "Test Alt · u10");
@@ -1760,10 +1621,7 @@ fn all_removed_says_so() {
     assert!(shown(&h, "All accounts on u0 are removed."));
     assert!(shown(&h, "All accounts on u10 are removed."));
     assert!(!h.query_all_by_label_contains("No accounts found").any(|_| true));
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    assert_eq!(newest_run(&h), ["All accounts on this phone are removed (see Removed accounts)."]);
-    assert!(!h.query_all_by_label_contains("No account folders found").any(|_| true));
+    assert!(h.query_all_by_label_contains("Copy settings from").next().is_none(), "nothing to copy");
 }
 
 /// A side that never had accounts keeps "No accounts found yet…", even with a removed
@@ -1781,7 +1639,7 @@ fn no_accounts_with_removed_elsewhere_says_none_found() {
     assert!(shown(&h, "No accounts found on u0") && shown(&h, "No accounts found on u10"));
 }
 
-// ---- Session safety: Save, Open, Pull and Push never lose edits (review R3) ---------
+// ---- Session safety: Save, Open and Copy never lose edits (review R3) ---------------
 
 /// The open session's hidden ground items.
 fn hidden(h: &AppHarness) -> Vec<String> {
@@ -1842,9 +1700,8 @@ fn save_keeps_edits_made_meanwhile_on_another_screen() {
 fn open_keeps_edits_made_meanwhile() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
-    let mut h = phone_on("acct-open-meanwhile", fs, l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    let mut h = phone_on("acct-open-meanwhile", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
     press_label(&mut h, "Open Test Main · u0 copy");
     wait_idle(&mut h);
     let ctx = h.ctx.clone();
@@ -1860,36 +1717,34 @@ fn open_keeps_edits_made_meanwhile() {
 }
 
 /// The main account's game preferences2.dat with "From game" hidden too, as if changed
-/// in the game since the last pull.
+/// in the game since its copy was made.
 fn changed_in_game(fs: &MemFs, l: &Layout) {
     let path = game_file(l, &AccountId::fixture(Place::U0), FileKind::Preferences2);
     fs.put(&path, &with_hidden(&fs.get(&path).unwrap(), "From game"));
 }
 
-/// A pull rewriting the open copy reads it again when it has no unsaved edits.
+/// A copy rewriting the source's open copy (its first step refreshes it from the game)
+/// reads it again when it has no unsaved edits.
 #[test]
-fn pull_reloads_a_clean_open_copy() {
+fn copy_reloads_the_sources_clean_open_copy() {
     let (fs, l) = accounts_fs();
-    let mut h = phone_on("acct-pull-reload", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    let mut h = phone_on("acct-copy-reload-source", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
     press_label(&mut h, "Open Test Main · u0 copy");
     wait_idle(&mut h);
     changed_in_game(&fs, &l);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
     assert!(hides(&h, "From game"), "{:?}", hidden(&h));
     assert!(session_clean(&h));
 }
 
-/// A pull rewriting the open copy keeps its unsaved edits and says so; Discard then
-/// shows the pulled files (it reads them again).
+/// A copy rewriting the source's open copy keeps its unsaved edits and says so; Discard
+/// then shows the new files (it reads them again).
 #[test]
-fn pull_keeps_a_dirty_open_copy_and_discard_shows_the_new_files() {
-    let (mut h, fs, l) = dirty_main_copy("acct-pull-dirty");
+fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
+    let (mut h, fs, l) = dirty_main_copy("acct-copy-dirty-source");
     changed_in_game(&fs, &l);
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
     assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
     let note = "Test Main · u0 copy: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
     assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
@@ -1899,25 +1754,21 @@ fn pull_keeps_a_dirty_open_copy_and_discard_shows_the_new_files() {
     assert!(session_clean(&h));
 }
 
-/// A push rewriting the open game folder reads it again when it has no unsaved edits.
+/// A copy into the open account's game folder reads it again when it has no unsaved edits.
 #[test]
-fn push_reloads_a_clean_open_game_folder() {
+fn copy_reloads_a_clean_open_target() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
-    let mut h = phone_on("acct-push-reload", fs.clone(), l.clone());
-    press_label(&mut h, "Pull");
-    wait_idle(&mut h);
-    let alt_copy = norm(&l.current_path(&alt_u0(), FileKind::Preferences2));
-    fs.put(&alt_copy, &with_hidden(&fs.get(&alt_copy).unwrap(), "From alt"));
+    let mut h = phone_on("acct-copy-reload-target", fs.clone(), l.clone());
+    let alt_game = game_file(&l, &alt_u0(), FileKind::Preferences2);
+    fs.put(&alt_game, &with_hidden(&fs.get(&alt_game).unwrap(), "From alt"));
     press_label(&mut h, "Open Test Main · u0 game folder");
     wait_idle(&mut h);
-    let ctx = h.ctx.clone();
-    let a = h.state_mut().as_mut().unwrap();
-    a.sync.push_for_test(&ctx, &a.ws, osrs_sync::PushSource::From(alt_u0()), vec![main.clone()]);
-    wait_idle(&mut h);
+    copy_to(&mut h, &format!("{LONG} 6789 · u0"), &["Test Main · u0"]);
     assert!(matches!(source(&h), SaveTarget::Game(a) if a == main));
     assert!(hides(&h, "From alt"), "{:?}", hidden(&h));
     assert!(session_clean(&h));
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
 }
 
 /// A Discard whose re-read fails for every file (root refused for a moment) keeps the
@@ -1955,4 +1806,218 @@ fn choosing_current_as_the_sync_folder_uses_its_parent() {
     h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
     h.run_steps(2);
     assert!(!shown(&h, &note), "the note goes when a job starts");
+}
+
+// ---- Copy settings to accounts (UX step 2: replaces Pull and Push) --------------------
+
+/// Hides "Unsaved test" in the open session, counted as the Ground screen counts it.
+fn edit_open(h: &mut AppHarness) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    h.run_steps(2);
+}
+
+/// Opens "Copy settings…" on `from`'s row.
+pub(super) fn open_copy(h: &mut AppHarness, from: &str) {
+    press_label(h, &format!("Copy settings from {from}"));
+    h.run_steps(3);
+}
+
+/// Ticks `targets` in the open Copy dialog, presses Next and waits for its checks.
+pub(super) fn copy_next(h: &mut AppHarness, targets: &[&str]) {
+    for t in targets {
+        press_role(h, Role::CheckBox, t);
+    }
+    press_last(h, "Next");
+    wait_idle(h);
+    h.run_steps(2);
+}
+
+/// Copy settings from `from` to `targets`, confirmed, and waits for it to finish.
+pub(super) fn copy_to(h: &mut AppHarness, from: &str, targets: &[&str]) {
+    open_copy(h, from);
+    copy_next(h, targets);
+    assert!(shown(h, &format!("Copy {from} to {}?", targets.join(", "))), "the confirm");
+    press_last(h, "Copy");
+    wait_idle(h);
+}
+
+fn checkbox_ticked(h: &AppHarness, label: &str) -> bool {
+    let n = h.query_all_by_role_and_label(Role::CheckBox, label).next().unwrap_or_else(|| panic!("no checkbox {label:?}"));
+    n.accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// `a`'s game files and their bytes.
+fn game_bytes(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<(FileKind, Option<Vec<u8>>)> {
+    FileKind::ALL.iter().map(|k| (*k, fs.get(&game_file(l, a, *k)))).collect()
+}
+
+#[test]
+fn copy_writes_targets_only_and_backs_up() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    // Test Alt's own settings, unlike Test Main's.
+    fs.put(&game_file(&l, &alt, FileKind::EntrySwaps), SWAPS_ALT);
+    fs.put(&game_file(&l, &alt, FileKind::Preferences2), &with_hidden(&prefs_named("Test Alt"), "Alt only"));
+    let mut h = phone_on("copy-writes", fs.clone(), l.clone());
+    let main_before = game_bytes(&fs, &l, &main);
+    let others: Vec<_> = [alt_u0(), alt_u10()].iter().map(|a| game_bytes(&fs, &l, a)).collect();
+    let alt_swaps = fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)).unwrap();
+    let alt_prefs = fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap();
+    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
+    for (k, want) in &main_before {
+        let got = fs.get(&game_file(&l, &alt, *k));
+        if *k == FileKind::Preferences2 {
+            // Test Alt keeps its own name.
+            let got = got.unwrap();
+            assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some("Test Alt"));
+            assert_eq!(got, osrs_sync::with_name_of(want.as_ref().unwrap(), Some(&alt_prefs)).unwrap());
+        } else {
+            assert_eq!(&got, want, "{k:?}");
+        }
+    }
+    // Test Alt's old files were backed up first.
+    let backups = backup_files(&fs, &l, &alt);
+    assert!(backups.iter().any(|p| p.contains("/entryswaps_") && fs.get(p).unwrap() == alt_swaps), "{backups:#?}");
+    assert!(backups.iter().any(|p| p.contains("/preferences2_") && fs.get(p).unwrap() == alt_prefs), "{backups:#?}");
+    assert_eq!(game_bytes(&fs, &l, &main), main_before, "the source is unchanged");
+    let now: Vec<_> = [alt_u0(), alt_u10()].iter().map(|a| game_bytes(&fs, &l, a)).collect();
+    assert_eq!(now, others, "accounts not ticked are untouched");
+    assert!(shown(&h, "Copied to 1 account"), "the toast");
+    assert_eq!(results(&h)[0], "Copy Test Main · u0 to 1 account");
+}
+
+#[test]
+fn copy_none_ticked_by_default() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("copy-none-ticked", fs, l);
+    open_copy(&mut h, "Test Main · u0");
+    assert!(shown(&h, "Copy Test Main · u0's settings"));
+    assert!(shown(&h, "Swaps, shift-click swaps, bank tags and ground items (all three files) go to:"));
+    // The other accounts on this device, none ticked; not the source.
+    let others: Vec<String> = four_labels().into_iter().filter(|t| t != "Test Main · u0").collect();
+    for t in &others {
+        assert!(!checkbox_ticked(&h, t), "{t} not ticked");
+    }
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · u0").is_none(), "not the source");
+    assert!(h.get_by_label("Next").accesskit_node().is_disabled(), "nothing ticked: Next is off");
+    press_role(&mut h, Role::CheckBox, "Test Alt · u10");
+    assert!(checkbox_ticked(&h, "Test Alt · u10"));
+    assert!(!h.get_by_label("Next").accesskit_node().is_disabled(), "one ticked: Next is on");
+    press_role(&mut h, Role::CheckBox, "Test Alt · u10");
+    assert!(h.get_by_label("Next").accesskit_node().is_disabled());
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    assert!(!shown(&h, "Copy Test Main · u0's settings"), "closed");
+    assert!(results(&h).is_empty(), "nothing ran");
+}
+
+#[test]
+fn copy_refused_before_confirm_while_running() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("copy-running", fs.clone(), l);
+    fs.set_running(true);
+    let before = snapshot(&fs);
+    open_copy(&mut h, "Test Main · u0");
+    copy_next(&mut h, &["Test Alt · u10"]);
+    assert!(shown(&h, "Close the game first"), "the toast");
+    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some(), "the phone can stop it");
+    assert!(!shown(&h, "Copy Test Main · u0 to Test Alt · u10?"), "no confirm");
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_none());
+    assert_eq!(snapshot(&fs), before, "nothing written");
+}
+
+#[test]
+fn copy_into_open_account_with_edits_asks_first() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let mut h = phone_on("copy-into-open", fs.clone(), l.clone());
+    press_label(&mut h, "Open Test Alt · u10 game folder");
+    wait_idle(&mut h);
+    edit_open(&mut h);
+    let before = snapshot(&fs);
+    open_copy(&mut h, "Test Main · u0");
+    copy_next(&mut h, &["Test Alt · u10"]);
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Discard").is_some());
+    assert!(!shown(&h, "Copy Test Main · u0 to Test Alt · u10?"), "asked before the confirm");
+    // Cancel: nothing written, the edits kept.
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+    assert_eq!(snapshot(&fs), before);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
+    // Discard: on to the confirm; the copy then reads Test Alt again.
+    open_copy(&mut h, "Test Main · u0");
+    copy_next(&mut h, &["Test Alt · u10"]);
+    press_last(&mut h, "Discard");
+    wait_idle(&mut h);
+    assert!(shown(&h, "Copy Test Main · u0 to Test Alt · u10?"), "the confirm");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    let main_swaps = fs.get(&game_file(&l, &main, FileKind::EntrySwapsAlt)).unwrap();
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwapsAlt)).unwrap(), main_swaps, "copied");
+    let w = app(&h).ws.as_ref().unwrap();
+    assert!(matches!(&w.session.source, SaveTarget::Game(a) if *a == alt));
+    assert_eq!(w.session.changes(), 0, "read again: no edits");
+    assert!(w.session.dirty().is_empty());
+    assert_eq!(w.session.original.get(&FileKind::EntrySwapsAlt).map(|b| b.as_slice()), Some(main_swaps.as_slice()));
+    // Save first: the edit is saved (and backed up), then the copy goes on.
+    h.run_steps(50);
+    edit_open(&mut h);
+    open_copy(&mut h, "Test Main · u0");
+    copy_next(&mut h, &["Test Alt · u10"]);
+    press_last(&mut h, "Save first");
+    wait_idle(&mut h);
+    assert!(results(&h)[0].starts_with("Save to Test Alt · u10 game"), "{:?}", results(&h));
+    assert!(shown(&h, "Copy Test Main · u0 to Test Alt · u10?"), "the confirm after the save");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    let w = app(&h).ws.as_ref().unwrap();
+    assert_eq!(w.session.changes(), 0);
+    assert!(!w.session.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"), "the copy replaced it");
+}
+
+#[test]
+fn copy_source_with_edits_offers_save_and_copy() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let mut h = phone_on("copy-source-edits", fs.clone(), l.clone());
+    press_label(&mut h, "Open Test Main · u0 game folder");
+    wait_idle(&mut h);
+    edit_open(&mut h);
+    open_copy(&mut h, "Test Main · u0");
+    copy_next(&mut h, &["Test Alt · u10"]);
+    assert!(shown(&h, "Copy Test Main · u0 to Test Alt · u10?"));
+    assert!(h.query_by_role_and_label(Role::Button, "Save and copy").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Copy without them").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_none(), "no plain Copy");
+    press_last(&mut h, "Save and copy");
+    wait_idle(&mut h);
+    let saved = fs.get(&game_file(&l, &main, FileKind::Preferences2)).unwrap();
+    assert!(hides_unsaved(&saved), "saved to the game first");
+    let got = fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap();
+    assert_eq!(got, pushed_prefs(&saved, &alt, "Test Alt"), "then copied");
+    assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved");
+    assert_eq!(results(&h)[..2], ["Copy Test Main · u0 to 1 account", "Save to Test Main · u0 game"]);
+}
+
+/// No label or text left says Pull or Push, on the phone or on the desktop.
+#[test]
+fn no_pull_or_push_left() {
+    let said = |h: &AppHarness| -> Vec<String> {
+        h.query_all_by(|n| {
+            let has = |s: Option<String>| s.is_some_and(|s| s.contains("Pull") || s.contains("Push"));
+            has(n.label()) || has(n.value())
+        })
+        .map(|n| format!("{:?} {:?}", n.accesskit_node().label(), n.accesskit_node().value()))
+        .collect()
+    };
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("copy-no-pull-phone", fs, l);
+    h.run_steps(2);
+    assert!(said(&h).is_empty(), "phone: {:#?}", said(&h));
+    let mut h = harness("copy-no-pull-desktop", vec2(1000.0, 900.0));
+    h.run_steps(2);
+    assert!(said(&h).is_empty(), "desktop: {:#?}", said(&h));
 }
