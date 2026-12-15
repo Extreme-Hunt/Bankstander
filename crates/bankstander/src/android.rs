@@ -144,8 +144,17 @@ fn rect_args(at: crate::text_input::InlineRects) -> [JValue<'static, 'static>; 8
 }
 
 /// Lays the phone's own text field over field `id` at `at`, with `text` and the
-/// keyboard up (see `AndroidUi.showInline`). Returns false if it could not be asked for.
-pub fn show_inline(id: u64, at: crate::text_input::InlineRects, text: &str, hint: &str, look: &crate::text_input::FieldLook) -> bool {
+/// keyboard up (see `AndroidUi.showInline`): for `input` digits, the number keyboard and
+/// digits only. Returns false if it could not be asked for.
+pub fn show_inline(
+    id: u64,
+    at: crate::text_input::InlineRects,
+    text: &str,
+    hint: &str,
+    input: crate::text_input::Input,
+    look: &crate::text_input::FieldLook,
+) -> bool {
+    let (numeric, max_digits) = input.java_args();
     with_bridge("showInline", |env, b, class| {
         let text = env.new_string(text)?;
         let hint = env.new_string(hint)?;
@@ -164,8 +173,10 @@ pub fn show_inline(id: u64, at: crate::text_input::InlineRects, text: &str, hint
             JValue::Int(look.ink),
             JValue::Int(look.hint_ink),
             JValue::Int(look.edge),
+            JValue::Bool(numeric.into()),
+            JValue::Int(max_digits),
         ]);
-        let sig = "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIII)V";
+        let sig = "(Landroid/app/Activity;JIIIIIIIILjava/lang/String;Ljava/lang/String;Ljava/lang/String;FFIIIIIIZI)V";
         env.call_static_method(class, "showInline", sig, &args)?;
         Ok(())
     })

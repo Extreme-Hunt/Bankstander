@@ -1,5 +1,5 @@
 //! "Keep backups" on the Sync screen (backup retention, spec addendum 2026-12-09): the
-//! setting, its minimum of 5, the confirm before a smaller N deletes backups, and the
+//! setting, its minimum of 5, the confirm before a smaller number deletes backups, and the
 //! pruning after a Pull. Driven headless with egui_kittest on an in-memory phone layout.
 
 use super::accounts_tests::{accounts_fs, alt_u0, phone_on, press_last, LONG};
@@ -45,7 +45,7 @@ fn selected(h: &AppHarness, label: &str) -> bool {
     h.get_by_label(label).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
 }
 
-/// Types `n` as N (the field is shown once "The last N" is chosen).
+/// Retypes Custom's number as `n` (the field is shown once "Custom" is chosen).
 fn set_n(h: &mut AppHarness, n: &str) {
     bring_into_view(h, "Apply");
     let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
@@ -65,39 +65,41 @@ fn newest_run(h: &AppHarness) -> Vec<String> {
 }
 
 #[test]
-fn keep_backups_is_forever_by_default_and_n_is_at_least_5() {
+fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("keep-min", fs.clone(), l.clone());
     assert_eq!(app(&h).sync.keep_for_test(), Some(Keep::Forever), "no file: Forever");
     bring_into_view(&mut h, "Apply");
-    assert!(selected(&h, "Forever"));
+    assert!(selected(&h, "Forever") && !selected(&h, "Custom"));
     assert!(!apply_enabled(&h), "nothing changed");
-    assert!(h.query_by_role(Role::TextInput).is_none(), "no N for Forever");
-    press_label(&mut h, "The last N");
+    assert!(h.query_by_role(Role::TextInput).is_none(), "no number for Forever");
+    assert!(!shown(&h, "The last N"), "the old label is gone");
+    press_label(&mut h, "Custom");
     h.run_steps(2);
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"), "the default N");
+    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"), "the default");
+    assert!(!shown(&h, "N"), "no N label");
     assert!(apply_enabled(&h));
-    for low in ["4", "0", ""] {
+    for low in ["4", "0"] {
         set_n(&mut h, low);
-        assert!(shown(&h, "N is at least 5."), "{low:?}");
+        assert!(shown(&h, "Keep at least 5 backups."), "{low:?}");
         assert!(!apply_enabled(&h), "{low:?}: can't be applied");
     }
-    // Too big for a number: said so, not "at least 5".
-    set_n(&mut h, "99999999999");
-    assert!(shown(&h, "N is too large.") && !shown(&h, "N is at least 5."));
-    assert!(!apply_enabled(&h));
-    // Not a number: only its digits are kept.
-    set_n(&mut h, "x7");
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("7"));
+    // Emptied with its ×: the hint shows (AccessKit reports it only then), and empty
+    // can't be applied either.
+    press_label(&mut h, "Clear 5 or more");
+    h.run_steps(2);
+    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some(""));
+    assert_eq!(h.get_by_role(Role::TextInput).accesskit_node().placeholder(), Some("5 or more"), "the hint");
+    assert!(shown(&h, "Keep at least 5 backups.") && !apply_enabled(&h));
     set_n(&mut h, "5");
-    assert!(!shown(&h, "N is at least 5.") && apply_enabled(&h));
+    assert!(!shown(&h, "Keep at least 5 backups.") && apply_enabled(&h));
     // No backups to lose: saved at once, no confirm.
     apply(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
     assert_eq!(app(&h).sync.keep_for_test(), Some(Keep::Last(5)));
     assert_eq!(newest_run(&h), ["Keep backups: the last 5"]);
-    assert!(selected(&h, "The last N") && !apply_enabled(&h));
+    assert!(selected(&h, "Custom") && !apply_enabled(&h));
     // Back to Forever: saved at once too.
     press_label(&mut h, "Forever");
     h.run_steps(2);
@@ -121,7 +123,7 @@ fn a_corrupt_setting_shows_as_forever() {
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 3\n", "left as it was");
 }
 
-/// Choosing a smaller N that would delete backups asks first: per account and file how
+/// Choosing a smaller number that would delete backups asks first: per account and file how
 /// many, and from when. Cancel keeps the old setting and every backup; "Delete old
 /// backups" saves it and deletes exactly those, and Results lists them.
 #[test]
@@ -135,7 +137,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     let mut h = phone_on("keep-confirm", fs.clone(), l.clone());
     assert_eq!(app(&h).sync.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
-    assert!(selected(&h, "The last N"));
+    assert!(selected(&h, "Custom"), "a saved number shows as Custom on load");
     assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"));
     set_n(&mut h, "5");
     apply(&mut h);
@@ -186,7 +188,7 @@ fn a_removed_accounts_backups_are_left_alone() {
     let alt = seed(&fs, &l, &alt_u0(), FileKind::EntrySwaps, 9);
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
     let mut h = phone_on("keep-removed", fs.clone(), l.clone());
-    press_label(&mut h, "The last N");
+    press_label(&mut h, "Custom");
     h.run_steps(2);
     set_n(&mut h, "5");
     apply(&mut h);
@@ -195,7 +197,7 @@ fn a_removed_accounts_backups_are_left_alone() {
     assert_eq!(kept(&fs, &alt), 9);
 }
 
-/// After a Pull that backs up, the oldest backups beyond N go, and Results lists them.
+/// After a Pull that backs up, the oldest backups beyond the number go, and Results lists them.
 #[test]
 fn pull_prunes_to_the_setting() {
     let (fs, l): (Arc<MemFs>, Layout) = accounts_fs();
@@ -229,7 +231,7 @@ fn a_failed_listing_changes_nothing() {
     let swaps = seed(&fs, &l, &main, FileKind::EntrySwaps, 8);
     let mut h = phone_on("keep-unreadable", fs.clone(), l.clone());
     fs.fail_reads_under(&norm(&l.backup_dir_for(&main)));
-    press_label(&mut h, "The last N");
+    press_label(&mut h, "Custom");
     h.run_steps(2);
     set_n(&mut h, "5");
     apply(&mut h);
@@ -288,4 +290,46 @@ fn bring_back_asks_before_pruning_the_account() {
     assert!(!shown(&h, &format!("Bring back {label}?")));
     assert!(!osrs_sync::removed::read(fs.as_ref(), &l).contains(&alt_u0()));
     assert_eq!(newest_run(&h), [format!("{label} is back.")]);
+}
+
+/// Custom's number takes digits only, typed or pasted, and at most 4 of them.
+#[test]
+fn custom_number_takes_digits_only() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("keep-digits", fs, l);
+    bring_into_view(&mut h, "Apply");
+    press_label(&mut h, "Custom");
+    h.run_steps(2);
+    let value = |h: &AppHarness| h.get_by_role(Role::TextInput).value().unwrap_or_default();
+    set_n(&mut h, "1a2");
+    assert_eq!(value(&h), "12", "typed: the letter is dropped");
+    // A paste of no digits changes nothing.
+    h.event(eframe::egui::Event::Paste("abc".into()));
+    h.run_steps(2);
+    assert_eq!(value(&h), "12");
+    h.event(eframe::egui::Event::Paste("3x4".into()));
+    h.run_steps(2);
+    assert_eq!(value(&h), "1234", "a paste keeps its digits");
+    h.event(eframe::egui::Event::Text("5".into()));
+    h.run_steps(2);
+    assert_eq!(value(&h), "1234", "at most 4 digits");
+    set_n(&mut h, "987654");
+    assert_eq!(value(&h), "9876");
+    assert!(apply_enabled(&h));
+}
+
+/// A saved number longer than typing allows (10000) is shown as it is on the phone,
+/// and nothing counts as changed: Apply stays off.
+#[test]
+fn a_saved_large_number_is_shown_as_it_is() {
+    let (fs, l) = accounts_fs();
+    fs.put(&setting_file(&l), b"last 10000\n");
+    let mut h = phone_on("keep-large", fs, l);
+    let _fake = crate::text_input::fake::install(&h.ctx);
+    h.run_steps(3);
+    assert_eq!(app(&h).sync.keep_for_test(), Some(Keep::Last(10000)));
+    bring_into_view(&mut h, "Apply");
+    assert!(selected(&h, "Custom"));
+    assert!(shown(&h, "10000"), "not cut to 4 digits");
+    assert!(!apply_enabled(&h), "nothing changed");
 }

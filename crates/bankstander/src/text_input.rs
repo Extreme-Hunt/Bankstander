@@ -19,6 +19,10 @@
 //! typing going if it was.
 //!
 //! Requests are keyed by `egui::Id`, so any widget can own one.
+//!
+//! [`number_field`] is the same field for a whole number: it takes ASCII digits only
+//! (typed or pasted; anything else is dropped), at most a given count, and on the phone
+//! brings up the number keyboard ([`Input`]).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,6 +34,70 @@ use crate::native_bus::{fonts_dir, requests, update_look};
 /// True where [`field`] is typed in through the phone's own text field.
 pub fn uses_native() -> bool {
     cfg!(target_os = "android")
+}
+
+/// What a field accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Input {
+    /// Any text (the phone's text keyboard).
+    #[default]
+    Text,
+    /// ASCII digits only, at most this many (the phone's number keyboard).
+    Digits(usize),
+}
+
+impl Input {
+    /// Text that came back from the phone's field as this input takes it: for
+    /// [`Input::Digits`], its ASCII digits. Not cut to the most digits: that limit is
+    /// for typing (the phone's field enforces it), and a longer value that was already
+    /// there is kept as it is.
+    pub fn clean(self, text: &str) -> String {
+        match self {
+            Input::Text => text.to_owned(),
+            Input::Digits(_) => text.chars().filter(char::is_ascii_digit).collect(),
+        }
+    }
+
+    /// What `AndroidUi.showInline` is told: the number keyboard (digits only), and the
+    /// most digits (0 with the text keyboard).
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn java_args(self) -> (bool, i32) {
+        match self {
+            Input::Text => (false, 0),
+            Input::Digits(max) => (true, i32::try_from(max).unwrap_or(i32::MAX)),
+        }
+    }
+}
+
+/// The desktop `TextEdit`'s buffer for [`Input::Digits`]: what is typed or pasted keeps
+/// only its digits, and only as many as still fit, so the cursor lands right after them.
+struct DigitsBuffer<'a> {
+    text: &'a mut String,
+    max: usize,
+}
+
+impl egui::TextBuffer for DigitsBuffer<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        self.text.as_str()
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        let room = self.max.saturating_sub(self.text.chars().count());
+        let digits: String = text.chars().filter(char::is_ascii_digit).take(room).collect();
+        <String as egui::TextBuffer>::insert_text(self.text, &digits, char_index)
+    }
+
+    fn delete_char_range(&mut self, char_range: std::ops::Range<egui::text::CharIndex>) {
+        <String as egui::TextBuffer>::delete_char_range(self.text, char_range);
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<DigitsBuffer<'static>>()
+    }
 }
 
 /// Where the native field goes, in physical pixels `[left, top, right, bottom]` from
@@ -99,9 +167,10 @@ impl FieldLook {
 /// The phone's own text field laid over a [`field`] while it is typed in (Android:
 /// `AndroidUi.showInline`; tests use a fake). Only one shows at a time.
 pub(crate) trait Native: Send {
-    /// Shows it over field `key` (ending any other) with `text`, the keyboard up.
-    /// False if it could not be shown.
-    fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, look: &FieldLook) -> bool;
+    /// Shows it over field `key` (ending any other) with `text`, the keyboard up: the
+    /// number keyboard for [`Input::Digits`], which it then also takes only. False if it
+    /// could not be shown.
+    fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, input: Input, look: &FieldLook) -> bool;
     /// Moves it with its box.
     fn move_to(&mut self, key: u64, at: InlineRects);
     /// Replaces its text (the "×" emptied the field).
@@ -134,8 +203,8 @@ fn native(ctx: &egui::Context) -> Option<NativeRef> {
 fn platform_native() -> Option<NativeRef> {
     struct Android;
     impl Native for Android {
-        fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, look: &FieldLook) -> bool {
-            crate::android::show_inline(key, at, text, hint, look)
+        fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, input: Input, look: &FieldLook) -> bool {
+            crate::android::show_inline(key, at, text, hint, input, look)
         }
         fn move_to(&mut self, key: u64, at: InlineRects) {
             crate::android::move_inline(key, at);
@@ -263,7 +332,7 @@ fn follow_inline(ctx: &egui::Context) {
 }
 
 /// Starts typing in field `field` at `at`, ending typing in any other field.
-fn start_inline(ui: &egui::Ui, field: u64, at: InlineRects, text: &str, hint: &str) {
+fn start_inline(ui: &egui::Ui, field: u64, at: InlineRects, text: &str, hint: &str, input: Input) {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SESSIONS: AtomicU64 = AtomicU64::new(0);
     let ctx = ui.ctx();
@@ -278,7 +347,7 @@ fn start_inline(ui: &egui::Ui, field: u64, at: InlineRects, text: &str, hint: &s
     requests().start(key);
     inline_keys().push((ctx.clone(), key));
     let look = FieldLook::of(ui);
-    if with_native(ctx, |n| n.show(key, at, text, hint, &look)) == Some(true) {
+    if with_native(ctx, |n| n.show(key, at, text, hint, input, &look)) == Some(true) {
         e.session = Some(Session { field, key, last: text.to_owned(), at, drawn: true, scrolled_from: None });
         ctx.request_repaint();
     } else {
@@ -287,17 +356,23 @@ fn start_inline(ui: &egui::Ui, field: u64, at: InlineRects, text: &str, hint: &s
     set_editing(ctx, e);
 }
 
-/// Applies what came back for field `field` to `text`: the session's live and final
-/// text, and the final text of a session the app ended (only if `text` is still what
-/// that session left; anything since wins). True if `text` changed.
-fn apply_inline(ctx: &egui::Context, field: u64, text: &mut String) -> bool {
+/// Applies what came back for field `field` to `text`, as `input` takes it ([`Input::clean`]):
+/// the session's live and final text, and the final text of a session the app ended
+/// (only if `text` is still what that session left; anything since wins). True if
+/// `text` changed.
+fn apply_inline(ctx: &egui::Context, field: u64, text: &mut String, input: Input) -> bool {
     let mut e = editing(ctx);
     let mut changed = false;
     if let Some(s) = e.session.as_mut().filter(|s| s.field == field) {
         let key = s.key;
         let ended = {
             let mut r = requests();
+            let old = (input != Input::Text).then(|| text.clone());
             changed = r.apply(key, text);
+            if let Some(old) = old.filter(|_| changed) {
+                *text = input.clean(text);
+                changed = *text != old;
+            }
             !r.is_pending(key)
         };
         s.last.clone_from(text);
@@ -321,7 +396,7 @@ fn apply_inline(ctx: &egui::Context, field: u64, text: &mut String) -> bool {
         match done {
             None => kept.push(l),
             Some(result) => {
-                if let Some(t) = result.filter(|t| *text == l.last && t != text) {
+                if let Some(t) = result.map(|t| input.clean(&t)).filter(|t| *text == l.last && t != text) {
                     *text = t;
                     changed = true;
                 }
@@ -454,15 +529,27 @@ pub fn field(ui: &mut egui::Ui, id_salt: &str, text: &mut String, hint: &str, wi
     field_in(ui, phone, id_salt, text, hint, width)
 }
 
+/// A [`field`] for a whole number ([`Input::Digits`]): ASCII digits only, at most
+/// `max_digits`, typed or pasted (anything else is dropped); the phone's number keyboard.
+pub fn number_field(ui: &mut egui::Ui, id_salt: &str, text: &mut String, hint: &str, width: f32, max_digits: usize) -> egui::Response {
+    let phone = native(ui.ctx()).is_some();
+    field_with(ui, phone, id_salt, text, hint, width, Input::Digits(max_digits))
+}
+
 /// [`field`], with `phone` choosing the platform's form (tests and the desktop add
 /// dialog use either).
 pub(crate) fn field_in(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
+    field_with(ui, phone, id_salt, text, hint, width, Input::Text)
+}
+
+/// [`field_in`] taking `input`.
+fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, hint: &str, width: f32, input: Input) -> egui::Response {
     // Not tied to the parent `Ui`: a field that moves (e.g. the swaps header scrolling
     // with the list once the screen is rotated) still gets its events. Each `id_salt` is
     // unique on its screen.
     let id = egui::Id::new(("text-field", id_salt));
     let field = id.value();
-    let mut changed = phone && apply_inline(ui.ctx(), field, text);
+    let mut changed = phone && apply_inline(ui.ctx(), field, text, input);
     let typing = |ui: &egui::Ui| phone && editing(ui.ctx()).session.is_some_and(|s| s.field == field);
     // Room for the "×", taken from the text's side of the field.
     let has_x = !text.is_empty();
@@ -483,14 +570,20 @@ pub(crate) fn field_in(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut
         } else if resp.clicked() {
             let visible = ui.clip_rect().intersect(crate::ui::widgets::safe_rect(ui.ctx()));
             if let Some(at) = inline_rects(resp.rect, visible, ui.ctx().pixels_per_point()) {
-                start_inline(ui, field, at, text, hint);
+                start_inline(ui, field, at, text, hint, input);
             }
         }
         resp
     } else {
         let right = if has_x { TEXT_MARGIN_CLEAR } else { TEXT_MARGIN };
         let m = egui::Margin { left: TEXT_MARGIN, right, top: 2, bottom: 2 };
-        ui.add(egui::TextEdit::singleline(text).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m).min_size(egui::vec2(0.0, 32.0)))
+        fn edit<'t>(buffer: &'t mut dyn egui::TextBuffer, id_salt: &str, hint: &str, width: f32, m: egui::Margin) -> egui::TextEdit<'t> {
+            egui::TextEdit::singleline(buffer).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m).min_size(egui::vec2(0.0, 32.0))
+        }
+        match input {
+            Input::Text => ui.add(edit(&mut *text, id_salt, hint, width, m)),
+            Input::Digits(max) => ui.add(edit(&mut DigitsBuffer { text: &mut *text, max }, id_salt, hint, width, m)),
+        }
     };
     if !text.is_empty() && clear_button(ui, &resp, hint).clicked() {
         text.clear();
@@ -543,7 +636,7 @@ pub(crate) mod fake {
     /// What the fake native field was asked to do.
     #[derive(Debug, Clone, PartialEq)]
     pub(crate) enum Call {
-        Show(u64, InlineRects, String, String),
+        Show(u64, InlineRects, String, String, Input),
         Move(u64, InlineRects),
         Text(u64, String),
         Hide(u64),
@@ -557,8 +650,8 @@ pub(crate) mod fake {
     }
 
     impl Native for Fake {
-        fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, _look: &FieldLook) -> bool {
-            self.calls.push(Call::Show(key, at, text.into(), hint.into()));
+        fn show(&mut self, key: u64, at: InlineRects, text: &str, hint: &str, input: Input, _look: &FieldLook) -> bool {
+            self.calls.push(Call::Show(key, at, text.into(), hint.into(), input));
             true
         }
         fn move_to(&mut self, key: u64, at: InlineRects) {
@@ -764,7 +857,7 @@ mod tests {
         tap_field(&ctx, salt, &mut text, at, r.left_center() + vec2(20.0, 0.0));
         let c = calls(&fake);
         let key = shown(&c);
-        assert_eq!(c, vec![Call::Show(key, rects(r), "ranarr".into(), "Search names".into())]);
+        assert_eq!(c, vec![Call::Show(key, rects(r), "ranarr".into(), "Search names".into(), Input::Text)]);
         assert!(requests().is_pending(key));
         // Drawn in the same place: nothing to do; moved: the native field follows.
         phone_frame(&ctx, &mut [(salt, &mut text, at)], vec![]);
@@ -969,7 +1062,7 @@ mod tests {
         }
         let c = calls(&fake);
         let kb = shown(&c[1..]);
-        assert_eq!(c, vec![Call::Hide(ka), Call::Show(kb, rects(rb), String::new(), "Search names".into())]);
+        assert_eq!(c, vec![Call::Hide(ka), Call::Show(kb, rects(rb), String::new(), "Search names".into(), Input::Text)]);
         // The first field's text still arrives.
         wire(ka, "1ranarr seed");
         wire(kb, "2toad");
@@ -1017,6 +1110,124 @@ mod tests {
         wire(key, "1");
         frame(&mut text, vec![]);
         assert_eq!(keyboard_room(&ctx), 0.0, "no room once typing ended");
+    }
+
+    /// A number field asks the phone for the number keyboard (digits only, at most 4);
+    /// a text field tapped after it gets the text keyboard back. What comes back is
+    /// kept to digits too.
+    #[test]
+    fn a_number_field_asks_for_the_number_keyboard() {
+        let (ctx, fake) = phone_ctx();
+        let (num, txt) = ("inline-number-test", "inline-number-test-text");
+        let (mut n, mut t) = ("20".to_owned(), String::new());
+        let (pn, pt) = (pos2(20.0, 40.0), pos2(20.0, 140.0));
+        let frame = |n: &mut String, t: &mut String, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut rects = (Rect::NOTHING, Rect::NOTHING);
+            let _ = ctx.run_ui(raw, |ui| {
+                poll(ui.ctx());
+                let a = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pn, vec2(300.0, 40.0))), |ui| {
+                    field_with(ui, true, num, n, "5 or more", 90.0, Input::Digits(4))
+                });
+                let b = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(pt, vec2(300.0, 40.0))), |ui| {
+                    field_in(ui, true, txt, t, "Search names", 300.0)
+                });
+                rects = (a.inner.rect, b.inner.rect);
+            });
+            rects
+        };
+        let (rn, rt) = frame(&mut n, &mut t, vec![]);
+        for events in click_at(rn.left_center() + vec2(10.0, 0.0)) {
+            frame(&mut n, &mut t, events);
+        }
+        let c = calls(&fake);
+        let kn = shown(&c);
+        assert_eq!(c, vec![Call::Show(kn, rects(rn), "20".into(), "5 or more".into(), Input::Digits(4))]);
+        assert_eq!(Input::Digits(4).java_args(), (true, 4), "what Java is told");
+        assert_eq!(Input::Text.java_args(), (false, 0));
+        // Whatever comes back keeps its digits only (the phone's field caps the count).
+        wire(kn, "21a2b34");
+        frame(&mut n, &mut t, vec![]);
+        assert_eq!(n, "1234");
+        for events in click_at(rt.center()) {
+            frame(&mut n, &mut t, events);
+        }
+        let c = calls(&fake);
+        let kt = shown(&c[1..]);
+        assert_eq!(c, vec![Call::Hide(kn), Call::Show(kt, rects(rt), String::new(), "Search names".into(), Input::Text)]);
+        wire(kn, "11234");
+        wire(kt, "1a1");
+        frame(&mut n, &mut t, vec![]);
+        assert_eq!((n.as_str(), t.as_str()), ("1234", "a1"), "a text field takes any text");
+    }
+
+    #[test]
+    fn input_clean_keeps_the_digits() {
+        assert_eq!(Input::Digits(4).clean("1a2"), "12");
+        assert_eq!(Input::Digits(4).clean("abc"), "");
+        assert_eq!(Input::Digits(4).clean("10000"), "10000", "a value already there is not cut");
+        assert_eq!(Input::Digits(4).clean("\u{0663}7"), "7", "ASCII digits only");
+        assert_eq!(Input::Text.clean("1a2"), "1a2");
+    }
+
+    /// One frame of a desktop number field (at most 4 digits) over `text`.
+    fn desktop_number(ctx: &egui::Context, text: &mut String, events: Vec<egui::Event>) -> egui::Response {
+        let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+        let mut out = None;
+        let _ = ctx.run_ui(raw, |ui| out = Some(field_with(ui, false, "number-test-desktop", text, "5 or more", 90.0, Input::Digits(4))));
+        out.unwrap()
+    }
+
+    #[test]
+    fn desktop_number_field_drops_what_is_not_a_digit() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let r = desktop_number(&ctx, &mut text, vec![]).rect;
+        for events in click_at(r.left_center() + vec2(10.0, 0.0)) {
+            desktop_number(&ctx, &mut text, events);
+        }
+        desktop_number(&ctx, &mut text, vec![egui::Event::Text("1a2".into())]);
+        assert_eq!(text, "12");
+        desktop_number(&ctx, &mut text, vec![egui::Event::Paste("abc".into())]);
+        assert_eq!(text, "12", "a paste of no digits changes nothing");
+        desktop_number(&ctx, &mut text, vec![egui::Event::Text("3".into())]);
+        desktop_number(&ctx, &mut text, vec![egui::Event::Paste("45".into())]);
+        assert_eq!(text, "1234", "at most 4: the 5 is dropped");
+    }
+
+    /// A longer value already there (a saved 10000, over the 4 digits typing allows) is
+    /// shown as it is and not marked changed, also while typed in and when it comes back.
+    #[test]
+    fn a_number_field_keeps_a_longer_value_it_was_given() {
+        let (ctx, fake) = phone_ctx();
+        let salt = "inline-number-long";
+        let mut n = "10000".to_owned();
+        let at = pos2(20.0, 40.0);
+        let frame = |n: &mut String, events: Vec<egui::Event>| {
+            let raw = egui::RawInput { screen_rect: Some(SCREEN), events, ..Default::default() };
+            let mut out = None;
+            let _ = ctx.run_ui(raw, |ui| {
+                poll(ui.ctx());
+                let r = ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_size(at, vec2(300.0, 40.0))), |ui| {
+                    field_with(ui, true, salt, n, "5 or more", 90.0, Input::Digits(4))
+                });
+                out = Some(r.inner);
+            });
+            out.unwrap()
+        };
+        let mut changed = false;
+        let r = frame(&mut n, vec![]).rect;
+        for _ in 0..3 {
+            changed |= frame(&mut n, vec![]).changed();
+        }
+        for events in click_at(r.left_center() + vec2(10.0, 0.0)) {
+            changed |= frame(&mut n, events).changed();
+        }
+        let key = shown(&calls(&fake));
+        wire(key, "110000");
+        changed |= frame(&mut n, vec![]).changed();
+        assert_eq!(n, "10000");
+        assert!(!changed, "nothing marked changed");
     }
 
     fn click_at(p: egui::Pos2) -> Vec<Vec<egui::Event>> {

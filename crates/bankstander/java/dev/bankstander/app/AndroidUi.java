@@ -24,6 +24,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
@@ -89,6 +93,33 @@ public final class AndroidUi {
     /** The dim when Rust sent none: the app's backdrop opacity (184 of 255). */
     private static final float DEFAULT_DIM = 0.72f;
 
+    /** Keeps only the ASCII digits of what is typed or pasted (a number field). */
+    private static final InputFilter DIGITS_ONLY = new InputFilter() {
+        @Override
+        public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
+            int i = start;
+            while (i < end && isDigit(source.charAt(i))) {
+                i++;
+            }
+            if (i == end) {
+                return null; // all digits: keep the source as it is
+            }
+            // Delete the rest from a copy, so the kept text keeps its spans (e.g. the
+            // keyboard's composing text), as the framework's own filters do.
+            SpannableStringBuilder kept = new SpannableStringBuilder(source, start, end);
+            for (int k = end - 1; k >= start; k--) {
+                if (!isDigit(source.charAt(k))) {
+                    kept.delete(k - start, k - start + 1);
+                }
+            }
+            return kept;
+        }
+
+        private boolean isDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+    };
+
     /** The native field being typed in, or null; touched on the UI thread only. */
     private static Inline INLINE;
 
@@ -147,6 +178,9 @@ public final class AndroidUi {
      * (cut to the window). The box is drawn like the app's field (its fill, ink, text size
      * and margin, the RuneScape font from {@code fontsDir}) with the focused edge, and
      * with text a "×" in the last {@code clearPx} that empties it and keeps typing going.
+     * With {@code numeric} it brings up the number keyboard and takes ASCII digits only,
+     * typed or pasted, at most {@code maxDigits} of them; otherwise it is a text field.
+     * Each call makes a new field, so a text field never keeps a number field's type.
      *
      * Events are queued for {@link #poll}: "id:2text" for every change, then exactly one
      * "id:1text" when typing ends: the keyboard's Done, Back, a tap anywhere outside the
@@ -156,7 +190,8 @@ public final class AndroidUi {
     public static void showInline(final Activity act, final long id, final int wl, final int wt, final int wr,
             final int wb, final int fl, final int ft, final int fr, final int fb, final String text,
             final String hint, final String fontsDir, final float ppp, final float textPx, final int padPx,
-            final int clearPx, final int fill, final int ink, final int hintInk, final int edge) {
+            final int clearPx, final int fill, final int ink, final int hintInk, final int edge,
+            final boolean numeric, final int maxDigits) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -208,11 +243,18 @@ public final class AndroidUi {
                 };
                 st.edit = edit;
                 edit.setSingleLine(true);
+                if (numeric) {
+                    edit.setInputType(InputType.TYPE_CLASS_NUMBER);
+                }
                 // No full-screen editor in landscape: the field stays in place.
                 edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN
                         | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
                 edit.setText(text);
                 edit.setSelection(edit.getText().length());
+                if (numeric) {
+                    // After setText: filters apply to what is typed or pasted from now on.
+                    edit.setFilters(new InputFilter[] {DIGITS_ONLY, new InputFilter.LengthFilter(maxDigits)});
+                }
                 edit.setHint(hint);
                 edit.setTextColor(ink);
                 edit.setHintTextColor(hintInk);

@@ -314,7 +314,7 @@ mod tests {
     fn bring_back_reads_the_setting_strictly() {
         let (fs, l, own, _) = removed_with_backups();
         put_setting(&fs, &l, "last 3\n");
-        let garbled = "Could not read backup-retention.txt: it doesn't say forever or last N (N at least 5); X is still removed";
+        let garbled = "Could not read backup-retention.txt: it doesn't say \"forever\" or \"last <number>\" (5 or more); X is still removed";
         for confirmed in [None, Some(&own[..4])] {
             let r = done(bring_back(&fs, &l, &b(), confirmed));
             assert_eq!((shown(&r, &l), r.failures), (vec![garbled.to_string()], 1));

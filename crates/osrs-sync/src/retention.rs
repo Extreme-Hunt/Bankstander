@@ -73,7 +73,7 @@ fn file(l: &Layout) -> Option<PathBuf> {
 
 /// Why [`try_read`] refuses a file that doesn't say a valid setting.
 pub(crate) fn not_a_setting() -> String {
-    format!("it doesn't say forever or last N (N at least {MIN_KEEP})")
+    format!("it doesn't say \"forever\" or \"last <number>\" ({MIN_KEEP} or more)")
 }
 
 /// The setting, strictly: a missing file (or no sync folder) is Forever, but a file that
@@ -542,7 +542,7 @@ mod tests {
             let e = try_read(&fs, &l).unwrap_err();
             assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, not_a_setting()), "{junk:?}");
         }
-        assert_eq!(not_a_setting(), "it doesn't say forever or last N (N at least 5)");
+        assert_eq!(not_a_setting(), "it doesn't say \"forever\" or \"last <number>\" (5 or more)");
         seed(&fs, &l, &a(), FileKind::EntrySwaps, 9);
         put_setting(&fs, &l, "last 3");
         let mut rep = Report::default();

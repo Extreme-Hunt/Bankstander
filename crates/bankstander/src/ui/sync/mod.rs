@@ -247,13 +247,16 @@ const PULL_UNCHECKED_TITLE: &str = "Pull without checking every copy?";
 /// Under that confirm's file lines.
 const PULL_BACKS_UP: &str = "Each copy is backed up before it is replaced.";
 
-/// Under "Keep backups": what N counts.
-const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). Pull, Push, Save and Restore delete the oldest beyond N.";
+/// Under "Keep backups": what the Custom number counts.
+const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). With Custom, Pull, Push, Save and Restore keep this many and delete older ones.";
+/// The most digits the Custom number takes: up to 9999 backups, well within what
+/// `retention` parses (a `u32`).
+const KEEP_DIGITS: usize = 4;
 /// The Results title of a change to "Keep backups".
 const KEEP_TITLE: &str = "Keep backups";
 
-/// "Keep backups" as it is being changed: "The last N" (`last`) or Forever, and N as
-/// typed (digits only).
+/// "Keep backups" as it is being changed: "Custom" (`last`: keep the last `n`) or
+/// "Forever", and the number as typed (digits only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct KeepEdit {
     last: bool,
@@ -261,7 +264,7 @@ struct KeepEdit {
 }
 
 impl KeepEdit {
-    /// The saved setting, as the controls show it (Forever offers N at its default).
+    /// The saved setting, as the controls show it (Forever offers Custom at its default).
     fn of(k: Keep) -> KeepEdit {
         match k {
             Keep::Forever => KeepEdit { last: false, n: retention::DEFAULT_LAST.to_string() },
@@ -269,7 +272,7 @@ impl KeepEdit {
         }
     }
 
-    /// The setting chosen, if it is one: N must be a number of at least 5.
+    /// The setting chosen, if it is one: Custom's number must be at least 5.
     fn keep(&self) -> Option<Keep> {
         if !self.last {
             return Some(Keep::Forever);
@@ -1303,7 +1306,7 @@ impl SyncScreen {
     /// Results and the accounts are read again; a clean open session on a removed account
     /// is closed (see `poll`).
     ///
-    /// Bringing one back under "The last N" may ask first: the retention confirm
+    /// Bringing one back under Custom may ask first: the retention confirm
     /// (`RetentionAsk` with `back`), and only its "Delete old backups" brings it back,
     /// with `confirmed` the backups it listed. Cancel leaves it removed.
     fn start_removal(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, remove: bool, confirmed: Option<Vec<PathBuf>>) {
@@ -2059,8 +2062,8 @@ impl SyncScreen {
         widgets::muted(ui, "Pull: every account on both profiles -> its copy in current/. Push: choose a copy and the accounts to write it to (close the game first).");
     }
 
-    /// "Keep backups": Forever or the last N (at least 5), and Apply. A setting that
-    /// would delete backups asks first (see `ask_retention`).
+    /// "Keep backups": "Forever" or "Custom" (keep that many, at least 5), and Apply. A
+    /// setting that would delete backups asks first (see `ask_retention`).
     fn retention_section(&mut self, ui: &mut egui::Ui, idle: bool) {
         let ctx = ui.ctx().clone();
         let no_folder = self.layout().is_none();
@@ -2078,21 +2081,12 @@ impl SyncScreen {
                 };
                 widgets::muted(ui, KEEP_NOTE);
                 let mut edit = self.keep_edit.clone().unwrap_or_else(|| KeepEdit::of(saved));
-                widgets::segmented(ui, &mut edit.last, &[(false, "Forever"), (true, "The last N")]);
+                widgets::segmented(ui, &mut edit.last, &[(false, "Forever"), (true, "Custom")]);
                 if edit.last {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("N").color(theme::LABEL));
-                        crate::text_input::field(ui, "sync-keep-n", &mut edit.n, "N", 90.0);
-                    });
-                    edit.n.retain(|c| c.is_ascii_digit());
+                    let hint = format!("{} or more", retention::MIN_KEEP);
+                    crate::text_input::number_field(ui, "sync-keep-n", &mut edit.n, &hint, 90.0, KEEP_DIGITS);
                     if edit.keep().is_none() {
-                        // Only digits are kept: a number that doesn't parse is too big.
-                        let note = if !edit.n.is_empty() && edit.n.parse::<u32>().is_err() {
-                            "N is too large.".to_string()
-                        } else {
-                            format!("N is at least {}.", retention::MIN_KEEP)
-                        };
-                        ui.label(RichText::new(note).color(FAIL));
+                        ui.label(RichText::new(format!("Keep at least {} backups.", retention::MIN_KEEP)).color(FAIL));
                     }
                 }
                 let chosen = edit.keep();
