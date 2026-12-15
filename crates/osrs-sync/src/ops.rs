@@ -93,6 +93,12 @@ pub fn force_close_game(fs: &dyn Fs) -> Report {
 /// Refused without root (the game check couldn't run), and while the game runs. An
 /// unreadable process list is treated as "running", the safe answer.
 pub(crate) fn ensure_closed(fs: &dyn Fs) -> Result<(), Refused> {
+    check_closed(fs)
+}
+
+/// [`ensure_closed`] for callers outside the crate: refused without root and while the
+/// game runs.
+pub fn check_closed(fs: &dyn Fs) -> Result<(), Refused> {
     if !fs.root_ok() {
         Err(Refused::NoRoot)
     } else if fs.game_running().unwrap_or(true) {
@@ -368,49 +374,79 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(Place) -> bool, side: &s
     // Asked only once a game file looks damaged; a failed check counts as running.
     let mut running = None;
     for a in &accts {
-        let Some(base) = a.base(l) else { continue };
-        if !ensure_current(fs, l, a, rep) {
+        pull_one(fs, l, a, now, &mut running, rep);
+    }
+}
+
+/// One account's share of [`pull_accounts`]. `running` caches the game check (see there).
+fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running: &mut Option<bool>, rep: &mut Report) {
+    let Some(base) = a.base(l) else { return };
+    if !ensure_current(fs, l, a, rep) {
+        return;
+    }
+    let label = current_label(a);
+    let backup_dir = l.backup_dir_for(a);
+    let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
+    let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, rep) else { return };
+    let mut done: Vec<SyncedNow> = Vec::new();
+    for kind in FileKind::ALL {
+        let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
+        if !game_has(fs, a, kind, &src, rep) {
             continue;
         }
-        let label = current_label(a);
-        let backup_dir = l.backup_dir_for(a);
-        let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
-        let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, rep) else { continue };
-        let mut done: Vec<SyncedNow> = Vec::new();
-        for kind in FileKind::ALL {
-            let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
-            if !game_has(fs, a, kind, &src, rep) {
+        let data = match read_if_there(fs, &src) {
+            Ok(Some(d)) => d,
+            Ok(None) => {
+                rep.fail(format!("{}: {} not copied: the game file {} went away while it was read", a.key(), kind.file_name(), shown(&src)));
                 continue;
             }
-            let data = match read_if_there(fs, &src) {
-                Ok(Some(d)) => d,
-                Ok(None) => {
-                    rep.fail(format!("{}: {} not copied: the game file {} went away while it was read", a.key(), kind.file_name(), shown(&src)));
-                    continue;
-                }
-                Err(e) => {
-                    rep.fail(format!("Could not read {}: {}", shown(&src), why(&e)));
-                    continue;
-                }
-            };
-            // The game may run during a pull, and be writing this file right now.
-            if let Some(how) = damaged(kind, &data) {
-                let name = kind.file_name();
-                if *running.get_or_insert_with(|| fs.game_running().unwrap_or(true)) {
-                    rep.fail(format!("{}: {name} not copied: the game file looked mid-write ({how}). Try again after closing the game.", a.key()));
-                } else {
-                    rep.fail(format!("{}: {name} not copied: the game file is damaged ({how}). Your copy is kept as it was.", a.key()));
-                }
+            Err(e) => {
+                rep.fail(format!("Could not read {}: {}", shown(&src), why(&e)));
                 continue;
             }
-            let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-            if put(fs, ends, &dst, &data, &label, &l.sync_dir, bk, now, rep, false) {
-                let h = content_hash(&data);
-                done.push((kind, h, Some(h)));
+        };
+        // The game may run during a pull, and be writing this file right now.
+        if let Some(how) = damaged(kind, &data) {
+            let name = kind.file_name();
+            if *running.get_or_insert_with(|| fs.game_running().unwrap_or(true)) {
+                rep.fail(format!("{}: {name} not copied: the game file looked mid-write ({how}). Try again after closing the game.", a.key()));
+            } else {
+                rep.fail(format!("{}: {name} not copied: the game file is damaged ({how}). Your copy is kept as it was.", a.key()));
             }
+            continue;
         }
-        record_synced(fs, l, a, &done, rep);
+        let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
+        if put(fs, ends, &dst, &data, &label, &l.sync_dir, bk, now, rep, false) {
+            let h = content_hash(&data);
+            done.push((kind, h, Some(h)));
+        }
     }
+    record_synced(fs, l, a, &done, rep);
+}
+
+/// Pulls one account's game files to its working copy, as `pull` does for every account.
+/// Refused when the account is removed or not discovered (`UnknownAccount`), and without
+/// root or an unreadable removed list as a failed line. Backup retention runs afterwards.
+pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -> Result<Report, Refused> {
+    let mut rep = Report::default();
+    if !fs.root_ok() {
+        rep.fail(NO_ROOT.into());
+        return Ok(rep);
+    }
+    match crate::removed::try_read(fs, l) {
+        Ok(removed) if removed.contains(a) => return Err(Refused::UnknownAccount(a.key())),
+        Ok(_) => {}
+        Err(e) => {
+            rep.fail(format!("Could not read removed-accounts.txt, nothing was pulled: {}", why(&e)));
+            return Ok(rep);
+        }
+    }
+    if !discover(fs, l).accounts.contains(a) {
+        return Err(Refused::UnknownAccount(a.key()));
+    }
+    pull_one(fs, l, a, now, &mut None, &mut rep);
+    crate::retention::after(fs, l, &mut rep);
+    Ok(rep)
 }
 
 /// Pulls every discovered phone account (u0, u10) to its own working copies, except
@@ -1312,6 +1348,38 @@ pub(crate) mod tests {
                 })));
         let backup = l.backup_dir_for(&c()).join("entryswaps_20261203_100000Z.dat");
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(backup.clone()))));
+    }
+
+    #[test]
+    fn pull_account_copies_only_that_account() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        let rep = pull_account(&fs, &l, &a(), now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        for k in FileKind::ALL {
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k));
+            assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), bytes("old", &b(), k), "{k:?}: b untouched");
+        }
+        assert_eq!(count_under(&fs, &backups(&a())), 3, "the previous copy is backed up");
+        assert_eq!(count_under(&fs, &backups(&b())), 0);
+        // Without a previous copy: files only, no backups.
+        let (fs, l) = seeded();
+        assert_eq!(pull_account(&fs, &l, &a(), now()).unwrap().failures, 0);
+        assert!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).is_some());
+        assert!(fs.get(&cur_file(&l, &b(), FileKind::EntrySwaps)).is_none());
+        assert_eq!(count_under(&fs, &backups(&a())), 0);
+    }
+
+    #[test]
+    fn pull_account_refuses_unknown_and_removed() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([b()])).unwrap();
+        let before = snapshot(&fs);
+        let nobody = AccountId::new(Place::U0, "999");
+        assert_eq!(pull_account(&fs, &l, &b(), now()), Err(Refused::UnknownAccount(b().key())));
+        assert_eq!(pull_account(&fs, &l, &nobody, now()), Err(Refused::UnknownAccount(nobody.key())));
+        assert_eq!(before, snapshot(&fs));
     }
 
     /// A copy whose newest backup already holds its bytes gets no new backup, and its

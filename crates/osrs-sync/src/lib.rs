@@ -15,17 +15,17 @@ mod synced;
 pub use accounts::{accounts_with_backups, accounts_with_copies, discover, display_names, read_names, Discovered};
 #[cfg(any(test, feature = "testing"))]
 pub use accounts::{with_name_of, NAME_KEY};
-pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
+pub use backup::{game_set_of, list_backups, parse_backup_name, shown_time, BackupSet};
 pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
-    force_close_game, pull, pull_conflicts, pull_pc, push, push_conflicts, push_pc, save_profile, status_for, PushSource, SaveTarget,
+    check_closed, force_close_game, pull, pull_account, pull_conflicts, pull_pc, push, push_conflicts, push_pc, save_profile, status_for, PushSource, SaveTarget,
     StatusRow,
 };
 pub use report::{rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
-pub use restore::restore;
+pub use restore::{restore, restore_to_game};
 pub use rootfs::{RootFs, SU_TIMEOUT};
 pub use synced::{Conflict, Found, Side, Unchecked};

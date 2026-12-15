@@ -231,6 +231,12 @@ pub struct BackupSet {
     pub files: Vec<(FileKind, PathBuf, u64)>,
 }
 
+/// The set of the game files' backups a save made at `at`: the round-1 set of that time
+/// (the copy's backup is round 2). The editor finds a save's restore point with it.
+pub fn game_set_of(sets: &[BackupSet], at: DateTime<Utc>) -> Option<&BackupSet> {
+    sets.iter().find(|s| s.at == at && s.round == 1)
+}
+
 /// `a`'s backups in `osrs_backups/<key>/`, newest first, grouped by time and round.
 /// Only plain files whose names [`parse_backup_name`] understands are listed; anything
 /// else there is left out. One listing ([`Fs::list_entries`]), however many backups.

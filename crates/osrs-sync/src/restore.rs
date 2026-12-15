@@ -2,7 +2,7 @@ use crate::backup::BackupSet;
 use crate::delete::copy_dir_to_delete;
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
-use crate::ops::{backup_round, current_label, ensure_current, unchanged};
+use crate::ops::{backup_round, check_closed, current_label, ensure_current, push, unchanged, PushSource};
 use crate::report::{shown, why, End, Refused, Report, ReportLine, Subject, NO_ROOT};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -50,6 +50,24 @@ pub fn restore(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: Dat
     // The set it restored from is kept, however old.
     let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
     crate::retention::after_keeping(fs, l, &mut rep, &source);
+    Ok(rep)
+}
+
+/// Restores `set` into `a`'s copy (see [`restore`]) and then pushes the copy to `a`'s game
+/// files, which are backed up first. Refused while the game runs (or without root) before
+/// anything is written. If the restore fails, the push is not run. One report: the
+/// restore's lines, then the push's.
+pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>) -> Result<Report, Refused> {
+    check_closed(fs)?;
+    let mut rep = restore(fs, l, a, set, now)?;
+    if rep.op_failures() > 0 {
+        return Ok(rep);
+    }
+    let pushed = push(fs, l, &PushSource::From(a.clone()), std::slice::from_ref(a), now)?;
+    rep.lines.extend(pushed.lines);
+    rep.failures += pushed.failures;
+    rep.prune_failures += pushed.prune_failures;
+    rep.record_failures += pushed.record_failures;
     Ok(rep)
 }
 
@@ -366,6 +384,69 @@ pub(crate) mod tests {
         let rep = restore(&fs, &l, &a(), &good, now()).unwrap();
         assert_eq!(rep.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), [NO_ROOT]);
         assert_eq!(before, snapshot(&fs));
+    }
+
+    #[test]
+    fn restore_to_game_refuses_while_running() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let before = snapshot(&fs);
+        fs.set_running(true);
+        assert_eq!(restore_to_game(&fs, &l, &a(), &set, now()), Err(Refused::GameRunning));
+        assert_eq!(before, snapshot(&fs), "nothing under current/ or the game folder changed");
+    }
+
+    #[test]
+    fn restore_to_game_writes_the_backup_into_the_game() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("bk", &a(), FileKind::Preferences2));
+        // The game files as they were before are backed up: the copy's in round 1, the
+        // game's in the round after it.
+        let dir = backups(&a());
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
+        // Restore then push: in that order in one report.
+        let pos = |f: &dyn Fn(&ReportLine) -> bool| rep.lines.iter().position(f).unwrap();
+        let restored = pos(&|x| matches!(x.subject, Some(Subject::Restored { .. })));
+        let pushed = pos(&|x| x.text.contains("entryswaps_20261203_100000Z_2.dat"));
+        assert!(restored < pushed, "{:#?}", rep.lines);
+    }
+
+    #[test]
+    fn restore_to_game_does_not_push_after_a_failed_restore() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        fs.fail_writes_under(&backups(&a()));
+        let game = |fs: &MemFs| snapshot(fs).into_iter().filter(|(p, _)| !p.starts_with(SYNC)).collect::<Vec<_>>();
+        let before = game(&fs);
+        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
+        assert_eq!(game(&fs), before, "the game is untouched");
+    }
+
+    #[test]
+    fn game_set_of_picks_round_one() {
+        let (fs, l) = seeded();
+        // A save's game files (round 1) and its copy (round 2), and another time's set.
+        put_set(&fs, &a(), "20261201_120000Z", "game");
+        put_set(&fs, &a(), "20261201_120000Z_2", "copy");
+        put_set(&fs, &a(), "20261202_120000Z", "other");
+        let sets = crate::backup::list_backups(&fs, &l, &a());
+        let got = crate::backup::game_set_of(&sets, at("20261201_120000Z")).expect("the set");
+        assert_eq!((got.at, got.round), (at("20261201_120000Z"), 1));
+        assert_eq!(fs.get(&got.files[0].1.to_string_lossy().replace('\\', "/")).unwrap(), bytes("game", &a(), got.files[0].0));
+        assert!(crate::backup::game_set_of(&sets, at("20261203_120000Z")).is_none());
     }
 
     /// A MemFs whose `n`th write into `current/` fails.
