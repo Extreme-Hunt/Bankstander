@@ -564,7 +564,7 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
         } else {
             egui::Button::new(label)
         };
-        let resp = ui.add(button.min_size(egui::vec2(width, 32.0)));
+        let resp = ui.add(button.min_size(egui::vec2(width, crate::ui::widgets::min_touch().max(32.0))));
         if typing(ui) {
             keep_inline(ui, resp.rect);
         } else if resp.clicked() {
@@ -575,10 +575,14 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
         }
         resp
     } else {
+        // A single-line `TextEdit` is one text row plus its margins (its `min_size` height
+        // is not used), so the top and bottom margins make up the rest of the box height.
         let right = if has_x { TEXT_MARGIN_CLEAR } else { TEXT_MARGIN };
-        let m = egui::Margin { left: TEXT_MARGIN, right, top: 2, bottom: 2 };
+        let row = ui.text_style_height(&egui::TextStyle::Body);
+        let pad = ((crate::ui::widgets::min_touch().max(32.0) - row) / 2.0).ceil().max(2.0) as i8;
+        let m = egui::Margin { left: TEXT_MARGIN, right, top: pad, bottom: pad };
         fn edit<'t>(buffer: &'t mut dyn egui::TextBuffer, id_salt: &str, hint: &str, width: f32, m: egui::Margin) -> egui::TextEdit<'t> {
-            egui::TextEdit::singleline(buffer).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m).min_size(egui::vec2(0.0, 32.0))
+            egui::TextEdit::singleline(buffer).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m)
         }
         match input {
             Input::Text => ui.add(edit(&mut *text, id_salt, hint, width, m)),
@@ -604,8 +608,8 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
 }
 
 /// The "×" over the right end of `field`: [`CLEAR_W`] wide and as tall as the field,
-/// so it never takes taps meant for a row above or below (32x32 on the phone, whose
-/// fields are at least 32 tall). Added after the field, so it is on top and a tap on
+/// so it never takes taps meant for a row above or below (48x48 on the phone, whose
+/// fields are at least 48 tall). Added after the field, so it is on top and a tap on
 /// it never reaches the field.
 fn clear_button(ui: &mut egui::Ui, field: &egui::Response, hint: &str) -> egui::Response {
     use crate::ui::theme;
@@ -1241,6 +1245,20 @@ mod tests {
         let mut out = None;
         let _ = ctx.run_ui(raw, |ui| out = Some(field_in(ui, false, salt, text, "Search names", 300.0)));
         out.unwrap()
+    }
+
+    /// Both forms of a field are at least the touch height (a 32 px floor on desktop,
+    /// where `min_touch` is smaller).
+    #[test]
+    fn text_field_is_at_least_touch_height() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let desk = desktop_frame(&ctx, "touch-height-desktop", &mut text, vec![]).rect;
+        assert!(desk.height() >= crate::ui::widgets::min_touch(), "desktop {desk:?}");
+        let (ctx, _fake) = phone_ctx();
+        let at = pos2(20.0, 40.0);
+        let phone = phone_frame(&ctx, &mut [("touch-height-phone", &mut text, at)], vec![])[0].rect;
+        assert!(phone.height() >= crate::ui::widgets::min_touch(), "phone {phone:?}");
     }
 
     #[test]

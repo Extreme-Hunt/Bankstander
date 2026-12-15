@@ -69,7 +69,7 @@ pub const GLOW: Color32 = Color32::from_rgba_premultiplied(48, 32, 14, 60);
 
 pub const RADIUS: u8 = 2;
 /// Minimum size of anything tappable, in points (applied on Android).
-pub const TOUCH: f32 = 44.0;
+pub const TOUCH: f32 = 48.0;
 /// Seconds a touch is held still before it counts as a long-press (menu or tooltip).
 /// Detected by `widgets` itself; egui's click timing is left at its default.
 pub const LONG_PRESS: f64 = 0.5;
@@ -246,6 +246,11 @@ pub fn apply(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_is_48() {
+        assert_eq!(TOUCH, 48.0, "48 dp minimum touch target on the phone");
+    }
 
     /// WCAG contrast ratio of two opaque colours.
     fn contrast(a: Color32, b: Color32) -> f32 {
