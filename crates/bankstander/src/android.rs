@@ -280,19 +280,21 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
         let ids = env.new_int_array(n)?;
         let id_vals: Vec<i32> = rows.iter().map(|r| r.id.unwrap_or(NO_ID)).collect();
         env.set_int_array_region(&ids, 0, &id_vals)?;
+        let note = env.new_string(crate::add_dialog::limit_note(rows.len()).unwrap_or(""))?;
         let ticked = env.new_boolean_array(n)?;
         let tick_vals: Vec<u8> = rows.iter().map(|r| r.ticked as u8).collect();
         env.set_boolean_array_region(&ticked, 0, &tick_vals)?;
         env.call_static_method(
             class,
             "setAddRows",
-            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Z)V",
+            "(J[Ljava/lang/String;[I[Ljava/lang/String;[ZLjava/lang/String;)V",
             &[
                 JValue::Long(id as i64),
                 JValue::Object(&labels),
                 JValue::Object(&ids),
                 JValue::Object(&icons),
                 JValue::Object(&ticked),
+                JValue::Object(&note),
             ],
         )?;
         Ok(())

@@ -987,3 +987,24 @@ fn bank_hint_line() {
     to_bank(&mut h);
     assert!(h.query_by_label("Tap an item for its bank swaps; hold or right-click a tag or item for more.").is_some());
 }
+
+/// The same at the phone's size, where the panel is at the bottom: the error is on screen, once.
+#[test]
+fn new_tag_error_is_visible_on_the_phone() {
+    let mut h = bank_harness("bank-new-tag-error-phone", vec2(412.0, 915.0));
+    to_bank(&mut h);
+    tap_on(&mut h, "New tag", PointerButton::Primary);
+    h.run_steps(2);
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    tap(&mut h, *fields.last().unwrap(), PointerButton::Primary);
+    h.event(Event::Text("rake".into()));
+    h.run_steps(2);
+    tap_on(&mut h, "Rake", PointerButton::Primary);
+    h.run_steps(3);
+    let msg = "Type a name for the new tag first.";
+    assert_eq!(h.query_all_by_label(msg).count(), 1, "shown once");
+    let at = points(&h, h.get_by_label(msg).rect());
+    let screen = h.ctx.content_rect();
+    assert!(screen.contains_rect(at), "on screen: {at:?} in {screen:?}");
+    assert!(at.top() > screen.height() * 0.5, "in the bottom panel, not the grid header: {at:?}");
+}

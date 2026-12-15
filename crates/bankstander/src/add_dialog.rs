@@ -103,6 +103,12 @@ impl Native for Android {
     }
 }
 
+/// What to say under a result list of `n` rows: that it stops at the limit, when it does
+/// (the egui modal and the native dialog both use this).
+pub(crate) fn limit_note(n: usize) -> Option<&'static str> {
+    (n >= picker::LIMIT).then_some(picker::LIMIT_NOTE)
+}
+
 impl AddDialog {
     /// Opens the dialog with an empty box. `salt` must be unique among the dialogs and
     /// text fields on screen.
@@ -239,8 +245,8 @@ impl AddDialog {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
-                    if rows.len() >= picker::LIMIT {
-                        widgets::muted(ui, picker::LIMIT_NOTE);
+                    if let Some(note) = limit_note(rows.len()) {
+                        widgets::muted(ui, note);
                     }
                 });
             });
@@ -418,6 +424,13 @@ mod tests {
         // A closed dialog dropped has nothing to forget.
         drop(d);
         assert!(!crate::native_bus::requests().is_pending(new));
+    }
+
+    #[test]
+    fn limit_note_only_for_a_full_list() {
+        assert_eq!(limit_note(picker::LIMIT), Some(picker::LIMIT_NOTE));
+        assert_eq!(limit_note(picker::LIMIT - 1), None);
+        assert_eq!(limit_note(0), None);
     }
 
     #[test]

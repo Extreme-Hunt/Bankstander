@@ -561,6 +561,8 @@ public final class AndroidUi {
         ScrollView scroll;
         LinearLayout list;
         TextView hint;
+        /** The "first 50 matches" note under the results; empty text hides it. */
+        TextView note;
         final HashMap<String, Bitmap> sprites = new HashMap<>();
 
         AddDialog(Activity act, Look look, long id) {
@@ -587,6 +589,7 @@ public final class AndroidUi {
             boolean empty = edit.getText().toString().trim().isEmpty();
             hint.setVisibility(empty ? View.VISIBLE : View.GONE);
             scroll.setVisibility(empty ? View.GONE : View.VISIBLE);
+            note.setVisibility(empty || note.getText().length() == 0 ? View.GONE : View.VISIBLE);
         }
 
         /** The sprite in {@code path}, read once; null if there is none. */
@@ -683,11 +686,19 @@ public final class AndroidUi {
                 st.hint.setEllipsize(TextUtils.TruncateAt.END);
                 body.addView(st.hint, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+                st.note = new TextView(act);
+                st.note.setTextColor(MUTED);
+                st.note.setTypeface(look.plain);
+                st.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.smallSize);
+                LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                noteLp.topMargin = look.gap;
+                panel.addView(st.note, noteLp);
                 st.showHintOrList();
 
                 LinearLayout buttons = new LinearLayout(act);
                 buttons.setOrientation(LinearLayout.HORIZONTAL);
-                TextView clear = look.button(act, "Clear", false);
+                TextView clear = look.button(act, "Clear search", false);
                 TextView doneButton = look.button(act, "Done", true);
                 // Clear at the start, Done at the end.
                 buttons.addView(clear);
@@ -778,11 +789,12 @@ public final class AndroidUi {
      *
      * The rows are updated in place, position by position, and views are only added or
      * removed when the count changes: an icon arriving or a ✓ never replaces the view
-     * under a finger, so a tap in progress is not lost. When the labels change (a new
+     * under a finger, so a tap in progress is not lost. {@code noteText} (Rust's, empty for
+     * none) shows under the list while the box has text. When the labels change (a new
      * query) the list goes back to the top.
      */
     public static void setAddRows(final long id, final String[] labels, final int[] ids, final String[] icons,
-            final boolean[] ticked) {
+            final boolean[] ticked, final String noteText) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -792,6 +804,9 @@ public final class AndroidUi {
                 }
                 boolean newLabels = !Arrays.equals(st.labels, labels);
                 st.labels = labels;
+                // Rust's text, when the list is cut short at its limit; empty otherwise.
+                st.note.setText(noteText == null ? "" : noteText);
+                st.showHintOrList();
                 while (st.list.getChildCount() > labels.length) {
                     st.list.removeViewAt(st.list.getChildCount() - 1);
                 }
