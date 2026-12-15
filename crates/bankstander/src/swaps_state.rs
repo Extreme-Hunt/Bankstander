@@ -298,10 +298,15 @@ pub fn options_for(index: Option<&MenuIndex>, swaps: &SwapFile, name: &str, kind
     out
 }
 
+/// The indices of the lines of `f` for `name` (any case, as the menus key names).
+pub fn indices_named(f: &SwapFile, name: &str) -> Vec<usize> {
+    let key = name_key(name);
+    (0..f.lines.len()).filter(|&i| name_key(&f.lines[i].name) == key).collect()
+}
+
 /// How many lines of `f` are for `name` (any case).
 pub fn lines_named(f: &SwapFile, name: &str) -> usize {
-    let key = name_key(name);
-    f.lines.iter().filter(|l| name_key(&l.name) == key).count()
+    indices_named(f, name).len()
 }
 
 /// Names for the "+ New swap" name field that contain `q` (any case): the swap file's own
@@ -566,6 +571,8 @@ mod tests {
         let mut h = g.clone();
         add_short_line(&mut h, "coal", o(&["Deposit-1"]));
         assert!(adds_second_bank_line(&g, &h), "coal next to Coal");
+        assert_eq!(indices_named(&h, " COAL"), [0, 1, 2]);
+        assert_eq!(lines_named(&h, "coal"), 3);
     }
 
     #[test]

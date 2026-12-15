@@ -177,7 +177,9 @@ impl BankView {
                 return;
             }
         };
-        let rows: Vec<usize> = f.indices_for(&name).into_iter().filter(|&i| is_bank_line(&f.lines[i])).collect();
+        // Any case: a "magic secateurs" line is this item's too (as the one-per-kind
+        // rule and the game's menus see it).
+        let rows: Vec<usize> = st::indices_named(f, &name).into_iter().filter(|&i| is_bank_line(&f.lines[i])).collect();
         let mut edit = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let hint = if rows.is_empty() {

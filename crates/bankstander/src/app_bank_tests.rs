@@ -766,6 +766,29 @@ fn two_withdraw_lines_are_kept_and_shown() {
     assert_eq!(secateurs_lines(&h), ["Withdraw-14", "Withdraw-500"], "kept as they are");
 }
 
+/// A line whose name differs only in case ("magic secateurs") is the item's too: listed
+/// in its panel, editable there, and it counts for the one-per-kind rule.
+#[test]
+fn a_case_variant_line_is_listed_and_editable() {
+    let mut h = secateurs_panel("bank-case-variant", &["magic secateurs,Withdraw-1"]);
+    let lower = |h: &AppHarness| swaps(h).lines.iter().filter(|l| l.name == "magic secateurs").map(|l| l.options.join(",")).collect::<Vec<_>>();
+    assert!(h.query_by_label("No bank swaps for Magic secateurs yet.").is_none());
+    assert!(has_button(&h, "Edit"), "the line is listed");
+    tap_on(&mut h, "Edit", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Remove Withdraw-1"), "in edit mode");
+    tap_on(&mut h, "Placeholder", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(lower(&h), ["Withdraw-1,Placeholder"], "edited in place, its name kept");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1"], "the line's chip only: no withdraw chips to add");
+    assert!(has_button(&h, "Deposit-All"), "the deposit menu is offered");
+    assert!(secateurs_lines(&h).is_empty(), "no exact-name line was made");
+}
+
 /// Edit of a deposit line can't make it a second withdraw line through "+ custom".
 #[test]
 fn edit_cannot_turn_a_line_into_a_second_of_a_kind() {
