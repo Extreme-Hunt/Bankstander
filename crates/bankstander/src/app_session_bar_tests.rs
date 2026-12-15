@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, phone_on, press_last};
+use super::accounts_tests::{accounts_fs, phone_on, press_last, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -333,4 +333,96 @@ fn toast_actions_do_nothing_under_a_dialog() {
     h.run_steps(2);
     assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no restore confirm");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "the toast stays");
+}
+
+fn wait_a_second() {
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+}
+
+/// Opens the main account's Backups list and returns its rows' times, newest first.
+fn backup_times(h: &mut AppHarness) -> Vec<String> {
+    press_label(h, "Show backups of Test Main · u0");
+    wait_idle(h);
+    h.run_steps(2);
+    restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").unwrap().to_owned()).collect()
+}
+
+/// Restores the row `time` of the open Backups list, and waits out the toast.
+fn restore_time(h: &mut AppHarness, time: &str) {
+    press_label(h, &format!("Restore from {time}"));
+    h.run_steps(3);
+    press_last(h, "Restore");
+    wait_idle(h);
+    h.run_steps(50);
+}
+
+/// Real operations, then the list: a pull's copy backup, a save's two sets (the game's and
+/// the copy's, one state) and a restore's two sets (likewise) are one row each, and after
+/// a restore the state before it is listed and can be restored.
+#[test]
+fn backups_list_has_one_row_per_distinct_state() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-rows", fs.clone(), l.clone());
+    let game = game_file(&l, FileKind::EntrySwaps);
+    let original = fs.get(&game).unwrap();
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    wait_a_second();
+    // The game changes outside the app; the next Pull backs up the copy (round 1).
+    fs.put(&game, SWAPS_ALT);
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    wait_a_second();
+    // A save backs up the game's file and the copy's, which now match.
+    open_main_game(&mut h);
+    edit_and_save(&mut h);
+    let edited = fs.get(&game).unwrap();
+    assert_ne!(edited, SWAPS_ALT);
+    h.run_steps(50);
+    let times = backup_times(&mut h);
+    assert_eq!(times.len(), 2, "the pull's and the save's: {times:?}");
+    assert!(!times.iter().any(|t| t.contains('(')), "no round marks: {times:?}");
+    // The oldest holds what the copy had before the second pull: the original.
+    wait_a_second();
+    restore_time(&mut h, &times[1]);
+    assert_eq!(fs.get(&game).unwrap(), original, "the pull's backup is in the game");
+    wait_a_second();
+    // The restore backed up the game and the copy as they were: that state is one row.
+    let times = backup_times(&mut h);
+    assert_eq!(times.len(), 3, "the restore adds one row: {times:?}");
+    // ...and restoring it undoes the restore.
+    wait_a_second();
+    press_label(&mut h, &format!("Restore from {}", times[0]));
+    h.run_steps(3);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game).unwrap(), edited, "back to the state before the restore");
+}
+
+/// A "Save first" whose save fails restores nothing, and nothing is left over for the next
+/// ordinary Save.
+#[test]
+fn failed_save_first_leaves_no_restore_behind() {
+    let (mut h, fs, l, original) = two_saves_then_backups("bar-save-first-fails");
+    let game = game_file(&l, FileKind::EntrySwaps);
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    edit(&mut h);
+    press_label(&mut h, "Show backups of Test Main · u0");
+    wait_idle(&mut h);
+    let oldest = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &oldest);
+    h.run_steps(3);
+    fs.set_running(true);
+    press_last(&mut h, "Save first");
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Not saved: the game is running").is_some());
+    assert_ne!(fs.get(&game).unwrap(), original, "not restored");
+    fs.set_running(false);
+    h.run_steps(50);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Restored Test Main").is_none(), "no restore after the ordinary save");
+    assert_ne!(fs.get(&game).unwrap(), original);
+    assert!(h.query_by_label_contains("Saved to the game").is_some());
 }

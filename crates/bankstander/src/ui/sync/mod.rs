@@ -368,7 +368,17 @@ enum Job {
     /// A save, the session read back from disk if every write succeeded, the push run
     /// after it ("Save and push"), the saved session's revision and source, and the
     /// instant the save ran at (its backups are named by it).
-    Saved { run: Run, reloaded: Option<Box<Workspace>>, pushed: Option<Run>, revision: u64, source: SaveTarget, at: chrono::DateTime<chrono::Utc> },
+    /// `then_restore`: the restore "Save first" asked for, run once the save has gone through
+    /// (it travels with the save job, so a save that ends without a result drops it).
+    Saved {
+        run: Run,
+        reloaded: Option<Box<Workspace>>,
+        pushed: Option<Run>,
+        revision: u64,
+        source: SaveTarget,
+        at: chrono::DateTime<chrono::Utc>,
+        then_restore: Option<(AccountId, BackupSet)>,
+    },
     /// A session read: the open session's revision when the read started (`None`: none
     /// was open), and the run's title, should it not replace that session.
     Opened { ws: Box<Workspace>, revision: Option<u64>, title: String },
@@ -519,8 +529,6 @@ pub struct SyncScreen {
     push: Option<PushDialog>,
     delete: Option<DeleteDialog>,
     backups: Option<BackupsDialog>,
-    /// "Save first" in the restore confirm: the restore that follows the save, if it works.
-    restore_after_save: Option<(AccountId, BackupSet)>,
     confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     force_close: bool,
@@ -682,7 +690,6 @@ impl SyncScreen {
             push: None,
             delete: None,
             backups: None,
-            restore_after_save: None,
             confirm: None,
             force_close: false,
             licences: false,
@@ -1065,27 +1072,11 @@ impl SyncScreen {
                 let shown = self.describe(&target, &layout, true);
                 self.start_open(ctx, ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"));
             }
-            Action::Save => {
-                let Some(w) = ws.clone() else { return };
-                let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
-                let drafts = self.drafts.clone();
-                self.start(ctx, "Saving…", move |fs| {
-                    let at = now();
-                    let (run, reloaded) = save_run(fs, &w, title, &drafts, at);
-                    let source = w.session.source.clone();
-                    Job::Saved { run, reloaded, pushed: None, revision: w.session.revision(), source, at }
-                });
-            }
+            Action::Save => self.start_save(ctx, ws, None),
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
-            Action::SaveThenRestore { account, set } => {
-                self.restore_after_save = Some((account, set));
-                self.run(ctx, ws, Action::Save);
-                if self.job.is_none() {
-                    self.restore_after_save = None;
-                }
-            }
+            Action::SaveThenRestore { account, set } => self.start_save(ctx, ws, Some((account, set))),
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
@@ -1097,14 +1088,14 @@ impl SyncScreen {
                     let (mut run, reloaded) = save_run(fs, &w, title, &drafts, at);
                     if reloaded.is_none() {
                         run.title.push_str("; nothing pushed");
-                        return Job::Saved { run, reloaded: None, pushed: None, revision, source, at };
+                        return Job::Saved { run, reloaded: None, pushed: None, revision, source, at, then_restore: None };
                     }
                     let result = sync_op(fs, &l, next).map_err(Refusal::from);
                     // The push may write the saved session's files (its game folder).
                     let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
                     let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
                     let pushed = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-                    Job::Saved { run, reloaded, pushed: Some(pushed), revision, source, at }
+                    Job::Saved { run, reloaded, pushed: Some(pushed), revision, source, at, then_restore: None }
                 });
             }
             Action::Sync(op) => {
@@ -1122,6 +1113,20 @@ impl SyncScreen {
                 });
             }
         }
+    }
+
+    /// Saves the open session in a job; with `then_restore`, "Save first": that restore
+    /// follows if the save went through.
+    fn start_save(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, then_restore: Option<(AccountId, BackupSet)>) {
+        let Some(w) = ws.clone() else { return };
+        let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+        let drafts = self.drafts.clone();
+        self.start(ctx, "Saving…", move |fs| {
+            let at = now();
+            let (run, reloaded) = save_run(fs, &w, title, &drafts, at);
+            let source = w.session.source.clone();
+            Job::Saved { run, reloaded, pushed: None, revision: w.session.revision(), source, at, then_restore }
+        });
     }
 
     /// Reads `target` in a job (`label` while it runs). It replaces the open session
@@ -1321,7 +1326,7 @@ impl SyncScreen {
         let folder = if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) };
         let label = format!("Reading the backups of {}…", self.accounts.label(&a));
         self.start(ctx, &label, move |fs| {
-            let sets = osrs_sync::list_backups(fs, &l, &a);
+            let sets = dialogs::collapse_same_state(fs, osrs_sync::list_backups(fs, &l, &a));
             Job::BackupsListed { account: a, folder, sets }
         });
     }
@@ -1567,8 +1572,8 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
-            Job::Saved { mut run, reloaded, pushed, revision, source, at } => {
-                let restore_next = self.restore_after_save.take().filter(|_| reloaded.is_some());
+            Job::Saved { mut run, reloaded, pushed, revision, source, at, then_restore } => {
+                let restore_next = then_restore.filter(|_| reloaded.is_some());
                 out.toasts.push(self.save_toast(&run, &source, at));
                 if let Some(new) = reloaded {
                     match ws.as_mut() {

@@ -64,16 +64,52 @@ pub(super) struct BackupsDialog {
 }
 
 impl BackupsDialog {
-    /// Lists only the first round of each time: the game files' sets. The copy's sets
-    /// (a game save's second round, a pull's or a restore's) are not restore points.
     pub(super) fn new(account: AccountId, folder: String, sets: Vec<BackupSet>) -> Self {
-        let sets: Vec<BackupSet> = sets.into_iter().filter(|s| s.round == 1).collect();
         let rows = sets
             .iter()
             .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
             .collect();
         Self { account, folder, sets, rows }
     }
+}
+
+/// `sets` (newest first) with the sets taken in the same second that hold the same files
+/// (same kinds, same bytes) as one, the lowest round kept: a save or a restore backs up the
+/// game's files and the copy's, which mirror each other, so they are one state to go back
+/// to. Sets that can't be read stay as they are.
+pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
+    let content = |s: &BackupSet| -> Option<Vec<(FileKind, Vec<u8>)>> {
+        s.files.iter().map(|(k, p, _)| fs.read(p).ok().map(|d| (*k, d))).collect()
+    };
+    // Each kept set with its files' bytes (read only when another set shares its second).
+    let mut kept: Vec<(BackupSet, Option<Vec<(FileKind, Vec<u8>)>>)> = Vec::new();
+    for s in sets {
+        let same_second: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].0.at == s.at).collect();
+        if same_second.is_empty() {
+            kept.push((s, None));
+            continue;
+        }
+        let Some(mine) = content(&s) else {
+            kept.push((s, None));
+            continue;
+        };
+        let mut twin = None;
+        for i in same_second {
+            if kept[i].1.is_none() {
+                kept[i].1 = content(&kept[i].0);
+            }
+            if kept[i].1.as_ref() == Some(&mine) {
+                twin = Some(i);
+                break;
+            }
+        }
+        match twin {
+            Some(i) if s.round < kept[i].0.round => kept[i].0 = s,
+            Some(_) => {}
+            None => kept.push((s, Some(mine))),
+        }
+    }
+    kept.into_iter().map(|(s, _)| s).collect()
 }
 
 /// The folder line of the Delete dialog for a folder of `names` that is too long to list:
@@ -552,5 +588,26 @@ mod tests {
         let got = backups_summary("f/", &names(&[b, "notes.txt", a])).unwrap();
         assert_eq!(got, format!("f/: 3 backup files, {} … {}", t(a), t(b)));
         assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup file, {} … {}", t(a), t(a)));
+    }
+
+    /// Sets of one second with the same files are one row (the lowest round); different
+    /// bytes, another second or another kind of file keep them apart.
+    #[test]
+    fn same_second_same_files_collapse() {
+        let (l, a) = (Layout::android_default(), AccountId::fixture(osrs_sync::Place::U0));
+        let fs = osrs_sync::MemFs::new();
+        let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
+        let put = |name: &str, bytes: &[u8]| fs.put(&format!("{dir}/{name}"), bytes);
+        put("entryswaps_20261207_100000Z.dat", b"same");
+        put("entryswaps_20261207_100000Z_2.dat", b"same");
+        put("entryswaps_20261207_100001Z.dat", b"same");
+        put("entryswaps_20261207_100002Z.dat", b"one");
+        put("entryswaps_20261207_100002Z_2.dat", b"two");
+        let rows = collapse_same_state(&fs, osrs_sync::list_backups(&fs, &l, &a));
+        let got: Vec<(String, u32)> = rows.iter().map(|s| (osrs_sync::shown_time(s.at), s.round)).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":00")).collect::<Vec<_>>().len(), 1, "{got:?}");
+        assert!(got.iter().any(|(t, r)| t.ends_with(":00") && *r == 1), "{got:?}");
+        assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":02")).count(), 2, "different bytes stay: {got:?}");
     }
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
 const SWAPS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat");
-const SWAPS_ALT: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat");
+pub(super) const SWAPS_ALT: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat");
 
 /// A long name, shared by two accounts (so both also show their last 4 digits).
 pub(super) const LONG: &str = "Wwwwwwwwwwww Wwwwwwww";
@@ -1305,21 +1305,6 @@ fn backups_dialog_lists_and_confirms() {
     assert!(w.session.dirty().is_empty());
 }
 
-/// The Backups list shows the game files' sets only: a set the copy's backup made (round
-/// 2 of a time) is not offered.
-#[test]
-fn backups_list_hides_the_copys_sets() {
-    let (mut h, fs, l) = main_with_backups("acct-backups-rounds");
-    let main = AccountId::fixture(Place::U0);
-    fs.put(&backup_file(&l, &main, "entryswaps_20261207_185204_2.dat"), SWAPS);
-    show_backups(&mut h, "Test Main · u0");
-    let rows: Vec<String> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).collect();
-    assert_eq!(rows, ["Restore from 2026-12-07 18:52:04", "Restore from 2026-12-06 10:00:00"]);
-    assert!(shown(&h, "Tap a time to put those files back into the game."));
-}
-
-/// An open copy with unsaved edits is asked about, not restored over: Cancel changes
-/// nothing.
 #[test]
 fn restore_asks_about_an_open_copy_with_unsaved_edits() {
     let (mut h, fs, l) = main_with_backups("acct-backups-unsaved");
