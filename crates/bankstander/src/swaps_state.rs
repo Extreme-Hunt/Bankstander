@@ -49,7 +49,7 @@ fn is_shop_option(o: &str) -> bool {
 }
 
 /// Which menu a line's options come from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum OptionsKind {
     /// The item's inventory menu, or the NPC's or object's menu.
     #[default]
@@ -87,13 +87,10 @@ impl OptionsKind {
     ///   and some not in its inventory menu, is a worn line;
     /// - otherwise the item's, NPC's or object's own menu (`Any`).
     pub fn of_line(l: &SwapLine, index: Option<&MenuIndex>) -> OptionsKind {
+        if let Some(k) = bank_kind(&l.options) {
+            return k;
+        }
         let opts = || l.options.iter().map(|o| bare(o));
-        if opts().any(is_withdraw) {
-            return OptionsKind::BankWithdraw;
-        }
-        if opts().any(is_deposit) {
-            return OptionsKind::BankDeposit;
-        }
         if opts().any(is_shop_buy) {
             return OptionsKind::ShopBuy;
         }
@@ -115,6 +112,82 @@ impl OptionsKind {
         // whatever its category says.
         OptionsKind::Any
     }
+}
+
+/// The bank menu a line with `options` reorders: withdraw if it names a withdraw amount
+/// (`Withdraw-14`), else deposit if it names a deposit amount, else `None`. As
+/// [`OptionsKind::of_line`] says.
+pub fn bank_kind<S: AsRef<str>>(options: &[S]) -> Option<OptionsKind> {
+    let opts = || options.iter().map(|o| bare(o.as_ref()));
+    if opts().any(is_withdraw) {
+        Some(OptionsKind::BankWithdraw)
+    } else if opts().any(is_deposit) {
+        Some(OptionsKind::BankDeposit)
+    } else {
+        None
+    }
+}
+
+/// "withdraw" or "deposit", for notes.
+pub fn bank_word(kind: OptionsKind) -> &'static str {
+    if kind == OptionsKind::BankDeposit {
+        "deposit"
+    } else {
+        "withdraw"
+    }
+}
+
+/// The bank menus `name` has a line of in `f`, leaving out line `except`.
+pub fn bank_kinds(f: &SwapFile, name: &str, except: Option<usize>) -> Vec<OptionsKind> {
+    let mut out = Vec::new();
+    for (i, l) in f.lines.iter().enumerate() {
+        if Some(i) == except || l.name != name.trim() {
+            continue;
+        }
+        if let Some(k) = bank_kind(&l.options).filter(|k| !out.contains(k)) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// One bank swap per kind (2026-12-15): the editor never makes a second withdraw or
+/// deposit line of a name. Returns the bank menu that a line for `name` with `options`
+/// would be a second line of: added to `f` (`changing: None`), or line `changing`
+/// changed to them. A line that only replaces one of the same options, or keeps its
+/// line's kind, is fine. Files that already hold several lines of a kind keep them (the
+/// game writes one per custom amount); they are only never made here.
+pub fn second_bank_line(f: &SwapFile, name: &str, options: &[String], changing: Option<usize>) -> Option<OptionsKind> {
+    let kind = bank_kind(options)?;
+    match changing {
+        Some(i) if f.lines.get(i).and_then(|l| bank_kind(&l.options)) == Some(kind) => return None,
+        None => {
+            let line = SwapLine { name: name.trim().to_owned(), options: options.iter().map(|o| o.trim().to_owned()).collect() };
+            if f.lines.iter().any(|l| l.same_menu(&line)) {
+                return None;
+            }
+        }
+        _ => {}
+    }
+    bank_kinds(f, name, changing).contains(&kind).then_some(kind)
+}
+
+/// Does `after` have more withdraw (or deposit) lines of some name than `before`, and
+/// more than one? Then an edit made a second line of a kind, which the editor refuses
+/// (see [`second_bank_line`]).
+pub fn adds_second_bank_line(before: &SwapFile, after: &SwapFile) -> bool {
+    use std::collections::HashMap;
+    fn counts(f: &SwapFile) -> HashMap<(&str, OptionsKind), usize> {
+        let mut m = HashMap::new();
+        for l in &f.lines {
+            if let Some(k) = bank_kind(&l.options) {
+                *m.entry((l.name.as_str(), k)).or_insert(0) += 1;
+            }
+        }
+        m
+    }
+    let old = counts(before);
+    counts(after).into_iter().any(|(key, n)| n > 1 && n > old.get(&key).copied().unwrap_or(0))
 }
 
 /// Does line `l` name an item, so its inventory sprite is shown? Bank, shop and worn
@@ -453,6 +526,39 @@ mod tests {
         let mut f = file("Grimy torstol,Deposit-All,Deposit-5,Deposit-10,Deposit-X,Deposit-1\n");
         add_short_line(&mut f, "Grimy torstol", vec!["Deposit-All".into()]);
         assert_eq!(f.lines.len(), 2);
+    }
+
+    #[test]
+    fn one_bank_line_per_kind() {
+        let o = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let f = file("Coal,Withdraw-14\nCoal,Withdraw-500\nLobster,-Deposit-All,Deposit-1\nLobster,Eat\n");
+        assert_eq!(bank_kind(&["Placeholder", "-Withdraw-X"]), Some(OptionsKind::BankWithdraw));
+        assert_eq!(bank_kind(&["Deposit-box"]), None, "an object's option");
+        assert_eq!(bank_kinds(&f, "Coal", None), [OptionsKind::BankWithdraw]);
+        assert_eq!(bank_kinds(&f, "Lobster", None), [OptionsKind::BankDeposit]);
+        assert!(bank_kinds(&f, "Lobster", Some(2)).is_empty());
+        // Adding: a kind the name has is refused, another kind or a non-bank line is not.
+        assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-1"]), None), Some(OptionsKind::BankWithdraw));
+        assert_eq!(second_bank_line(&f, "Coal", &o(&["Deposit-1"]), None), None);
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Withdraw-All", "Deposit-1"]), None), None, "a withdraw line");
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Deposit-5"]), None), Some(OptionsKind::BankDeposit));
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Eat", "Drop"]), None), None);
+        assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-14"]), None), None, "replaces its own line");
+        // Changing a line: keeping its kind is fine (also with two of a kind), switching
+        // to a kind another line has is not.
+        assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-14", "Placeholder"]), Some(0)), None);
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["-Deposit-All", "Deposit-1", "Withdraw-1"]), Some(2)), None, "no withdraw line");
+        let g = file("Coal,Withdraw-1\nCoal,Deposit-All\n");
+        assert_eq!(second_bank_line(&g, "Coal", &o(&["Deposit-All", "Withdraw-5"]), Some(1)), Some(OptionsKind::BankWithdraw));
+        // An edit is checked by what it does to the counts.
+        let mut h = g.clone();
+        add_short_line(&mut h, "Coal", o(&["Withdraw-5"]));
+        assert!(adds_second_bank_line(&g, &h));
+        assert!(!adds_second_bank_line(&f, &f), "files with two of a kind are kept");
+        let mut h = f.clone();
+        add_option(&mut h, 0, "Placeholder".into());
+        delete_line(&mut h, 3);
+        assert!(!adds_second_bank_line(&f, &h));
     }
 
     #[test]

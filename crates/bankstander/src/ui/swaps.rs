@@ -157,13 +157,15 @@ struct Dragging {
 
 /// Applies `e` to the session's entryswaps (`alt`: entryswapsalt) if it changes the
 /// file; only then is the file taken through its `_mut` accessor (which marks it
-/// changed). Returns true if line numbers may have moved (lines added or removed).
+/// changed). An edit that would make a second withdraw or deposit line of a name is
+/// not applied (the screens don't offer one; see `st::second_bank_line`). Returns true
+/// if line numbers may have moved (lines added or removed).
 pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
     let file = if alt { session.swaps_alt() } else { session.swaps() };
     let Some(file) = file.ok() else { return false };
     let mut trial = file.clone();
     e.apply(&mut trial);
-    if &trial == file {
+    if &trial == file || st::adds_second_bank_line(file, &trial) {
         return false;
     }
     let shifted = trial.lines.len() != file.lines.len();
@@ -401,7 +403,11 @@ impl NewSwap {
                 self.list.reset();
             }
             let existing = st::lines_named(f, &name);
-            if existing > 0 {
+            let taken = st::second_bank_line(f, &name, &self.order, None);
+            if let Some(k) = taken {
+                let text = format!("{name} already has a {} swap: edit it in the list.", st::bank_word(k));
+                ui.label(RichText::new(text).small().color(theme::DANGER));
+            } else if existing > 0 {
                 let lines = if existing == 1 { "1 line".to_owned() } else { format!("{existing} lines") };
                 let text = format!(
                     "{name} already has {lines}. A line with the same options is replaced; a different set is added as another line."
@@ -416,13 +422,13 @@ impl NewSwap {
             ui.add_space(4.0);
             widgets::muted(ui, hint);
             let available = unused(self.menu.clone(), &self.order);
-            if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available) {
+            if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available, &|_| None) {
                 e.apply_to(&mut self.order);
             }
             ui.add_space(6.0);
             let note = st::unencodable_note(&name);
             show_note(ui, note.as_deref());
-            let ok = !name.contains(',') && note.is_none() && !self.order.is_empty();
+            let ok = !name.contains(',') && note.is_none() && !self.order.is_empty() && taken.is_none();
             if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::primary_button(ui, "Add swap")).clicked() {
                 edit = Some(Edit::AddLine { name, options: self.order.clone() });
                 *self = NewSwap::default();
@@ -515,8 +521,17 @@ impl OptionList {
     }
 
     /// Draws `options` (with any `-`) and the `available` ones to add. `id` keys the
-    /// rows, `salt` the free-text field.
-    pub fn show(&mut self, ui: &mut egui::Ui, id: egui::Id, salt: &str, options: &[String], available: &[String]) -> Option<OptEdit> {
+    /// rows, `salt` the free-text field. `refuse` says why typed text can't be added
+    /// (`None`: it can).
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        salt: &str,
+        options: &[String],
+        available: &[String],
+        refuse: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<OptEdit> {
         if self.drag.is_some_and(|d| d.opt >= options.len()) {
             self.drag = None;
         }
@@ -573,17 +588,20 @@ impl OptionList {
             }
         });
         if self.custom {
+            let mut note = None;
             ui.horizontal_wrapped(|ui| {
                 let w = ui.available_width().min(220.0);
                 text_input::field(ui, salt, &mut self.text, "Option name", w);
-                let ok = !self.text.trim().is_empty() && !self.text.contains(',') && osrs_formats::encodable(&self.text);
+                let text = self.text.trim();
+                note = st::unencodable_note(&self.text).or_else(|| (!text.is_empty()).then(|| refuse(text)).flatten());
+                let ok = !text.is_empty() && !text.contains(',') && note.is_none();
                 if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
-                    edit = Some(OptEdit::Add(self.text.trim().to_owned()));
+                    edit = Some(OptEdit::Add(text.to_owned()));
                     self.text.clear();
                     self.custom = false;
                 }
             });
-            show_note(ui, st::unencodable_note(&self.text).as_deref());
+            show_note(ui, note.as_deref());
         }
         if let Some(text) = self.drag.and_then(|d| options.get(d.opt)) {
             if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag.and_then(|d| d.pos)) {
@@ -776,7 +794,13 @@ impl LineEditor {
         if editing {
             let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
             let available = unused(menu, &l.options);
-            if let Some(e) = self.list.show(ui, self.base.with(("edit", i)), "swaps-custom", &l.options, &available) {
+            // Typed text may not make this line a second withdraw or deposit line.
+            let refuse = |text: &str| {
+                let options: Vec<String> = l.options.iter().cloned().chain([text.to_owned()]).collect();
+                let k = st::second_bank_line(f, &l.name, &options, Some(i))?;
+                Some(format!("This item already has a {} swap.", st::bank_word(k)))
+            };
+            if let Some(e) = self.list.show(ui, self.base.with(("edit", i)), "swaps-custom", &l.options, &available, &refuse) {
                 // Removing the last option deletes the line: a name alone is no swap.
                 edit = Some(match e {
                     OptEdit::Remove(_) if l.options.len() == 1 => Edit::Delete(i),
@@ -881,6 +905,22 @@ mod tests {
         view.lines.editing = Some(0);
         frame(&mut view, &mut s);
         assert!(s.dirty().is_empty());
+    }
+
+    /// No edit makes a second withdraw or deposit line of a name; lines a file already
+    /// has several of stay editable.
+    #[test]
+    fn apply_edit_never_makes_a_second_bank_line_of_a_kind() {
+        let mut s = session(b"1\nCoal,Withdraw-1\nCoal,Deposit-All\nIron ore,Withdraw-14\nIron ore,Withdraw-500\n");
+        let add = |name: &str, o: &str| Edit::AddLine { name: name.into(), options: vec![o.into()] };
+        assert!(!apply_edit(&mut s, false, &add("Coal", "Withdraw-5")));
+        assert!(!apply_edit(&mut s, false, &Edit::Add { line: 1, opt: "Withdraw-5".into() }), "the deposit line would become withdraw");
+        assert!(!apply_edit(&mut s, false, &add("Iron ore", "Withdraw-1")));
+        assert!(s.dirty().is_empty(), "nothing applied");
+        apply_edit(&mut s, false, &Edit::Add { line: 3, opt: "Placeholder".into() });
+        apply_edit(&mut s, false, &add("Iron ore", "Deposit-All"));
+        let lines: Vec<String> = s.swaps().ok().unwrap().lines.iter().map(|l| format!("{},{}", l.name, l.options.join(","))).collect();
+        assert_eq!(lines, ["Coal,Withdraw-1", "Coal,Deposit-All", "Iron ore,Withdraw-14", "Iron ore,Withdraw-500,Placeholder", "Iron ore,Deposit-All"]);
     }
 
     #[test]

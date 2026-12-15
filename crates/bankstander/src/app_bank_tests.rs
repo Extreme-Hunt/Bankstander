@@ -649,6 +649,147 @@ fn locked_entryswaps_keeps_tags_editable() {
     assert_eq!(dirty(&h), [FileKind::Preferences2], "tags still editable");
 }
 
+// ---- One bank swap per kind (2026-12-15) ------------------------------------------
+
+/// The bank with `lines` (CSV) added to the session's entryswaps, and the swaps panel
+/// of Magic secateurs (farming tag, column 0, row 2; the fixture has no line for it).
+fn secateurs_panel(tag: &str, lines: &[&str]) -> AppHarness {
+    let mut h = bank_harness(tag, vec2(1000.0, 720.0));
+    {
+        let f = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap();
+        for l in lines {
+            let l = osrs_formats::SwapLine::from_csv(l);
+            crate::swaps_state::add_short_line(f, &l.name, l.options);
+        }
+    }
+    to_bank(&mut h);
+    let cell = bank(&h).cell_center_for_test(0, 2);
+    tap(&mut h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS));
+    h
+}
+
+fn secateurs_lines(h: &AppHarness) -> Vec<String> {
+    swaps(h).lines.iter().filter(|l| l.name == "Magic secateurs").map(|l| l.options.join(",")).collect()
+}
+
+fn has_button(h: &AppHarness, label: &str) -> bool {
+    h.query_all_by_role_and_label(Role::Button, label).next().is_some()
+}
+
+/// The chooser's chips (buttons whose label starts so).
+fn chips_starting(h: &AppHarness, prefix: &str) -> Vec<String> {
+    h.get_all_by_role(Role::Button).filter_map(|n| n.accesskit_node().label()).filter(|l| l.starts_with(prefix)).collect()
+}
+
+/// The centre of the lowest text field on screen.
+fn lowest_field(h: &AppHarness) -> egui::Pos2 {
+    h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).expect("a text field")
+}
+
+/// Types `text` into the "Other option" field (the panel's only one).
+fn other_option(h: &mut AppHarness, text: &str) {
+    let field = lowest_field(h);
+    retype(h, field, text);
+}
+
+fn add_enabled(h: &AppHarness) -> bool {
+    !h.get_by_role_and_label(Role::Button, "Add").accesskit_node().is_disabled()
+}
+
+/// With a withdraw line, "+ New bank swap" offers the deposit menu only; once the
+/// item has both, it is gone.
+#[test]
+fn bank_swap_adder_offers_only_the_missing_kind() {
+    let mut h = secateurs_panel("bank-one-per-kind", &["Magic secateurs,Withdraw-1"]);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Tap the option that should come first:").is_some());
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1"], "only the line's own chip, no withdraw chips to add");
+    assert!(has_button(&h, "Deposit-All") && has_button(&h, "Deposit-1"), "the deposit menu is offered");
+    tap_on(&mut h, "Deposit-All", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All"]);
+    assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
+    assert!(h.query_by_label_contains("The first option is the left-click.").is_some(), "the hint still explains the lines");
+}
+
+/// "Other option" adds only a bank option of a kind the item doesn't have yet.
+#[test]
+fn other_option_refuses_a_second_kind_and_non_bank_text() {
+    let mut h = secateurs_panel("bank-other-option", &["Magic secateurs,Withdraw-1"]);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    other_option(&mut h, "Withdraw-14");
+    assert!(!add_enabled(&h), "a second withdraw line");
+    assert!(h.query_by_label("This item already has a withdraw swap: edit it above.").is_some());
+    other_option(&mut h, "Bank fillers");
+    assert!(!add_enabled(&h), "not a bank option");
+    assert!(h.query_by_label("Start with Deposit- and an amount, e.g. Deposit-14.").is_some());
+    other_option(&mut h, "Deposit-14");
+    assert!(add_enabled(&h));
+    assert!(h.query_by_label_contains("already has").is_none() && h.query_by_label_contains("Start with").is_none());
+    tap_on(&mut h, "Add", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-14"]);
+}
+
+/// With no bank line, non-bank text is refused too, and the note names both kinds.
+#[test]
+fn other_option_refuses_non_bank_text_on_a_new_item() {
+    let mut h = secateurs_panel("bank-other-nonbank", &[]);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Withdraw-1") && has_button(&h, "Deposit-1"), "both menus offered");
+    other_option(&mut h, "Wield");
+    assert!(!add_enabled(&h));
+    assert!(h.query_by_label("Start with Withdraw- or Deposit- and an amount, e.g. Withdraw-14.").is_some());
+    other_option(&mut h, "Withdraw-14");
+    assert!(add_enabled(&h));
+    tap_on(&mut h, "Add", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(secateurs_lines(&h), ["Withdraw-14"]);
+}
+
+/// A file with two withdraw lines (the game writes one per custom amount) keeps both:
+/// both shown, never merged, and the adder offers the deposit menu only.
+#[test]
+fn two_withdraw_lines_are_kept_and_shown() {
+    let mut h = secateurs_panel("bank-two-withdraw", &["Magic secateurs,Withdraw-14", "Magic secateurs,Withdraw-500"]);
+    assert!(h.query_by_label("Withdraw-14").is_some() && h.query_by_label("Withdraw-500").is_some());
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-14", "Withdraw-500"], "the lines' chips only");
+    assert!(has_button(&h, "Deposit-All"));
+    h.run_steps(4);
+    assert_eq!(secateurs_lines(&h), ["Withdraw-14", "Withdraw-500"], "kept as they are");
+}
+
+/// Edit of a deposit line can't make it a second withdraw line through "+ custom".
+#[test]
+fn edit_cannot_turn_a_line_into_a_second_of_a_kind() {
+    let mut h = secateurs_panel("bank-edit-kind", &["Magic secateurs,Withdraw-1", "Magic secateurs,Deposit-All"]);
+    let edits = h.get_all_by_role_and_label(Role::Button, "Edit").map(|n| points(&h, n.rect()).center()).collect::<Vec<_>>();
+    assert_eq!(edits.len(), 2);
+    let deposit = *edits.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    tap(&mut h, deposit, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Remove Deposit-All"), "the deposit line in edit mode");
+    assert!(!has_button(&h, "Withdraw-5"), "its own menu only");
+    tap_on(&mut h, "+ custom", PointerButton::Primary);
+    h.run_steps(2);
+    let field = lowest_field(&h);
+    retype(&mut h, field, "Withdraw-5");
+    assert!(!add_enabled(&h));
+    assert!(h.query_by_label("This item already has a withdraw swap.").is_some());
+    retype(&mut h, field, "Deposit-5");
+    assert!(add_enabled(&h));
+    tap_on(&mut h, "Add", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All,Deposit-5"]);
+}
+
 // ---- Screenshots -----------------------------------------------------------------
 
 /// A harness for review PNGs: the machine's cached item list and a temp copy of its

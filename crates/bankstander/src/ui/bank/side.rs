@@ -30,6 +30,29 @@ fn is_bank_option(o: &str) -> bool {
     o.starts_with("Withdraw-") || o.starts_with("Deposit-")
 }
 
+/// The bank menus "+ New bank swap" makes a line for.
+const BANK_KINDS: [st::OptionsKind; 2] = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
+
+/// Why "Other option" text (trimmed, not empty) can't be added for an item that has no
+/// line yet of the `free` kinds: it must be a bank amount (`Withdraw-14`) of one of
+/// them. `None` when it can (or when nothing is typed).
+fn other_option_note(text: &str, free: &[st::OptionsKind]) -> Option<String> {
+    if text.is_empty() {
+        return None;
+    }
+    match st::bank_kind(&[text]) {
+        Some(k) if free.contains(&k) => None,
+        Some(k) => Some(format!("This item already has a {} swap: edit it above.", st::bank_word(k))),
+        None => Some(match free {
+            [k] => {
+                let prefix = if *k == st::OptionsKind::BankDeposit { "Deposit-" } else { "Withdraw-" };
+                format!("Start with {prefix} and an amount, e.g. {prefix}14.")
+            }
+            _ => "Start with Withdraw- or Deposit- and an amount, e.g. Withdraw-14.".to_owned(),
+        }),
+    }
+}
+
 impl BankView {
     // ---- Side panel: picker and bank swaps -------------------------------------------
 
@@ -170,31 +193,41 @@ impl BankView {
             if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
                 edit = Some(e);
             }
-            let label = if self.new_swap { "Cancel" } else { "+ New bank swap" };
-            if widgets::button(ui, label).clicked() {
-                self.new_swap = !self.new_swap;
-                self.swap_text.clear();
+            // One line per kind: only the kinds the item has no line of yet can be added.
+            let taken = st::bank_kinds(f, &name, None);
+            let free: Vec<st::OptionsKind> = BANK_KINDS.into_iter().filter(|k| !taken.contains(k)).collect();
+            if free.is_empty() {
+                self.new_swap = false;
+            } else {
+                let label = if self.new_swap { "Cancel" } else { "+ New bank swap" };
+                if widgets::button(ui, label).clicked() {
+                    self.new_swap = !self.new_swap;
+                    self.swap_text.clear();
+                }
             }
             if self.new_swap {
                 widgets::muted(ui, "Tap the option that should come first:");
                 ui.horizontal_wrapped(|ui| {
-                    let kinds = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
-                    let options = kinds.into_iter().flat_map(|k| st::options_for(items.menus, f, &name, k));
-                    for o in options.filter(|o| is_bank_option(o)) {
-                        if widgets::chip(ui, &o, ChipKind::Normal, false).clicked() {
-                            edit = Some(Edit::AddLine { name: name.clone(), options: vec![o] });
+                    for &k in &free {
+                        let options = st::options_for(items.menus, f, &name, k);
+                        for o in options.into_iter().filter(|o| st::bank_kind(std::slice::from_ref(o)) == Some(k)) {
+                            if widgets::chip(ui, &o, ChipKind::Normal, false).clicked() {
+                                edit = Some(Edit::AddLine { name: name.clone(), options: vec![o] });
+                            }
                         }
                     }
                 });
+                let mut note = None;
                 ui.horizontal_wrapped(|ui| {
                     text_input::field(ui, "bank-swap-text", &mut self.swap_text, "Other option", 160.0);
-                    let text = &self.swap_text;
-                    let ok = !text.trim().is_empty() && !text.contains(',') && osrs_formats::encodable(text);
+                    let text = self.swap_text.trim();
+                    note = other_option_note(text, &free);
+                    let ok = !text.is_empty() && note.is_none();
                     if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
-                        edit = Some(Edit::AddLine { name: name.clone(), options: vec![self.swap_text.trim().to_owned()] });
+                        edit = Some(Edit::AddLine { name: name.clone(), options: vec![text.to_owned()] });
                     }
                 });
-                crate::ui::swaps::show_note(ui, st::unencodable_note(&self.swap_text).as_deref());
+                crate::ui::swaps::show_note(ui, note.as_deref());
             }
             // Room to scroll "Other option" up above the phone's keyboard while typing.
             ui.add_space(text_input::keyboard_room(ui.ctx()));

@@ -451,6 +451,27 @@ fn guided_add_buy_preselects_shop_menu() {
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
+/// "+ New swap" never adds a second withdraw or deposit line for a name (2026-12-15):
+/// Ranarr weed has a deposit line in the fixture.
+#[test]
+fn guided_add_refuses_a_second_bank_line_of_a_kind() {
+    let mut h = swaps_harness("swaps-guided-bank-kind", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    let before = swaps(&h);
+    assert_eq!(before.lines.iter().filter(|l| l.name == "Ranarr weed").count(), 1);
+    guided_add(&mut h, "Ranarr weed");
+    tap_on(&mut h, "Deposit", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Ranarr weed already has a deposit swap: edit it in the list.").is_some());
+    assert!(h.get_by_role_and_label(Role::Button, "Add swap").accesskit_node().is_disabled());
+    tap_on(&mut h, "Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("already has a deposit swap").is_none());
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    let kinds: Vec<_> = swaps(&h).lines.iter().filter(|l| l.name == "Ranarr weed").map(|l| l.options[0].clone()).collect();
+    assert_eq!(kinds, ["Deposit-All", "Withdraw-1"]);
+}
+
 // ---- Item sprites on lines (Task 12m) -----------------------------------------------
 
 #[test]
