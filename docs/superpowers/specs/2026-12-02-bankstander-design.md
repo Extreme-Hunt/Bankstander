@@ -133,6 +133,7 @@ tail:
 ### Platform
 
 - **Toolchain on the build PC:** Rust 1.94 with the MSVC target, Visual Studio 2022 build tools, Java 17 (runtime only, not the JDK), adb. Not installed: the Android SDK, NDK, a JDK, and Rust's Android targets. Those need a one-time setup.
+  - **Note (2026-12-15):** MSVC and Visual Studio are no longer used. The build PC uses Rust's GNU toolchain (`x86_64-pc-windows-gnu`) with MSYS2's MINGW64 GCC; see the README, "Desktop (Windows)".
 - **Android:** eframe/winit through `android-activity` (NativeActivity or GameActivity is the builder's choice), packaged with `cargo-apk` or `xbuild`.
   - **Root** works by running `su -c ...` from Rust. Read a file with `su -c cat`, which is binary-safe through stdout. Write by putting the file in the app cache, then running `su -c` with cp, chown, chmod and restorecon.
   - **Checking the game:** `su -c pidof com.jagex.oldscape.android` (or an equivalent check per user) tells whether the game is running. If it is, saving to a game folder is refused.

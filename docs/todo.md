@@ -130,8 +130,13 @@ wave.
 **Not verified on this machine:** Visual Studio was uninstalled on 2026-12-14, so tests
 ran under the GNU toolchain (`--lib` plus the integration tests). Before merging, run
 `cargo apk check -p bankstander --lib` and `cargo test --workspace` with MSVC.
+*Update 2026-12-15:* MSVC is gone for good; the build moved to the GNU toolchain (MSYS2
+GCC), where `cargo test --workspace`, clippy, `cargo apk check -p bankstander-android`
+and the signed APK all pass (`.superpowers/sdd/2026-12-15-windows-gnu/report.md`).
 
 **Still needs a device check (phone, KernelSU Next):**
+- The app starts from the APK built from `bankstander-android` (its native library is
+  now `libbankstander_android.so`; 2026-12-15), and drafts still flush on pause.
 - A hung root command ends the job with a timeout.
 - The folder listing script under mksh and toybox: `stat -c %F` type names, a symlink,
   and a lone file that can't be checked.

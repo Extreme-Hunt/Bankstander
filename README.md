@@ -23,8 +23,46 @@ icon, with a one-colour layer for themed icons). `docs/icon/` shows where it cam
 
 ## Desktop (Windows)
 
-Build with rustup's `cargo` (any shell): `rust-toolchain.toml` pins the toolchain
-(Rust 1.100.1, MSVC; bump it on purpose). The GNU toolchain can't link the workspace (`-lgcc`).
+Build with rustup's `cargo`: `rust-toolchain.toml` pins Rust 1.100.1 (bump it on
+purpose). On Windows the build uses the GNU toolchain with MSYS2's MINGW64 GCC as the
+linker and C compiler; no Visual Studio or MSVC Build Tools are needed.
+
+One-time setup (the first two steps once per PC, the rest per user):
+
+1. Install [MSYS2](https://www.msys2.org/) to `C:\msys64` and update it (`pacman -Syu`,
+   as often as it asks).
+2. In the MSYS2 shell: `pacman -S mingw-w64-x86_64-gcc`. It brings `libgcc`, which
+   Rust's GNU target links (llvm-mingw's `gcc.exe` is a clang wrapper without it, so
+   never let that one link).
+3. Make rustup resolve the pinned version to the GNU host, and install it:
+
+   ```sh
+   rustup set default-host x86_64-pc-windows-gnu
+   rustup toolchain install 1.100.1 -t aarch64-linux-android -c clippy -c rustfmt
+   ```
+
+4. Name the linker by its full path in the user-level `%USERPROFILE%\.cargo\config.toml`
+   (not in the repo: the path is this PC's), so no `gcc.exe` elsewhere on PATH is used:
+
+   ```toml
+   [target.x86_64-pc-windows-gnu]
+   linker = "C:/msys64/mingw64/bin/gcc.exe"
+   ```
+
+C code in the dependencies (`ring`) is compiled by the `gcc.exe` found on PATH, and
+GCC's own programs load their DLLs from PATH, so `C:\msys64\mingw64\bin` must be on
+it (on this PC it is, in the machine PATH): PowerShell and cmd then work as they are.
+Git Bash puts its own `/mingw64/bin` first, whose older DLLs break GCC's `cc1.exe` (it
+exits without a message, and cc-rs reports "Compiler family detection failed"), so in
+Git Bash put MSYS2's first, per shell or in `~/.bashrc`:
+
+```sh
+export PATH="/c/msys64/mingw64/bin:$PATH"
+```
+
+`rustup show active-toolchain` should then say `1.100.1-x86_64-pc-windows-gnu`. The
+release exe links the MinGW-w64 runtime and libgcc statically: it imports only Windows
+system DLLs (`objdump -p target/release/bankstander.exe | grep "DLL Name"`).
 
 ```sh
 cargo test --workspace     # about a minute warm
@@ -177,6 +215,7 @@ instead (below).
 Git Bash, from the repo root:
 
 ```sh
+export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop")
 unset ANDROID_SDK_HOME
 export ANDROID_USER_HOME="$LOCALAPPDATA\\Android\\user-home"
 export ANDROID_HOME="$LOCALAPPDATA\\Android\\Sdk"

@@ -4,9 +4,26 @@ Patterns learned on this project, to avoid repeating its mistakes.
 
 ## Toolchain
 
-- **Use rustup's cargo, MSVC only.** The standalone GNU Rust that used to shadow it on
-  PATH was uninstalled (2026-12-10); plain `cargo` is rustup's. The GNU toolchain fails to
-  link the workspace (`-lgcc`), so never point this repo at it.
+- **Use rustup's cargo, on the GNU host (2026-12-15).** Visual Studio and its Build Tools
+  are gone for good. `rustup set default-host x86_64-pc-windows-gnu` makes the pinned
+  `1.100.1` resolve to `1.100.1-x86_64-pc-windows-gnu`; `rustup show active-toolchain`
+  in the repo must say so. The README has the setup.
+- **Link with MSYS2's GCC, named by path.** `~/.cargo/config.toml` sets
+  `[target.x86_64-pc-windows-gnu] linker = "C:/msys64/mingw64/bin/gcc.exe"`.
+  llvm-mingw's `gcc.exe` (also on PATH) is a clang wrapper without `libgcc`, which Rust's
+  GNU target links (`-lgcc`, `-lgcc_eh`): never rely on PATH order for the linker.
+- **In Git Bash, put MSYS2's `mingw64/bin` first.** Git Bash's own `/mingw64/bin` comes
+  first and holds its own builds of `libgmp`/`libzstd`/`libwinpthread`, so GCC's `cc1.exe` dies
+  silently and `ring`'s build script fails ("Compiler family detection failed").
+  `export PATH="/c/msys64/mingw64/bin:$PATH"` fixes it; PowerShell needs nothing.
+- **A `cdylib` on the host can break the Windows GNU link.** With `crate-type = ["lib",
+  "cdylib"]` every host build also linked the app as a DLL, and in debug GNU ld failed
+  with "export ordinal too large" (PE allows 65,535 exports). The `cdylib` now lives in
+  `bankstander-android`, which is empty off Android.
+- **Check the exe's DLL imports after toolchain changes.**
+  `objdump -p target/release/bankstander.exe | grep "DLL Name"` must list only Windows
+  system DLLs (MinGW's runtime and libgcc are linked statically; no `libgcc_s_seh-1.dll`,
+  `libwinpthread-1.dll` or `libunwind.dll`).
 - **`ANDROID_SDK_HOME` points at the old adb folder.** Unset it and set
   `ANDROID_USER_HOME` before sdkmanager or cargo-apk, or they write into `C:\Android`.
 - **cargo-apk builds `bankstander-android`.** The APK's settings and the `cdylib` live
@@ -108,14 +125,9 @@ Patterns learned on this project, to avoid repeating its mistakes.
   as a separate toolchain from `stable`, even when the versions match. In scripted runs,
   set `RUSTUP_AUTO_INSTALL=0` and name the toolchain (`+…` or `RUSTUP_TOOLCHAIN`) so
   nothing is installed behind the user's back.
-- **When MSVC is missing, test with GNU.** `cargo +stable-x86_64-pc-windows-gnu` with
-  llvm-mingw as linker runs every `--lib` suite. The editor's cdylib can't link that way
-  (PE allows at most 65,535 exports), and nothing replaces `cargo apk check`: say what
-  wasn't run. Rust's GNU target asks for `-lgcc`/`-lgcc_eh`, which llvm-mingw lacks: link
-  through a wrapper that adds a folder of empty stand-ins plus libunwind
-  (`x86_64-w64-mingw32-clang %* -L<stubs> -lunwind`, stubs made with
-  `llvm-ar rc libgcc.a` and `libgcc_eh.a`), set as
-  `CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER`, with its own `--target-dir`.
+- **No stand-in toolchains.** The llvm-mingw linker with empty `libgcc` stubs, used while
+  MSVC was missing, is obsolete: the GNU host with MSYS2's GCC runs everything
+  (tests, clippy, the release exe, `cargo apk`). If a step can't run, say so.
 
 ## Root shells (2026-12-15)
 

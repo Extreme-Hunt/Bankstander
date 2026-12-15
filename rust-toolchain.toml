@@ -1,6 +1,8 @@
-# A pinned rustup toolchain (MSVC on Windows) with the phone's target, so builds
-# reproduce; bump the version on purpose. Only rustup's cargo reads this file: a cargo
-# from another Rust install earlier on PATH ignores it (see README, "Desktop").
+# A pinned rustup toolchain with the phone's target, so builds reproduce; bump the
+# version on purpose. It names no host: rustup uses its default host, which on the
+# Windows build PC is x86_64-pc-windows-gnu (MSYS2's GCC links; see README, "Desktop"),
+# and Linux or other hosts use their own. Only rustup's cargo reads this file: a cargo
+# from another Rust install earlier on PATH ignores it.
 [toolchain]
 channel = "1.100.1"
 targets = ["aarch64-linux-android"]
