@@ -998,3 +998,15 @@ fn ctrl_f_focuses_search() {
         assert!(!focused(&h), "Ctrl+F changes nothing on {key:?}");
     }
 }
+
+#[test]
+fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
+    let mut h = harness("ctrl-s-modal", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    edit_swaps(&mut h);
+    ctrl(&mut h, egui::Key::Num4);
+    ground_tests::open_ground_add(&mut h, "Gold");
+    assert!(h.query_by_label(crate::ui::ground::ADD_TITLE).is_some(), "the add dialog is open");
+    ctrl(&mut h, egui::Key::S);
+    assert_eq!(save_dialogs(&h), 0, "no second modal over the add dialog");
+}

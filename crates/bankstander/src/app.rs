@@ -482,11 +482,11 @@ impl App {
             let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k));
             (save, find, screen)
         });
-        if save {
-            self.sync.request_save(&self.ws);
-        }
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
+        }
+        if save {
+            self.sync.request_save(&self.ws);
         }
         if let Some(n) = screen {
             self.screen = Screen::ALL[n].0;
