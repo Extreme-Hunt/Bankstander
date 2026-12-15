@@ -188,7 +188,7 @@ fn push_dialog_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     press_at(h, radio.rect(), PointerButton::Primary);
     h.run_steps(2);
     press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
-    h.run_steps(4);
+    wait_idle(h);
     assert!(h.query_by_label("Push the Test Main · u0 copy to 4 accounts?").is_some(), "on to the confirm");
 }
 
@@ -204,8 +204,42 @@ fn sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
     let open = format!("Open {} 6543 · u10 game folder", super::accounts_tests::LONG);
     check_confirm(h, "discard confirm", &open, "Discard and open", out);
+    changed_since_sync_scenes(h, out);
     delete_scene(h, out);
     removed_scene(h, out);
+}
+
+/// The push confirm naming game files changed since the last sync, and the pull confirm
+/// naming changed copies (long account names), from an in-memory phone pulled once and
+/// changed on both sides since; each cancelled.
+fn changed_since_sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    osrs_sync::pull(fs.as_ref(), &l, chrono::Utc::now()).unwrap();
+    let (u0, u10) = (super::accounts_tests::alt_u0(), super::accounts_tests::alt_u10());
+    for a in [&u0, &u10] {
+        fs.put(&a.base(&l).unwrap().join("entryswaps.dat").to_string_lossy(), b"1\nplayed\n");
+    }
+    fs.put(&l.current_path(&u10, FileKind::Preferences2).to_string_lossy(), &super::accounts_tests::prefs_named("Edited"));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.use_fs_for_test(fs, l);
+    a.sync.refresh_accounts(&ctx);
+    wait_idle(h);
+    push_dialog_scenes(h, out);
+    let changed = format!("{} 6543 · u10: entryswaps.dat changed in the game since the last sync; pushing replaces those changes", super::accounts_tests::LONG);
+    assert!(h.query_by_label(&changed).is_some(), "the push confirm names it");
+    out.extend(overflows(h, "push confirm (changed in the game)"));
+    out.extend(buttons_on_screen(h, "push confirm (changed in the game)", &["Save and push", "Push without them", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    let at = bring_into_view(h, "Pull");
+    click(h, at.center(), PointerButton::Primary);
+    wait_idle(h);
+    assert!(h.query_by_label("Replace copies changed since the last sync?").is_some(), "the pull confirm is open");
+    out.extend(overflows(h, "pull confirm"));
+    out.extend(buttons_on_screen(h, "pull confirm", &["Pull", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
 }
 
 /// The four accounts read from an in-memory phone with the long-named u10 one removed:
@@ -315,7 +349,7 @@ fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     a.menus_forced = true;
     let e = "Could not build the menus: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
-    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0 };
+    let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0, record_failures: 0 };
     a.sync.add_result("Refresh menus", report, false);
     h.run_steps(2);
     assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");

@@ -111,8 +111,9 @@ pub(super) fn delete_row(ui: &mut egui::Ui, idle: bool, label: &str) -> bool {
 }
 
 impl SyncScreen {
-    /// The push dialog: whose copies, which accounts; Next goes to the confirm.
-    pub(super) fn push_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
+    /// The push dialog: whose copies, which accounts; Next checks what changed since the
+    /// last sync, then goes to the confirm.
+    pub(super) fn push_dialog(&mut self, ctx: &egui::Context) {
         let (Some(d), accounts) = (&mut self.push, &self.accounts) else { return };
         let title = if d.pc { "Push to the PC client" } else { "Push to the game" };
         let any = d.targets.iter().any(|t| t.1);
@@ -138,7 +139,7 @@ impl SyncScreen {
         match choice {
             Some(true) => {
                 let d = self.push.take().unwrap();
-                self.push_confirm(d, ws);
+                self.check_push(ctx, d);
             }
             Some(false) => self.push = None,
             None => {}

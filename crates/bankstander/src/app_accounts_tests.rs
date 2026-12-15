@@ -178,7 +178,7 @@ fn push_confirm_lists_targets() {
         press_role(h, Role::RadioButton, "Test Main · u0 copy");
         press_role(h, Role::CheckBox, "Test Alt · u10");
         press_label(h, "Next");
-        h.run_steps(3);
+        wait_idle(h);
     };
     choose(&mut h);
     assert!(shown(&h, "Push the Test Main · u0 copy to 3 accounts?"));
@@ -218,6 +218,107 @@ fn push_confirm_lists_targets() {
     assert_eq!(fs.get(&game_file(&l, &u10, FileKind::EntrySwapsAlt)), None);
     // A file the target lacked was created from the copy, and says so.
     assert!(shown(&h, &format!("Test Main · u0 copy -> {LONG} 6543 · u10: entryswapsalt.dat (new file)")));
+}
+
+/// Every file in `fs` and its bytes.
+fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut paths = fs.paths();
+    paths.sort();
+    paths.into_iter().map(|p| (p.clone(), fs.get(&p))).collect()
+}
+
+const CHANGED_IN_GAME: &str = "changed in the game since the last sync; pushing replaces those changes";
+
+#[test]
+fn push_confirm_names_game_files_changed_since_the_last_sync() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-push-conflict", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    main_to_all(&mut h);
+    assert!(shown(&h, "Push the Test Main · u0 copy to 4 accounts?"));
+    assert!(!h.query_all_by_label_contains(CHANGED_IN_GAME).any(|_| true), "nothing changed since the pull");
+    press_label(&mut h, "Cancel");
+    h.run_steps(3);
+    // Played on the long-named u0 account since.
+    fs.put(&game_file(&l, &alt_u0(), FileKind::EntrySwaps), b"1\nplayed\n");
+    main_to_all(&mut h);
+    assert!(shown(&h, &format!("{LONG} 6789 · u0: entryswaps.dat {CHANGED_IN_GAME}")));
+    assert_eq!(h.query_all_by_label_contains(CHANGED_IN_GAME).count(), 1, "only that file");
+    assert!(h.query_by_role_and_label(Role::Button, "Push").is_some(), "it can still be pushed");
+    press_label(&mut h, "Cancel");
+    h.run_steps(3);
+}
+
+const CHANGED_COPY: &str = "Test Main · u0: entryswaps.dat changed in its copy since the last sync; pulling replaces those changes";
+
+#[test]
+fn pull_asks_before_replacing_a_changed_copy_and_cancel_writes_nothing() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-pull-conflict", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    let main = AccountId::fixture(Place::U0);
+    let copy = norm(&l.current_path(&main, FileKind::EntrySwaps));
+    // Edited and saved in the copy since the pull.
+    fs.put(&copy, b"1\nedited\n");
+    let before = snapshot(&fs);
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(shown(&h, "Replace copies changed since the last sync?"));
+    assert!(shown(&h, CHANGED_COPY));
+    assert!(shown(&h, "Each copy is backed up before it is replaced."));
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Pull").count(), 2, "the screen's and the confirm's");
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+    assert!(!shown(&h, CHANGED_COPY), "closed");
+    assert_eq!(snapshot(&fs), before, "Cancel writes nothing");
+    assert_eq!(results(&h), ["Pull"], "and runs nothing");
+    // Pull anyway: the copy is backed up and replaced.
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    press_last(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert_eq!(results(&h), ["Pull", "Pull"]);
+    assert_eq!(fs.get(&copy).unwrap(), SWAPS);
+}
+
+#[test]
+fn pull_without_changed_copies_runs_without_a_confirm() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-pull-quiet", fs.clone(), l.clone());
+    // The first pull (no sync recorded yet), then one with the copies as pulled.
+    for n in 1..=2 {
+        press_label(&mut h, "Pull");
+        wait_idle(&mut h);
+        assert!(!shown(&h, "Replace copies changed since the last sync?"));
+        assert_eq!(results(&h).len(), n, "pulled at once");
+    }
+    // A game file that changed is no reason to ask: pulling it is what Pull is for.
+    let main = AccountId::fixture(Place::U0);
+    fs.put(&game_file(&l, &main, FileKind::EntrySwaps), b"1\nplayed\n");
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert_eq!(results(&h).len(), 3);
+    assert_eq!(fs.get(&norm(&l.current_path(&main, FileKind::EntrySwaps))).unwrap(), b"1\nplayed\n");
+}
+
+#[test]
+fn a_copy_that_cannot_be_checked_refuses_the_pull() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-pull-check-fails", fs.clone(), l.clone());
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    let copy = norm(&l.current_path(&AccountId::fixture(Place::U0), FileKind::EntrySwaps));
+    fs.fail_reads_under(&copy);
+    let before = snapshot(&fs);
+    press_label(&mut h, "Pull");
+    wait_idle(&mut h);
+    assert!(!shown(&h, "Replace copies changed since the last sync?"));
+    let refused = app(&h).sync.run_lines_for_test(0);
+    assert!(refused.len() == 1 && refused[0].starts_with("Refused: Could not read ") && refused[0].contains("entryswaps.dat"), "{refused:?}");
+    assert_eq!(results(&h)[0], "Pull");
+    assert_eq!(snapshot(&fs), before, "nothing written");
 }
 
 #[test]
@@ -313,7 +414,7 @@ fn main_to_all(h: &mut AppHarness) {
     h.run_steps(4);
     press_role(h, Role::RadioButton, "Test Main · u0 copy");
     press_label(h, "Next");
-    h.run_steps(3);
+    wait_idle(h);
 }
 
 fn hides_unsaved(bytes: &[u8]) -> bool {
@@ -337,7 +438,7 @@ fn push_confirm_warns_of_unsaved_edits_in_a_pushed_copy() {
     press_label(&mut h, "Push…");
     h.run_steps(4);
     press_label(&mut h, "Next");
-    h.run_steps(3);
+    wait_idle(&mut h);
     assert!(shown(&h, UNSAVED), "each account's own copy");
     assert!(h.query_by_label("Save and push").is_some() && h.query_by_label("Push without them").is_some());
     press_label(&mut h, "Cancel");
@@ -347,7 +448,7 @@ fn push_confirm_warns_of_unsaved_edits_in_a_pushed_copy() {
     h.run_steps(4);
     press_role(&mut h, Role::CheckBox, "Test Main · u0");
     press_label(&mut h, "Next");
-    h.run_steps(3);
+    wait_idle(&mut h);
     assert!(!shown(&h, UNSAVED));
     assert!(h.query_by_label("Save and push").is_none());
     assert!(h.query_by_role_and_label(Role::Button, "Push").is_some());

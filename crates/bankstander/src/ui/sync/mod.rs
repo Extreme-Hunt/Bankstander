@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
 use osrs_sync::retention::{self, Keep};
-use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{AccountId, BackupSet, Conflict, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
 
 use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
@@ -233,6 +233,13 @@ const REMOVE_HIDDEN: &str =
     "It is hidden from the app, and Pull and Push skip it. Nothing is deleted: its game folder, copy and backups stay as they are.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
+/// While Push… or Pull checks what changed since the last sync.
+const CHECKING: &str = "Checking for changes since the last sync…";
+/// The title of the confirm before a pull replaces copies changed since the last sync.
+const PULL_CONFLICT_TITLE: &str = "Replace copies changed since the last sync?";
+/// Under that confirm's file lines.
+const PULL_BACKS_UP: &str = "Each copy is backed up before it is replaced.";
+
 /// Under "Keep backups": what N counts.
 const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). Pull, Push, Save and Restore delete the oldest beyond N.";
 /// The Results title of a change to "Keep backups".
@@ -357,6 +364,12 @@ enum Job {
     Removed(Run, AccountId, bool),
     /// The draft found at start-up, and its source read afresh.
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
+    /// The push dialog's choice, and the game files it would replace although they
+    /// changed since the last sync (or why that couldn't be checked).
+    PushChecked { dialog: PushDialog, conflicts: Result<Vec<Conflict>, Refused> },
+    /// A pull (`Action::Pull` or `Action::PullPc`), and the copies it would replace
+    /// although they changed since the last sync (or why that couldn't be checked).
+    PullChecked { action: Action, conflicts: Result<Vec<Conflict>, Refused> },
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -995,12 +1008,53 @@ impl SyncScreen {
         self.push = Some(PushDialog { pc, source: None, sources: self.accounts.all(), targets });
     }
 
-    /// The confirm for what the push dialog chose: every target and file. When the open
-    /// session has unsaved changes in a copy being pushed, it says they are not included
-    /// and offers to save them first.
-    fn push_confirm(&mut self, d: PushDialog, ws: &Option<Workspace>) {
-        let src = d.source.map_or(PushSource::Each, PushSource::From);
-        let to: Vec<AccountId> = d.targets.into_iter().filter(|t| t.1).map(|t| t.0).collect();
+    /// What the push dialog chose: whose copies, and the ticked accounts.
+    fn push_choice(d: &PushDialog) -> (PushSource, Vec<AccountId>) {
+        let src = d.source.clone().map_or(PushSource::Each, PushSource::From);
+        (src, d.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect())
+    }
+
+    /// Next in the push dialog: checks which game files the push would replace although
+    /// they changed since the last sync, then shows the confirm.
+    fn check_push(&mut self, ctx: &egui::Context, d: PushDialog) {
+        let Some(l) = self.known_layout() else { return };
+        let (src, to) = Self::push_choice(&d);
+        self.start(ctx, CHECKING, move |fs| {
+            let conflicts = osrs_sync::push_conflicts(fs, &l, &to, &src);
+            Job::PushChecked { dialog: d, conflicts }
+        });
+    }
+
+    /// Pull or Pull PC: checks which copies it would replace although they changed since
+    /// the last sync; with none it pulls at once, else it asks first.
+    fn ask_pull(&mut self, ctx: &egui::Context, action: Action) {
+        let Some(l) = self.known_layout() else { return };
+        let pc = matches!(action, Action::PullPc);
+        let accounts: Vec<AccountId> = self.accounts.found.iter().filter(|a| (a.place == Place::Pc) == pc).cloned().collect();
+        self.start(ctx, CHECKING, move |fs| {
+            let conflicts = osrs_sync::pull_conflicts(fs, &l, &accounts);
+            Job::PullChecked { action, conflicts }
+        });
+    }
+
+    /// The confirm before a pull that replaces `conflicts`, copies changed since the
+    /// last sync.
+    fn pull_confirm(&mut self, action: Action, conflicts: &[Conflict]) {
+        let mut lines: Vec<String> = conflicts
+            .iter()
+            .map(|c| format!("{}: {} changed in its copy since the last sync; pulling replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
+            .collect();
+        lines.push(PULL_BACKS_UP.into());
+        let button = if matches!(action, Action::PullPc) { "Pull PC" } else { "Pull" };
+        self.confirm = Some(Confirm { title: PULL_CONFLICT_TITLE.into(), lines, button, action, alt: None });
+    }
+
+    /// The confirm for what the push dialog chose: every target and file, after the game
+    /// files it replaces although they changed since the last sync (`conflicts`). When
+    /// the open session has unsaved changes in a copy being pushed, it says first that
+    /// they are not included, and offers to save them first.
+    fn push_confirm(&mut self, d: PushDialog, ws: &Option<Workspace>, conflicts: &[Conflict]) {
+        let (src, to) = Self::push_choice(&d);
         let from: Vec<&AccountId> = match &src {
             PushSource::Each => to.iter().collect(),
             PushSource::From(a) => vec![a],
@@ -1009,6 +1063,10 @@ impl SyncScreen {
         let unsaved = self.unsaved_in(ws, &from);
         if let Some(open) = &unsaved {
             lines.push(format!("Unsaved changes in {open} are not included."));
+        }
+        for c in conflicts {
+            let (label, file) = (self.accounts.label(&c.account), c.kind.file_name());
+            lines.push(format!("{label}: {file} changed in the game since the last sync; pushing replaces those changes"));
         }
         let close = if d.pc { "Close the PC client first." } else { "Close the game first." };
         lines.push(format!(
@@ -1487,6 +1545,29 @@ impl SyncScreen {
                 self.retention_ask = Some(RetentionAsk { keep, doomed, back });
                 refresh = false;
             }
+            // Without root the run itself writes nothing and says so: nothing to warn about.
+            Job::PushChecked { dialog, conflicts } => {
+                match conflicts.or_else(|r| if r == Refused::NoRoot { Ok(Vec::new()) } else { Err(r) }) {
+                    Ok(c) => self.push_confirm(dialog, ws, &c),
+                    Err(r) => {
+                        let (src, to) = Self::push_choice(&dialog);
+                        let (_, title) = self.op_titles(&Action::Push { pc: dialog.pc, src, to });
+                        self.refuse(title, Refusal::Sync(r));
+                    }
+                }
+                refresh = false;
+            }
+            Job::PullChecked { action, conflicts } => {
+                match conflicts.or_else(|r| if r == Refused::NoRoot { Ok(Vec::new()) } else { Err(r) }) {
+                    Ok(c) if c.is_empty() => self.run(ctx, ws, action),
+                    Ok(c) => self.pull_confirm(action, &c),
+                    Err(r) => {
+                        let (_, title) = self.op_titles(&action);
+                        self.refuse(title, Refusal::Sync(r));
+                    }
+                }
+                refresh = false;
+            }
             Job::DraftChecked { stored, ws: read } => {
                 let found = drafts::check(&stored.draft, &read.session);
                 self.draft_ask = Some(DraftAsk { stored, ws: read, found });
@@ -1591,7 +1672,7 @@ impl SyncScreen {
             }
             self.editing_section(ui, ws, idle);
             ui.add_space(GAP);
-            self.actions_section(ui, ws, idle);
+            self.actions_section(ui, idle);
             ui.add_space(GAP);
             self.status_section(ui, idle);
             ui.add_space(GAP);
@@ -1674,7 +1755,7 @@ impl SyncScreen {
                 }
             });
         });
-        self.push_dialog(&ctx, ws);
+        self.push_dialog(&ctx);
         self.delete_dialog(&ctx, ws);
         self.backups_dialog(&ctx);
         self.retention_dialog(&ctx);
@@ -1925,11 +2006,11 @@ impl SyncScreen {
         });
     }
 
-    fn actions_section(&mut self, ui: &mut egui::Ui, ws: &Option<Workspace>, idle: bool) {
+    fn actions_section(&mut self, ui: &mut egui::Ui, idle: bool) {
         let ctx = ui.ctx().clone();
         widgets::panel(ui, Some("Sync"), |ui| {
             if self.phone {
-                self.phone_sync_buttons(ui, &ctx, ws, idle);
+                self.phone_sync_buttons(ui, &ctx, idle);
                 return;
             }
             #[cfg(not(target_os = "android"))]
@@ -1947,7 +2028,7 @@ impl SyncScreen {
                 });
                 ui.horizontal_wrapped(|ui| {
                     if big(ui, idle, "Pull PC") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
-                        self.run(&ctx, ws, Action::PullPc);
+                        self.ask_pull(&ctx, Action::PullPc);
                     }
                     if big(ui, idle, "Push PC…") && (self.sync_dir.is_some() || self.ask_sync_dir()) {
                         self.open_push(true);
@@ -1962,10 +2043,10 @@ impl SyncScreen {
     }
 
     /// Pull and Push… (the phone).
-    fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ws: &Option<Workspace>, idle: bool) {
+    fn phone_sync_buttons(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, idle: bool) {
         ui.horizontal_wrapped(|ui| {
             if big(ui, idle, "Pull") {
-                self.run(ctx, ws, Action::Pull);
+                self.ask_pull(ctx, Action::Pull);
             }
             if big(ui, idle, "Push…") {
                 self.open_push(false);

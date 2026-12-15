@@ -41,6 +41,11 @@ any other folder into `osrs_backups/<folder name>/` of the sync folder.
   their copies in `current/<place>-<id>/` and back. Push asks which accounts get which
   copies, refuses while the game runs (offering **Force close game** on the phone) and
   refuses an account whose copy is empty, damaged or can't be read.
+- **Changed since the last sync**: each Pull and Push records, per account, a hash of
+  every file it synced in `current/<place>-<id>/synced.txt`. Push's confirm then names
+  the game files changed since (played on), which the push would replace; Pull asks
+  first when a copy changed since (edited and saved, not pushed yet), and otherwise
+  pulls at once. There is no warning before the first sync of a file.
 - **Open folder…** / **Edit**: opens an account's copy or game folder for the editors;
   **Save** writes it back, **Discard** drops the edits.
 - **Drafts**: unsaved edits are kept as a draft in the app's private storage (every 30 s while
