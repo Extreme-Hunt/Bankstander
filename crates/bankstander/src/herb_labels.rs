@@ -149,14 +149,9 @@ pub fn load(dir: &Path) -> LabelSettings {
     std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| parse(&t)).unwrap_or_default()
 }
 
-/// Saves the settings (written to a temp file, then renamed over the old one).
+/// Saves the settings, whole (see `osrs_sync::write_atomic`).
 pub fn save(dir: &Path, s: &LabelSettings) -> io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&tmp, render(s))?;
-    std::fs::rename(&tmp, dir.join(FILE)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    osrs_sync::write_atomic(&dir.join(FILE), render(s).as_bytes())
 }
 
 fn render(s: &LabelSettings) -> String {
@@ -268,7 +263,8 @@ mod tests {
         let s = LabelSettings { seeds: false, herbs: true, grimy: false, length: LabelLength::Medium };
         save(&dir, &s).unwrap();
         assert_eq!(load(&dir), s);
-        assert!(!dir.join("display.txt.tmp").exists());
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["display.txt"], "no temporary file is left");
         std::fs::write(dir.join("display.txt"), "seeds=maybe\n").unwrap();
         assert_eq!(load(&dir), LabelSettings::default(), "corrupt");
         std::fs::write(dir.join("display.txt"), [0xff, 0xfe, 0x00]).unwrap();

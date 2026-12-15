@@ -108,7 +108,7 @@ pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: DateTime<Utc>) -> 
 /// Copies `file` into `dest_dir` as `<stem>_<YYYYmmdd_HHMMSS>Z[_N].<ext>`, with the first
 /// free `N`, and returns where. Never overwrites an existing backup. Returns `None` if
 /// `file` is missing.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(test)]
 pub fn backup(fs: &dyn Fs, file: &Path, dest_dir: &Path, now: DateTime<Utc>) -> io::Result<Option<PathBuf>> {
     let to = BackupTo::free(fs, dest_dir, &[file.to_path_buf()], now, 1)?;
     Ok(backup_to(fs, file, to, now)?.map(|b| b.path))
@@ -204,7 +204,7 @@ fn parse_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<Parsed> {
 
 /// What a backup's file name says: which file, when (a UTC instant), and its `_N`
 /// suffix (1 without one). `None` unless the name is exactly
-/// `<known stem>_<YYYYmmdd>_<HHMMSS>[Z][_N].dat`, the names [`backup`] gives the three
+/// `<known stem>_<YYYYmmdd>_<HHMMSS>[Z][_N].dat`, the names [`backup_to`] gives the three
 /// game files: with `Z` the time is UTC (names made since 2026-12-10), without it the
 /// device's local time (older names), converted with [`local_to_utc`].
 pub fn parse_backup_name(name: &str) -> Option<(FileKind, DateTime<Utc>, u32)> {
@@ -212,6 +212,7 @@ pub fn parse_backup_name(name: &str) -> Option<(FileKind, DateTime<Utc>, u32)> {
 }
 
 /// [`parse_backup_name`], old local-time names read in zone `tz`.
+#[cfg(test)]
 pub fn parse_backup_name_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<(FileKind, DateTime<Utc>, u32)> {
     parse_in(name, tz).map(|p| (p.kind, p.at, p.round))
 }
@@ -260,6 +261,7 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
 
 /// `a`'s backups of its `kind` file, newest first, by the instants their names say: plain
 /// files only, in one listing. Lenient like [`list_backups`].
+#[cfg(test)]
 pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKind) -> Vec<PathBuf> {
     let dir = l.backup_dir_for(a);
     let files = fs.list_entries(&dir).unwrap_or_default().into_iter().filter(|e| e.kind == EntryKind::File).map(|e| e.name);

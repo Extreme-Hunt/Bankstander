@@ -105,7 +105,7 @@ pub(crate) fn ensure_closed(fs: &dyn Fs) -> Result<(), Refused> {
 /// Backs up `dst` (into `bk`'s folder, in the operation's round), writes `data` over it
 /// and fixes permissions. Problems are recorded in `rep` rather than aborting. Returns
 /// whether the write happened. `from` names the source and `to` names `dst`; `label` is
-/// `dst` for people.
+/// `dst` for people; `base` is the sync folder (see `Subject::text`).
 #[allow(clippy::too_many_arguments)]
 fn write_target(
     fs: &dyn Fs,
@@ -114,6 +114,7 @@ fn write_target(
     dst: &Path,
     data: &[u8],
     label: &str,
+    base: &Path,
     bk: BackupTo,
     now: DateTime<Utc>,
     rep: &mut Report,
@@ -138,7 +139,7 @@ fn write_target(
         }
     }
     match crate::backup::backup_to(fs, dst, bk, now) {
-        Ok(Some(b)) => rep.backup(b),
+        Ok(Some(b)) => rep.backup(b, base),
         Ok(None) => {}
         Err(e) => {
             rep.fail(format!("Could not back up {}, not overwriting it: {}", shown(dst), why(&e)));
@@ -154,11 +155,7 @@ fn write_target(
         Ok(None) => {}
         Err(e) => rep.ok(format!("Warning: couldn't set the owner and permissions of {}: {}", shown(dst), why(&e))),
     }
-    rep.lines.push(ReportLine {
-        ok: true,
-        text: format!("Copied {name} -> {label}"),
-        subject: Some(Subject::Copied { from, to }),
-    });
+    rep.lines.push(ReportLine::about(true, Subject::Copied { from, to }, base));
     true
 }
 
@@ -211,20 +208,19 @@ fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
 /// was missing, and the line says it was created. `from` names the source, `to` names
 /// `dst`. Returns whether `dst` now holds `data` (written, or unchanged).
 #[allow(clippy::too_many_arguments)]
-fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, bk: BackupTo, now: DateTime<Utc>, rep: &mut Report, created: bool) -> bool {
+fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, base: &Path, bk: BackupTo, now: DateTime<Utc>, rep: &mut Report, created: bool) -> bool {
     let name = to.name();
     if !created && unchanged(fs, dst, data) {
         rep.ok(format!("Unchanged: {name} in {label}"));
         return true;
     }
-    if !write_target(fs, from, to, dst, data, label, bk, now, rep) {
+    if !write_target(fs, from, to, dst, data, label, base, bk, now, rep) {
         return false;
     }
     if created {
         let line = rep.lines.last_mut().expect("a written copy reports a line");
         if let Some(Subject::Copied { from, to }) = line.subject.take() {
-            line.text = format!("Created {name} in {label}");
-            line.subject = Some(Subject::Created { from, to });
+            *line = ReportLine::about(true, Subject::Created { from, to }, base);
         }
     }
     true
@@ -290,9 +286,9 @@ fn game_has(fs: &dyn Fs, a: &AccountId, kind: FileKind, file: &Path, rep: &mut R
 }
 
 fn skipped(rep: &mut Report, a: &AccountId, kind: FileKind) {
-    let name = kind.file_name().to_string();
-    let text = format!("{}: no {name} (skipped)", a.key());
-    rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Skipped { account: a.clone(), name }) });
+    let subject = Subject::Skipped { account: a.clone(), name: kind.file_name().to_string() };
+    // A skip names no path: no sync folder needed.
+    rep.lines.push(ReportLine::about(true, subject, Path::new("")));
 }
 
 
@@ -311,7 +307,9 @@ pub(crate) fn unchanged(fs: &dyn Fs, dst: &Path, data: &[u8]) -> bool {
 }
 
 /// The three files of every discovered account, except removed ones. An unreadable
-/// `removed-accounts.txt` is an error, not "none removed".
+/// `removed-accounts.txt` is an error, not "none removed". The editor does this itself
+/// (it lists removed accounts apart); tests use it.
+#[cfg(test)]
 pub fn status(fs: &dyn Fs, l: &Layout) -> io::Result<Vec<StatusRow>> {
     let removed = crate::removed::try_read(fs, l)?;
     let kept: Vec<AccountId> = discover(fs, l).accounts.into_iter().filter(|a| !removed.contains(a)).collect();
@@ -405,7 +403,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(Place) -> bool, side: &s
                 continue;
             }
             let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-            if put(fs, ends, &dst, &data, &label, bk, now, rep, false) {
+            if put(fs, ends, &dst, &data, &label, &l.sync_dir, bk, now, rep, false) {
                 let h = content_hash(&data);
                 done.push((kind, h, Some(h)));
             }
@@ -588,7 +586,7 @@ fn push_to(
                 _ => data,
             };
             let ends = (End::Copy { account: from.clone(), path: src.clone() }, End::Game { account: t.clone(), name: kind.file_name().into() });
-            if put(fs, ends, &dst, &data, &label, bk, now, &mut rep, missing) {
+            if put(fs, ends, &dst, &data, &label, &l.sync_dir, bk, now, &mut rep, missing) {
                 // Another account's copy leaves this account's own copy as it was.
                 let h = content_hash(&data);
                 done.push((kind, h, (from == t).then_some(h)));
@@ -748,7 +746,7 @@ fn save_files(
                     rep.ok(format!("Unchanged: {name}"));
                     continue;
                 }
-                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", bk, now, &mut rep);
+                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, bk, now, &mut rep);
             }
         }
         SaveTarget::Game(a) => {
@@ -774,7 +772,7 @@ fn save_files(
                     // account with copies gets this one brought in line.
                     match fs.is_dir(&l.current_copies(a)) {
                         Ok(true) if !unchanged(fs, &mirror, data) => {
-                            write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, bk_copy, now, &mut rep);
+                            write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep);
                         }
                         Ok(_) => {}
                         Err(e) => rep.fail(format!("Could not check {}, so its copy was not brought in line: {}", shown(&l.current_copies(a)), why(&e))),
@@ -782,13 +780,13 @@ fn save_files(
                     continue;
                 }
                 let to = End::Game { account: a.clone(), name: kind.file_name().into() };
-                if !write_target(fs, edited.clone(), to, &dst, data, &label, bk, now, &mut rep) {
+                if !write_target(fs, edited.clone(), to, &dst, data, &label, &l.sync_dir, bk, now, &mut rep) {
                     continue;
                 }
                 if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, &mut rep)) {
                     continue;
                 }
-                write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, bk_copy, now, &mut rep);
+                write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep);
             }
         }
     }
@@ -895,7 +893,7 @@ pub(crate) mod tests {
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert_eq!(fs.get(&dst).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "not overwritten");
-        assert!(!rep.lines.iter().any(|x| x.text.starts_with("Created")), "{:#?}", rep.lines);
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Created { .. }))), "{:#?}", rep.lines);
         // The other files go as usual.
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("cur", &a(), FileKind::Preferences2));
     }
@@ -1282,7 +1280,7 @@ pub(crate) mod tests {
         // The PC is pull_pc's.
         assert_eq!(fs.get(&cur_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &pc_a(), FileKind::EntrySwaps));
         let dst = l.current_path(&b(), FileKind::EntrySwaps);
-        assert!(rep.lines.iter().any(|x| x.text == format!("Copied entryswaps.dat -> current/u0-{}/", b().id)
+        assert!(rep.lines.iter().any(|x| x.text == format!("{0}: entryswaps.dat -> current/{0}/", b().key())
             && x.subject
                 == Some(Subject::Copied {
                     from: End::Game { account: b(), name: "entryswaps.dat".into() },
@@ -1622,7 +1620,7 @@ pub(crate) mod tests {
         assert_eq!(count_under(&fs, &backups(&a())), 2);
         assert_eq!(count_under(&fs, &backups(&c())), 2);
         assert_eq!(count_under(&fs, &backups(&b())), 0);
-        assert!(rep.lines.iter().any(|x| x.text == "Copied entryswaps.dat -> u10-12222222222222222222 client"));
+        assert!(rep.lines.iter().any(|x| x.text == format!("{} copy -> u10-12222222222222222222: entryswaps.dat", b().key())));
     }
 
     /// Counts reads and stats of paths under `prefix`.
@@ -1952,7 +1950,7 @@ pub(crate) mod tests {
         for (acct, key) in [(a(), "u0-5555555555555555555"), (c(), "u10-12222222222222222222"), (b(), &format!("u0-{}", b().id) as &str)] {
             let copy = format!("{SYNC}/current/{key}/entryswaps.dat");
             assert_eq!(fs.get(&copy).unwrap(), bytes("game", &acct, FileKind::EntrySwaps));
-            assert!(rep.lines.iter().any(|x| x.text == format!("Copied entryswaps.dat -> current/{key}/")), "{key}");
+            assert!(rep.lines.iter().any(|x| x.text == format!("{key}: entryswaps.dat -> current/{key}/")), "{key}");
         }
         assert!(!fs.paths().iter().any(|p| p.strip_prefix(&format!("{SYNC}/current/")).is_some_and(|r| !r.contains('/'))), "no flat copies");
         // Push the original u0 copy to the other u0 account and back.
@@ -2028,7 +2026,7 @@ pub(crate) mod tests {
         let rep = push(&fs, &l, &PushSource::From(a()), &[b()], now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &b(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
-        let created = rep.lines.iter().find(|x| x.text == format!("Created entryswaps.dat in u0-{} client", b().id)).expect("a created line");
+        let created = rep.lines.iter().find(|x| x.text == format!("{} copy -> {}: entryswaps.dat (new file)", a().key(), b().key())).expect("a created line");
         let from = End::Copy { account: a(), path: l.current_path(&a(), FileKind::EntrySwaps) };
         let to = End::Game { account: b(), name: "entryswaps.dat".into() };
         assert_eq!(created.subject, Some(Subject::Created { from, to }));

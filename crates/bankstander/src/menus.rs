@@ -158,25 +158,25 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
         return None;
     }
     let title = if job.forced { "Refresh menus" } else { "Update menus" };
-    let line = |ok, text: String| ReportLine { ok, text, subject: None };
     let mut rep = Report::default();
     match &job.result {
         // Offered on the Sync screen, not reported.
         Ok(Refreshed::UpToDate | Refreshed::Available(_)) => return None,
         Ok(Refreshed::Built(ix)) => {
-            rep.lines.push(line(true, format!("Built the game menus from {}", describe(ix))));
+            rep.ok(format!("Built the game menus from {}", describe(ix)));
             if ix.skipped > 0 {
-                rep.lines.push(line(true, format!("{} definitions could not be read and were left out.", ix.skipped)));
+                rep.ok(format!("{} definitions could not be read and were left out.", ix.skipped));
             }
         }
         Err(e) => {
-            rep.lines.push(line(false, e.message.clone()));
+            // Not `Report::fail`: that would log it as well.
+            rep.lines.push(ReportLine { ok: false, text: e.message.clone(), subject: None });
             let after = if had_index {
                 format!("The current menus are kept; {title} tries again.")
             } else {
                 format!("No game menus yet (options come from the swap file); {title} tries again.")
             };
-            rep.lines.push(line(true, after));
+            rep.ok(after);
             rep.failures = 1;
         }
     }

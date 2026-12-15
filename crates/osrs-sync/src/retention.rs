@@ -72,16 +72,18 @@ fn file(l: &Layout) -> Option<PathBuf> {
 }
 
 /// Why [`try_read`] refuses a file that doesn't say a valid setting.
-pub const NOT_A_SETTING: &str = "it doesn't say forever or last N (N at least 5)";
+pub(crate) fn not_a_setting() -> String {
+    format!("it doesn't say forever or last N (N at least {MIN_KEEP})")
+}
 
 /// The setting, strictly: a missing file (or no sync folder) is Forever, but a file that
 /// can't be read or doesn't say a valid setting (an N below [`MIN_KEEP`] included) is an
-/// error ([`NOT_A_SETTING`] for the latter). For a step that must not go ahead on a
+/// error ([`not_a_setting`] for the latter). For a step that must not go ahead on a
 /// guess, such as bringing back a removed account, whose confirm depends on it.
 pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<Keep> {
     let Some(p) = file(l) else { return Ok(Keep::Forever) };
     match fs.read(&p) {
-        Ok(bytes) => Keep::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, NOT_A_SETTING)),
+        Ok(bytes) => Keep::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, not_a_setting())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Keep::Forever),
         Err(e) => Err(e),
     }
@@ -106,7 +108,7 @@ pub fn read(fs: &dyn Fs, l: &Layout) -> Keep {
 
 /// Saves `keep` (atomically, as every write). Refused below [`MIN_KEEP`], and without a
 /// sync folder.
-pub fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
+pub(crate) fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
     if let Keep::Last(n) = keep {
         if n < MIN_KEEP {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("at least {MIN_KEEP} backups are kept")));
@@ -129,7 +131,7 @@ pub struct Backup {
 
 /// The backups of `accounts`: every file in their `osrs_backups/<key>/` whose name parses
 /// as a backup (folders so named, temporary files and other names left out).
-pub fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
+pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
     let mut out = Vec::new();
     for a in accounts {
         for set in crate::backup::list_backups(fs, l, a) {
@@ -150,7 +152,7 @@ fn kind_order(k: FileKind) -> usize {
 /// can't change the answer) and the older ones go, except any in `protected` (the
 /// backups the running operation made or named). Forever deletes none. The result is by
 /// account key, then kind (`FileKind::ALL` order), newest first.
-pub fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
+pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
     let Keep::Last(n) = keep else { return Vec::new() };
     // Never below the minimum, whatever the caller built.
     let n = n.max(MIN_KEEP) as usize;
@@ -185,7 +187,7 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 /// so in `rep`: a line per account and kind naming the files deleted, a failed line per
 /// file that could not be (counted in `prune_failures` too, so that it never makes the
 /// operation before the prune fail).
-pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
+pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
     // Per account and kind: how many, and the range of times their names say.
     struct Gone {
         account: AccountId,
@@ -215,21 +217,8 @@ pub fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
         }
     }
     for Gone { account, kind, count, oldest, newest } in gone {
-        let text = pruned_text(&account.key(), kind, count, oldest, newest);
-        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::Pruned { account, kind, count, oldest, newest }) });
+        rep.lines.push(ReportLine::about(true, Subject::Pruned { account, kind, count, oldest, newest }, &l.sync_dir));
     }
-}
-
-/// "<who>: deleted <n> old backups of <file>, <oldest> … <newest>": a prune's line in
-/// Results. The names of the files are in the log (`delete`), not here.
-pub fn pruned_text(who: &str, kind: FileKind, count: usize, oldest: DateTime<Utc>, newest: DateTime<Utc>) -> String {
-    let s = if count == 1 { "" } else { "s" };
-    format!(
-        "{who}: deleted {count} old backup{s} of {}, {} … {}",
-        kind.file_name(),
-        crate::shown_time(oldest),
-        crate::shown_time(newest)
-    )
 }
 
 /// The account whose backup folder `dir` is (`osrs_backups/<key>`), if it is one.
@@ -246,12 +235,12 @@ fn account_of(l: &Layout, dir: &Path) -> Option<AccountId> {
 /// ones left alone), never one it made or named, and adds what it deleted to `rep`. An
 /// account's kind in which a backup it made is not among the newest N by the instant
 /// its name says (a clock set back) is left alone, with a note in `rep`.
-pub fn after(fs: &dyn Fs, l: &Layout, rep: &mut Report) {
+pub(crate) fn after(fs: &dyn Fs, l: &Layout, rep: &mut Report) {
     after_keeping(fs, l, rep, &[]);
 }
 
 /// [`after`], keeping `also` too (a restore's own source set).
-pub fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[PathBuf]) {
+pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[PathBuf]) {
     let mut made = Vec::new();
     let mut protected: BTreeSet<PathBuf> = also.iter().cloned().collect();
     for line in &rep.lines {
@@ -293,13 +282,9 @@ pub fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[PathBuf]
     let set_back = made_but_not_newest(&backups, keep, &made);
     doomed.retain(|b| !set_back.contains(&(b.account.clone(), b.kind)));
     for (account, kind) in set_back {
-        let text = format!(
-            "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
-            account.key(),
-            kind.file_name()
-        );
-        log::warn!("{text}");
-        rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::PruneSkipped { account, kind }) });
+        let line = ReportLine::about(true, Subject::PruneSkipped { account, kind }, &l.sync_dir);
+        log::warn!("{}", line.text);
+        rep.lines.push(line);
     }
     delete(fs, l, &doomed, rep);
     for a in &touched {
@@ -309,13 +294,13 @@ pub fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[PathBuf]
 
 /// How old a backup's leftover temporary file must be before a prune removes it: a write
 /// in progress finishes (or removes its own) well within this.
-pub const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
+pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Removes, from `a`'s `osrs_backups/<key>/`, the temporary files a crash left there mid
 /// backup: plain files named exactly `<a parsed backup name>.osrs-tmp` (see
 /// `fs::TMP_SUFFIX`) last modified at least [`STALE_TMP_AGE`] before `now`. One whose
 /// age can't be told is kept. Only logged: they are in no listing the user sees.
-pub fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
+pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
     let dir = l.backup_dir_for(a);
     if l.sync_dir.as_os_str().is_empty() || dir.parent() != Some(l.backups_root().as_path()) {
         return;
@@ -555,8 +540,9 @@ mod tests {
             assert_eq!(read(&fs, &l), Keep::Forever, "{junk:?}");
             // Read strictly, it is an error, never a guess.
             let e = try_read(&fs, &l).unwrap_err();
-            assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, NOT_A_SETTING.to_string()), "{junk:?}");
+            assert_eq!((e.kind(), e.to_string()), (io::ErrorKind::InvalidData, not_a_setting()), "{junk:?}");
         }
+        assert_eq!(not_a_setting(), "it doesn't say forever or last N (N at least 5)");
         seed(&fs, &l, &a(), FileKind::EntrySwaps, 9);
         put_setting(&fs, &l, "last 3");
         let mut rep = Report::default();

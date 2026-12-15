@@ -14,11 +14,11 @@ use crate::fs::{Entry, EntryKind, FileInfo, Fs};
 use crate::rootshell::{command_line, init_line, is_init_failure, new_marker, CmdOut, Session, Spawned};
 
 /// The trivial command run through `su` to check that root works.
-pub const ROOT_PROBE: &str = "true";
+const ROOT_PROBE: &str = "true";
 
 /// Marker printed by `perms_script` (on stdout) and `write_script` (on stderr) when chown
 /// fails.
-pub const CHOWN_FAILED: &str = "OSRS_CHOWN_FAILED";
+const CHOWN_FAILED: &str = "OSRS_CHOWN_FAILED";
 
 /// Printed (on stderr) by every script that finds a symlink where it would work; the
 /// script then stops (exit 4) without touching anything.
@@ -38,7 +38,7 @@ fn q(p: &Path) -> String {
 
 /// `p` as text for a root script, or an `InvalidInput` error unless it is absolute and
 /// UTF-8, so the path the shell works on is exactly the one the app checked.
-pub fn shell_path(p: &Path) -> std::io::Result<&str> {
+fn shell_path(p: &Path) -> std::io::Result<&str> {
     match p.to_str() {
         Some(s) if s.starts_with('/') => Ok(s),
         _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not an absolute path: {}", p.display()))),
@@ -59,7 +59,7 @@ const SYSTEM_DEPTH: usize = 3;
 /// test and the command. That needs the game uid already compromised and exact timing,
 /// and closing it would need a different design (`openat`-style walking in a helper
 /// binary), which a shell over `su` can't do.
-pub fn no_symlinks(p: &str) -> String {
+fn no_symlinks(p: &str) -> String {
     let names: Vec<&str> = p.split('/').collect();
     let checked: Vec<String> = (SYSTEM_DEPTH + 2..=names.len()).map(|i| sh_quote(&names[..i].join("/"))).collect();
     if checked.is_empty() {
@@ -96,7 +96,7 @@ fn in_app_data(dst: &str) -> bool {
 /// between the `rm -f` and the `cat`. Then the bytes go there. The plain-file check
 /// stops the file from being used after that, but the bytes are already written. This
 /// needs a process running as the game's uid with exact timing (see [`no_symlinks`]).
-pub fn write_script(staged: &Path, dst: &Path) -> String {
+fn write_script(staged: &Path, dst: &Path) -> String {
     let d = path_str(dst);
     let dir = d.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     let mut s = no_symlinks(&d);
@@ -120,17 +120,17 @@ pub fn write_script(staged: &Path, dst: &Path) -> String {
 }
 
 /// Makes folder `p` and any missing folders above it.
-pub fn mkdir_script(p: &Path) -> String {
+fn mkdir_script(p: &Path) -> String {
     format!("{}mkdir -p -- {}", guard(p), q(p))
 }
 
 /// Printed (on stderr) by `is_dir_script` when `p` is there but not a folder.
-pub const NOT_A_DIR: &str = "OSRS_NOT_A_DIR";
+const NOT_A_DIR: &str = "OSRS_NOT_A_DIR";
 
 /// Succeeds if `p` is a folder (and not a link to one). If it is missing, or there but
 /// not a folder, it says so ([`NOT_FOUND`], [`NOT_A_DIR`]) and fails; any other failure
 /// of the `stat` (see `missing_check`) is an error, never "not a folder".
-pub fn is_dir_script(p: &Path) -> String {
+fn is_dir_script(p: &Path) -> String {
     let g = guard(p);
     let p = q(p);
     format!("{g}{}test -d {p} || {{ echo {NOT_A_DIR} >&2; exit 5; }}", missing_check(&p))
@@ -138,7 +138,7 @@ pub fn is_dir_script(p: &Path) -> String {
 
 /// The result of running `is_dir_script`: `false` only when the script said `p` is
 /// missing or not a folder; any other failure (su refused, stat failed) is an error.
-pub fn interpret_is_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<bool> {
+fn interpret_is_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<bool> {
     let said = |marker: &str| stderr.lines().any(|l| l.trim() == marker) || String::from_utf8_lossy(stdout).trim() == marker;
     if success {
         Ok(true)
@@ -161,7 +161,7 @@ pub fn su_failure(what: &str, stdout: &[u8], stderr: &str) -> std::io::Error {
 }
 
 /// Printed (on stderr) by `read_script` when the file isn't there.
-pub const NOT_FOUND: &str = "OSRS_NOT_FOUND";
+const NOT_FOUND: &str = "OSRS_NOT_FOUND";
 
 /// A script prefix that stats `p` (quoted). If `stat` says "No such file or directory",
 /// it prints [`NOT_FOUND`] and stops (exit 3). Any other failure, such as "Not a
@@ -176,7 +176,7 @@ fn missing_check(p: &str) -> String {
 
 /// Prints file `p`; if it doesn't exist, says so with [`NOT_FOUND`] and fails, so a
 /// missing file can be told from `su` failing (see `missing_check`).
-pub fn read_script(p: &Path) -> String {
+fn read_script(p: &Path) -> String {
     let g = guard(p);
     let p = q(p);
     format!("{g}{}cat -- {p}", missing_check(&p))
@@ -185,7 +185,7 @@ pub fn read_script(p: &Path) -> String {
 /// The result of running `read_script`: the file, `NotFound` only when the script said
 /// so (on stderr, or on stdout for an `su` that merges the two), any other failure (su
 /// refused, cat failed) an error of another kind.
-pub fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::Result<Vec<u8>> {
+fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::Result<Vec<u8>> {
     if success {
         Ok(stdout)
     } else if said_not_found(&stdout, stderr) {
@@ -199,7 +199,7 @@ pub fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::
 /// (its spawn error, `NotFound` when the `su` binary is missing), else (success, stdout,
 /// stderr). Only the script's marker means the file is missing: an `su` that can't run is
 /// never reported as `NotFound`.
-pub fn read_result(run: std::io::Result<(bool, Vec<u8>, String)>) -> std::io::Result<Vec<u8>> {
+fn read_result(run: std::io::Result<(bool, Vec<u8>, String)>) -> std::io::Result<Vec<u8>> {
     match run {
         Ok((success, stdout, stderr)) => interpret_read(success, stdout, &stderr),
         Err(e) => Err(std::io::Error::other(format!("su read failed: {e}"))),
@@ -207,39 +207,39 @@ pub fn read_result(run: std::io::Result<(bool, Vec<u8>, String)>) -> std::io::Re
 }
 
 /// Removes folder `p` and everything in it.
-pub fn remove_dir_script(p: &Path) -> String {
+fn remove_dir_script(p: &Path) -> String {
     format!("{}rm -rf -- {}", guard(p), q(p))
 }
 
 /// Removes the plain file `p`: refused (exit 1) unless it is a regular file and not a
 /// link, checked in the same script as the `rm`.
-pub fn remove_file_script(p: &Path) -> String {
+fn remove_file_script(p: &Path) -> String {
     let f = q(p);
     format!("{}{{ [ -f {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a plain file' >&2; exit 1; }}; rm -f -- {f}", guard(p))
 }
 
 /// Force-stops the game on every profile (u0 and u10), like Force stop in app info.
-pub fn stop_game_script() -> String {
+fn stop_game_script() -> String {
     "am force-stop --user all com.jagex.oldscape.android".to_string()
 }
 
 /// Whether `p` is a plain absolute path: `/` then non-empty names, none `.` or `..`.
 /// Nothing else is handed to `rm -rf`.
-pub fn plain_abs_path(p: &Path) -> bool {
+fn plain_abs_path(p: &Path) -> bool {
     let s = path_str(p);
     let Some(rest) = s.strip_prefix('/') else { return false };
     rest.split('/').all(|n| !n.is_empty() && n != "." && n != "..")
 }
 
 /// Lists `dir`, one name per line, hidden names included, `.` and `..` left out.
-pub fn list_dir_script(dir: &Path) -> String {
+fn list_dir_script(dir: &Path) -> String {
     format!("{}ls -1A -- {}", guard(dir), q(dir))
 }
 
 /// The names in `ls -1A` output. Empty lines and anything holding a `/` are dropped;
 /// a name holding a newline comes out as two lines, which account discovery then
 /// skips as not a decimal id.
-pub fn parse_ls(out: &str) -> Vec<String> {
+fn parse_ls(out: &str) -> Vec<String> {
     out.split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .filter(|l| !l.is_empty() && !l.contains('/'))
@@ -260,7 +260,7 @@ pub fn parse_ls(out: &str) -> Vec<String> {
 /// Builtins used: `cd`, `[`, `return`, `exit`, a shell function (its own `$@`, so the
 /// names are never copied per file); external (toybox on the phone): `stat` and `printf`,
 /// at most three of each per listing.
-pub fn list_entries_script(dir: &Path) -> String {
+fn list_entries_script(dir: &Path) -> String {
     let g = guard(dir);
     let d = q(dir);
     format!(
@@ -279,7 +279,7 @@ pub fn list_entries_script(dir: &Path) -> String {
 /// only a file keeps its size. A name that isn't UTF-8 is left out (it can't be an
 /// account id or one of our files, as in `LocalFs`); anything else unexpected (a group
 /// cut short, a line too few) is an `InvalidData` error.
-pub fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
+fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
     let mut entries = Vec::new();
     let mut rest = out;
@@ -324,7 +324,7 @@ pub fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
 /// The result of running `list_entries_script`: `NotFound` only when the script said the
 /// folder is missing; any other failure (su refused, a check or `stat` failed, a symlink
 /// refused) is an error of another kind.
-pub fn interpret_list_entries(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<Entry>> {
+fn interpret_list_entries(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<Entry>> {
     if success {
         parse_entries(stdout)
     } else if said_not_found(stdout, stderr) {
@@ -336,7 +336,7 @@ pub fn interpret_list_entries(success: bool, stdout: &[u8], stderr: &str) -> std
 
 /// Gives `dst` the owner of its parent directory, mode 600 and the right SELinux context.
 /// Prints `CHOWN_FAILED` if chown fails; the rest still runs.
-pub fn perms_script(dst: &Path) -> String {
+fn perms_script(dst: &Path) -> String {
     let g = guard(dst);
     let dir = dst.parent().map(q).unwrap_or_else(|| sh_quote(""));
     let d = q(dst);
@@ -348,7 +348,7 @@ pub fn perms_script(dst: &Path) -> String {
 
 /// Prints `p`'s size and modification time; if it doesn't exist, says so with
 /// [`NOT_FOUND`] and fails, as `read_script` does.
-pub fn info_script(p: &Path) -> String {
+fn info_script(p: &Path) -> String {
     let g = guard(p);
     let p = q(p);
     format!("{g}{}stat -c '%s %Y' -- {p}", missing_check(&p))
@@ -362,7 +362,7 @@ fn said_not_found(stdout: &[u8], stderr: &str) -> bool {
 
 /// The result of running `info_script`: `None` only when the script said the file is
 /// missing; any other failure (su refused, stat failed) is an error, never "missing".
-pub fn interpret_info(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Option<FileInfo>> {
+fn interpret_info(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Option<FileInfo>> {
     if success {
         parse_stat(&String::from_utf8_lossy(stdout))
             .map(Some)
@@ -375,7 +375,7 @@ pub fn interpret_info(success: bool, stdout: &[u8], stderr: &str) -> std::io::Re
 }
 
 /// Parses `stat -c '%s %Y'` output.
-pub fn parse_stat(out: &str) -> Option<FileInfo> {
+fn parse_stat(out: &str) -> Option<FileInfo> {
     let mut it = out.split_whitespace();
     let size = it.next()?.parse().ok()?;
     let secs: u64 = it.next()?.parse().ok()?;
@@ -384,7 +384,7 @@ pub fn parse_stat(out: &str) -> Option<FileInfo> {
 
 /// Interprets `pidof` exit status: 0 running, 1 not running, anything else is an error
 /// (missing `pidof`, denied `su`, killed), so callers fail safe.
-pub fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool> {
+fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool> {
     match code {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -404,13 +404,13 @@ pub const SU_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What `su` runs: a shell that reads one job's commands from stdin (see
 /// [`crate::rootshell`]).
-pub const ROOT_SHELL: &str = "sh";
+const ROOT_SHELL: &str = "sh";
 
 /// How long a new root shell may take to say it is ready (its set-up ran), before any
 /// command is sent to it. One that doesn't in that time never got its stdin (an `su` that
 /// doesn't pass it on): no command ran, and root commands then run one `su` each, with
 /// [`SU_TIMEOUT`]. Long enough for Magisk's grant prompt (10 s by default).
-pub const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(15);
+const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(15);
 
 /// Arguments for `su` that run `script` in the global mount namespace.
 ///
@@ -418,7 +418,7 @@ pub const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(15);
 /// inherits the app's namespace, where other apps' `/data/user/N` folders are hidden.
 /// `mount_master` uses `su --mount-master` (Magisk, KernelSU); otherwise the script
 /// is wrapped in `nsenter -t 1 -m` (init's namespace).
-pub fn su_args(script: &str, mount_master: bool) -> Vec<String> {
+fn su_args(script: &str, mount_master: bool) -> Vec<String> {
     if mount_master {
         vec!["--mount-master".into(), "-c".into(), script.into()]
     } else {
@@ -430,13 +430,13 @@ pub fn su_args(script: &str, mount_master: bool) -> Vec<String> {
 /// init's mount namespace (where other apps' data is visible), `OSRS_OTHER_NS` anywhere
 /// else (an `su` that ignored `--mount-master`), and `OSRS_UNKNOWN_NS` when `readlink`
 /// gave nothing to compare.
-pub const NS_PROBE: &str = "a=$(readlink /proc/self/ns/mnt); b=$(readlink /proc/1/ns/mnt); \
+const NS_PROBE: &str = "a=$(readlink /proc/self/ns/mnt); b=$(readlink /proc/1/ns/mnt); \
                             if [ -z \"$a\" ] || [ -z \"$b\" ]; then echo OSRS_UNKNOWN_NS; \
                             elif [ \"$a\" = \"$b\" ]; then echo OSRS_GLOBAL_NS; else echo OSRS_OTHER_NS; fi";
 
 /// What [`NS_PROBE`] said through one mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Probe {
+enum Probe {
     /// In init's mount namespace.
     Global,
     /// In another namespace (the app's): other apps' data is hidden.
@@ -448,7 +448,7 @@ pub enum Probe {
 }
 
 /// Reads [`NS_PROBE`]'s output.
-pub fn ns_probe_result(stdout: &[u8]) -> Probe {
+fn ns_probe_result(stdout: &[u8]) -> Probe {
     let out = String::from_utf8_lossy(stdout);
     out.lines()
         .map(str::trim)
@@ -463,14 +463,14 @@ pub fn ns_probe_result(stdout: &[u8]) -> Probe {
 
 /// How root scripts reach the global mount namespace (see [`su_args`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NsMode {
+enum NsMode {
     MountMaster,
     Nsenter,
 }
 
 /// The decision from the probes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pick {
+enum Pick {
     /// This mode reaches the global namespace, or ran and couldn't tell (as before).
     Use(NsMode),
     /// Root works, but neither mode reaches the global namespace: the game's files are
@@ -488,7 +488,7 @@ pub const NAMESPACE_NOTE: &str =
 /// that didn't reach the global namespace, the probe through `nsenter`. The order of
 /// preference: a mode that reaches it; a mode that ran but couldn't tell, `--mount-master`
 /// first; a mode that ran elsewhere (isolated); else no answer.
-pub fn pick_mode(mount_master: Probe, nsenter: impl FnOnce() -> std::io::Result<Probe>) -> std::io::Result<Pick> {
+fn pick_mode(mount_master: Probe, nsenter: impl FnOnce() -> std::io::Result<Probe>) -> std::io::Result<Pick> {
     use NsMode::*;
     if mount_master == Probe::Global {
         return Ok(Pick::Use(MountMaster));
@@ -507,7 +507,7 @@ pub fn pick_mode(mount_master: Probe, nsenter: impl FnOnce() -> std::io::Result<
 /// Remembers that an `su` command timed out: a hung root daemon would make every later
 /// command wait the whole [`SU_TIMEOUT`] too, so they fail at once until "Check again".
 #[derive(Default)]
-pub struct Hung(AtomicBool);
+struct Hung(AtomicBool);
 
 impl Hung {
     /// Runs `f` unless an earlier run timed out; a `TimedOut` error from `f` marks it.
@@ -533,7 +533,7 @@ impl Hung {
 }
 
 /// What the process remembers about root access across jobs, until "Check again".
-pub struct RootState {
+struct RootState {
     /// How `su` reaches the global namespace ([`pick_mode`]), also when su didn't answer
     /// (then each new shell asks once more, in `--mount-master` mode, and probes again
     /// if it answers).
@@ -594,7 +594,7 @@ static ROOT_STATE: RootState = RootState::new();
 
 /// Starts `su` in a mode (see [`su_args`]): with `None`, a shell that reads commands from
 /// stdin; with `Some(program)`, a shell that runs `program` and exits.
-pub type Launcher = Box<dyn Fn(NsMode, Option<&str>) -> std::io::Result<Spawned> + Send + Sync>;
+type Launcher = Box<dyn Fn(NsMode, Option<&str>) -> std::io::Result<Spawned> + Send + Sync>;
 
 /// A new shell never said it was ready: it never got its stdin, and no command was sent.
 #[derive(Debug)]
@@ -802,7 +802,7 @@ impl RootFs {
 
     /// Root access through shells `launch` starts (tests: a plain `sh`), remembering
     /// what it learns in `state`; command output kept under `shell_tmp`.
-    pub fn with(tmp_dir: PathBuf, launch: Launcher, state: &'static RootState, timeout: Duration, shell_tmp: &str) -> RootFs {
+    fn with(tmp_dir: PathBuf, launch: Launcher, state: &'static RootState, timeout: Duration, shell_tmp: &str) -> RootFs {
         let first_wait = timeout.min(FIRST_ANSWER_WAIT);
         RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string() }) }
     }

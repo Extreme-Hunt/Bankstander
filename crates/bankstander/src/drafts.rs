@@ -15,13 +15,13 @@
 //! writes it; the Android lifecycle hook and the restart path reach it through
 //! [`install`].
 
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use chrono::NaiveDateTime;
-use osrs_sync::{AccountId, FileKind, Layout, SaveTarget};
+use osrs_sync::{write_atomic, AccountId, FileKind, Layout, SaveTarget};
 
 use crate::session::Session;
 use crate::ui::sync::Workspace;
@@ -362,34 +362,6 @@ pub(crate) struct Keeper {
     state: Mutex<State>,
 }
 
-/// Writes `bytes` to `path` whole: a temporary file beside it, synced, renamed over it.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let put = || -> io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)
-    };
-    if let Err(e) = put() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    // The rename itself is kept only once the folder is synced (Unix, Android); Windows
-    // has no folder sync. The draft is in place by now, so a failed sync is only logged.
-    #[cfg(unix)]
-    if let Some(dir) = path.parent() {
-        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
-            log::warn!("draft written, but its folder could not be synced: {e}");
-        }
-    }
-    Ok(())
-}
-
 impl Keeper {
     pub(crate) fn new(dir: PathBuf) -> Keeper {
         Keeper { dir, old_dir: None, write: Mutex::new(()), state: Mutex::new(State::default()) }
@@ -655,7 +627,7 @@ pub(crate) fn flush_installed() {
 /// How long a restart waits for a running file operation: one root command's limit, and
 /// a margin for the operation's last steps.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub(crate) const RESTART_WAIT: Duration = Duration::from_secs(osrs_sync::rootfs::SU_TIMEOUT.as_secs() + 10);
+pub(crate) const RESTART_WAIT: Duration = Duration::from_secs(osrs_sync::SU_TIMEOUT.as_secs() + 10);
 
 /// Waits while `busy`, checking every `step`, at most `limit`: `Some(waited)` once it is
 /// not, `None` if it still is after `limit`.
@@ -1137,7 +1109,8 @@ mod tests {
         let file = dir.join(file_name_of(&w.session.source));
         std::fs::create_dir_all(&file).unwrap();
         assert!(!k.flush(), "the write fails");
-        assert!(!file.with_extension("tmp").exists(), "no temporary file is left");
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, [file.file_name().unwrap()], "no temporary file is left");
         assert_eq!(k.offer(Some(&w), shown, 100.0), Offer::Due, "still due");
         std::fs::remove_dir(&file).unwrap();
         assert!(k.flush(), "the same revision is written by the next flush");

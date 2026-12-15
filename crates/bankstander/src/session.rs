@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Prefs, SwapFile};
-use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, ReportLine, SaveTarget};
+use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, SaveTarget};
 
 use crate::swaps_state::sort_lines;
 
@@ -372,7 +372,7 @@ impl Session {
             } else {
                 format!("Unchanged: {name}")
             };
-            rep.lines.push(ReportLine { ok: true, text, subject: None });
+            rep.ok(text);
         }
         Ok(rep)
     }
@@ -489,9 +489,9 @@ mod tests {
         let rep = s.save(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
-        assert!(texts.contains(&"Copied entryswaps.dat -> u0-5555555555555555555 client"), "{texts:?}");
-        assert!(texts.contains(&"Copied entryswaps.dat -> current/u0-5555555555555555555/"), "{texts:?}");
-        assert!(!texts.iter().any(|t| t.starts_with("Copied entryswapsalt") || t.starts_with("Copied preferences2")), "{texts:?}");
+        assert!(texts.contains(&"edited entryswaps.dat -> u0-5555555555555555555: entryswaps.dat"), "{texts:?}");
+        assert!(texts.contains(&"edited entryswaps.dat -> current/u0-5555555555555555555/entryswaps.dat"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("edited entryswapsalt") || t.starts_with("edited preferences2")), "{texts:?}");
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), expected);
         assert_eq!(fs.get(&cur_file(FileKind::EntrySwaps)).unwrap(), expected);
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), SWAPS_ALT);

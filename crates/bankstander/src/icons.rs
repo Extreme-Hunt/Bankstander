@@ -8,13 +8,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 use osrs_items::{IconError, ItemDb};
+use osrs_sync::write_atomic;
 
 const WORKERS: usize = 4;
 /// A failed icon is asked for again after this long (it may have been offline).
@@ -384,20 +384,6 @@ fn none_path(cache_dir: &Path, id: i32) -> PathBuf {
     cache_dir.join("item-icons").join(format!("{id}.none"))
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Unique per write, so concurrent workers never share a temp file.
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_extension(format!("{n}.tmp"));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
-}
-
 /// The PNG `png` as an image. One bigger than [`MAX_ICON_SIDE`] a side is refused from its
 /// header, before its pixels are decoded.
 pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
@@ -416,7 +402,7 @@ pub(crate) fn decode(png: &[u8]) -> Result<egui::ColorImage, String> {
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn tmp_dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("bankstander-{name}-{}", std::process::id()));

@@ -150,6 +150,7 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
 /// The official PC client's process. Verified on the user's PC (2026-12-03): the Jagex
 /// Launcher runs `C:\Program Files (x86)\Jagex Launcher\Games\Old School
 /// RuneScape\Client\osclient.exe`.
+#[cfg(any(windows, test))]
 pub const PC_CLIENT_PROCESS: &str = "osclient.exe";
 
 /// `CREATE_NO_WINDOW`: the release app has no console, so without this flag Windows
@@ -159,6 +160,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Whether `tasklist /NH` output lists a process named `process` (case-insensitive):
 /// a line whose first column is that image name. "INFO: No tasks are running…" lists none.
+#[cfg(any(windows, test))]
 pub fn tasklist_lists(out: &str, process: &str) -> bool {
     out.lines().filter_map(|l| l.split_whitespace().next()).any(|image| image.eq_ignore_ascii_case(process))
 }
@@ -167,6 +169,7 @@ pub fn tasklist_lists(out: &str, process: &str) -> bool {
 /// `tasklist` would be looked up in the app's folder first, so a planted `tasklist.exe`
 /// there would run instead. Without a `SystemRoot` it is an error, which callers treat as
 /// "the game is running" (the safe answer). `system_root` is the value of that variable.
+#[cfg(any(windows, test))]
 fn tasklist_path(system_root: Option<std::ffi::OsString>) -> io::Result<std::path::PathBuf> {
     match system_root {
         Some(root) if !root.is_empty() => Ok(Path::new(&root).join("System32").join("tasklist.exe")),
@@ -209,10 +212,30 @@ fn symlink_refused(p: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to follow a symlink: {}", p.display()))
 }
 
+/// Writes `bytes` to the local file `path` whole (see [`LocalFs`]'s writes), making its
+/// folder first. The rename is kept only once the folder is synced (Unix, Android;
+/// Windows has no folder sync): the file is in place by then, so a failed folder sync is
+/// only logged. For the app's own files: drafts, settings, caches.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_atomic_with(path, |f| f.write_all(bytes))?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            log::warn!("{name} written, but its folder could not be synced: {e}");
+        }
+    }
+    Ok(())
+}
+
 /// Writes `p` so that it is either the old file or the whole new one, never a part: `fill`
 /// writes a fresh [`tmp_path`], which is synced to disk and then renamed over `p` (on
 /// Windows too). On any failure the temporary file is removed and `p` is untouched.
-fn write_atomic(p: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
+fn write_atomic_with(p: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
     not_a_symlink(p)?;
     let tmp = tmp_path(p);
     match std::fs::remove_file(&tmp) {
@@ -242,7 +265,7 @@ impl Fs for LocalFs {
     }
     fn write(&self, p: &Path, data: &[u8]) -> io::Result<()> {
         use std::io::Write;
-        write_atomic(p, |f| f.write_all(data))
+        write_atomic_with(p, |f| f.write_all(data))
     }
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
         match std::fs::symlink_metadata(p) {
@@ -803,6 +826,22 @@ mod tests {
         dir
     }
 
+    /// The app's own files: their folder is made, the file written whole, and no
+    /// temporary file is left, a stale one included.
+    #[test]
+    fn write_atomic_makes_the_folder_and_leaves_no_temp() {
+        let dir = scratch("own");
+        let f = dir.join("drafts").join("0123456789abcdef.bin");
+        write_atomic(&f, b"one").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"one");
+        std::fs::write(tmp_path(&f), b"stale").unwrap();
+        write_atomic(&f, b"two").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        let names: Vec<_> = std::fs::read_dir(f.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["0123456789abcdef.bin"], "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A write that stops partway leaves the old file whole, and no temporary file.
     #[test]
     fn local_interrupted_write_leaves_the_old_file() {
@@ -810,7 +849,7 @@ mod tests {
         let dir = scratch("atomic");
         let f = dir.join("preferences2.dat");
         std::fs::write(&f, b"old bytes").unwrap();
-        let r = write_atomic(&f, |out| {
+        let r = write_atomic_with(&f, |out| {
             out.write_all(b"ne")?;
             Err(io::Error::other("disk full"))
         });

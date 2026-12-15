@@ -153,15 +153,6 @@ pub fn delete_plan(fs: &dyn Fs, l: &Layout, a: &AccountId, phone: bool) -> Resul
     Ok(DeletePlan { account: a.clone(), game, copy, backups, listed })
 }
 
-/// "a", "a and b", "a, b and c".
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// Deletes, for good, the parts of `a` the user confirmed: its game folder
 /// (`users/<id>/`), its working copies (`current/<key>/`) and its backups
 /// (`osrs_backups/<key>/`), and everything in them. Only those: a part that appeared since
@@ -258,23 +249,8 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
             }
         };
     if game_gone || copy_gone || backups_gone || unlisted {
-        let mut done = Vec::new();
-        if game_gone {
-            done.push(format!("users/{}/", a.id));
-        }
-        if copy_gone {
-            done.push(current_label(a));
-        }
-        if backups_gone {
-            done.push(format!("osrs_backups/{}/", a.key()));
-        }
-        let text = if done.is_empty() {
-            format!("{}: taken off the removed accounts", a.key())
-        } else {
-            format!("{}: deleted {}", a.key(), and_list(&done))
-        };
         let subject = Subject::Deleted { account: a.clone(), game: game_gone, copy: copy_gone, backups: backups_gone, unlisted };
-        rep.lines.insert(0, ReportLine { ok: true, text, subject: Some(subject) });
+        rep.lines.insert(0, ReportLine::about(true, subject, &l.sync_dir));
     }
     Ok(rep)
 }

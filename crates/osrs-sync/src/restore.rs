@@ -1,7 +1,7 @@
 use crate::ops::{backup_round, ensure_current, unchanged};
 use crate::delete::copy_dir_to_delete;
 use crate::ops::current_label;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use crate::backup::BackupSet;
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
@@ -64,7 +64,6 @@ fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: D
         return Ok(rep);
     }
     let label = current_label(a);
-    let rel = |p: &Path| p.strip_prefix(&l.sync_dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| shown(p));
     let mut files = Vec::new();
     for (kind, src, _) in &set.files {
         match fs.read(src) {
@@ -97,9 +96,8 @@ fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: D
         let name = kind.file_name().to_string();
         match crate::backup::backup_to(fs, &dir.join(&name), bk, now) {
             Ok(Some(crate::backup::Backed { path: to, made })) => {
-                let text = if made { format!("backed up {name} -> {}", rel(&to)) } else { format!("{name} already backed up: {}", rel(&to)) };
                 backups.push(to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                rep.lines.push(ReportLine { ok: true, text, subject: Some(Subject::BackedUp { name, to, made }) });
+                rep.lines.push(ReportLine::about(true, Subject::BackedUp { name, to, made }, &l.sync_dir));
             }
             Ok(None) => {}
             Err(e) => {
@@ -114,24 +112,17 @@ fn restore_files(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: D
         let dst = dir.join(&name);
         if let Err(e) = fs.write(&dst, data) {
             rep.fail(format!("Could not restore {name} to {label}: {}", why(&e)));
-            let text = format!("{}: restore stopped at {name}", a.key());
             let subject = Subject::RestoreStopped { account: a.clone(), file: name, done, backups };
-            rep.lines.push(ReportLine { ok: false, text, subject: Some(subject) });
+            rep.lines.push(ReportLine::about(false, subject, &l.sync_dir));
             return Ok(rep);
         }
         let (from, to) = (End::File(src.to_path_buf()), End::Copy { account: a.clone(), path: dst });
-        rep.lines.push(ReportLine { ok: true, text: format!("Restored {name} to {label}"), subject: Some(Subject::Copied { from, to }) });
+        rep.lines.push(ReportLine::about(true, Subject::Copied { from, to }, &l.sync_dir));
         done.push(name);
     }
     if !done.is_empty() {
-        let text = format!(
-            "{}: restored {} from {} to {label}. Push to put them in the game.",
-            a.key(),
-            done.join(", "),
-            crate::backup::shown_time(set.at)
-        );
         let subject = Subject::Restored { account: a.clone(), files: done, at: set.at };
-        rep.lines.push(ReportLine { ok: true, text, subject: Some(subject) });
+        rep.lines.push(ReportLine::about(true, subject, &l.sync_dir));
     }
     Ok(rep)
 }
@@ -144,6 +135,7 @@ pub(crate) mod tests {
     use crate::layout::{FileKind, Place};
     use crate::ops::tests::*;
     use std::io;
+    use std::path::Path;
 
     // ---- Restore an account's copy from its backups (Task 12s) ----
 
@@ -185,8 +177,8 @@ pub(crate) mod tests {
             vec![
                 format!("backed up entryswaps.dat -> osrs_backups/{key}/entryswaps_20261203_100000Z.dat"),
                 format!("backed up preferences2.dat -> osrs_backups/{key}/preferences2_20261203_100000Z.dat"),
-                format!("Restored entryswaps.dat to current/{key}/"),
-                format!("Restored preferences2.dat to current/{key}/"),
+                format!("osrs_backups/{key}/entryswaps_20261201_120000.dat -> current/{key}/entryswaps.dat"),
+                format!("osrs_backups/{key}/preferences2_20261201_120000.dat -> current/{key}/preferences2.dat"),
                 format!("{key}: restored entryswaps.dat, preferences2.dat from 2026-12-01 12:00:00 to current/{key}/. Push to put them in the game."),
             ]
         );
@@ -220,7 +212,8 @@ pub(crate) mod tests {
         for f in ["entryswaps.dat", "preferences2.dat"] {
             assert!(rep.lines.iter().any(|x| x.text == format!("Unchanged: {f} in current/{key}/")), "{:#?}", rep.lines);
         }
-        assert!(!rep.lines.iter().any(|x| x.text.starts_with("backed up") || x.text.starts_with("Restored")), "{:#?}", rep.lines);
+        let wrote = |x: &ReportLine| matches!(x.subject, Some(Subject::BackedUp { .. } | Subject::Copied { .. } | Subject::Restored { .. }));
+        assert!(!rep.lines.iter().any(wrote), "{:#?}", rep.lines);
         assert_eq!(before, snapshot(&fs), "nothing written");
     }
 
@@ -422,7 +415,7 @@ pub(crate) mod tests {
             }
             let last = rep.lines.last().unwrap();
             assert!(!last.ok);
-            assert_eq!(last.text, format!("{key}: restore stopped at {stopped}"));
+            assert!(last.text.starts_with(&format!("{key}: restore stopped at {stopped}")), "{}", last.text);
             let names = [bk("entryswaps"), bk("entryswapsalt"), bk("preferences2")];
             let Some(Subject::RestoreStopped { account, file, done: written, backups: made }) = &last.subject else { panic!("{last:?}") };
             assert_eq!((account, file.as_str(), written, made.as_slice()), (&a(), stopped, &done.iter().map(|d| d.to_string()).collect::<Vec<_>>(), &names[..]));

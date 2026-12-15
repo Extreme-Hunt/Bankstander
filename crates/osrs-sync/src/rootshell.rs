@@ -307,11 +307,6 @@ impl Session {
         s
     }
 
-    /// The marker this session's frames carry.
-    pub fn marker(&self) -> &str {
-        &self.marker
-    }
-
     /// Whether the shell has ended: it runs nothing more.
     pub fn ended(&self) -> bool {
         self.ended.is_some()

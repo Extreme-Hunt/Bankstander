@@ -65,14 +65,138 @@ pub enum Subject {
     PruneSkipped { account: AccountId, kind: FileKind },
 }
 
-/// One line of a [`Report`]. A line with a `subject` is worded by the UI from it (the
-/// editor's Sync screen names accounts and paths its own way); its `text` is a plain
-/// account-key wording for logs and tests. A line without one shows its `text`.
+impl Subject {
+    /// The line in Results: the one wording of every subject. Accounts are named by
+    /// `label` (the editor: `Test Main · u0`; logs and tests: the account key), paths
+    /// relative to `base` (the sync folder, see [`rel_to`]):
+    /// - a pull: `Test Main · u0: entryswaps.dat -> current/<key>/` (the folder of its copy);
+    /// - a push: `Test Main · u0 copy -> Test Alt · u10: entryswaps.dat`, with
+    ///   ` (new file)` when the game folder didn't have it;
+    /// - a skip: `Test Alt · u10: no entryswapsalt.dat (skipped)`;
+    /// - any other copy `<source> -> <target>`.
+    pub fn text(&self, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
+        let copy = |from: &End, to: &End| match (from, to) {
+            (End::Game { account, name }, End::Copy { path, .. }) => {
+                let dir = path.parent().map(|d| format!("{}/", rel_to(base, d))).unwrap_or_default();
+                format!("{}: {name} -> {dir}", label(account))
+            }
+            (End::Copy { account, .. }, to @ End::Game { .. }) => format!("{} copy -> {}", label(account), end_text(to, base, label)),
+            _ => format!("{} -> {}", end_text(from, base, label), end_text(to, base, label)),
+        };
+        match self {
+            Subject::Copied { from, to } => copy(from, to),
+            Subject::Created { from, to } => format!("{} (new file)", copy(from, to)),
+            Subject::Skipped { account, name } => format!("{}: no {name} (skipped)", label(account)),
+            Subject::Backup(p) => format!("Backup: {}", rel_to(base, p)),
+            Subject::BackupThere(p) => format!("Backup already there: {}", rel_to(base, p)),
+            Subject::Deleted { account: a, game, copy, backups, .. } => {
+                let mut parts = Vec::new();
+                if *game {
+                    parts.push(format!("users/{}/", a.id));
+                }
+                if *copy {
+                    parts.push(format!("current/{}/", a.key()));
+                }
+                if *backups {
+                    parts.push(format!("osrs_backups/{}/", a.key()));
+                }
+                if parts.is_empty() {
+                    format!("{}: taken off the removed accounts", label(a))
+                } else {
+                    format!("{}: deleted {}", label(a), and_list(&parts))
+                }
+            }
+            Subject::RestoreStopped { account, file, done, backups } => restore_stopped_text(&label(account), account, file, done, backups),
+            Subject::BackedUp { name, to, made: true } => format!("backed up {name} -> {}", rel_to(base, to)),
+            Subject::BackedUp { name, to, made: false } => format!("{name} already backed up: {}", rel_to(base, to)),
+            Subject::Pruned { account, kind, count, oldest, newest } => {
+                // The names of the files are in the log (`retention::delete`), not here.
+                let s = if *count == 1 { "" } else { "s" };
+                format!(
+                    "{}: deleted {count} old backup{s} of {}, {} … {}",
+                    label(account),
+                    kind.file_name(),
+                    crate::shown_time(*oldest),
+                    crate::shown_time(*newest)
+                )
+            }
+            Subject::PruneSkipped { account, kind } => format!(
+                "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
+                label(account),
+                kind.file_name()
+            ),
+            Subject::Restored { account, files, at } => format!(
+                "{}: restored {} from {} to current/{}/. Push to put them in the game.",
+                label(account),
+                files.join(", "),
+                crate::shown_time(*at),
+                account.key()
+            ),
+        }
+    }
+}
+
+/// `p` relative to `base` with `/` separators; `p` unchanged if it is not under `base`.
+pub fn rel_to(base: &Path, p: &Path) -> String {
+    match p.strip_prefix(base) {
+        Ok(rel) if !rel.as_os_str().is_empty() => {
+            rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+        }
+        _ => p.display().to_string(),
+    }
+}
+
+/// One end of a copy as shown: a game file reads `<account>: <file>` (`Test Main ·
+/// u0: entryswaps.dat`), a path under `base` (the sync folder) is shown relative to it.
+fn end_text(e: &End, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
+    match e {
+        End::Game { account, name } => format!("{}: {name}", label(account)),
+        End::File(p) | End::Copy { path: p, .. } => rel_to(base, p),
+        End::Edited(name) => format!("edited {name}"),
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn and_list(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The line of a restore into `a`'s copy (called `name`) that stopped at `file` after
+/// writing `done`; `backups` are the backups it made of the copy's files first.
+fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], backups: &[String]) -> String {
+    let mut t = format!("{name}: restore stopped at {file}");
+    if !done.is_empty() {
+        t.push_str(&format!("; restored {}", done.join(", ")));
+    }
+    if backups.is_empty() {
+        t.push_str(". The copy had none of these files before.");
+    } else {
+        t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
+    }
+    t.push_str(" Don't push until this is fixed.");
+    t
+}
+
+/// One line of a [`Report`]. A line with a `subject` is worded from it by
+/// [`Subject::text`]: its `text` names accounts by key, for logs and tests, and a UI
+/// words the subject again with its own labels. A line without one shows its `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReportLine {
     pub ok: bool,
     pub text: String,
     pub subject: Option<Subject>,
+}
+
+impl ReportLine {
+    /// The line about `subject`, its `text` worded with account keys and paths relative
+    /// to `base` (the sync folder).
+    pub(crate) fn about(ok: bool, subject: Subject, base: &Path) -> ReportLine {
+        ReportLine { ok, text: subject.text(base, &|a| a.key()), subject: Some(subject) }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -92,8 +216,9 @@ pub struct Report {
 }
 
 impl Report {
-    pub(crate) fn ok(&mut self, text: String) {
-        self.lines.push(ReportLine { ok: true, text, subject: None });
+    /// A line that went fine.
+    pub fn ok(&mut self, text: impl Into<String>) {
+        self.lines.push(ReportLine { ok: true, text: text.into(), subject: None });
     }
     /// A failed item; it is logged too.
     pub fn fail(&mut self, text: String) {
@@ -126,13 +251,10 @@ impl Report {
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
     }
-    pub(crate) fn backup(&mut self, b: crate::backup::Backed) {
-        let (text, subject) = if b.made {
-            (format!("Backup: {}", shown(&b.path)), Subject::Backup(b.path))
-        } else {
-            (format!("Backup already there: {}", shown(&b.path)), Subject::BackupThere(b.path))
-        };
-        self.lines.push(ReportLine { ok: true, text, subject: Some(subject) });
+    /// The line of backup `b`; `base` is the sync folder.
+    pub(crate) fn backup(&mut self, b: crate::backup::Backed, base: &Path) {
+        let subject = if b.made { Subject::Backup(b.path) } else { Subject::BackupThere(b.path) };
+        self.lines.push(ReportLine::about(true, subject, base));
     }
 }
 
@@ -141,6 +263,14 @@ pub enum Refused {
     GameRunning,
     /// Root access (`su`) is missing, refused or failed: on the phone nothing can be
     /// checked or written ([`NO_ROOT`]).
+    ///
+    /// Missing root is reported in two forms, not (yet) one:
+    /// - `Err(Refused::NoRoot)`: `save_profile` to a game folder, `delete_plan`,
+    ///   `delete_account`, `push_conflicts` and `pull_conflicts`;
+    /// - `Ok` with one failed [`NO_ROOT`] line: `pull`, `pull_pc`, `push`, `push_pc`,
+    ///   `restore` and `retention::apply`, so Results shows the run under its own title.
+    ///
+    /// A caller that needs to know must check both.
     NoRoot,
     NoPcClient,
     /// A push target that isn't a discovered account folder (its key).
@@ -201,5 +331,16 @@ mod tests {
         let link = crate::rootfs::su_failure("write", b"", crate::rootfs::SYMLINK);
         assert_eq!(why(&link), "refusing to follow a symlink in the game or sync folder");
         assert_eq!(why(&io::Error::other("Read-only file system")), "Read-only file system");
+    }
+
+    #[test]
+    fn rel_to_strips_sync_dir() {
+        const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
+        let b = Path::new(SYNC);
+        let p = Path::new(SYNC).join("osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
+        assert_eq!(rel_to(b, &p), "osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
+        let outside = Path::new("/data/user/10/com.jagex.oldscape.android/files/entryswaps.dat");
+        assert_eq!(rel_to(b, outside), outside.display().to_string());
+        assert_eq!(rel_to(b, Path::new("/storage/emulated/0/Documents/bankstander2/x.dat")), "/storage/emulated/0/Documents/bankstander2/x.dat");
     }
 }

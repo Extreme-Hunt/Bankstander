@@ -3,19 +3,9 @@
 
 use std::path::Path;
 
-use osrs_sync::{AccountId, End, Refused, ReportLine, Subject};
+use osrs_sync::{AccountId, Refused, ReportLine};
 
 use super::Refusal;
-
-/// `p` relative to `base` with `/` separators; `p` unchanged if it is not under `base`.
-pub(crate) fn rel_to(base: &Path, p: &Path) -> String {
-    match p.strip_prefix(base) {
-        Ok(rel) if !rel.as_os_str().is_empty() => {
-            rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
-        }
-        _ => p.display().to_string(),
-    }
-}
 
 /// A refused run's line in Results: "Refused: <why>", or "<name>: nothing to delete".
 pub(super) fn refusal_line(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
@@ -49,105 +39,19 @@ pub(super) fn sync_refused_text(r: &Refused, label: &dyn Fn(&AccountId) -> Strin
     }
 }
 
-/// One end of a copy as shown: a game file reads `<account>: <file>` (`Test Main ·
-/// u0: entryswaps.dat`), a path under `base` (the sync folder) is shown relative to it.
-pub(super) fn end_text(e: &End, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
-    match e {
-        End::Game { account, name } => format!("{}: {name}", label(account)),
-        End::File(p) | End::Copy { path: p, .. } => rel_to(base, p),
-        End::Edited(name) => format!("edited {name}"),
-    }
-}
-
-/// A result line as shown, accounts named by `label`:
-/// - a pull: `Test Main · u0: entryswaps.dat -> current/` (the folder of its copy);
-/// - a push: `Test Main · u0 copy -> Test Alt · u10: entryswaps.dat`, with
-///   ` (new file)` when the game folder didn't have it;
-/// - a skip: `Test Alt · u10: no entryswapsalt.dat (skipped)`;
-/// - anything else `<source> -> <target>`, paths relative to `base` (the sync folder).
+/// A result line as shown: a line about a subject worded by [`Subject::text`], accounts
+/// named by `label` and paths relative to `base` (the sync folder); any other its text.
 pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
-    let copy = |from: &End, to: &End| match (from, to) {
-        (End::Game { account, name }, End::Copy { path, .. }) => {
-            let dir = path.parent().map(|d| format!("{}/", rel_to(base, d))).unwrap_or_default();
-            format!("{}: {name} -> {dir}", label(account))
-        }
-        (End::Copy { account, .. }, to @ End::Game { .. }) => format!("{} copy -> {}", label(account), end_text(to, base, label)),
-        _ => format!("{} -> {}", end_text(from, base, label), end_text(to, base, label)),
-    };
     match &l.subject {
-        Some(Subject::Copied { from, to }) => copy(from, to),
-        Some(Subject::Created { from, to }) => format!("{} (new file)", copy(from, to)),
-        Some(Subject::Skipped { account, name }) => format!("{}: no {name} (skipped)", label(account)),
-        Some(Subject::Backup(p)) => format!("Backup: {}", rel_to(base, p)),
-        Some(Subject::BackupThere(p)) => format!("Backup already there: {}", rel_to(base, p)),
-        Some(Subject::Deleted { account: a, game, copy, backups, .. }) => {
-            let mut parts = Vec::new();
-            if *game {
-                parts.push(format!("users/{}/", a.id));
-            }
-            if *copy {
-                parts.push(format!("current/{}/", a.key()));
-            }
-            if *backups {
-                parts.push(format!("osrs_backups/{}/", a.key()));
-            }
-            if parts.is_empty() {
-                format!("{}: taken off the removed accounts", label(a))
-            } else {
-                format!("{}: deleted {}", label(a), and_list(&parts))
-            }
-        }
-        Some(Subject::RestoreStopped { account, file, done, backups }) => restore_stopped_text(&label(account), account, file, done, backups),
-        Some(Subject::BackedUp { name, to, made: true }) => format!("backed up {name} -> {}", rel_to(base, to)),
-        Some(Subject::BackedUp { name, to, made: false }) => format!("{name} already backed up: {}", rel_to(base, to)),
-        Some(Subject::Pruned { account, kind, count, oldest, newest }) => {
-            osrs_sync::retention::pruned_text(&label(account), *kind, *count, *oldest, *newest)
-        }
-        Some(Subject::PruneSkipped { account, kind }) => format!(
-            "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
-            label(account),
-            kind.file_name()
-        ),
-        Some(Subject::Restored { account, files, at }) => format!(
-            "{}: restored {} from {} to current/{}/. Push to put them in the game.",
-            label(account),
-            files.join(", "),
-            osrs_sync::shown_time(*at),
-            account.key()
-        ),
+        Some(s) => s.text(base, label),
         None => l.text.clone(),
     }
-}
-
-/// "a", "a and b", "a, b and c".
-fn and_list(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
-/// The line of a restore into `a`'s copy (called `name`) that stopped at `file` after
-/// writing `done`; `backups` are the backups it made of the copy's files first.
-fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], backups: &[String]) -> String {
-    let mut t = format!("{name}: restore stopped at {file}");
-    if !done.is_empty() {
-        t.push_str(&format!("; restored {}", done.join(", ")));
-    }
-    if backups.is_empty() {
-        t.push_str(". The copy had none of these files before.");
-    } else {
-        t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
-    }
-    t.push_str(" Don't push until this is fixed.");
-    t
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use osrs_sync::{FileKind, Layout, MemFs, Place, PushSource, Report};
+    use osrs_sync::{FileKind, Layout, MemFs, Place, PushSource, Report, Subject};
 
     const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
 
@@ -155,13 +59,17 @@ mod tests {
     fn restore_stopped_line_names_what_was_written_and_the_backups() {
         let a = AccountId::new(Place::U0, "42");
         let (done, backups) = (vec!["entryswaps.dat".to_owned()], vec!["entryswaps_20261203_100000.dat".to_owned()]);
+        let restore_stopped_text = |file: &str, done: &[String], backups: &[String]| {
+            let subject = Subject::RestoreStopped { account: a.clone(), file: file.into(), done: done.to_vec(), backups: backups.to_vec() };
+            line_text(&ReportLine { ok: false, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "X".into())
+        };
         assert_eq!(
-            restore_stopped_text("X", &a, "entryswapsalt.dat", &done, &backups),
+            restore_stopped_text("entryswapsalt.dat", &done, &backups),
             "X: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/u0-42/ (entryswaps_20261203_100000.dat). Don't push until this is fixed."
         );
         // Nothing to back up: it says so instead.
         assert_eq!(
-            restore_stopped_text("X", &a, "entryswaps.dat", &[], &[]),
+            restore_stopped_text("entryswaps.dat", &[], &[]),
             "X: restore stopped at entryswaps.dat. The copy had none of these files before. Don't push until this is fixed."
         );
     }
@@ -204,16 +112,6 @@ mod tests {
         assert_eq!(line(true, true, true), "N: deleted users/42/, current/u0-42/ and osrs_backups/u0-42/");
         assert_eq!(line(false, true, false), "N: deleted current/u0-42/");
         assert_eq!(line(false, false, false), "N: taken off the removed accounts");
-    }
-
-    #[test]
-    fn rel_to_strips_sync_dir() {
-        let b = Path::new(SYNC);
-        let p = Path::new(SYNC).join("osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
-        assert_eq!(rel_to(b, &p), "osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
-        let outside = Path::new("/data/user/10/com.jagex.oldscape.android/files/entryswaps.dat");
-        assert_eq!(rel_to(b, outside), outside.display().to_string());
-        assert_eq!(rel_to(b, Path::new("/storage/emulated/0/Documents/bankstander2/x.dat")), "/storage/emulated/0/Documents/bankstander2/x.dat");
     }
 
     fn fixture() -> Vec<AccountId> {

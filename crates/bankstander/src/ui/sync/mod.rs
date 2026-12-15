@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, vec2, RichText};
 use osrs_sync::retention::{self, Keep};
-use osrs_sync::{AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, ReportLine, SaveTarget, StatusRow, Subject};
+use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, SaveTarget, StatusRow, Subject};
 
 // What a check before Pull or Push found (`drafts::Found` is the start-up draft's).
 use osrs_sync::Found as Checked;
@@ -33,7 +33,7 @@ mod report;
 
 use dialogs::{backups_part, delete_row, BackupsDialog, DeleteDialog, DeletePart, PushDialog, RetentionAsk};
 pub(crate) use report::line_text;
-use report::{refusal_line, rel_to};
+use report::refusal_line;
 
 /// Runs kept in the log, newest first.
 const LOG_LEN: usize = 12;
@@ -600,7 +600,7 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
         Ok(built) => {
             for (face, ttf) in built {
                 let text = format!("Built {}.ttf ({} KB)", face.file_stem(), ttf.len().div_ceil(1024));
-                report.lines.push(ReportLine { ok: true, text, subject: None });
+                report.ok(text);
             }
         }
         Err(e) => {
@@ -610,7 +610,7 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
             } else {
                 "Some font files were already replaced; the fonts in use are unchanged until a restart. Refresh again."
             };
-            report.lines.push(ReportLine { ok: true, text: after.into(), subject: None });
+            report.ok(after);
         }
     }
     Job::Fonts(Run { title: "Refresh fonts".into(), at: stamp(), base: dir, result: Ok(report) }, result.ok())
@@ -1325,7 +1325,6 @@ impl SyncScreen {
         let title = format!("{verb} {name}");
         self.names_next = false;
         self.start(ctx, busy, move |fs| {
-            let line = |ok: bool, text: String| ReportLine { ok, text, subject: None };
             let run = |report: Report| Run { title: title.clone(), at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
             // Bringing back reads the setting strictly, for its check and its confirm alike: a
             // setting that can't be read is no reason to skip the confirm (the next run might
@@ -1360,9 +1359,14 @@ impl SyncScreen {
             };
             let now_removed = remove && result.is_ok();
             let report = match result {
-                Ok(()) if remove => Report { lines: vec![line(true, format!("{name} is removed. Nothing was deleted."))], ..Default::default() },
+                Ok(()) if remove => {
+                    let mut r = Report::default();
+                    r.ok(format!("{name} is removed. Nothing was deleted."));
+                    r
+                }
                 Ok(()) => {
-                    let mut r = Report { lines: vec![line(true, format!("{name} is back."))], ..Default::default() };
+                    let mut r = Report::default();
+                    r.ok(format!("{name} is back."));
                     let shown = confirmed.unwrap_or_default();
                     retention::delete_listed(fs, &l, keep, retention::Scope::Account(&a), &shown, &mut r);
                     r
@@ -1498,7 +1502,7 @@ impl SyncScreen {
                                 self.drafts.refresh();
                                 let text = format!("{}: {EDITED_WHILE_SAVING}", self.describe(&w.session.source, &w.layout, true));
                                 if let Ok(rep) = &mut run.result {
-                                    rep.lines.push(ReportLine { ok: true, text, subject: None });
+                                    rep.ok(text);
                                 }
                             }
                         }
@@ -1562,7 +1566,7 @@ impl SyncScreen {
                     Some(_) if open.is_some() => {
                         if let Ok(rep) = &mut run.result {
                             let text = format!("{}: {NOT_RELOADED}", self.accounts.label(&a));
-                            rep.lines.push(ReportLine { ok: true, text, subject: None });
+                            rep.ok(text);
                         }
                     }
                     _ => {}
@@ -1668,7 +1672,7 @@ impl SyncScreen {
             _ => {
                 if let Ok(rep) = &mut run.result {
                     let text = format!("{}: {NOT_RELOADED_RUN}", self.describe(&w.session.source, &w.layout, true));
-                    rep.lines.push(ReportLine { ok: true, text, subject: None });
+                    rep.ok(text);
                 }
             }
         }

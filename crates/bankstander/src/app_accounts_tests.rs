@@ -42,7 +42,7 @@ pub(super) fn four_labels() -> Vec<String> {
 /// The u0 fixture's preferences2.dat with the account name `name`.
 pub(super) fn prefs_named(name: &str) -> Vec<u8> {
     let mut p = Prefs::parse(PREFS).unwrap();
-    p.set(osrs_sync::accounts::NAME_KEY, Value::Str(name.into()));
+    p.set(osrs_sync::NAME_KEY, Value::Str(name.into()));
     p.to_bytes().unwrap()
 }
 
@@ -206,8 +206,8 @@ fn push_confirm_lists_targets() {
             let got = fs.get(&game_file(&l, &t, k)).unwrap();
             if k == FileKind::Preferences2 {
                 // Each account keeps its own name.
-                assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::accounts::NAME_KEY).as_deref(), Some(LONG), "{t:?}");
-                assert_eq!(got, osrs_sync::accounts::with_name_of(&copy(k), Some(&prefs_named(LONG))).unwrap());
+                assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some(LONG), "{t:?}");
+                assert_eq!(got, osrs_sync::with_name_of(&copy(k), Some(&prefs_named(LONG))).unwrap());
             } else {
                 assert_eq!(got, copy(k), "{t:?} {k:?}");
             }
@@ -583,7 +583,7 @@ fn pushed_prefs(copy: &[u8], a: &AccountId, name: &str) -> Vec<u8> {
     if *a == AccountId::fixture(Place::U0) {
         return copy.to_vec();
     }
-    osrs_sync::accounts::with_name_of(copy, Some(&prefs_named(name))).unwrap()
+    osrs_sync::with_name_of(copy, Some(&prefs_named(name))).unwrap()
 }
 
 // ---- Delete a game account folder (Task 12l) ---------------------------------------
