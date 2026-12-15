@@ -382,7 +382,7 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
     let unreadable = |e: io::Error| format!("Could not read the backups: {}", why(&e));
     let accounts = match scope {
         Scope::All => {
-            let removed = crate::removed::try_read(fs, l).map_err(|e| format!("Could not read removed-accounts.txt: {}", why(&e)))?;
+            let removed = crate::removed::try_read(fs, l).map_err(|e| crate::removed::unread(&e))?;
             let mut accounts = Vec::new();
             for e in entries_strict(fs, &l.backups_root()).map_err(unreadable)? {
                 let Some(a) = AccountId::from_key(&e.name) else { continue };

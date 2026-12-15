@@ -1,12 +1,11 @@
-use crate::ops::{backup_round, ensure_current, unchanged};
-use crate::delete::copy_dir_to_delete;
-use crate::ops::current_label;
-use std::path::PathBuf;
 use crate::backup::BackupSet;
+use crate::delete::copy_dir_to_delete;
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
+use crate::ops::{backup_round, current_label, ensure_current, unchanged};
 use crate::report::{shown, why, End, Refused, Report, ReportLine, Subject, NO_ROOT};
 use chrono::{DateTime, Utc};
+use std::path::PathBuf;
 
 /// Checks that `set` is a set of `a`'s own backups: each file directly in
 /// `osrs_backups/<key>/`, named `<stem>_<timestamp>[_N].dat` for its kind and the set's

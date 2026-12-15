@@ -1,9 +1,9 @@
 mod accounts;
 mod backup;
+mod delete;
 mod fs;
 mod layout;
 mod ops;
-mod delete;
 pub mod removed;
 mod report;
 mod restore;
@@ -16,16 +16,16 @@ pub use accounts::{accounts_with_backups, accounts_with_copies, discover, displa
 #[cfg(any(test, feature = "testing"))]
 pub use accounts::{with_name_of, NAME_KEY};
 pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
+pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
-pub use rootfs::{RootFs, SU_TIMEOUT};
-pub use synced::{Conflict, Found, Side, Unchecked};
-pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
 pub use ops::{
-    force_close_game, pull, pull_pc, push, push_pc, pull_conflicts, push_conflicts, save_profile, status_for, PushSource, SaveTarget,
+    force_close_game, pull, pull_conflicts, pull_pc, push, push_conflicts, push_pc, save_profile, status_for, PushSource, SaveTarget,
     StatusRow,
 };
 pub use report::{rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
 pub use restore::restore;
+pub use rootfs::{RootFs, SU_TIMEOUT};
+pub use synced::{Conflict, Found, Side, Unchecked};

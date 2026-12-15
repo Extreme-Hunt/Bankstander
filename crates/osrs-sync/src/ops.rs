@@ -226,8 +226,9 @@ fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str
     true
 }
 
-/// One file synced by a pull or push: its kind, the hash of the game file now, and of
-/// the copy now (`None`: keep what the record says, a push from another account's copy).
+/// One file synced by a pull, push or save to the game: its kind, the hash of the game
+/// file now, and of the copy now (`None`: keep what the record says, a push from another
+/// account's copy).
 type SyncedNow = (FileKind, u64, Option<u64>);
 
 /// Brings `a`'s sync record in line with the files `done` synced, in one write. An account
@@ -488,16 +489,6 @@ fn push_to(
     }
     // Every copy is read first: one that looks damaged stops its target before anything
     // of it is written. One source's copies are read once for all its targets.
-    let read_copies = |from: &AccountId| -> Vec<(FileKind, PathBuf, Bytes)> {
-        FileKind::ALL
-            .iter()
-            .map(|k| {
-                let p = l.current_path(from, *k);
-                let d = read_if_there(fs, &p);
-                (*k, p, d)
-            })
-            .collect()
-    };
     let mut shared = None;
     for t in targets {
         let from = match src {
@@ -508,65 +499,30 @@ fn push_to(
         let label = format!("{} client", t.key());
         let backup_dir = l.backup_dir_for(t);
         let own;
-        let srcs: &Vec<(FileKind, PathBuf, Bytes)> = match src {
-            PushSource::From(_) => shared.get_or_insert_with(|| read_copies(from)),
+        let srcs: &Copies = match src {
+            PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from)),
             PushSource::Each => {
-                own = read_copies(from);
+                own = read_copies(fs, l, from);
                 &own
             }
         };
-        // Every copy read and none damaged, or the first that isn't.
-        let read: Result<Vec<_>, _> = srcs
-            .iter()
-            .map(|(k, p, d)| match d {
-                Err(e) => Err((p, format!("could not be read: {}", why(e)))),
-                Ok(Some(d)) => match damaged(*k, d) {
-                    Some(how) => Err((p, format!("looks damaged ({how})"))),
-                    None => Ok((*k, p, Some(d))),
-                },
-                Ok(None) => Ok((*k, p, None)),
-            })
-            .collect();
-        let srcs = match read {
+        let srcs = match push_data(fs, &base, t, from, srcs) {
             Ok(srcs) => srcs,
-            Err((p, how)) => {
-                rep.fail(format!("{}: nothing pushed: the copy {} {how}", t.key(), shown(p)));
+            Err(line) => {
+                rep.fail(line);
                 continue;
             }
         };
-        // Another account's preferences2.dat keeps this account's own name: worked out
-        // before anything is written, so a name that can't be read stops the whole account.
-        let mut renamed: Option<Vec<u8>> = None;
-        let prefs_copy = srcs.iter().find(|(k, _, _)| *k == FileKind::Preferences2);
-        if let (Some((_, p, Some(data))), true) = (prefs_copy, from != t) {
-            let dst = base.join(FileKind::Preferences2.file_name());
-            let target = match fs.read(&dst) {
-                Ok(b) => Some(b),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => {
-                    rep.fail(format!("{}: nothing pushed: could not read {} for its account name: {}", t.key(), shown(&dst), why(&e)));
-                    continue;
-                }
-            };
-            match with_name_of(data, target.as_deref()) {
-                Ok(d) => renamed = Some(d),
-                Err(e) => {
-                    rep.fail(format!("{}: nothing pushed: could not keep the account name of {} or {}: {e}", t.key(), shown(&dst), shown(p)));
-                    continue;
-                }
-            }
-        }
         let dsts: Vec<PathBuf> = FileKind::ALL.iter().map(|k| base.join(k.file_name())).collect();
         let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
         let mut done: Vec<SyncedNow> = Vec::new();
         for (kind, src, data) in srcs {
-            let src = src.clone();
             let dst = base.join(kind.file_name());
             // Only a target that is surely missing is created; one whose check failed is
             // written over, if at all, only after a backup, which then fails first.
             let missing = matches!(fs.info(&dst), Ok(None));
             let data = match data {
-                Some(d) => d.clone(),
+                Some(d) => d,
                 None if missing => {
                     skipped(&mut rep, t, kind);
                     continue;
@@ -581,10 +537,6 @@ fn push_to(
                     continue;
                 }
             };
-            let data = match (kind, &renamed) {
-                (FileKind::Preferences2, Some(d)) => d.clone(),
-                _ => data,
-            };
             let ends = (End::Copy { account: from.clone(), path: src.clone() }, End::Game { account: t.clone(), name: kind.file_name().into() });
             if put(fs, ends, &dst, &data, &label, &l.sync_dir, bk, now, &mut rep, missing) {
                 // Another account's copy leaves this account's own copy as it was.
@@ -595,6 +547,60 @@ fn push_to(
         record_synced(fs, l, t, &done, &mut rep);
     }
     Ok(rep)
+}
+
+/// One account's copies, read: each kind, its path and its bytes.
+type Copies = Vec<(FileKind, PathBuf, Bytes)>;
+
+/// `from`'s copies, read.
+fn read_copies(fs: &dyn Fs, l: &Layout, from: &AccountId) -> Copies {
+    FileKind::ALL
+        .iter()
+        .map(|k| {
+            let p = l.current_path(from, *k);
+            let d = read_if_there(fs, &p);
+            (*k, p, d)
+        })
+        .collect()
+}
+
+/// Each file a push writes: its kind, its copy's path and the bytes (`None`: no copy).
+type PushData = Vec<(FileKind, PathBuf, Option<Vec<u8>>)>;
+
+/// What a push of `srcs`, `from`'s copies, writes to `t`'s game folder `base`: each kind,
+/// its copy's path, and the bytes (`None`: no copy), another account's preferences2.dat
+/// with `t`'s own name. `Err` is the failed line of a target that gets nothing: a copy
+/// that can't be read or looks damaged, or an account name that can't be kept. Worked
+/// out before anything is written; the conflict check uses it too (see `push_conflicts`).
+fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &Copies) -> Result<PushData, String> {
+    let mut out = Vec::new();
+    for (k, p, d) in srcs {
+        let data = match d {
+            Err(e) => return Err(format!("{}: nothing pushed: the copy {} could not be read: {}", t.key(), shown(p), why(e))),
+            Ok(Some(d)) => match damaged(*k, d) {
+                Some(how) => return Err(format!("{}: nothing pushed: the copy {} looks damaged ({how})", t.key(), shown(p))),
+                None => Some(d.clone()),
+            },
+            Ok(None) => None,
+        };
+        out.push((*k, p.clone(), data));
+    }
+    // Another account's preferences2.dat keeps this account's own name, so a name that
+    // can't be read stops the whole account.
+    if from == t {
+        return Ok(out);
+    }
+    if let Some((_, p, Some(data))) = out.iter_mut().find(|(k, _, _)| *k == FileKind::Preferences2) {
+        let dst = base.join(FileKind::Preferences2.file_name());
+        let target = match fs.read(&dst) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{}: nothing pushed: could not read {} for its account name: {}", t.key(), shown(&dst), why(&e))),
+        };
+        *data = with_name_of(data, target.as_deref())
+            .map_err(|e| format!("{}: nothing pushed: could not keep the account name of {} or {}: {e}", t.key(), shown(&dst), shown(p)))?;
+    }
+    Ok(out)
 }
 
 /// Pushes working copies to the phone accounts `to` (see `PushSource`).
@@ -626,15 +632,17 @@ fn read_checked(fs: &dyn Fs, p: &Path, a: &AccountId, kind: FileKind, found: &mu
 /// The game files a push of `src` to `targets` would replace although they changed since
 /// the last sync: each whose game file differs from its recorded game hash and from what
 /// the push would write (see `synced`). A file without a record line, an account with no
-/// usable record, and a file the push would not write (no copy, or a copy it would refuse:
-/// unreadable or damaged) are never flagged. A game file that can't be read is listed as
-/// not checked (`Found::unchecked`). Reads only; refused without root.
+/// usable record, a file the push would not write (no copy), and every file of a target
+/// the push refuses as a whole (a copy unreadable or damaged, an account name that can't
+/// be kept: see `push_data`) are never flagged. A game file that can't be read is listed
+/// as not checked (`Found::unchecked`). Reads only; refused without root.
 pub fn push_conflicts(fs: &dyn Fs, l: &Layout, targets: &[AccountId], src: &PushSource) -> Result<Found, Refused> {
     if !fs.root_ok() {
         return Err(Refused::NoRoot);
     }
     let mut found = Found::default();
     let mut seen: Vec<&AccountId> = Vec::new();
+    let mut shared = None;
     for t in targets {
         if seen.contains(&t) {
             continue;
@@ -646,24 +654,25 @@ pub fn push_conflicts(fs: &dyn Fs, l: &Layout, targets: &[AccountId], src: &Push
             PushSource::From(a) => a,
         };
         let record = crate::synced::read(fs, l, t);
-        for kind in FileKind::ALL {
+        if record.is_empty() {
+            continue;
+        }
+        let own;
+        let srcs: &Copies = match src {
+            PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from)),
+            PushSource::Each => {
+                own = read_copies(fs, l, from);
+                &own
+            }
+        };
+        let Ok(data) = push_data(fs, &base, t, from, srcs) else { continue };
+        for (kind, _, data) in data {
             let Some(was) = record.get(&kind) else { continue };
+            let Some(data) = data else { continue };
             let Ok(Some(game)) = read_checked(fs, &base.join(kind.file_name()), t, kind, &mut found) else { continue };
             if content_hash(&game) == was.game {
                 continue;
             }
-            let Ok(Some(copy)) = read_if_there(fs, &l.current_path(from, kind)) else { continue };
-            if damaged(kind, &copy).is_some() {
-                continue;
-            }
-            // Another account's preferences2.dat keeps this account's name (see `push_to`).
-            let data = match (kind, from != t) {
-                (FileKind::Preferences2, true) => match with_name_of(&copy, Some(&game)) {
-                    Ok(d) => d,
-                    Err(_) => continue,
-                },
-                _ => copy,
-            };
             if data != game {
                 found.conflicts.push(Conflict { account: t.clone(), kind, side: Side::Game });
             }
@@ -685,7 +694,7 @@ pub fn pull_conflicts(fs: &dyn Fs, l: &Layout, pc: bool) -> Result<Found, Refuse
     if !fs.root_ok() {
         return Err(Refused::NoRoot);
     }
-    let removed = crate::removed::try_read(fs, l).map_err(|e| Refused::CheckFailed(format!("Could not read removed-accounts.txt: {}", why(&e))))?;
+    let removed = crate::removed::try_read(fs, l).map_err(|e| Refused::CheckFailed(crate::removed::unread(&e)))?;
     let accounts = discover(fs, l).accounts.into_iter().filter(|a| (a.place == Place::Pc) == pc && !removed.contains(a));
     let mut found = Found::default();
     for a in accounts {
@@ -708,7 +717,9 @@ pub fn pull_conflicts(fs: &dyn Fs, l: &Layout, pc: bool) -> Result<Found, Refuse
 
 /// Writes the edited `files` to `target`, backing up each file it overwrites; a file that
 /// already holds its bytes is left alone ("Unchanged"). A game target also brings its
-/// copy in `current/<key>/` in line. Refused, with nothing written, without root
+/// copy in `current/<key>/` in line, and each file whose game file and copy both end up
+/// holding the saved bytes gets its sync record line (see `synced`); a save to a folder
+/// leaves the record alone. Refused, with nothing written, without root
 /// (`NoRoot`) and while the game runs (`GameRunning`) for a game target or a folder that
 /// is a PC client account folder (see `Layout::is_pc_account_dir`). Backup retention
 /// prunes afterwards (see `retention::after`).
@@ -761,6 +772,12 @@ fn save_files(
             let Some(bk_copy) = backup_round(fs, &backup_dir, &copies, now, bk.round + 1, &mut rep) else { return Ok(rep) };
             let mut cur_ready = None;
             let mirror_label = current_label(a);
+            // The files whose game file and copy both hold what was saved.
+            let mut done: Vec<SyncedNow> = Vec::new();
+            let both = |kind: &FileKind, data: &[u8]| {
+                let h = content_hash(data);
+                (*kind, h, Some(h))
+            };
             for (kind, data) in files {
                 let dst = base.join(kind.file_name());
                 let mirror = l.current_path(a, *kind);
@@ -771,10 +788,14 @@ fn save_files(
                     // An earlier save may have written the game file but not the copy: an
                     // account with copies gets this one brought in line.
                     match fs.is_dir(&l.current_copies(a)) {
-                        Ok(true) if !unchanged(fs, &mirror, data) => {
-                            write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep);
+                        Ok(true) => {
+                            if unchanged(fs, &mirror, data)
+                                || write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep)
+                            {
+                                done.push(both(kind, data));
+                            }
                         }
-                        Ok(_) => {}
+                        Ok(false) => {}
                         Err(e) => rep.fail(format!("Could not check {}, so its copy was not brought in line: {}", shown(&l.current_copies(a)), why(&e))),
                     }
                     continue;
@@ -786,8 +807,11 @@ fn save_files(
                 if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, &mut rep)) {
                     continue;
                 }
-                write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep);
+                if write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep) {
+                    done.push(both(kind, data));
+                }
             }
+            record_synced(fs, l, a, &done, &mut rep);
         }
     }
     Ok(rep)
@@ -2298,6 +2322,41 @@ pub(crate) mod tests {
         assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty());
     }
 
+    /// A target Push refuses as a whole (a copy unreadable or damaged, a name that can't be
+    /// kept) gets nothing written, so the check names none of its files either.
+    #[test]
+    fn push_conflicts_skip_a_target_push_refuses() {
+        let k = FileKind::EntrySwaps;
+        let (fs, l) = seeded();
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
+        let want = vec![conflict(a(), k, Side::Game)];
+        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts, want);
+        // Another of its copies looks damaged.
+        let alt = cur_file(&l, &a(), FileKind::EntrySwapsAlt);
+        fs.put(&alt, b"1\ncut sh");
+        assert!(push(&fs, &l, &PushSource::Each, &[a()], now() + chrono::Duration::minutes(1)).unwrap().op_failures() > 0);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n", "refused: nothing written");
+        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().is_empty());
+        // ... or can't be read.
+        fs.put(&alt, &bytes("game", &a(), FileKind::EntrySwapsAlt));
+        fs.fail_reads_under(&alt);
+        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().is_empty());
+        // Another account's preferences2.dat can't keep this account's name: its own
+        // preferences2.dat is not in the known format.
+        let (fs, l) = seeded();
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
+        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts, want);
+        fs.put(&game_file(&l, &a(), FileKind::Preferences2), b"junk");
+        assert!(push(&fs, &l, &PushSource::From(b()), &[a()], now() + chrono::Duration::minutes(1)).unwrap().op_failures() > 0);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n", "refused: nothing written");
+        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().is_empty());
+        // The other targets are still checked.
+        fs.put(&game_file(&l, &c(), k), b"1\nplayed\n");
+        assert_eq!(push_conflicts(&fs, &l, &[a(), c()], &PushSource::From(b())).unwrap().conflicts, vec![conflict(c(), k, Side::Game)]);
+    }
+
     #[test]
     fn pull_then_copy_save_flags_pull() {
         let (fs, l) = seeded();
@@ -2481,6 +2540,58 @@ pub(crate) mod tests {
         assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwaps).unwrap(), before, "not written: its line stays");
         let h = hex(&bytes("played", &a(), FileKind::Preferences2));
         assert_eq!(recorded(&fs, &l, &a(), FileKind::Preferences2), Some((h.clone(), h)), "written: its line follows");
+    }
+
+    /// A Save to the game leaves the game file and its copy both holding the saved bytes:
+    /// their line says so, so a game that writes the file again after the save is no reason
+    /// for Pull to warn (the copy is as saved), but is for Push (the game changed since).
+    #[test]
+    fn save_to_the_game_records_the_sync() {
+        let (fs, l) = seeded();
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        let k = FileKind::EntrySwaps;
+        let saved = b"1\nsaved\n".to_vec();
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
+        let alt = hex(&bytes("game", &a(), FileKind::EntrySwapsAlt));
+        assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwapsAlt), Some((alt.clone(), alt)), "files not saved keep their line");
+        // The game writes the file again after the save.
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
+        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty(), "the copy is as saved");
+        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts, vec![conflict(a(), k, Side::Game)]);
+        // An unchanged game file whose copy is brought in line gets its line too.
+        let (fs, l) = seeded();
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        fs.put(&game_file(&l, &a(), k), &saved);
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
+    }
+
+    /// A Save whose game file or copy couldn't be written keeps that file's old line, and a
+    /// Save to a folder of copies (the editor's own edits) leaves the record alone.
+    #[test]
+    fn a_save_that_did_not_reach_both_keeps_the_old_record_line() {
+        let k = FileKind::EntrySwaps;
+        let saved = b"1\nsaved\n".to_vec();
+        for blocked in [true, false] {
+            let (fs, l) = seeded();
+            assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+            let before = record_of(&fs, &l, &a()).unwrap();
+            let fail = if blocked { game_file(&l, &a(), k) } else { cur_file(&l, &a(), k) };
+            fs.fail_writes_under(&fail);
+            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
+            assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
+            assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "game written: {}", !blocked);
+        }
+        let (fs, l) = seeded();
+        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        let before = record_of(&fs, &l, &a()).unwrap();
+        let rep = save_profile(&fs, &l, &SaveTarget::current(&l, &a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), saved);
+        assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "a save to the copies is an edit the warnings protect");
     }
 
     /// A record that can't be read is not written over with one run's lines: it stays,

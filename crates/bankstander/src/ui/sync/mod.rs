@@ -860,7 +860,7 @@ impl SyncScreen {
             let removed_set = if has_sync_dir {
                 removed::try_read(fs, &l).unwrap_or_else(|e| {
                     // Shown, and every account is listed meanwhile; Pull and Push refuse to run.
-                    problems.push(format!("Could not read removed-accounts.txt: {e}"));
+                    problems.push(removed::unread(&e));
                     Default::default()
                 })
             } else {

@@ -17,6 +17,7 @@ bankstander/
 ├── backup-retention.txt   Keep backups choice (absent: keep every backup)
 ├── current/          working copies: pull writes, push reads
 │   └── <place>-<id>/     entryswaps.dat  entryswapsalt.dat  preferences2.dat
+│       └── synced.txt    sync record: file hashes after the last Pull, Push or Save to the game
 └── osrs_backups/     timestamped old versions, safe to prune; Backups… restores them
     └── <place>-<id>/
 ```

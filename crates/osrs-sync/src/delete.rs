@@ -1,9 +1,8 @@
-use crate::ops::{current_label, ensure_closed};
 use crate::accounts::discover;
-use crate::layout::is_account_id;
-use crate::report::{shown, why, Refused, Report, ReportLine, Subject};
 use crate::fs::Fs;
-use crate::layout::{AccountId, Layout};
+use crate::layout::{is_account_id, AccountId, Layout};
+use crate::ops::{current_label, ensure_closed};
+use crate::report::{shown, why, Refused, Report, ReportLine, Subject};
 use std::path::{Path, PathBuf};
 
 /// Whether `root` is a folder path without `.` or `..` names (and not empty).
@@ -148,7 +147,7 @@ pub fn delete_plan(fs: &dyn Fs, l: &Layout, a: &AccountId, phone: bool) -> Resul
     let folders = folders_to_delete(l, a, DeleteParts { game: here, copy: true, backups: true })?;
     let [game, copy, backups] = existing(fs, l, a, folders).map_err(Refused::CheckFailed)?;
     let listed = crate::removed::try_read(fs, l)
-        .map_err(|e| Refused::CheckFailed(format!("Could not read removed-accounts.txt: {}", why(&e))))?
+        .map_err(|e| Refused::CheckFailed(crate::removed::unread(&e)))?
         .contains(a);
     Ok(DeletePlan { account: a.clone(), game, copy, backups, listed })
 }

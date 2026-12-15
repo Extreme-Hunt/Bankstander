@@ -1,8 +1,10 @@
 //! The sync record: per account, the content hash of each game file and of its copy as
-//! they were after the last Pull or Push of that file, in `current/<key>/synced.txt`. Push
-//! and Pull read it to warn before they replace changes made since (see
-//! `ops::push_conflicts` and `ops::pull_conflicts`). Save and Restore leave it alone: their
-//! edits are what the warnings protect.
+//! they were after the last Pull, Push or Save to the game of that file, in
+//! `current/<key>/synced.txt`. Push and Pull read it to warn before they replace changes
+//! made since (see `ops::push_conflicts` and `ops::pull_conflicts`). A Save to the game
+//! writes the line of each file whose game file and copy both hold the saved bytes after
+//! it. A Save to a folder of copies and Restore leave it alone: their edits are what the
+//! warnings protect.
 //!
 //! One line per file: `<file name> <game hash> <copy hash>`, each hash 16 hex digits, or
 //! `-` for a copy hash not known (a push from another account's copy to an account

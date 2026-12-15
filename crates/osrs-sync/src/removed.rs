@@ -13,7 +13,7 @@ use std::path::PathBuf;
 
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
-use crate::report::{Report, ReportLine, Subject, NO_ROOT};
+use crate::report::{why, Report, ReportLine, Subject, NO_ROOT};
 use crate::retention::{self, Backup, Keep, Scope};
 
 /// Where the removed keys are kept, or `None` when no sync folder is known (the desktop
@@ -133,6 +133,12 @@ pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[Pa
     BringBack::Done(r)
 }
 
+/// The line for a removed list that couldn't be read: "Could not read
+/// removed-accounts.txt: <why>".
+pub fn unread(e: &io::Error) -> String {
+    format!("Could not read removed-accounts.txt: {}", why(e))
+}
+
 /// The failed line of a removed list that couldn't be read or written.
 fn unwritten(e: &io::Error) -> String {
     format!("Could not write removed-accounts.txt: {e}")
@@ -146,6 +152,16 @@ mod tests {
 
     fn path(l: &Layout) -> String {
         norm(&l.sync_dir.join("removed-accounts.txt"))
+    }
+
+    /// A list that can't be read says why as every report line does: a phone that didn't
+    /// answer in time says so plainly.
+    #[test]
+    fn unread_says_why_plainly() {
+        let e = io::Error::new(io::ErrorKind::TimedOut, "su did not answer within 30 s");
+        assert_eq!(unread(&e), "Could not read removed-accounts.txt: root access did not answer in time; tap Check again");
+        let e = io::Error::new(io::ErrorKind::PermissionDenied, "blocked");
+        assert_eq!(unread(&e), "Could not read removed-accounts.txt: blocked");
     }
 
     #[test]

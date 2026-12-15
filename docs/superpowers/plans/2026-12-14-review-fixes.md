@@ -73,7 +73,7 @@ Behaviour the specs fix must not change unless a task says so. A task that chang
   - Files are `drafts/<16 hex of hash(source)>.bin`, plus the legacy `draft.bin`, read once.
   - At start, the drafts are offered one after another, oldest first. Cancel keeps all that remain.
   - A new draft replaces only its own source's draft. Save and Discard remove only their source's draft.
-- **Desktop close during a job (M5):** cancel the close, show "Waiting for <op> to finish…", and close when the job ends. No question.
+- **Desktop close during a job (M5):** cancel the close, show "Waiting for <op> to finish…", and close when the job ends. No question. (superseded: the note became "Will close when this finishes: <label>", the job's busy line as <label>; see the spec addendum, T9.)
 - **M15 (two ways to report missing root):** not unified; it needs a UX decision. Document the two forms on `Refused::NoRoot` (T13).
 - **Out of scope:**
   - Needs a device or user check: M14 (per-device prefs records), M18 (fontScale).
@@ -283,7 +283,7 @@ Behaviour the specs fix must not change unless a task says so. A task that chang
   - `close_while_busy_waits_then_closes` (kittest): close requested during a gated job → `CancelClose` and the note are shown; open the gate → the viewport closes.
   - Logger tests on a temp dir: writes Info and above; rotates to `log.old.txt` past 1 MB; never panics on an unwritable dir.
 - [ ] **Step 2:** Implement:
-  - The M5 ruling.
+  - The M5 ruling. (superseded wording: "Will close when this finishes: <label>", not "Waiting for <op> to finish…".)
   - A small `log::Log` impl (no new dependency) writing to `<desktop data dir>/log.txt`, the same base folder as desktop drafts. Installed only on desktop.
   - Add `"accesskit"` to the `cfg(not(target_os = "android"))` eframe features, and check `cargo tree` shows `accesskit_windows`.
   - Regenerate the notices, and adjust `about.toml` only if a new licence appears (report it).

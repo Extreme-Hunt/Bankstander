@@ -255,9 +255,12 @@ fn parse_ls(out: &str) -> Vec<String> {
 /// (`stat` doesn't follow a link: a symlink says so). A name can't hold a `/`, so a name
 /// with a newline can't break a record (see [`parse_entries`]). A missing `dir` says
 /// [`NOT_FOUND`] (see `missing_check`); `dir` not a folder, or an entry `stat` can't
-/// check, fails the script: an error, never an entry left out.
+/// check, fails the script: an error, never an entry left out. Each call gets its pattern
+/// first: a pattern that matches nothing stays as itself, the one argument left out
+/// (when nothing by that name exists); a lone entry under another name always goes to
+/// `stat`, so one whose check fails is an error too.
 ///
-/// Builtins used: `cd`, `[`, `return`, `exit`, a shell function (its own `$@`, so the
+/// Builtins used: `cd`, `[`, `shift`, `return`, `exit`, a shell function (its own `$@`, so the
 /// names are never copied per file); external (toybox on the phone): `stat` and `printf`,
 /// at most three of each per listing.
 fn list_entries_script(dir: &Path) -> String {
@@ -265,9 +268,9 @@ fn list_entries_script(dir: &Path) -> String {
     let d = q(dir);
     format!(
         "{g}{}cd -- {d} || exit 1; \
-         __osrs_ls() {{ if [ $# -eq 1 ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
+         __osrs_ls() {{ p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
          printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }}; \
-         __osrs_ls * && __osrs_ls .[!.]* && __osrs_ls ..?*",
+         __osrs_ls '*' * && __osrs_ls '.[!.]*' .[!.]* && __osrs_ls '..?*' ..?*",
         missing_check(&d)
     )
 }
@@ -1957,6 +1960,9 @@ mod tests {
         assert!(interpret_list_entries(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
     }
 
+    /// The listing script's last line: each pattern, then what it matched.
+    const LS_CALLS: &str = "__osrs_ls '*' * && __osrs_ls '.[!.]*' .[!.]* && __osrs_ls '..?*' ..?*";
+
     /// One script lists the folder: the symlink guard first, the folder quoted, hidden
     /// names included, no per-file loop, and one `stat` (which never follows a link) per
     /// group of names.
@@ -1966,7 +1972,10 @@ mod tests {
         let s = list_entries_script(p);
         assert!(s.starts_with(&no_symlinks(&path_str(p))), "{s}");
         assert!(s.contains(&format!("cd -- {} || exit 1; ", q(p))), "{s}");
-        assert!(s.ends_with("__osrs_ls * && __osrs_ls .[!.]* && __osrs_ls ..?*"), "{s}");
+        assert!(s.ends_with(LS_CALLS), "{s}");
+        // A lone argument is left out only when it is its pattern, unmatched: a lone entry
+        // whose check fails is then an error from `stat`, never an entry left out.
+        assert!(s.contains("__osrs_ls() { p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; "), "{s}");
         assert!(s.contains("printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }; "), "{s}");
         let after_guard = &s[no_symlinks(&path_str(p)).len()..];
         assert!(!after_guard.contains("stat -L") && !after_guard.contains("for "), "no per-file loop: {s}");
@@ -1995,7 +2004,7 @@ mod tests {
         let root = format!("/tmp/osrs-sync-entries-{}", std::process::id());
         let dir = format!("{root}/it's a dir");
         let made = sh(&format!(
-            "mkdir -p {d}/sub {d}/empty && cd {d} && printf 12345 > 'a b.dat' && : > .tmp && printf 1 > ..x && printf 22 > \"it's\" && printf 333 > -n && printf 4444 > '*'",
+            "mkdir -p {d}/sub {d}/empty && cd {d} && printf 12345 > 'a b.dat' && : > .tmp && printf 1 > ..x && printf 22 > \"it's\" && printf 333 > -n && printf 4444 > '*' && mkdir lone && printf 1 > 'lone/*'",
             d = sh_quote(&dir)
         ));
         assert!(made.0, "{}", made.2);
@@ -2007,6 +2016,7 @@ mod tests {
             entry("a b.dat", EntryKind::File, 5),
             entry("empty", EntryKind::Dir, 0),
             entry("it's", EntryKind::File, 2),
+            entry("lone", EntryKind::Dir, 0),
             entry("sub", EntryKind::Dir, 0),
         ];
         // A newline in a name (if the file system takes one) stays in that name.
@@ -2032,6 +2042,13 @@ mod tests {
             let e = list(&format!("{dir}/a b.dat")).unwrap_err();
             assert_ne!(e.kind(), std::io::ErrorKind::NotFound, "{shell}: a file is not a folder: {e}");
             assert_ne!(list(&format!("{dir}/a b.dat/x")).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}: through a file");
+            // A lone entry named like its pattern is listed.
+            assert_eq!(list(&format!("{dir}/lone")).unwrap(), vec![entry("*", EntryKind::File, 1)], "{shell}");
+            // A lone entry whose check fails is an error, never left out. A real one needs
+            // EIO or SELinux; one gone between the glob and the check stands in for it.
+            let script = list_entries_script(Path::new(&format!("{dir}/empty")));
+            let (ok, out, err) = run(shell, &script.replace(LS_CALLS, "__osrs_ls '*' gone"));
+            assert!(interpret_list_entries(ok, &out, &err).is_err(), "{shell}: {ok} {err}");
         }
         // The same through one root shell session.
         let (launch, shells) = sh_shells();
