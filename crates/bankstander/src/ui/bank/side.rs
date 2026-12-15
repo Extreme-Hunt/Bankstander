@@ -2,7 +2,7 @@
 //! swaps panel; and the add dialog of "+ Add items".
 
 use eframe::egui::{self, RichText, Ui};
-use osrs_formats::{Category, SwapLine};
+use osrs_formats::SwapLine;
 use osrs_sync::FileKind;
 
 use super::{BankView, Op, PickFor, Side};
@@ -17,18 +17,13 @@ use crate::ui::theme::{self, label_style};
 use crate::ui::widgets::{self, ChipKind};
 
 /// A swap line shown in the bank swaps panel: a withdraw or deposit menu (also when
-/// its options are deprioritised, which makes `category()` say NPC/object).
+/// its options are deprioritised), by the same rule as one bank swap per kind.
 fn is_bank_line(l: &SwapLine) -> bool {
-    matches!(l.category(), Category::BankWithdraw | Category::BankDeposit)
-        || l.options.iter().any(|o| is_bank_option(o.trim_start_matches('-')))
+    st::bank_kind(&l.options).is_some()
 }
 
 /// The add dialog's hint, with an empty box.
 pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
-
-fn is_bank_option(o: &str) -> bool {
-    o.starts_with("Withdraw-") || o.starts_with("Deposit-")
-}
 
 /// The bank menus "+ New bank swap" makes a line for.
 const BANK_KINDS: [st::OptionsKind; 2] = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
@@ -40,7 +35,9 @@ fn other_option_note(text: &str, free: &[st::OptionsKind]) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    match st::bank_kind(&[text]) {
+    // A leading "-" would add the option deprioritised: not a left-click.
+    let kind = if text.starts_with('-') { None } else { st::bank_kind(&[text]) };
+    match kind {
         Some(k) if free.contains(&k) => None,
         Some(k) => Some(format!("This item already has a {} swap: edit it above.", st::bank_word(k))),
         None => Some(match free {
@@ -256,5 +253,9 @@ mod tests {
         assert!(is_bank_line(&l("Ranarr seed,-Withdraw-1,Withdraw-All")));
         assert!(is_bank_line(&l("Avantoe,Deposit-All")));
         assert!(!is_bank_line(&l("Ranarr seed,Plant,Use")));
+        assert!(!is_bank_line(&l("Bank deposit box,Deposit-box")), "not a bank amount");
+        let both = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
+        assert_eq!(other_option_note("Withdraw-14", &both), None);
+        assert!(other_option_note("-Withdraw-14", &both).is_some_and(|n| n.starts_with("Start with")));
     }
 }

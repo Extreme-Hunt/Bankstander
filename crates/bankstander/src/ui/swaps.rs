@@ -593,7 +593,10 @@ impl OptionList {
                 let w = ui.available_width().min(220.0);
                 text_input::field(ui, salt, &mut self.text, "Option name", w);
                 let text = self.text.trim();
-                note = st::unencodable_note(&self.text).or_else(|| (!text.is_empty()).then(|| refuse(text)).flatten());
+                note = st::unencodable_note(&self.text);
+                if note.is_none() && !text.is_empty() {
+                    note = refuse(text);
+                }
                 let ok = !text.is_empty() && !text.contains(',') && note.is_none();
                 if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
                     edit = Some(OptEdit::Add(text.to_owned()));

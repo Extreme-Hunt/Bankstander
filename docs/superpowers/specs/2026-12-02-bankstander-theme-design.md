@@ -286,11 +286,11 @@ User feedback on the phone:
 
 The owner: "ideally only 1 of each type should ever exist."
 
-- **The rule:** the editor never makes a second withdraw line, or a second deposit line, of a name. A line's kind is what `OptionsKind::of_line` says (a withdraw amount such as `Withdraw-14` makes it withdraw, else a deposit amount makes it deposit).
+- **The rule:** the editor never makes a second withdraw line, or a second deposit line, of a name (in any case: "ranarr weed" counts as "Ranarr weed"). The bank panel lists a line by the same rule (a withdraw or deposit amount, also deprioritised). A line's kind is what `OptionsKind::of_line` says (a withdraw amount such as `Withdraw-14` makes it withdraw, else a deposit amount makes it deposit).
 - **"+ New bank swap":** its chooser offers only the kinds the item has no line of yet: with a withdraw line, no `Withdraw-*` chips; with both, "+ New bank swap" is not shown. The hint above the lines is unchanged.
 - **"Other option":** Add is enabled only for a bank amount (the formats crate's `is_withdraw`/`is_deposit`, so `Withdraw-14` counts) of a kind the item has no line of. Otherwise Add is disabled and a note says why:
   - a kind the item has: "This item already has a withdraw swap: edit it above." (or "deposit");
-  - not a bank amount: "Start with Withdraw- or Deposit- and an amount, e.g. Withdraw-14.", or with one kind left "Start with Deposit- and an amount, e.g. Deposit-14." (or the withdraw form). Such text used to make a line the bank view didn't list.
+  - not a bank amount (a leading "-" included): "Start with Withdraw- or Deposit- and an amount, e.g. Withdraw-14.", or with one kind left "Start with Deposit- and an amount, e.g. Deposit-14." (or the withdraw form). Such text used to make a line the bank view didn't list.
 - **Edit:** a line's own menu is offered as before. Its "+ custom" refuses text that would switch the line to a kind another line of the name has: "This item already has a withdraw swap." (or "deposit").
 - **Swaps tab, "+ New swap":** with Withdraw or Deposit chosen for a name that has a line of that kind, "Add swap" is disabled and the panel says "<name> already has a withdraw swap: edit it in the list." (or "deposit") instead of the "already has N lines" note.
 - **Every edit:** an edit that would still add a second line of a kind (e.g. removing the option that made a line withdraw) is not applied.

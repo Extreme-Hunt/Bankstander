@@ -137,11 +137,12 @@ pub fn bank_word(kind: OptionsKind) -> &'static str {
     }
 }
 
-/// The bank menus `name` has a line of in `f`, leaving out line `except`.
+/// The bank menus `name` (any case) has a line of in `f`, leaving out line `except`.
 pub fn bank_kinds(f: &SwapFile, name: &str, except: Option<usize>) -> Vec<OptionsKind> {
+    let key = name_key(name);
     let mut out = Vec::new();
     for (i, l) in f.lines.iter().enumerate() {
-        if Some(i) == except || l.name != name.trim() {
+        if Some(i) == except || name_key(&l.name) != key {
             continue;
         }
         if let Some(k) = bank_kind(&l.options).filter(|k| !out.contains(k)) {
@@ -172,16 +173,16 @@ pub fn second_bank_line(f: &SwapFile, name: &str, options: &[String], changing: 
     bank_kinds(f, name, changing).contains(&kind).then_some(kind)
 }
 
-/// Does `after` have more withdraw (or deposit) lines of some name than `before`, and
-/// more than one? Then an edit made a second line of a kind, which the editor refuses
-/// (see [`second_bank_line`]).
+/// Does `after` have more withdraw (or deposit) lines of some name (any case) than
+/// `before`, and more than one? Then an edit made a second line of a kind, which the
+/// editor refuses (see [`second_bank_line`]).
 pub fn adds_second_bank_line(before: &SwapFile, after: &SwapFile) -> bool {
     use std::collections::HashMap;
-    fn counts(f: &SwapFile) -> HashMap<(&str, OptionsKind), usize> {
+    fn counts(f: &SwapFile) -> HashMap<(String, OptionsKind), usize> {
         let mut m = HashMap::new();
         for l in &f.lines {
             if let Some(k) = bank_kind(&l.options) {
-                *m.entry((l.name.as_str(), k)).or_insert(0) += 1;
+                *m.entry((name_key(&l.name), k)).or_insert(0) += 1;
             }
         }
         m
@@ -559,6 +560,12 @@ mod tests {
         add_option(&mut h, 0, "Placeholder".into());
         delete_line(&mut h, 3);
         assert!(!adds_second_bank_line(&f, &h));
+        // Names match in any case, as the game's menus key them.
+        assert_eq!(second_bank_line(&g, "coal", &o(&["Withdraw-5"]), None), Some(OptionsKind::BankWithdraw));
+        assert_eq!(bank_kinds(&g, " COAL", None).len(), 2);
+        let mut h = g.clone();
+        add_short_line(&mut h, "coal", o(&["Deposit-1"]));
+        assert!(adds_second_bank_line(&g, &h), "coal next to Coal");
     }
 
     #[test]
