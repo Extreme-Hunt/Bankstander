@@ -51,10 +51,13 @@ One-time setup (the first two steps once per PC, the rest per user):
 
 C code in the dependencies (`ring`) is compiled by the `gcc.exe` found on PATH, and
 GCC's own programs load their DLLs from PATH, so `C:\msys64\mingw64\bin` must be on
-it (on this PC it is, in the machine PATH): PowerShell and cmd then work as they are.
+PATH ahead of any other `gcc.exe` (llvm-mingw's, on this PC's user PATH, comes later:
+the machine PATH is searched first). PowerShell and cmd then work as they are.
 Git Bash puts its own `/mingw64/bin` first, whose older DLLs break GCC's `cc1.exe` (it
 exits without a message, and cc-rs reports "Compiler family detection failed"), so in
-Git Bash put MSYS2's first, per shell or in `~/.bashrc`:
+Git Bash put MSYS2's first, per shell or in `~/.bashrc`. On this PC `~/.bashrc` already
+does so (and adds cargo to PATH in MSYS2's own shells, which use the Windows home
+through `db_home: windows`):
 
 ```sh
 export PATH="/c/msys64/mingw64/bin:$PATH"

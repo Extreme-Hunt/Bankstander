@@ -128,9 +128,8 @@ wave.
   has one owner (`Subject::text`). Remove and Bring back moved out of the UI (T12–T14).
 
 **Not verified on this machine:** Visual Studio was uninstalled on 2026-12-14, so tests
-ran under the GNU toolchain (`--lib` plus the integration tests). Before merging, run
-`cargo apk check -p bankstander --lib` and `cargo test --workspace` with MSVC.
-*Update 2026-12-15:* MSVC is gone for good; the build moved to the GNU toolchain (MSYS2
+ran under the GNU toolchain (`--lib` plus the integration tests).
+*Update 2026-12-15:* done; MSVC is gone for good, and the build moved to the GNU toolchain (MSYS2
 GCC), where `cargo test --workspace`, clippy, `cargo apk check -p bankstander-android`
 and the signed APK all pass (`.superpowers/sdd/2026-12-15-windows-gnu/report.md`).
 

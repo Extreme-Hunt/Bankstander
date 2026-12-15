@@ -10,7 +10,7 @@ pub fn parse_target_sdk(manifest: &str) -> Result<u32, String> {
         .filter_map(|l| l.split_once('='))
         .find(|(k, _)| k.trim() == "target_sdk_version")
         .and_then(|(_, v)| v.trim().parse().ok())
-        .ok_or_else(|| "Cargo.toml has no numeric target_sdk_version".to_owned())
+        .ok_or_else(|| "bankstander-android's Cargo.toml has no numeric target_sdk_version".to_owned())
 }
 
 /// The SDK platform folder for `target_sdk`: exactly `android-<target_sdk>`, never a newer
