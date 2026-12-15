@@ -1,5 +1,9 @@
 # `cargo deny check` (run from the repo root): advisories, licenses, bans and sources.
 
+[graph]
+# The app ships for Windows and Android only: Linux-only crates (accesskit_unix, zbus) are never built.
+targets = ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu", "aarch64-linux-android"]
+
 [advisories]
 ignore = [
     # chrono is unmaintained. It is kept on purpose (review 2026-12-09, S6): only backup
