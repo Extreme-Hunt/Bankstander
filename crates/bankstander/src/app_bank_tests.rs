@@ -958,3 +958,32 @@ fn bank_panel_field_is_scrolled_above_the_keyboard() {
     let field_px = last_move.expect("the native field moved").field;
     assert!((field_px[3] as f32 / ppp - now.bottom()).abs() <= 1.0, "with the field: {field_px:?} vs {now:?}");
 }
+
+/// An item tapped before the new tag has a name: the error shows in the New tag panel, beside the
+/// field to fix, not up in the grid's header.
+#[test]
+fn new_tag_error_shows_in_the_panel() {
+    let mut h = bank_harness("bank-new-tag-error", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    tap_on(&mut h, "New tag", PointerButton::Primary);
+    h.run_steps(2);
+    let fields: Vec<_> = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).collect();
+    tap(&mut h, fields[1], PointerButton::Primary);
+    h.event(Event::Text("rake".into()));
+    h.run_steps(2);
+    tap_on(&mut h, "Rake", PointerButton::Primary);
+    h.run_steps(3);
+    let msg = "Type a name for the new tag first.";
+    assert_eq!(h.query_all_by_label(msg).count(), 1, "shown once");
+    let at = points(&h, h.get_by_label(msg).rect());
+    let field = points(&h, h.get_all_by_role(Role::TextInput).next().unwrap().rect());
+    let panel_left = field.left() - 20.0;
+    assert!(at.left() >= panel_left, "the error {at:?} is inside the side panel (field {field:?})");
+}
+
+#[test]
+fn bank_hint_line() {
+    let mut h = bank_harness("bank-hint", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    assert!(h.query_by_label("Tap an item for its bank swaps; hold or right-click a tag or item for more.").is_some());
+}

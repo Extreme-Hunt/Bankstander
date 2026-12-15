@@ -112,7 +112,7 @@ impl GroundView {
             } else {
                 format!("{} of {}", shown.len(), count_label(hidden.len(), "hidden name"))
             };
-            widgets::muted(ui, format!("{summary}. Hold or right-click a name for more."));
+            widgets::muted(ui, format!("{summary}. Hold or right-click a name to remove it."));
             ui.separator();
             if shown.is_empty() {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };

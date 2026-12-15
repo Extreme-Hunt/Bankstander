@@ -244,12 +244,15 @@ impl SwapsView {
     fn view(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
         let mut edit = None;
         // First, so the list is laid out above it, never under it.
-        widgets::action_bar(ui, "swaps-actions", |ui| {
-            let w = ui.available_width();
-            if widgets::primary_button_wide(ui, "+ New swap", w).clicked() {
-                self.new_swap.begin(self.state.category);
-            }
-        });
+        // Not while the panel is open: it has its own controls, and a second way in is clutter.
+        if !self.new_swap.open {
+            widgets::action_bar(ui, "swaps-actions", |ui| {
+                let w = ui.available_width();
+                if widgets::primary_button_wide(ui, "+ New swap", w).clicked() {
+                    self.new_swap.begin(self.state.category);
+                }
+            });
+        }
         let short = ui.available_height() < SHORT_VIEW;
         let margin = Margin { left: 10, right: 10, top: 4, bottom: 0 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
@@ -341,6 +344,8 @@ impl SwapsView {
 #[derive(Default)]
 struct NewSwap {
     open: bool,
+    /// Scroll the panel into view on its next frame (set when a name is picked).
+    reveal: bool,
     name: String,
     /// The add dialog that picks the name, while open.
     add: AddDialog,
@@ -377,7 +382,7 @@ impl NewSwap {
         let mut edit = None;
         let mut close = false;
         ui.add_space(6.0);
-        widgets::panel(ui, Some("New swap"), |ui| {
+        let panel = widgets::panel(ui, Some("New swap"), |ui| {
             ui.horizontal(|ui| {
                 if widgets::button(ui, "Close").clicked() {
                     close = true;
@@ -439,6 +444,10 @@ impl NewSwap {
                 *self = NewSwap::default();
             }
         });
+        // Once, on the frame it opens: it may have opened above where the list was scrolled to.
+        if std::mem::take(&mut self.reveal) {
+            ui.scroll_to_rect(panel.rect, Some(egui::Align::TOP));
+        }
         if close {
             *self = NewSwap::default();
         }
@@ -488,6 +497,7 @@ impl NewSwap {
             self.add = AddDialog::default();
             self.name = name;
             self.open = true;
+            self.reveal = true;
         }
     }
 }

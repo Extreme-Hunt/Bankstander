@@ -116,6 +116,9 @@ impl BankView {
             let w = ui.available_width();
             text_input::field(ui, "bank-new-tag", &mut self.new_tag_name, "Tag name", w);
             widgets::muted(ui, "Then tap an item for the tag's icon.");
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).color(theme::DANGER));
+            }
         }
         let id = self.picker.ui(ui, items)?;
         match f {

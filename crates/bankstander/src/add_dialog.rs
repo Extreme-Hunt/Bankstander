@@ -1,5 +1,5 @@
 //! The add dialog: a title, a text box with live typing, the results for what is typed
-//! (a sprite, the name, the id in muted text, a ✓ once added), then Clear and Done.
+//! (a sprite, the name, the id in muted text, a ✓ once added), then Clear search and Done.
 //! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
 //! close it (what was added stays added). With an empty box it shows a one-line hint.
 //!
@@ -219,7 +219,7 @@ impl AddDialog {
                 o.scroll_top = true;
             }
             ui.add_space(8.0);
-            let buttons = widgets::button_row_height(ui, &["Clear", "Done"], width);
+            let buttons = widgets::button_row_height(ui, &["Clear search", "Done"], width);
             let bottom = screen.bottom() - widgets::DIALOG_GAP - widgets::DIALOG_PAD - buttons - 10.0;
             let list_h = (bottom - ui.cursor().top()).max(48.0);
             let room = Rect::from_min_size(ui.cursor().min, vec2(width, list_h));
@@ -239,11 +239,14 @@ impl AddDialog {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
+                    if rows.len() >= picker::LIMIT {
+                        widgets::muted(ui, picker::LIMIT_NOTE);
+                    }
                 });
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if widgets::button(ui, "Clear").clicked() && !o.query.is_empty() {
+                if widgets::button(ui, "Clear search").clicked() && !o.query.is_empty() {
                     o.query.clear();
                     o.scroll_top = true;
                     events.push(AddEvent::Query(String::new()));

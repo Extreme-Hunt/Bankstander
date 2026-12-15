@@ -15,6 +15,8 @@ use crate::ui::widgets;
 
 /// Most results a search shows (the add dialog's limit too).
 pub const LIMIT: usize = 50;
+/// Shown under a result list that has [`LIMIT`] rows, so a cut-short list isn't taken for all matches.
+pub const LIMIT_NOTE: &str = "Showing the first 50 matches. Type more to narrow them down.";
 
 /// The item list and icons, as far as they have loaded.
 pub struct Items<'a> {
@@ -178,4 +180,14 @@ fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
         paint_row_text(ui, rect, slot.right() + 10.0, &name, &id.to_string(), false, hovered);
     }
     resp.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_note_names_the_limit() {
+        assert!(LIMIT_NOTE.contains(&LIMIT.to_string()));
+    }
 }

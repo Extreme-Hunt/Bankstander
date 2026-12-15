@@ -142,6 +142,11 @@ fn removing_the_last_option_deletes_the_line() {
 
 /// Taps "+ New swap" and picks `name` in its add dialog (the "Use “<name>”" row).
 pub(super) fn guided_add(h: &mut AppHarness, name: &str) {
+    // An open panel hides the button: close it to pick another name.
+    if has_button(h, "Close") {
+        tap_on(h, "Close", PointerButton::Primary);
+        h.run_steps(2);
+    }
     tap_on(h, "+ New swap", PointerButton::Primary);
     h.run_steps(3);
     super::add_tests::dialog_type(h, ADD_TITLE, name);
@@ -173,7 +178,7 @@ fn new_swap_opens_add_dialog_in_one_tap() {
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label("Add swap").is_none(), "Close hides the panel");
-    assert!(h.query_by_label("+ New swap").is_some(), "the button stays");
+    assert!(h.query_by_label("+ New swap").is_some(), "the button is back");
     tap_on(&mut h, "+ New swap", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "and opens the dialog again");
@@ -553,4 +558,27 @@ fn clear_button_absent_when_empty() {
     let h = swaps_harness("swaps-clear-absent", vec2(412.0, 915.0), None);
     assert!(h.get_all_by_role(Role::TextInput).next().is_some());
     assert!(h.query_by_label("Clear Search swaps").is_none());
+}
+
+/// The New swap panel opens in view however far the list was scrolled, and while it is open the
+/// action bar has no "+ New swap" (the panel's own controls replace it).
+#[test]
+fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
+    let mut h = swaps_harness("swaps-panel-in-view", vec2(360.0, 560.0), None);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.swaps_mut().unwrap().lines = (0..60).map(|i| SwapLine::from_csv(&format!("Zed {i:02},Use"))).collect();
+    h.run_steps(3);
+    let list = app(&h).swaps_view.list_rect_for_test();
+    h.hover_at(list.center());
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
+    h.run_steps(4);
+    guided_add(&mut h, "Zed 10");
+    h.run_steps(3);
+    let list = app(&h).swaps_view.list_rect_for_test();
+    let close = points(&h, h.query_all_by_role_and_label(Role::Button, "Close").last().expect("the panel is open").rect());
+    assert!(list.contains_rect(close), "the panel's first control {close:?} is in the list's view {list:?}");
+    assert!(!has_button(&h, "+ New swap"), "no New swap button while the panel is open");
+    tap_on(&mut h, "Close", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "+ New swap"), "back once the panel closes");
 }

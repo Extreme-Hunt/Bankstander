@@ -104,9 +104,13 @@ impl BankView {
         if let Some(o) = self.rename_row(ui) {
             op = Some(o);
         }
-        if let Some(e) = &self.error {
-            ui.label(RichText::new(e).color(theme::DANGER));
+        // The New tag panel shows its own error, beside the field to fix.
+        if !matches!(self.side, Side::Picker(PickFor::NewTag)) {
+            if let Some(e) = &self.error {
+                ui.label(RichText::new(e).color(theme::DANGER));
+            }
         }
+        widgets::muted(ui, "Tap an item for its bank swaps; hold or right-click a tag or item for more.");
         ui.add_space(4.0);
 
         let cells = placements(&tag.items);

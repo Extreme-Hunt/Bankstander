@@ -514,7 +514,7 @@ fn add_dialog_checks(h: &mut AppHarness, out: &mut Vec<String>, scene: &str, tit
     h.run_steps(2);
     let size = h.ctx.content_rect().size();
     out.extend(overflows(h, scene));
-    out.extend(buttons_on_screen(h, scene, &["Clear", "Done"]));
+    out.extend(buttons_on_screen(h, scene, &["Clear search", "Done"]));
     let min = crate::ui::widgets::min_touch().max(40.0) - 0.5;
     let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
     let done = points(h, h.get_all_by_label("Done").last().unwrap().rect());
@@ -573,8 +573,8 @@ fn wheel(h: &mut AppHarness, at: egui::Pos2, dy: f32) {
 /// has at least half the screen's height; the same once scrolled to the end.
 fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     let ht = h.ctx.content_rect().height();
-    let bar = h.query_by_label("+ New swap").expect("the action bar's button");
-    let bar_top = points(h, bar.rect()).top();
+    // With the New swap panel open the bar is gone, and the list runs to the screen's end.
+    let bar_top = h.query_by_label("+ New swap").map_or(ht, |bar| points(h, bar.rect()).top());
     let list = app(h).swaps_view.list_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
     assert!(list.bottom() <= bar_top, "{scene}: list {list:?} vs bar top {bar_top}");

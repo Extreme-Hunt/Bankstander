@@ -319,3 +319,14 @@ fn save_finishing_keeps_the_open_add_dialog() {
     assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog is still open");
     assert_eq!(typed(&h), 1, "with its text");
 }
+
+/// The hint says what a hold does here: remove (there is no "more" menu to promise).
+#[test]
+fn ground_hint_drops_more() {
+    let mut h = harness("ground-hint", vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    assert!(h.query_by_label_contains("Hold or right-click a name to remove it.").is_some());
+    assert!(h.query_by_label_contains("for more").is_none());
+}

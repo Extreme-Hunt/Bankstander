@@ -61,7 +61,7 @@ fn add_dialog_shows_its_rows_and_a_tap_adds() {
 fn add_dialog_clear_empties_the_query() {
     let mut h = open_ground_add("add-clear", vec2(412.0, 915.0));
     type_text(&mut h, "ran");
-    let clear = h.query_all_by_role_and_label(Role::Button, "Clear").last().unwrap().rect();
+    let clear = h.query_all_by_role_and_label(Role::Button, "Clear search").last().unwrap().rect();
     click(&h, points(&h, clear).center(), PointerButton::Primary);
     h.run_steps(3);
     assert!(is_open(&h), "Clear keeps it open");
@@ -158,4 +158,18 @@ pub(super) fn dialog_type(h: &mut AppHarness, title: &str, text: &str) {
 pub(super) fn ticked(h: &AppHarness, label: &str) -> bool {
     let n = h.query_all_by_label(label).last().unwrap_or_else(|| panic!("no row {label:?}"));
     n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+}
+
+/// "Clear search" is the button's name, and a full list says it is cut short (a narrow query doesn't).
+#[test]
+fn add_dialog_clear_search_and_limit_note() {
+    use crate::ui::picker::LIMIT_NOTE;
+    let mut h = open_ground_add("add-limit-note", vec2(412.0, 915.0));
+    let many: Vec<_> = (0..120).map(|i| osrs_items::Item { id: 10_000 + i, name: format!("Zed item {i}"), variant: false }).collect();
+    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(many);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Clear search").next().is_some());
+    type_text(&mut h, "zed");
+    assert!(h.query_by_label(LIMIT_NOTE).is_some(), "more than {} matches: the note shows", crate::ui::picker::LIMIT);
+    type_text(&mut h, " item 7");
+    assert!(h.query_by_label(LIMIT_NOTE).is_none(), "a narrow query has no note");
 }
