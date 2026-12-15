@@ -193,6 +193,17 @@ impl Layout {
     }
 }
 
+/// The sync folder for a folder the user picked: the picked folder's parent when it is
+/// the sync folder's own `current/` or `osrs_backups/` (a desktop run pointed at those
+/// would nest a second `current/` and `osrs_backups/` inside), else the folder itself.
+pub fn sync_root_for(picked: &Path) -> PathBuf {
+    let inner = picked.file_name().is_some_and(|n| n == "current" || n == "osrs_backups");
+    match picked.parent() {
+        Some(parent) if inner && !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => picked.to_path_buf(),
+    }
+}
+
 /// Lexical form of a directory path for comparison: no verbatim prefix, `/` separators,
 /// no trailing separator, lower case (the PC client's folder is on a case-insensitive
 /// filesystem).
@@ -219,6 +230,17 @@ mod tests {
 
     fn norm(p: &Path) -> String {
         p.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn sync_root_is_the_parent_of_current_or_backups() {
+        let root = Path::new("sync");
+        assert_eq!(sync_root_for(&root.join("current")), root);
+        assert_eq!(sync_root_for(&root.join("osrs_backups")), root);
+        assert_eq!(sync_root_for(root), root);
+        assert_eq!(sync_root_for(&root.join("current").join("pc-1")), root.join("current").join("pc-1"));
+        assert_eq!(sync_root_for(&root.join("my current")), root.join("my current"));
+        assert_eq!(sync_root_for(Path::new("current")), Path::new("current"), "nothing above it");
     }
 
     #[test]

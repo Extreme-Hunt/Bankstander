@@ -158,7 +158,7 @@ pub struct App {
 impl App {
     /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
-        let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(PathBuf::from);
+        let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(|d| osrs_sync::sync_root_for(Path::new(&d)));
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);

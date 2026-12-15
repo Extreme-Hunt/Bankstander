@@ -6,7 +6,7 @@ Syncs `entryswaps.dat` / `entryswapsalt.dat` (menu entry swaps) and `preferences
 
 ## Folder layout
 
-The whole folder is copied between PC and phone (on the phone: `Documents/bankstander/`). The PC copy is a git repo: leave the hidden `.git/` folder out when copying to the phone, and when bringing files back from the phone copy only `current/` (and `removed-accounts.txt`, if the accounts removed on the phone should stay removed on the PC), so an older `.git/` never replaces the PC's history.
+The whole folder is copied between PC and phone (on the phone: `Documents/bankstander/`). The PC copy is a git repo: leave the hidden `.git/` folder out when copying to the phone, and when bringing files back from the phone copy only `current/` (and `removed-accounts.txt`, if the accounts removed on the phone should stay removed on the PC, and `backup-retention.txt`, if the phone's Keep backups choice should apply on the PC), so an older `.git/` never replaces the PC's history.
 
 Each Jagex account has its own folder, named `<place>-<account id>` (place `u0`, `u10` or `pc`), holding its files under the game's own names:
 
@@ -14,6 +14,7 @@ Each Jagex account has its own folder, named `<place>-<account id>` (place `u0`,
 bankstander/
 ├── sync-folder.md
 ├── removed-accounts.txt   accounts removed from the app (one <place>-<id> per line)
+├── backup-retention.txt   Keep backups choice (absent: keep every backup)
 ├── current/          working copies: pull writes, push reads
 │   └── <place>-<id>/     entryswaps.dat  entryswapsalt.dat  preferences2.dat
 └── osrs_backups/     timestamped old versions, safe to prune; Backups… restores them

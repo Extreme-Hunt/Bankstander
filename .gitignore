@@ -1,6 +1,9 @@
 # Live sync data: account copies and backups hold real ids and names; never commit them
 current/
 osrs_backups/
+# Per-device settings and the account lists hold real account ids
+removed-accounts.txt
+backup-retention.txt
 # Leftovers from an interrupted sort/install
 *.tmp
 # Claude Code worktrees/settings

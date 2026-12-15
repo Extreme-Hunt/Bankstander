@@ -197,6 +197,8 @@ Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
   dialog. The accessible names in the UI serve desktop screen readers.
 - The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
+- No cloud backup: the sync folder is plain files, so for an off-device copy point a
+  folder-sync app at `Documents/bankstander/` on the phone.
 
 ## Third-party notes
 

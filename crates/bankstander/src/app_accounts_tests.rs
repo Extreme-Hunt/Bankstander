@@ -1877,3 +1877,19 @@ fn discard_keeps_the_session_when_nothing_can_be_read_again() {
     let note = "Test Main · u0 copy: its files could not be read again, so what is open is kept";
     assert!(newest_run(&h)[0].starts_with(note), "{:?}", newest_run(&h));
 }
+
+#[test]
+fn choosing_current_as_the_sync_folder_uses_its_parent() {
+    let mut h = harness("acct-sync-guard", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    h.get_by_label("Sync").click();
+    h.run_steps(2);
+    let sync = PathBuf::from("osrs-sync-test").join("sync");
+    let picked = sync.join("current");
+    h.state_mut().as_mut().unwrap().sync.pick_sync_dir_for_test(picked.clone());
+    press_label(&mut h, "Choose…");
+    h.run_steps(2);
+    assert_eq!(app(&h).sync.sync_dir_for_test(), Some(sync.as_path()));
+    let note = format!("Using {}: {} is inside the sync folder.", sync.display(), picked.display());
+    assert!(shown(&h, &note), "the note is shown");
+}

@@ -16,7 +16,7 @@ pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::MemFs;
 pub use fs::{Entry, EntryKind, FileInfo, Fs, LocalFs};
-pub use layout::{is_account_id, AccountId, FileKind, Layout, Place};
+pub use layout::{is_account_id, sync_root_for, AccountId, FileKind, Layout, Place};
 #[cfg(any(test, feature = "testing"))]
 pub use layout::FIXTURE_IDS;
 pub use rootfs::RootFs;

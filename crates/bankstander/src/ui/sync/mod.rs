@@ -477,6 +477,12 @@ pub struct SyncScreen {
     /// The sync folder (holds `current/` and `osrs_backups/`), desktop only.
     #[cfg(not(target_os = "android"))]
     pub sync_dir: Option<PathBuf>,
+    /// Said when the picked folder was inside the sync folder and its parent was used.
+    #[cfg(not(target_os = "android"))]
+    sync_dir_note: Option<String>,
+    /// Used instead of opening the folder dialog (UI tests).
+    #[cfg(all(test, not(target_os = "android")))]
+    picked_for_test: Option<PathBuf>,
     status: Vec<StatusRow>,
     accounts: Accounts,
     /// Read the names again when the running job is done (a Pull).
@@ -647,6 +653,10 @@ impl SyncScreen {
             fs,
             #[cfg(not(target_os = "android"))]
             sync_dir,
+            #[cfg(not(target_os = "android"))]
+            sync_dir_note: None,
+            #[cfg(all(test, not(target_os = "android")))]
+            picked_for_test: None,
             status: Vec::new(),
             accounts: Accounts::default(),
             names_next: true,
@@ -1687,6 +1697,11 @@ impl SyncScreen {
                 ui.label(RichText::new(e).color(FAIL));
                 ui.add_space(GAP);
             }
+            #[cfg(not(target_os = "android"))]
+            if let Some(n) = &self.sync_dir_note {
+                widgets::muted(ui, n);
+                ui.add_space(GAP);
+            }
             self.editing_section(ui, ws, idle);
             ui.add_space(GAP);
             self.actions_section(ui, idle);
@@ -1944,11 +1959,17 @@ impl SyncScreen {
 
     #[cfg(not(target_os = "android"))]
     fn ask_sync_dir(&mut self) -> bool {
+        #[cfg(test)]
+        let picked = self.picked_for_test.take();
+        #[cfg(not(test))]
         let picked = rfd::FileDialog::new()
             .set_title("Choose the bankstander folder (the one holding current/)")
             .pick_folder();
         if let Some(d) = picked {
-            self.sync_dir = Some(d);
+            // current/ or osrs_backups/ picked: the folder holding them is the sync folder.
+            let root = osrs_sync::sync_root_for(&d);
+            self.sync_dir_note = (root != d).then(|| format!("Using {}: {} is inside the sync folder.", root.display(), d.display()));
+            self.sync_dir = Some(root);
         }
         self.sync_dir.is_some()
     }
@@ -2273,6 +2294,16 @@ impl SyncScreen {
     /// Starts pushing `src` to the phone accounts `to`, as a confirmed push does.
     pub(crate) fn push_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, src: PushSource, to: Vec<AccountId>) {
         self.run(ctx, ws, Action::Push { pc: false, src, to });
+    }
+
+    /// The next folder pick answers `dir` instead of opening the dialog.
+    pub(crate) fn pick_sync_dir_for_test(&mut self, dir: PathBuf) {
+        self.picked_for_test = Some(dir);
+    }
+
+    /// The desktop sync folder in use.
+    pub(crate) fn sync_dir_for_test(&self) -> Option<&Path> {
+        self.sync_dir.as_deref()
     }
 
     /// Shows the phone's controls (Android's) on desktop.
