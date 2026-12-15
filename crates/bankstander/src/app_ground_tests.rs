@@ -75,15 +75,9 @@ fn ground_hand_check() {
     assert!(!hidden(&h).contains(&second));
     assert_eq!(hidden(&h).len(), 97 + 1 - 2);
 
-    // 4. Save (Sync screen, confirm).
-    let tab = centre_of(&h, "Sync");
-    tap(&mut h, tab, PointerButton::Primary);
-    h.run_steps(2);
-    let save_btn = centre_of(&h, "Save");
-    tap(&mut h, save_btn, PointerButton::Primary);
-    h.run_steps(2);
-    let confirm = h.get_all_by_label("Save").map(|n| points(&h, n.rect()).center()).find(|p| *p != save_btn).unwrap();
-    tap(&mut h, confirm, PointerButton::Primary);
+    // 4. Save (the session bar, one tap).
+    let save = centre_of(&h, "Save");
+    tap(&mut h, save, PointerButton::Primary);
     wait_sync_idle(&mut h);
     assert!(dirty(&h).is_empty(), "saved and reloaded");
 

@@ -16,6 +16,16 @@ use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, SaveTarget}
 
 use crate::swaps_state::sort_lines;
 
+/// What kind of edit can't be written, without quoting it (the text may be private):
+/// for the log and the session bar.
+pub fn error_kind(e: &FormatError) -> &'static str {
+    match e {
+        FormatError::Unencodable { .. } => "text that can't be written as Windows-1252",
+        FormatError::Malformed { .. } => "a name or option with a comma or line break",
+        _ => "a file that can't be written",
+    }
+}
+
 /// A part of the editor where edits are made, for counting them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Area {
@@ -270,6 +280,7 @@ impl Session {
     /// The files whose bytes on disk now differ from what this session read (or that
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
     /// never makes a reload.
+    #[allow(dead_code)] // used by Task 7's quiet reload
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
         FileKind::ALL
             .into_iter()
@@ -279,6 +290,7 @@ impl Session {
 
     /// Reads just `kinds` again (model, original and baseline), dropping their edits and
     /// counts; other files keep theirs.
+    #[allow(dead_code)] // used by Task 7's quiet reload
     pub fn reload_kinds(&mut self, fs: &dyn Fs, l: &Layout, kinds: &[FileKind]) {
         for &k in kinds {
             let r = read(fs, l, &self.source, k);
@@ -470,11 +482,7 @@ impl Session {
             Ok(f) => f,
             Err(e) => {
                 // The error quotes the user's text: the log only says what kind it is.
-                let kind = match e {
-                    FormatError::Unencodable { .. } => "text that can't be written as Windows-1252",
-                    FormatError::Malformed { .. } => "a name or option with a comma or line break",
-                    _ => "a file that can't be written",
-                };
+                let kind = error_kind(&e);
                 let mut rep = Report::default();
                 rep.fail_private(format!("Nothing saved: {e}"), &format!("Nothing saved: {kind}"));
                 return Ok(rep);

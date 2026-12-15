@@ -302,16 +302,9 @@ fn bank_hand_check() {
     assert!(h.query_by_label("Withdraw-All, left-click").is_some(), "the new line is shown in the panel");
     assert_eq!(dirty(&h), [FileKind::EntrySwaps, FileKind::Preferences2]);
 
-    // 5. Save (Sync screen, confirm).
-    let tab = centre_of(&h, "Sync");
-    tap(&mut h, tab, PointerButton::Primary);
-    h.run_steps(2);
+    // 5. Save (the session bar, one tap).
     let save = centre_of(&h, "Save");
     tap(&mut h, save, PointerButton::Primary);
-    h.run_steps(2);
-    assert!(h.query_by_label("Each file is backed up before it is replaced.").is_some(), "confirm lists the files");
-    let confirm = h.get_all_by_label("Save").map(|n| points(&h, n.rect()).center()).find(|p| *p != save).unwrap();
-    tap(&mut h, confirm, PointerButton::Primary);
     wait_sync_idle(&mut h);
     assert!(dirty(&h).is_empty(), "saved and reloaded");
 

@@ -429,7 +429,9 @@ pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     press_label(&mut h, "Open Test Main · u0 copy");
     wait_idle(&mut h);
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    let s = &mut a.ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    s.note_edit(crate::session::Area::GroundItems);
     h.run_steps(2);
     (h, fs, l)
 }
@@ -1894,10 +1896,7 @@ fn pull_keeps_a_dirty_open_copy_and_discard_shows_the_new_files() {
     assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
     let note = "Test Main · u0 copy: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
     assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
-    press_label(&mut h, "Discard");
-    h.run_steps(3);
-    assert!(shown(&h, "Discard unsaved changes to Test Main · u0 copy?"));
-    press_last(&mut h, "Discard");
+    discard_changes(&mut h);
     wait_idle(&mut h);
     assert!(hides(&h, "From game") && !hides(&h, "Unsaved test"), "read again: {:?}", hidden(&h));
     assert!(session_clean(&h));
@@ -1930,9 +1929,7 @@ fn push_reloads_a_clean_open_game_folder() {
 fn discard_keeps_the_session_when_nothing_can_be_read_again() {
     let (mut h, fs, l) = dirty_main_copy("acct-discard-unreadable");
     fs.fail_reads_under(&norm(&l.current_copies(&AccountId::fixture(Place::U0))));
-    press_label(&mut h, "Discard");
-    h.run_steps(3);
-    press_last(&mut h, "Discard");
+    discard_changes(&mut h);
     wait_idle(&mut h);
     assert!(!hides(&h, "Unsaved test"), "the edits are gone");
     assert!(session_clean(&h));

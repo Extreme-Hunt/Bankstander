@@ -295,13 +295,15 @@ fn save_disabled_without_changes() {
     let first = before.lines[0].name.clone();
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
     w.session.swaps_mut().unwrap().lines[0].name = format!("{first}x");
+    w.session.note_edit(crate::session::Area::Swaps);
     h.run_steps(2);
     assert!(button_enabled(&h, "Save"), "an edit");
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
     w.session.swaps_mut().unwrap().lines[0].name = first;
+    w.session.note_edit(crate::session::Area::Swaps);
     h.run_steps(2);
     assert_eq!(swaps(&h), before);
-    assert_eq!(button_enabled(&h, "Save"), !dirty(&h).is_empty(), "Save follows dirty()");
+    assert!(!button_enabled(&h, "Save"), "edited back: nothing to save");
 }
 
 #[test]
@@ -310,31 +312,12 @@ fn cant_save_disables_the_save_button() {
     to_sync(&mut h);
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
     w.session.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
+    w.session.note_edit(crate::session::Area::Swaps);
     h.run_steps(2);
     assert!(app(&h).ws.as_ref().unwrap().session.encode().is_err(), "the edit can't be encoded");
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Save").click();
-    h.run_steps(3);
-    assert!(h.query_all_by_label_contains("Can't save:").next().is_some(), "the dialog says so");
-    // The dialog is drawn last, so its Save is the last one.
-    let save = h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Save").last().unwrap();
-    assert!(save.accesskit_node().is_disabled(), "its Save is greyed");
-}
-
-#[test]
-fn discard_is_a_danger_dialog() {
-    let mut h = harness("discard-danger", vec2(1000.0, 720.0));
-    to_sync(&mut h);
-    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
-    w.session.swaps_mut().unwrap().lines[0].options.reverse();
-    h.run_steps(2);
-    assert!(!dirty(&h).is_empty());
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Discard").click();
-    h.run_steps(3);
-    assert!(h.query_by_label("Cancel").unwrap().accesskit_node().is_focused(), "Cancel has focus");
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert!(h.query_by_label("Cancel").is_none(), "closed");
-    assert!(!dirty(&h).is_empty(), "Enter cancelled");
+    assert!(!button_enabled(&h, "Save"), "Save is greyed");
+    ctrl(&mut h, egui::Key::S);
+    assert!(!app(&h).sync.busy_for_test(), "Ctrl+S doesn't save it either");
 }
 
 #[test]
@@ -496,6 +479,36 @@ fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
         h.run_steps(3);
     }
     panic!("{label:?} can't be scrolled into view");
+}
+
+/// Clicks the first button labelled `label` where it is (no scrolling: e.g. one in the
+/// session bar or a dialog) and runs a frame.
+fn press_button(h: &mut AppHarness, label: &str) {
+    let n = h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).next().unwrap_or_else(|| panic!("no {label:?} button"));
+    let at = points(h, n.rect()).center();
+    click(h, at, PointerButton::Primary);
+    h.run_steps(1);
+}
+
+/// Opens the change sheet: taps the session bar's change count ("● 1 change").
+fn open_changes(h: &mut AppHarness) {
+    let n = h
+        .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("● ")))
+        .next()
+        .expect("the change count");
+    let at = points(h, n.rect()).center();
+    click(h, at, PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// Discards the open session's changes: the change sheet's Discard, then its confirm's.
+fn discard_changes(h: &mut AppHarness) {
+    open_changes(h);
+    press_button(h, "Discard");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Discard unsaved changes to ").is_some(), "asks first");
+    press_button(h, "Discard");
+    h.run_steps(2);
 }
 
 /// Clicks the button labelled `label` and runs a frame.
@@ -839,6 +852,9 @@ mod drafts_tests;
 #[path = "app_retention_tests.rs"]
 mod retention_tests;
 
+#[path = "app_session_bar_tests.rs"]
+mod session_bar_tests;
+
 /// A line's "Edit" button is on its own row below the option chips, left-aligned.
 #[test]
 fn edit_button_on_its_own_row() {
@@ -925,6 +941,7 @@ fn close_when_idle_is_not_cancelled() {
 fn edit_swaps(h: &mut AppHarness) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     s.swaps_mut().unwrap().lines.remove(0);
+    s.note_edit(crate::session::Area::Swaps);
     h.run_steps(2);
 }
 
@@ -933,32 +950,31 @@ fn ctrl(h: &mut AppHarness, key: egui::Key) {
     h.run_steps(3);
 }
 
-fn save_dialogs(h: &AppHarness) -> usize {
-    h.query_all_by_label_contains("Save to ").count()
+fn modal_open(h: &AppHarness) -> bool {
+    h.ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 #[test]
-fn ctrl_s_opens_the_save_confirm() {
+fn ctrl_s_saves_at_once() {
     let mut h = harness("ctrl-s", vec2(1000.0, 720.0));
     wait_idle(&mut h);
     to_swaps(&mut h);
     edit_swaps(&mut h);
     ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 1, "the save confirm is open");
+    assert!(!modal_open(&h), "no confirm");
+    wait_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "saved");
     assert_eq!(app(&h).screen, Screen::Swaps);
 }
 
 #[test]
-fn ctrl_s_does_nothing_without_changes_or_in_a_dialog() {
+fn ctrl_s_does_nothing_without_changes() {
     let mut h = harness("ctrl-s-none", vec2(1000.0, 720.0));
     wait_idle(&mut h);
+    let runs = app(&h).sync.log_len_for_test();
     ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 0, "no changes: nothing opens");
-    edit_swaps(&mut h);
-    ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 1);
-    ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 1, "still one dialog");
+    assert!(!app(&h).sync.busy_for_test(), "no changes: nothing runs");
+    assert_eq!(app(&h).sync.log_len_for_test(), runs);
 }
 
 #[test]
@@ -968,7 +984,8 @@ fn ctrl_s_does_nothing_while_busy() {
     edit_swaps(&mut h);
     let _held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
     ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 0);
+    assert_eq!(app(&h).sync.job_label_any(), Some("Holding…"), "the running job is left alone");
+    assert!(!dirty(&h).is_empty(), "not saved");
 }
 
 #[test]
@@ -1015,5 +1032,6 @@ fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
     ground_tests::open_ground_add(&mut h, "Gold");
     assert!(h.query_by_label(crate::ui::ground::ADD_TITLE).is_some(), "the add dialog is open");
     ctrl(&mut h, egui::Key::S);
-    assert_eq!(save_dialogs(&h), 0, "no second modal over the add dialog");
+    assert!(!app(&h).sync.busy_for_test(), "no save under the add dialog");
+    assert!(!dirty(&h).is_empty());
 }

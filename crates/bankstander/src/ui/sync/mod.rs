@@ -22,7 +22,8 @@ use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::{LabelLength, LabelSettings};
-use crate::session::{file_path, Session, Workspace};
+use crate::session::{self, Session, Workspace};
+use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
 use crate::ui::theme::{self, RsFonts, DANGER as FAIL, SUCCESS as OK};
 use osrs_fonts::Face;
 use crate::ui::widgets;
@@ -358,8 +359,9 @@ enum Job {
     /// A delete of this account's folders: its run (refused, failed or done).
     Deleted(Run, AccountId),
     /// A save, the session read back from disk if every write succeeded, the push run
-    /// after it ("Save and push"), and the saved session's revision.
-    Saved { run: Run, reloaded: Option<Box<Workspace>>, pushed: Option<Run>, revision: u64 },
+    /// after it ("Save and push"), the saved session's revision and source, and the
+    /// instant the save ran at (its backups are named by it).
+    Saved { run: Run, reloaded: Option<Box<Workspace>>, pushed: Option<Run>, revision: u64, source: SaveTarget, at: chrono::DateTime<chrono::Utc> },
     /// A session read: the open session's revision when the read started (`None`: none
     /// was open), and the run's title, should it not replace that session.
     Opened { ws: Box<Workspace>, revision: Option<u64>, title: String },
@@ -456,6 +458,8 @@ pub struct Outcome {
     pub refresh_menus: bool,
     /// The Display switches were changed.
     pub labels: Option<LabelSettings>,
+    /// Toasts to show (a save finished).
+    pub toasts: Vec<Toast>,
 }
 
 /// The game menus' state shown on this screen.
@@ -575,9 +579,9 @@ fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
 /// Saves `w`, and reads it back from disk if every write succeeded (an old backup that
 /// retention could not delete afterwards is a failed line, not a failed save). Then its
 /// edits are on disk, so their draft goes (here, so it goes even if the app never sees
-/// the result).
-fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper) -> (Run, Option<Box<Workspace>>) {
-    let result = w.session.save(fs, &w.layout, now()).map_err(Refusal::from);
+/// the result). `at` is the instant it runs at (its backups are named by it).
+fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>) -> (Run, Option<Box<Workspace>>) {
+    let result = w.session.save(fs, &w.layout, at).map_err(Refusal::from);
     let reloaded = match &result {
         Ok(r) if r.op_failures() == 0 => {
             drafts.saved(&w.session.source, w.session.revision());
@@ -629,11 +633,6 @@ fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
 /// [`button_if`] with a fuller accessible name than its text.
 fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button_named(ui, text, name)).clicked()
-}
-
-/// A [`widgets::primary_button`], enabled only if `enabled`: whether it was clicked.
-fn primary_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
-    ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::primary_button(ui, text)).clicked()
 }
 
 /// Space between sections.
@@ -743,10 +742,113 @@ impl SyncScreen {
         self.job.is_some()
     }
 
-    /// What the running job says it is doing ("Pulling…"), if one runs.
-    #[cfg(not(target_os = "android"))]
-    pub fn job_label(&self) -> Option<&str> {
+    /// What the running job says it is doing ("Pulling…"), if one runs: the job strip
+    /// and the desktop's held close show it.
+    pub fn job_label_any(&self) -> Option<&str> {
         self.job.as_ref().map(|(label, _)| label.as_str())
+    }
+
+    /// The open session as the session bar names it ("Test Main · u0 game"), or "No
+    /// account open".
+    pub(crate) fn open_label(&self, ws: &Option<Workspace>) -> String {
+        match ws {
+            Some(w) => self.describe(&w.session.source, &w.layout, false),
+            None => "No account open".into(),
+        }
+    }
+
+    /// Why Save can't run now, if it can't: nothing to save, a job running, or an edit
+    /// that can't be written (said by kind: the text itself may be private). A file not
+    /// understood doesn't stop it: it is simply not written.
+    pub(crate) fn save_blocker(&self, ws: &Option<Workspace>) -> Option<String> {
+        let Some(w) = ws.as_ref().filter(|w| w.session.changes() > 0) else {
+            return Some("Nothing to save".into());
+        };
+        if let Some(job) = self.job_label_any() {
+            return Some(format!("Busy: {job}"));
+        }
+        match w.session.encode() {
+            Err(e) => Some(format!("Can't save: {}", session::error_kind(&e))),
+            Ok(_) => None,
+        }
+    }
+
+    /// Save (the session bar, Ctrl+S, a toast's Retry): starts saving the open session at
+    /// once, with no confirm (each file is backed up first). Does nothing when
+    /// [`Self::save_blocker`] says why not.
+    pub(crate) fn save_now(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) {
+        if self.save_blocker(ws).is_none() {
+            self.run(ctx, ws, Action::Save);
+        }
+    }
+
+    /// The change sheet's Discard: asks first (a danger confirm), if there are changes
+    /// and nothing runs.
+    pub(crate) fn ask_discard(&mut self, ws: &Option<Workspace>) {
+        if let (None, Some(w)) = (&self.job, ws) {
+            let w = w.clone();
+            self.discard_confirm(&w);
+        }
+    }
+
+    /// Opens `a`'s backups (a toast's Restore, until it restores that save directly), if
+    /// nothing runs.
+    pub(crate) fn show_backups(&mut self, ctx: &egui::Context, a: AccountId) {
+        if !self.busy() {
+            self.ask_backups(ctx, a);
+        }
+    }
+
+    /// Asks to force close the game (a toast's Force close), if nothing runs.
+    pub(crate) fn ask_force_close(&mut self) {
+        if !self.busy() {
+            self.force_close = true;
+        }
+    }
+
+    /// Scrolls Results into view the next time this screen is shown (a toast's Details).
+    pub(crate) fn show_results(&mut self) {
+        self.show_result = true;
+    }
+
+    /// The toast for a finished save of `source` made `at`: what it saved (with the
+    /// backup's time, and for a game folder a Restore of that backup), or why it failed.
+    fn save_toast(&self, run: &Run, source: &SaveTarget, at: chrono::DateTime<chrono::Utc>) -> Toast {
+        let label = |a: &AccountId| self.accounts.label(a);
+        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        let rep = match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => {
+                let mut actions = vec![("Retry", ToastAction::RetrySave)];
+                // Only the phone can stop the game (root).
+                if self.phone {
+                    actions.insert(0, ("Force close", ToastAction::ForceClose));
+                }
+                return failed("Not saved: the game is running".into(), actions);
+            }
+            Err(r) => return failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
+            Ok(rep) => rep,
+        };
+        if rep.op_failures() > 0 {
+            let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
+            return failed(first, vec![("Details", ToastAction::ShowResults)]);
+        }
+        let backed_up = rep.lines.iter().any(|l| matches!(l.subject, Some(Subject::Backup(_) | Subject::BackupThere(_))));
+        let saved = match source {
+            SaveTarget::Game(_) => "Saved to the game",
+            SaveTarget::Folder { .. } => "Saved",
+        };
+        let (text, actions) = match (backed_up, source) {
+            (false, _) => (saved.to_string(), Vec::new()),
+            (true, s) => {
+                let hhmm = chrono::DateTime::<chrono::Local>::from(at).format("%H:%M");
+                let actions = match s {
+                    SaveTarget::Game(a) => vec![("Restore", ToastAction::RestoreSave { account: a.clone(), at })],
+                    SaveTarget::Folder { .. } => Vec::new(),
+                };
+                (format!("{saved} · backup {hhmm}"), actions)
+            }
+        };
+        Toast { text, kind: ToastKind::Ok, actions }
     }
 
     /// The start: the drafts of unsaved edits are asked about one after another before
@@ -948,8 +1050,10 @@ impl SyncScreen {
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
                 let drafts = self.drafts.clone();
                 self.start(ctx, "Saving…", move |fs| {
-                    let (run, reloaded) = save_run(fs, &w, title, &drafts);
-                    Job::Saved { run, reloaded, pushed: None, revision: w.session.revision() }
+                    let at = now();
+                    let (run, reloaded) = save_run(fs, &w, title, &drafts, at);
+                    let source = w.session.source.clone();
+                    Job::Saved { run, reloaded, pushed: None, revision: w.session.revision(), source, at }
                 });
             }
             // Needs the workspace itself: `confirm_dialog` does it.
@@ -962,18 +1066,18 @@ impl SyncScreen {
                 let (_, next_title) = self.op_titles(&next);
                 let drafts = self.drafts.clone();
                 self.start(ctx, "Saving, then pushing…", move |fs| {
-                    let revision = w.session.revision();
-                    let (mut run, reloaded) = save_run(fs, &w, title, &drafts);
+                    let (revision, source, at) = (w.session.revision(), w.session.source.clone(), now());
+                    let (mut run, reloaded) = save_run(fs, &w, title, &drafts, at);
                     if reloaded.is_none() {
                         run.title.push_str("; nothing pushed");
-                        return Job::Saved { run, reloaded: None, pushed: None, revision };
+                        return Job::Saved { run, reloaded: None, pushed: None, revision, source, at };
                     }
                     let result = sync_op(fs, &l, next).map_err(Refusal::from);
                     // The push may write the saved session's files (its game folder).
                     let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
                     let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
                     let pushed = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-                    Job::Saved { run, reloaded, pushed: Some(pushed), revision }
+                    Job::Saved { run, reloaded, pushed: Some(pushed), revision, source, at }
                 });
             }
             Action::Sync(op) => {
@@ -1356,60 +1460,6 @@ impl SyncScreen {
         });
     }
 
-    /// Ctrl+S: opens the save confirm, as the Save button does (same conditions: nothing
-    /// running or open, and the session has changes). Otherwise does nothing.
-    pub(crate) fn request_save(&mut self, ws: &Option<Workspace>) {
-        let free = self.job.is_none()
-            && self.draft_ask.is_none()
-            && self.confirm.is_none()
-            && self.push.is_none()
-            && self.delete.is_none()
-            && self.backups.is_none()
-            && self.retention_ask.is_none()
-            && !self.force_close
-            && !self.licences;
-        if let (true, Some(w)) = (free, ws) {
-            if !w.session.dirty().is_empty() {
-                self.save_confirm(w);
-            }
-        }
-    }
-
-    fn save_confirm(&mut self, w: &Workspace) {
-        let s = &w.session;
-        let mut lines = Vec::new();
-        match s.encode() {
-            Err(e) => lines.push(format!("Can't save: {e}")),
-            Ok(files) if files.is_empty() => lines.push("Nothing has changed, so nothing will be written.".into()),
-            Ok(files) => {
-                lines.push("Each file is backed up before it is replaced.".into());
-                for (k, _) in &files {
-                    if let Some(p) = file_path(&w.layout, &s.source, *k) {
-                        lines.push(format!("{} -> {}", k.file_name(), rel_to(&w.layout.sync_dir, &p)));
-                    }
-                    if let SaveTarget::Game(a) = &s.source {
-                        let copy = w.layout.current_path(a, *k);
-                        lines.push(format!("{} -> {}", k.file_name(), rel_to(&w.layout.sync_dir, &copy)));
-                    }
-                }
-            }
-        }
-        for k in FileKind::ALL {
-            if let Some(r) = s.locked_reason(k) {
-                lines.push(format!("Not written (not understood): {}: {r}", k.file_name()));
-            }
-        }
-        self.confirm = Some(Confirm {
-            title: format!("Save to {}?", self.describe(&s.source, &w.layout, true)),
-            lines,
-            button: "Save",
-            action: Action::Save,
-            alt: None,
-            can_confirm: s.encode().is_ok(),
-            danger: false,
-        });
-    }
-
     fn poll_job(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
         let job = match self.job.as_ref().map(|(_, rx)| rx.try_recv()) {
             Some(Ok(job)) => job,
@@ -1474,7 +1524,8 @@ impl SyncScreen {
                 self.log.insert(0, run);
                 self.show_result = true;
             }
-            Job::Saved { mut run, reloaded, pushed, revision } => {
+            Job::Saved { mut run, reloaded, pushed, revision, source, at } => {
+                out.toasts.push(self.save_toast(&run, &source, at));
                 if let Some(new) = reloaded {
                     match ws.as_mut() {
                         // Edited while it saved (on another screen): the edits stay, and
@@ -1498,10 +1549,11 @@ impl SyncScreen {
                     }
                 }
                 self.log.insert(0, run);
+                // A save says how it went in a toast; Results come into view for a push.
                 if let Some(p) = pushed {
                     self.log.insert(0, p);
+                    self.show_result = true;
                 }
-                self.show_result = true;
             }
             Job::Opened { ws: new, revision, title } => match ws.as_ref() {
                 // Edited while it was read (on another screen): the edits stay.
@@ -1683,16 +1735,6 @@ impl SyncScreen {
             && !self.force_close;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if let Some((label, _)) = &self.job {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(label.as_str()).color(theme::TEXT));
-                    if cfg!(target_os = "android") {
-                        widgets::muted(ui, "(grant the root prompt if asked)");
-                    }
-                });
-                ui.add_space(GAP);
-            }
             if let Some(e) = &self.error {
                 ui.label(RichText::new(e).color(FAIL));
                 ui.add_space(GAP);
@@ -1789,10 +1831,8 @@ impl SyncScreen {
         });
         self.push_dialog(&ctx);
         self.delete_dialog(&ctx, ws);
-        self.backups_dialog(&ctx);
         self.retention_dialog(&ctx);
         self.licences_dialog(&ctx);
-        self.force_close_dialog(&ctx);
         out
     }
 
@@ -1825,23 +1865,6 @@ impl SyncScreen {
                             }
                         });
                     }
-                    let dirty = s.dirty();
-                    if dirty.is_empty() {
-                        widgets::muted(ui, "No unsaved changes.");
-                    } else {
-                        let names: Vec<String> = dirty.iter().map(|k| k.file_name().to_string()).collect();
-                        ui.label(RichText::new(format!("Unsaved: {}", names.join(", "))).color(theme::GOLD_INK));
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if primary_if(ui, idle && !dirty.is_empty(), "Save") {
-                            let w = w.clone();
-                            self.save_confirm(&w);
-                        }
-                        if button_if(ui, idle && !dirty.is_empty(), "Discard") {
-                            let w = w.clone();
-                            self.discard_confirm(&w);
-                        }
-                    });
                 }
             }
             ui.separator();

@@ -78,9 +78,7 @@ fn save_removes_the_draft() {
     let (mut h, _fs, _l) = dirty_main_copy("draft-save");
     close(&mut h);
     assert!(draft(&h).is_some());
-    press_label(&mut h, "Save");
-    h.run_steps(2);
-    press_last(&mut h, "Save");
+    press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved");
     assert!(draft(&h).is_none(), "the draft is gone");
@@ -93,9 +91,7 @@ fn discard_removes_the_draft() {
     let (mut h, _fs, _l) = dirty_main_copy("draft-discard");
     close(&mut h);
     assert!(draft(&h).is_some());
-    press_label(&mut h, "Discard");
-    h.run_steps(2);
-    press_last(&mut h, "Discard");
+    discard_changes(&mut h);
     wait_idle(&mut h);
     assert!(draft(&h).is_none());
 }
@@ -146,12 +142,10 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     assert_eq!(s.source, main_copy_source(&l));
     assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
     assert!(hides_unsaved(s));
-    assert!(h.query_by_label("1\u{a0}unsaved").is_some(), "the badge shows");
+    assert!(h.query_by_label("● 1 change").is_some(), "the count shows");
     assert!(draft(&h).is_some(), "kept until Save or Discard");
     // The restored edits are this run's: Discard removes their draft.
-    press_label(&mut h, "Discard");
-    h.run_steps(2);
-    press_last(&mut h, "Discard");
+    discard_changes(&mut h);
     wait_idle(&mut h);
     assert!(draft(&h).is_none());
 }
@@ -248,9 +242,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "only the file understood now");
     assert!(s.locked_reason(FileKind::Preferences2).is_some(), "still locked");
-    press_label(&mut h, "Save");
-    h.run_steps(2);
-    press_last(&mut h, "Save");
+    press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert_eq!(fs.get(&copy_file(&l, FileKind::Preferences2)).unwrap(), UNKNOWN, "never written");
     let lines = app(&h).sync.run_lines_for_test(0);

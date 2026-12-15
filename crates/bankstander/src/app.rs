@@ -18,6 +18,7 @@ use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::picker::Items;
+use crate::ui::session_bar::{self, BarTap, ToastAction, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
 use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, Outcome, SyncScreen};
@@ -25,6 +26,9 @@ use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
+
+/// The width from which the session bar goes beside the screen tabs.
+const INLINE_BAR: f32 = 760.0;
 
 /// What this frame's Back press does (see [`App::begin_back`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,6 +161,10 @@ pub struct App {
     backgrounded: u32,
     /// The draft of unsaved edits (see `drafts`).
     drafts: Arc<Keeper>,
+    /// What finished, shown over every screen (a save's result).
+    toasts: Toasts,
+    /// The change sheet (the session bar's count was tapped) is open.
+    sheet: bool,
 }
 
 impl App {
@@ -203,6 +211,8 @@ impl App {
             menus_unchecked: false,
             menus_source: menus::Source::OPENRS2,
             backgrounded: 0,
+            toasts: Toasts::default(),
+            sheet: false,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
             fonts,
@@ -375,26 +385,85 @@ impl App {
         if out.refresh_menus && !self.menus_busy() {
             self.refresh_menus(ctx, true);
         }
+        for t in out.toasts {
+            self.toasts.push(t);
+        }
     }
 
+    /// Does what a toast's button asks.
+    fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
+        match action {
+            // Task 4 restores that save's backup directly; until then its account's
+            // backups are listed.
+            ToastAction::RestoreSave { account, at: _ } => self.sync.show_backups(ctx, account),
+            ToastAction::ForceClose => self.sync.ask_force_close(),
+            ToastAction::RetrySave => self.sync.save_now(ctx, &mut self.ws),
+            ToastAction::ShowResults => {
+                self.screen = Screen::Sync;
+                self.sync.show_results();
+            }
+        }
+    }
+
+    /// The change sheet, while open: Discard closes it and asks first.
+    fn change_sheet(&mut self, ctx: &egui::Context) {
+        if !self.sheet {
+            return;
+        }
+        let Some(w) = &self.ws else {
+            self.sheet = false;
+            return;
+        };
+        let lines: Vec<String> = w.session.changes_by_area().iter().map(|(a, n)| format!("{}: {n}", a.label())).collect();
+        let blocker = self.sync.save_blocker(&self.ws);
+        let can_discard = !self.sync.busy() && !w.session.dirty().is_empty();
+        match session_bar::change_sheet(ctx, &lines, blocker.as_deref(), can_discard) {
+            Some(true) => {
+                self.sheet = false;
+                self.sync.ask_discard(&self.ws);
+            }
+            Some(false) => self.sheet = false,
+            None => {}
+        }
+    }
+
+    /// The screen tabs, and the session bar: beside them when there is room (landscape,
+    /// desktop), else under them.
     fn screen_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            let mut screen = self.screen;
+        let tabs = |app: &mut App, ui: &mut egui::Ui| {
+            let mut screen = app.screen;
             if widgets::segmented(ui, &mut screen, &Screen::ALL) {
-                self.screen = screen;
+                app.screen = screen;
             }
             #[cfg(not(target_os = "android"))]
-            if let (true, Some(label)) = (self.close_when_idle, self.sync.job_label()) {
+            if let (true, Some(label)) = (app.close_when_idle, app.sync.job_label_any()) {
                 widgets::muted(ui, format!("Will close when this finishes: {label}"));
             }
-            if let Some(w) = &self.ws {
-                let n = w.session.dirty().len();
-                if n > 0 {
-                    let text = egui::RichText::new(format!("{n}\u{a0}unsaved")).color(theme::GOLD_INK);
-                    ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
-                }
-            }
-        });
+        };
+        if ui.available_width() >= INLINE_BAR {
+            ui.horizontal(|ui| {
+                tabs(self, ui);
+                self.session_bar(ui);
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| tabs(self, ui));
+            self.session_bar(ui);
+        }
+    }
+
+    /// The open account, its change count and Save (on every screen).
+    fn session_bar(&mut self, ui: &mut egui::Ui) {
+        let account = self.sync.open_label(&self.ws);
+        let blocker = self.sync.save_blocker(&self.ws);
+        let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
+        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref() };
+        match session_bar::bar(ui, &bar) {
+            // Accounts, once the Sync screen is renamed.
+            Some(BarTap::Account) => self.screen = Screen::Sync,
+            Some(BarTap::Changes) => self.sheet = true,
+            Some(BarTap::Save) => self.sync.save_now(ui.ctx(), &mut self.ws),
+            None => {}
+        }
     }
 
 }
@@ -445,8 +514,14 @@ impl App {
         self.layout(&mut inner);
         let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
+        self.change_sheet(ui.ctx());
         let out = self.sync.confirm_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
+        self.sync.backups_dialog(ui.ctx());
+        self.sync.force_close_dialog(ui.ctx());
+        if let Some(action) = self.toasts.ui(ui.ctx()) {
+            self.toast_action(ui.ctx(), action);
+        }
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
         self.hold_close(ui.ctx());
@@ -470,9 +545,9 @@ impl App {
         }
     }
 
-    /// Desktop keyboard shortcuts: Ctrl+S opens the save confirm, Ctrl+1..4 pick a screen
-    /// and Ctrl+F focuses the search field of Swaps or Ground items. Screens are not
-    /// switched, and the search not focused, while a dialog is open.
+    /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
+    /// pick a screen and Ctrl+F focuses the search field of Swaps or Ground items. Nothing
+    /// is saved, no screen switched and the search not focused while a dialog is open.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let (save, find, screen) = ctx.input_mut(|i| {
@@ -486,7 +561,7 @@ impl App {
             return;
         }
         if save {
-            self.sync.request_save(&self.ws);
+            self.sync.save_now(ctx, &mut self.ws);
         }
         if let Some(n) = screen {
             self.screen = Screen::ALL[n].0;
@@ -583,6 +658,9 @@ impl App {
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(8.0);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
+        if let Some(label) = self.sync.job_label_any() {
+            session_bar::job_strip(ui, label);
+        }
         match self.screen {
             Screen::Sync => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {

@@ -24,6 +24,7 @@ fn phone_workspace() -> Workspace {
     let target = SaveTarget::current(&l, &main);
     let mut session = Session::load(&fs, &l, target);
     session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
+    session.note_edit(crate::session::Area::GroundItems);
     Workspace { session, layout: l }
 }
 
@@ -192,9 +193,20 @@ fn push_dialog_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label("Push the Test Main · u0 copy to 4 accounts?").is_some(), "on to the confirm");
 }
 
+/// The change sheet (the session bar's count), checked and cancelled.
+fn change_sheet_scene(h: &mut AppHarness, out: &mut Vec<String>) {
+    super::open_changes(h);
+    h.run_steps(2);
+    assert!(h.query_by_label("Ground items: 1").is_some(), "the sheet is open");
+    out.extend(overflows(h, "change sheet"));
+    out.extend(buttons_on_screen(h, "change sheet", &["Discard", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+}
+
 fn sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "sync"));
-    check_confirm(h, "save confirm", "Save", "Save", out);
+    change_sheet_scene(h, out);
     push_dialog_scenes(h, out);
     out.extend(overflows(h, "push confirm"));
     // The open session has unsaved changes in the pushed copy.
@@ -609,16 +621,17 @@ fn landscape_list_has_room_and_bar_does_not_overlap() {
     list_clear_of_bar(&mut h, "guided add");
 }
 
+/// The session bar at the user's phone's scale: the open account by name, its change
+/// count and Save, all on screen.
 #[test]
-fn save_confirm_names_the_folder_relative_to_the_sync_folder() {
-    // At the user's phone's scale.
-    let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-save-title");
+fn session_bar_fits_the_phone() {
+    let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-session-bar");
     phone_setup(&mut h);
-    press_at(&h, h.get_by_label("Save").rect(), PointerButton::Primary);
-    h.run_steps(4);
-    assert!(h.query_by_label("Save to Test Main · u0 copy?").is_some(), "the account's copy, by name");
-    assert!(h.query_by_label("preferences2.dat -> current/u0-5555555555555555555/preferences2.dat").is_some(), "the file list is kept");
-    assert!(buttons_on_screen(&h, "save confirm", &["Save", "Cancel"]).is_empty());
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · u0 copy").is_some(), "the account's copy, by name");
+    assert!(buttons_on_screen(&h, "session bar", &["Test Main · u0 copy", "● 1 change", "Save"]).is_empty());
+    let out = overflows(&h, "session bar");
+    assert!(out.is_empty(), "{}", out.join("\n"));
 }
 
 /// What a handled configuration change looks like to the app: a new window size
@@ -669,9 +682,9 @@ fn fit_screenshots() {
         h.remove_cursor();
         h.run_steps(2);
         save(&mut h, &format!("fix-layout-sync-{name}.png"));
-        press_at(&h, h.get_by_label("Save").rect(), PointerButton::Primary);
-        h.run_steps(4);
-        save(&mut h, &format!("fix-layout-save-confirm-{name}.png"));
+        super::open_changes(&mut h);
+        h.run_steps(2);
+        save(&mut h, &format!("fix-layout-change-sheet-{name}.png"));
         press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
         h.run_steps(3);
         push_dialog_scenes(&mut h, &mut Vec::new());
@@ -800,13 +813,17 @@ fn dirty_now(h: &AppHarness) -> bool {
     !app(h).ws.as_ref().unwrap().session.dirty().is_empty()
 }
 
+fn change_count_shown(h: &AppHarness) -> bool {
+    h.query_by_label_contains("● ").is_some()
+}
+
 #[test]
 fn discard_needs_confirm() {
     let mut h = phone_harness("discard-confirm", SIZES[1]);
     assert!(dirty_now(&h));
-    let at = bring_into_view(&mut h, "Discard");
-    click(&h, at.center(), PointerButton::Primary);
-    h.run_steps(4);
+    super::open_changes(&mut h);
+    super::press_button(&mut h, "Discard");
+    h.run_steps(3);
     assert!(h.query_by_label("Discard unsaved changes to Test Main · u0 copy?").is_some(), "asks first");
     assert!(h.query_all_by_label("preferences2.dat").count() >= 2, "lists the changed file (also in the open-files row)");
     assert!(dirty_now(&h), "nothing is reverted yet");
@@ -816,27 +833,28 @@ fn discard_needs_confirm() {
     assert!(dirty_now(&h));
     // Discard reverts them, then reads the files again (from where they were opened).
     h.state_mut().as_mut().unwrap().sync.use_fs_only_for_test(std::sync::Arc::new(phone_fs()));
-    let at = bring_into_view(&mut h, "Discard");
-    click(&h, at.center(), PointerButton::Primary);
-    h.run_steps(4);
-    let confirm = h.query_all_by_role_and_label(Role::Button, "Discard").last().unwrap().rect();
-    press_at(&h, confirm, PointerButton::Primary);
-    h.run_steps(4);
+    super::discard_changes(&mut h);
     assert!(!dirty_now(&h));
     super::wait_idle(&mut h);
     assert!(!dirty_now(&h));
     let ws = app(&h).ws.as_ref().unwrap();
     assert!(!ws.session.prefs().ok().unwrap().hidden_ground_items().contains(&"Layout test".to_string()), "the edit is gone");
-    assert!(h.query_by_label("No unsaved changes.").is_some());
+    assert!(!change_count_shown(&h), "no changes left");
 }
 
+/// Discard lives in the change sheet, which opens from the change count: with no
+/// changes there is no count to open it from.
 #[test]
-fn discard_disabled_when_clean() {
+fn discard_only_with_changes() {
     let mut h = phone_harness("discard-clean", SIZES[1]);
+    super::open_changes(&mut h);
     assert!(!h.get_by_role_and_label(Role::Button, "Discard").accesskit_node().is_disabled(), "enabled with unsaved changes");
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
     h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.discard();
     h.run_steps(3);
-    assert!(h.get_by_role_and_label(Role::Button, "Discard").accesskit_node().is_disabled(), "disabled when clean");
+    assert!(!change_count_shown(&h), "no count when clean");
+    assert!(h.query_by_role_and_label(Role::Button, "Discard").is_none());
 }
 
 /// Opens the Backups list of the long-named u10 account, with 28 sets of 3 files and

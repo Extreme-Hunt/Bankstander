@@ -233,8 +233,8 @@ impl SyncScreen {
     }
 
     /// The Backups list: each set, newest first, with its files; tapping one asks to
-    /// restore it.
-    pub(super) fn backups_dialog(&mut self, ctx: &egui::Context) {
+    /// restore it. The app draws it on every screen (a save's toast opens it).
+    pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &self.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
         let mut chosen = None;
@@ -402,8 +402,9 @@ impl SyncScreen {
     }
 
     /// Confirms, then force-stops the game in a job. Only the result is shown; the
-    /// refused action is not retried.
-    pub(super) fn force_close_dialog(&mut self, ctx: &egui::Context) {
+    /// refused action is not retried. The app draws it on every screen (a save's toast
+    /// asks for it).
+    pub(crate) fn force_close_dialog(&mut self, ctx: &egui::Context) {
         if !self.force_close {
             return;
         }
