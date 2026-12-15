@@ -225,8 +225,9 @@ starts. Closing the window while a job runs waits for the job: the top bar says
 ## Third-party notes
 
 `THIRD-PARTY-NOTICES.txt` holds every notice the app must carry: the code derived
-from other projects, the embedded Pixelify Sans font, and the licences of all the
-Rust crates it is built from. The app embeds it and shows it under **Licences**
+from other projects, the embedded Pixelify Sans font, the MinGW-w64 runtime that the
+GNU toolchain links into the Windows app, and the licences of all the Rust crates it
+is built from. The app embeds it and shows it under **Licences**
 beside the build label at the foot of the Sync screen (on the phone too). After a
 dependency change, regenerate it from the repo root (cargo-about 0.9;
 `about.toml` and the template `about.hbs` hold the settings and the hand-written
