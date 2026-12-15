@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 use crate::fs::{Entry, EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
-use crate::ops::{why, Report, ReportLine, Subject};
+use crate::report::{why, Report, ReportLine, Subject};
 
 /// The fewest backups "The last N" keeps.
 pub const MIN_KEEP: u32 = 5;
@@ -465,7 +465,7 @@ pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &
 pub fn apply(fs: &dyn Fs, l: &Layout, keep: Keep, shown: &[PathBuf]) -> Report {
     let mut rep = Report::default();
     if !fs.root_ok() {
-        rep.fail(crate::ops::NO_ROOT.into());
+        rep.fail(crate::report::NO_ROOT.into());
         return rep;
     }
     if let Err(e) = write(fs, l, keep) {
@@ -743,7 +743,7 @@ mod tests {
         assert!(fs.get(&norm(&a_swaps[0].path)).is_some());
         // Without root nothing is done.
         fs.set_root(false);
-        assert_eq!(apply(&fs, &l, Keep::Forever, &[]).lines[0].text, crate::ops::NO_ROOT);
+        assert_eq!(apply(&fs, &l, Keep::Forever, &[]).lines[0].text, crate::report::NO_ROOT);
     }
 
     /// A file that won't go is a failed line; the others still go.

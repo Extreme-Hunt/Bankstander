@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::fs::{EntryKind, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
-use crate::ops::why;
+use crate::report::why;
 
 /// The preferences2 key holding the account's name (e.g. "Test Main" in the test fixtures).
 pub const NAME_KEY: u16 = 0x0234;

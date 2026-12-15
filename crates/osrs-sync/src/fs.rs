@@ -71,7 +71,7 @@ pub trait Fs {
         }
         Ok(out)
     }
-    /// Removes folder `p` and everything in it. Only `ops::delete_account` calls this,
+    /// Removes folder `p` and everything in it. Only `delete::delete_account` calls this,
     /// after checking that `p` is exactly an account's `users/<id>` folder, its
     /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
