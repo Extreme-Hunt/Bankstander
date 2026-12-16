@@ -88,7 +88,7 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let checked = fs.stat_many(&files);
     let n = FileKind::ALL.len();
     let mut found: Vec<AccountId> =
-        keyed.into_iter().enumerate().filter(|(i, _)| checked[i * n..(i + 1) * n].iter().any(|c| matches!(c, Ok(Some(_))))).map(|(_, a)| a).collect();
+        keyed.into_iter().zip(checked.chunks(n)).filter(|(_, c)| c.iter().any(|c| matches!(c, Ok(Some(_))))).map(|(a, _)| a).collect();
     sort_accounts(&mut found);
     found
 }

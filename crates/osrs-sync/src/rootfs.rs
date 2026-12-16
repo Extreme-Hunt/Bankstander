@@ -158,8 +158,10 @@ fn in_app_data(dst: &str) -> bool {
 /// - written to `<dst>.osrs-tmp` in the same folder: a stale one from a crash is removed
 ///   first, and the new one is created private (umask 077, so mode 600) with `set -C`;
 /// - checked to be a plain file, not a link, before anything else touches it;
-/// - in app data, given `dst`'s owner and SELinux context (a new file: its folder's owner)
-///   before it is visible. There is no `chmod` on the temporary name: it is 600 from the
+/// - in app data, given its folder's owner and the SELinux context `restorecon` gives it
+///   (else its folder's) before it is visible, whether or not `dst` exists: as the old
+///   `perms_script` did after the write, so a game file with the wrong owner or label
+///   (from a root file manager or a restore by hand) is repaired, not copied. There is no `chmod` on the temporary name: it is 600 from the
 ///   start (the umask), and the rename keeps that, so the file needs no `fix_app_perms`
 ///   after;
 /// - flushed to storage, then renamed over `dst` (atomic on one filesystem). This is the
@@ -233,10 +235,9 @@ fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String 
     );
     if in_app_data(&d) {
         s += &format!(
-            "if [ -e \"$d\" ]; then o=$(stat -c %u:%g -- \"$d\") || f; c=$(stat -c %C -- \"$d\" 2>/dev/null); \
-             else o=$(stat -c %u:%g -- {dir}) || f; c=; fi; \
+            "o=$(stat -c %u:%g -- {dir}) || f; \
              chown -h -- \"$o\" \"$t\" || {{ echo {CHOWN_FAILED} >&2; f; }}; \
-             {{ [ -n \"$c\" ] && chcon -h -- \"$c\" \"$t\" 2>/dev/null; }} || restorecon -- \"$t\" 2>/dev/null; ",
+             restorecon -- \"$t\" 2>/dev/null || {{ c=$(stat -c %C -- {dir} 2>/dev/null) && chcon -h -- \"$c\" \"$t\" 2>/dev/null; }}; ",
             dir = sh_quote(dir)
         );
     }
@@ -1016,19 +1017,28 @@ impl Fs for RootFs {
         interpret_info(out.success(), &out.stdout, &out.stderr_text())
     }
 
-    /// One root command for all of them (see `stat_many_script`).
+    /// One root command for all of them (see `stat_many_script`). A path `info` would
+    /// refuse, or one holding a control character (`stat` prints names raw, one per line,
+    /// so a newline could make it read as another path's answer), fails alone.
     fn stat_many(&self, paths: &[PathBuf]) -> Vec<std::io::Result<Option<FileInfo>>> {
-        if let Some(bad) = paths.iter().find(|p| shell_path(p).is_err()) {
-            let e = shell_path(bad).unwrap_err();
-            return paths.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect();
+        let bad = |p: &Path| match shell_path(p) {
+            Err(e) => Some(e),
+            Ok(s) if s.chars().any(char::is_control) => {
+                Some(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("a control character in {}", p.display())))
+            }
+            Ok(_) => None,
+        };
+        let ask: Vec<PathBuf> = paths.iter().filter(|p| bad(p).is_none()).cloned().collect();
+        let mut asked = if ask.is_empty() {
+            Vec::new()
+        } else {
+            match self.run(&stat_many_script(&ask)) {
+                Ok(out) => parse_stat_many(&ask, out.success(), &out.stdout, &out.stderr_text()),
+                Err(e) => ask.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
+            }
         }
-        if paths.is_empty() {
-            return Vec::new();
-        }
-        match self.run(&stat_many_script(paths)) {
-            Ok(out) => parse_stat_many(paths, out.success(), &out.stdout, &out.stderr_text()),
-            Err(e) => paths.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
-        }
+        .into_iter();
+        paths.iter().map(|p| bad(p).map_or_else(|| asked.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))), Err)).collect()
     }
 
     fn is_dir(&self, p: &Path) -> std::io::Result<bool> {
@@ -1224,7 +1234,7 @@ mod tests {
 
     /// A write never changes the target until the new file is whole: it is written to
     /// `<target>.osrs-tmp` in the same folder (a stale one removed first, a new one made
-    /// exclusively), given the target's owner, mode and SELinux context, synced, and only
+    /// exclusively), given its folder's owner, mode 600 and SELinux context, synced, and only
     /// then renamed over the target. Any failure removes the temporary file and stops.
     #[test]
     fn rootfs_write_is_atomic() {
@@ -1238,12 +1248,12 @@ mod tests {
             "( umask 077; set -C; cat -- '/cache/osrs-1.tmp' > \"$t\" ) || f; ",
             // Whatever was opened must be a plain file now, not a link or device put there.
             "{ [ -L \"$t\" ] || [ ! -f \"$t\" ]; } && f; ",
-            // An existing target keeps its owner and context.
-            "if [ -e \"$d\" ]; then o=$(stat -c %u:%g -- \"$d\") || f; c=$(stat -c %C -- \"$d\" 2>/dev/null); ",
-            // A new one gets its folder's owner.
-            "else o=$(stat -c %u:%g -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1') || f; c=; fi; ",
+            // The owner is always the folder's (as `perms_script` did), never copied from
+            // an existing target that may have the wrong one.
+            "o=$(stat -c %u:%g -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1') || f; ",
             "chown -h -- \"$o\" \"$t\" || { echo OSRS_CHOWN_FAILED >&2; f; }; ",
-            "{ [ -n \"$c\" ] && chcon -h -- \"$c\" \"$t\" 2>/dev/null; } || restorecon -- \"$t\" 2>/dev/null; ",
+            // The context is the policy's (restorecon), else the folder's.
+            "restorecon -- \"$t\" 2>/dev/null || { c=$(stat -c %C -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1' 2>/dev/null) && chcon -h -- \"$c\" \"$t\" 2>/dev/null; }; ",
             "sync -- \"$t\" 2>/dev/null || sync; ",
             "mv -f -- \"$t\" \"$d\" || f",
         ];
@@ -1256,6 +1266,8 @@ mod tests {
         assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"));
         // Nothing but the rename writes to the target, and nothing follows a link by chmod.
         assert!(!s.contains("cp ") && !s.contains("> \"$d\"") && !s.contains("chmod"), "{s}");
+        // Nothing about the old target's owner or label is copied onto the new file.
+        assert!(!s.contains("stat -c %u:%g -- \"$d\"") && !s.contains("stat -c %C -- \"$d\""), "{s}");
         // The sync folder (shared storage) has no owner or context to keep.
         let s = write_script("/cache/osrs-2.tmp".as_ref(), "/storage/emulated/0/Documents/bankstander/current/u0-1/entryswaps.dat".as_ref());
         assert!(!s.contains("chown") && !s.contains("chmod") && !s.contains("restorecon"), "{s}");
@@ -1318,6 +1330,27 @@ mod tests {
         // The command failed (su refused): every path is an error.
         let got = parse_stat_many(&[a, b], false, b"", "su: denied\n");
         assert!(got.iter().all(|r| r.as_ref().is_err_and(|e| e.to_string().contains("su: denied"))), "{got:?}");
+    }
+
+    /// A path `stat_many` can't ask (not absolute, or holding a newline that could pass for
+    /// another path's line) fails alone; the rest are still asked, in one command.
+    #[test]
+    fn stat_many_fails_a_bad_path_alone() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let scripts = Arc::new(Mutex::new(Vec::new()));
+        let seen = scripts.clone();
+        let (launch, _) = fakes(move |_, s| {
+            seen.lock().unwrap().push(s.to_string());
+            ok(&format!("12 1700000000 {GAME_FILE}\n"))
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        let got = fs.stat_many(&[PathBuf::from("rel.dat"), PathBuf::from(GAME_FILE), PathBuf::from("/data/x\n0 M")]);
+        assert!(got[0].is_err() && got[2].is_err(), "{got:?}");
+        assert_eq!(got[1].as_ref().unwrap().as_ref().unwrap().size, 12);
+        let scripts = scripts.lock().unwrap();
+        let asked: Vec<&String> = scripts.iter().filter(|s| s.contains("stat -c '%s %Y %n'")).collect();
+        assert_eq!(asked.len(), 1, "{scripts:?}");
+        assert!(!asked[0].contains("rel.dat") && !asked[0].contains("/data/x"), "{}", asked[0]);
     }
 
     /// The first write of a job's shell probes the flush; the next writes use what it found.
