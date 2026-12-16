@@ -993,6 +993,17 @@ fn pencil_is_unboxed_at_the_row_end() {
     assert!((inner_right - pencil.right()).abs() <= theme::SPACE_S, "the ✎ {pencil:?} ends the row of {card:?}");
 }
 
+/// On the phone the search sits above the filters and spans the list's width, as in the
+/// mockups (on the desktop it stays beside the filters, at most 320 wide).
+#[test]
+fn phone_search_spans_the_width() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = card_harness("swaps-search-width", vec2(412.0, 915.0));
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let card = card_of(&h, &line_parts(&h, &swaps(&h).lines[0]));
+    assert!((field.left() - card.left()).abs() <= 0.5 && (field.right() - card.right()).abs() <= 0.5, "the search {field:?} spans the cards' width {card:?}");
+}
+
 #[test]
 fn hint_shows_only_the_count_while_narrowed() {
     let mut h = card_harness("swaps-hint-count", vec2(412.0, 915.0));

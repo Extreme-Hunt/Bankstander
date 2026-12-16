@@ -387,7 +387,6 @@ mod tests {
         let s = parse("seeds=false\nherbs=true\ngrimy=false\nlength=medium\n").unwrap();
         assert!(!s.seeds && s.herbs && !s.grimy && s.plants);
         assert_eq!(s.length, LabelLength::Medium);
-        assert!(!render(&LabelSettings { plants: false, ..s }).is_empty());
         assert!(!parse(&render(&LabelSettings { plants: false, ..s })).unwrap().plants);
     }
 }

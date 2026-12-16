@@ -513,7 +513,7 @@ impl SwapsView {
                 let context = RichText::new(st::context_label(l.category(), Some(OptionsKind::of_line(l, menus)))).small().color(theme::MUTED);
                 let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
                 let gap = ui.spacing().item_spacing.x;
-                let room = (ui.available_width() - context_w - widgets::min_touch().max(theme::CONTROL_M) - 2.0 * gap).max(widgets::min_touch());
+                let room = (ui.available_width() - context_w - widgets::more_width(ui) - 2.0 * gap).max(widgets::min_touch());
                 let name = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING);
                 let whole = egui::WidgetText::from(name.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
                 // Truncated, the whole name is in its tooltip.
@@ -752,8 +752,10 @@ impl SwapsView {
         self.tabs(ui);
         ui.add_space(theme::SPACE_XS);
         let before = (self.state.filter.clone(), self.state.category);
+        // Stacked, the search spans the width; beside the filters, at most 320.
         let search = |ui: &mut egui::Ui, filter: &mut String, focus: &mut bool| {
-            let r = text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
+            let width = if stacked { ui.available_width() } else { ui.available_width().min(320.0) };
+            let r = text_input::field(ui, "swaps-search", filter, "Search swaps", width);
             if std::mem::take(focus) {
                 r.request_focus();
             }
@@ -1215,7 +1217,8 @@ impl Default for LineEditor {
     }
 }
 
-/// The layout lines are drawn in, for [`line_key`]: bumped when it changes.
+/// The layout lines are drawn in, for [`line_key`]. The height cache lives in memory
+/// only, so this matters only to a hot reload: bump it when the layout changes.
 const LINE_LAYOUT: u32 = 2;
 
 /// What a line's height depends on: its text, the width and scale it is drawn at,
@@ -1495,7 +1498,7 @@ impl LineEditor {
                 s.slot(&mut row, &l.name, st::names_item(l, menus));
             }
             let gap = row.spacing().item_spacing.x;
-            let after = widgets::min_touch().max(theme::CONTROL_M) + widgets::button_width(&row, "Done") + 2.0 * gap;
+            let after = widgets::more_width(&row) + widgets::button_width(&row, "Done") + 2.0 * gap;
             if let Some(e) = self.name_row(&mut row, l, i, self.head_name_id(i, head), menus, after) {
                 edit = Some(e);
             }

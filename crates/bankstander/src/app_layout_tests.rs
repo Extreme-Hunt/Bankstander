@@ -577,7 +577,9 @@ fn painted_sizes_follow_the_compact_spec() {
 }
 
 /// The buttons, ticks and tabs of the last frame whose hit areas overlap. What scrolls
-/// under the bottom chrome (an action bar) is hidden there: cut at its top.
+/// under the bottom chrome (an action bar) is hidden there: cut at its top. The rects are
+/// the unclipped slots accesskit reads (egui hit-tests the clipped ones, which are no
+/// larger), so an overlap that straddles the chrome's top is not seen.
 fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
     let nodes: Vec<(String, Rect)> = h
@@ -1185,6 +1187,98 @@ fn swap_editor_screenshots() {
         super::bank_tests::settle_icons(&mut h);
         save(&mut h, &format!("task-12c-bank-panel-{name}.png"));
     }
+}
+
+/// Writes `h`'s frame as `name` in UX step 6's review folder (git-ignored).
+fn save_density(h: &mut AppHarness, name: &str) {
+    let img = h.render().expect("wgpu render");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-ux-step6-density").join(name);
+    img.save(&path).unwrap();
+    eprintln!("wrote {}", path.display());
+}
+
+/// The painted boxes and tap slots on screen, in points, for the comparison with the
+/// mockups (UX step 6): printed beside each PNG.
+fn print_boxes(h: &AppHarness, scene: &str) {
+    eprintln!("== {scene}");
+    for (name, r) in crate::ui::widgets::painted_for_test(&h.ctx) {
+        eprintln!("painted {name:?}: {:.1} x {:.1} at ({:.1}, {:.1})", r.width(), r.height(), r.min.x, r.min.y);
+    }
+    for n in h.query_all_by(|n| interactive(n.role())) {
+        let r = points(h, n.rect());
+        eprintln!("slot {:?} {:?}: {:.1} x {:.1} at ({:.1}, {:.1})", n.accesskit_node().role(), n.accesskit_node().label().unwrap_or_default(), r.width(), r.height(), r.min.x, r.min.y);
+    }
+}
+
+/// UX step 6 review PNGs at 412x915 with the phone's touch size, to set beside the
+/// mockups' "Route B on the phone": the swaps list with 3 changes, under Deposit, the
+/// Battlestaff page and its ⋯ menu, a bank tag of herbs and potted plants, and Display.
+#[test]
+#[ignore = "renders with wgpu; needs the cached item list; run with --ignored to refresh the review PNGs"]
+fn density_screenshots() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = phone_shot("density-shot", SIZES[1]);
+    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    for i in 0..2 {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push(format!("Density {i}")));
+    }
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    h.remove_cursor();
+    h.run_steps(3);
+    assert!(h.query_by_label("• 3 changes").is_some(), "3 changes pending");
+    print_boxes(&h, "swaps list");
+    save_density(&mut h, "density-swaps-list.png");
+    tap_on(&mut h, "Show Deposit", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    print_boxes(&h, "swaps deposit");
+    save_density(&mut h, "density-swaps-deposit.png");
+    tap_on(&mut h, "Show All", PointerButton::Primary);
+    h.run_steps(2);
+    battlestaff_in_edit_mode(&mut h);
+    print_boxes(&h, "editor page");
+    save_density(&mut h, "density-editor-page.png");
+    tap_on(&mut h, "More for Battlestaff", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    save_density(&mut h, "density-editor-more.png");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    let names = [
+        "Ranarr seed", "Guam seed", "Torstol seed", "Ranarr weed", "Guam leaf", "Torstol", "Grimy ranarr weed", "Grimy guam leaf", "Oak seedling",
+        "Oak seedling (w)", "Magic sapling",
+    ];
+    let a = h.state_mut().as_mut().unwrap();
+    let items = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| osrs_formats::TagItem { id: a.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 8) as i32, row: (i / 8) as i32 })
+        .collect();
+    a.bank.set_open_items_for_test(items);
+    h.remove_cursor();
+    super::bank_tests::settle_icons(&mut h);
+    print_boxes(&h, "bank");
+    save_density(&mut h, "density-bank.png");
+    // The bank panel of the first item, with a new bank swap open in its inline editor.
+    let cell = bank(&h).cell_center_for_test(0, 0);
+    tap(&mut h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
+    h.run_steps(2);
+    let edit = h.get_all_by_role(Role::Button).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    tap(&mut h, edit, PointerButton::Primary);
+    h.remove_cursor();
+    super::bank_tests::settle_icons(&mut h);
+    print_boxes(&h, "bank panel");
+    save_density(&mut h, "density-bank-panel.png");
+    super::accounts_tests::show(&mut h, Screen::Settings);
+    h.get_by_label("Tree seedlings and saplings").scroll_to_me();
+    h.remove_cursor();
+    h.run_steps(3);
+    save_density(&mut h, "density-settings-display.png");
 }
 
 /// Task 12d review PNG at 412x915: the open tag is replaced by real herb items (ids from

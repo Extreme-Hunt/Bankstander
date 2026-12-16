@@ -713,6 +713,11 @@ pub fn pencil_width() -> f32 {
     min_touch()
 }
 
+/// How wide a [`more_button`]'s slot is, so a row can place it before drawing it.
+pub fn more_width(ui: &Ui) -> f32 {
+    painted_h(theme::CONTROL_M, galley(ui, PENCIL_TEXT, font(ui, label_style()), 0.0).size().y).max(min_touch())
+}
+
 /// How wide a plain button reading `text` is, so a row can place it before drawing it.
 pub fn button_width(ui: &Ui, text: &str) -> f32 {
     button_size(&galley(ui, text, font(ui, label_style()), 0.0), 0.0).x
