@@ -1087,7 +1087,7 @@ impl OptionList {
                     edit = Some(OptEdit::Add(s.clone()));
                 }
             }
-            if widgets::chip(ui, "+ custom", ChipKind::Normal, self.custom).clicked() {
+            if widgets::chip(ui, "+ custom", ChipKind::Add, self.custom).clicked() {
                 self.custom = !self.custom;
                 self.text.clear();
             }
@@ -1383,7 +1383,7 @@ impl LineEditor {
                 let resp = match kind {
                     ChipKind::LeftClick => widgets::tooltip(resp, "Left-click", "A left-click picks this option."),
                     ChipKind::Deprioritised => widgets::tooltip(resp, "Deprioritised", "Listed after the other options."),
-                    ChipKind::Normal => resp,
+                    ChipKind::Normal | ChipKind::Add => resp,
                 };
                 let g = widgets::drag_gesture(ui, &resp);
                 if g == DragGesture::Started {
@@ -1507,7 +1507,7 @@ impl LineEditor {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
         // Over the fill: Tab reaches the row, and the list's keys wait while it has the focus.
-        widgets::focus_ring(ui, &resp);
+        widgets::focus_ring(ui, &resp, rect);
         let pad = theme::SPACE_S;
         let slot = Rect::from_min_size(egui::pos2(rect.left() + pad, rect.center().y - widgets::ROW_ICON / 2.0), vec2(widgets::ROW_ICON, widgets::ROW_ICON));
         if let Some(s) = sprites {

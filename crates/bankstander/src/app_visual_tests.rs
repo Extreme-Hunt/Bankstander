@@ -532,7 +532,11 @@ fn filters_are_pills_without_gold() {
         for w in rs.windows(2) {
             assert_eq!(w[1].left() - w[0].right(), theme::SPACE_S, "{case}: a gap between pills");
         }
-        assert!(rs.iter().all(|r| r.height() >= widgets::min_touch()), "{case}: touch tall on the phone");
+        assert!(rs.iter().all(|r| r.height() == theme::CONTROL_S), "{case}: painted compact on the phone");
+        for (_, l) in PILLS {
+            let node = h.get_by_label(&format!("Show {l}")).rect();
+            assert!(node.height() >= widgets::min_touch(), "{case}: {l} is hit {} tall", node.height());
+        }
     }
 }
 
@@ -582,11 +586,41 @@ fn filter_pill_focus_ring_is_round() {
         assert!(rings(&h).is_empty(), "{case}: no ring unfocused");
         h.get_by_label("Show Entry").focus();
         h.run_steps(2);
-        let pill = h.get_by_label("Show Entry").rect();
+        let pill = widgets::painted_for_test(&h.ctx).into_iter().find(|(n, _)| n == "Show Entry").expect("the painted pill").1;
         let ring = rings(&h);
         assert_eq!(ring.len(), 1, "{case}: one ring when focused");
         assert_eq!(ring[0].corner_radius.nw as f32, (pill.height() / 2.0).floor(), "{case}: the pill's own radius");
     }
+}
+
+/// On the phone a focused chip's ring hugs the painted chip, not its larger hit slot;
+/// Enter on a focused pill still picks it.
+#[test]
+fn focus_ring_hugs_the_visual() {
+    let _phone = widgets::phone_touch_for_test();
+    let mut h = themed(&RsFonts::default(), |ui| {
+        widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
+    });
+    h.get_by_label("Talk-to").focus();
+    h.run_steps(2);
+    let ring: Vec<_> = rects(&h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).collect();
+    assert_eq!(ring.len(), 1, "one ring");
+    let painted = widgets::painted_for_test(&h.ctx);
+    let chip = painted.iter().find(|(n, _)| n == "Talk-to").expect("the chip's painted box").1;
+    assert_eq!(chip.height(), theme::CONTROL_S, "painted compact");
+    assert_eq!(ring[0].rect, chip, "the ring is round the painted chip");
+    assert!(h.get_by_label("Talk-to").rect().height() >= widgets::min_touch(), "hit touch tall");
+    drop(h);
+    let mut value = 0;
+    let mut h = themed(&RsFonts::default(), move |ui| {
+        widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
+        ui.label(format!("value {value}"));
+    });
+    h.get_by_label("Show Alt").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.query_by_label("value 2").is_some(), "Enter picked Alt");
 }
 
 /// Enter on a focused pill picks it, as a tap does.

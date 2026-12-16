@@ -99,6 +99,11 @@ thread_local! {
     /// While `Some`, every `overflows` check of a scene also files that scene's small
     /// tap targets here (see `every_tap_target_is_touch_sized_on_the_phone`).
     static SWEEP: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// While `Some`, every `overflows` check of a scene also files that scene's compact
+    /// controls painted at the wrong size here (see `painted_sizes_follow_the_compact_spec`).
+    static PAINTED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+    /// The names of the compact controls `PAINTED` checked.
+    static PAINTED_SEEN: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
 /// Everything in the last frame that reaches past the screen's left or right edge, and
@@ -108,6 +113,11 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
         let size = h.ctx.content_rect().size();
         let small = small_targets(h, &format!("{size:?} {scene}"));
         SWEEP.with(|s| s.borrow_mut().as_mut().unwrap().extend(small));
+    }
+    if PAINTED.with(|s| s.borrow().is_some()) {
+        let (wrong, seen) = painted_sizes(h, scene);
+        PAINTED.with(|s| s.borrow_mut().as_mut().unwrap().extend(wrong));
+        PAINTED_SEEN.with(|s| s.borrow_mut().extend(seen));
     }
     let screen = h.ctx.content_rect();
     let (left, right) = (screen.left() - 0.5, screen.right() + 0.5);
@@ -494,6 +504,173 @@ fn account_controls_are_touch_sized() {
         h.run_steps(3);
         copy_dialog_scenes(&mut h, fs, l, false, &mut Vec::new());
         out.extend(small_targets(&h, &scene("copy confirm")));
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// The boxed icon buttons: painted square.
+fn icon_button(name: &str) -> bool {
+    name == "Back to swaps" || name == "Undo" || name.starts_with("More for ")
+}
+
+/// The node of the control `name` painted in `visual`: the one of that name whose rect
+/// holds it, with its rect (points) and whether it is a chip or pill (it has a state).
+fn painted_node(h: &AppHarness, name: &str, visual: Rect) -> Option<(Rect, bool)> {
+    h.query_all_by_label(name).map(|n| (points(h, n.rect()), n.accesskit_node().toggled().is_some())).find(|(r, _)| r.expand(0.5).contains_rect(visual))
+}
+
+/// The compact controls of the last frame painted at the wrong size (phone): chips and
+/// pills 28 tall, the boxed icon buttons 32 × 32, every other button 36 tall, each inside
+/// its node. Also the names it checked.
+fn painted_sizes(h: &AppHarness, scene: &str) -> (Vec<String>, Vec<String>) {
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    let mut wrong = Vec::new();
+    let mut seen = Vec::new();
+    for (name, v) in crate::ui::widgets::painted_for_test(&h.ctx) {
+        seen.push(name.clone());
+        let Some((_, stateful)) = painted_node(h, &name, v) else {
+            wrong.push(format!("{scene}: {name:?} painted at {v:?} is outside its node"));
+            continue;
+        };
+        let ok = if icon_button(&name) {
+            near(v.width(), theme::CONTROL_M) && near(v.height(), theme::CONTROL_M)
+        } else if stateful {
+            near(v.height(), theme::CONTROL_S)
+        } else {
+            near(v.height(), theme::CONTROL_L)
+        };
+        if !ok {
+            wrong.push(format!("{scene}: {name:?} is painted {:.1} x {:.1}", v.width(), v.height()));
+        }
+    }
+    (wrong, seen)
+}
+
+/// On the phone the controls are painted compact (chips and pills 28, the boxed icon
+/// buttons 32 × 32, text buttons 36), each inside its touch-sized hit slot.
+#[test]
+fn painted_sizes_follow_the_compact_spec() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    PAINTED.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    PAINTED_SEEN.with(|s| s.borrow_mut().clear());
+    let mut ignored = Vec::new();
+    let mut h = phone_harness("painted-412x915", SIZES[1]);
+    menus_scenes(&mut h, &mut ignored);
+    swaps_scenes(&mut h, &mut ignored);
+    super::swaps_tests::search(&mut h, "Battlestaff");
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    super::swaps_tests::edit_line(&mut h, i);
+    ignored.extend(overflows(&h, "swaps editor page"));
+    tap_on(&mut h, "Back to swaps", PointerButton::Primary);
+    h.run_steps(2);
+    super::swaps_tests::search(&mut h, "");
+    bank_scenes(&mut h, &mut ignored);
+    let wrong = PAINTED.with(|s| s.borrow_mut().take().unwrap());
+    let seen = PAINTED_SEEN.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    for name in ["Back to swaps", "Undo", "Show All", "Done", "+ custom"] {
+        assert!(seen.contains(name), "{name:?} was checked: {seen:?}");
+    }
+    let mut wrong = wrong;
+    wrong.sort();
+    wrong.dedup();
+    assert!(wrong.is_empty(), "{} wrong sizes:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The buttons, ticks and tabs of the last frame whose hit areas overlap. What scrolls
+/// under the bottom chrome (an action bar) is hidden there: cut at its top.
+fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
+    let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
+    let nodes: Vec<(String, Rect)> = h
+        .query_all_by(|n| matches!(n.role(), Role::Button | Role::Tab | Role::CheckBox))
+        .map(|n| {
+            let mut r = points(h, n.rect());
+            if r.top() < chrome {
+                r.max.y = r.max.y.min(chrome);
+            }
+            (n.accesskit_node().label().unwrap_or_default().to_string(), r)
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (i, (a, ra)) in nodes.iter().enumerate() {
+        for (b, rb) in &nodes[i + 1..] {
+            let o = ra.intersect(*rb);
+            if o.width() > 0.5 && o.height() > 0.5 {
+                out.push(format!("{scene}: {a:?} at {ra:?} overlaps {b:?} at {rb:?}"));
+            }
+        }
+    }
+    out
+}
+
+/// The hit slots are laid side by side: no two tap targets overlap on the phone.
+#[test]
+fn tap_targets_never_overlap() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = phone_harness("overlap-412x915", SIZES[1]);
+    let mut out = Vec::new();
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    out.extend(overlapping_targets(&h, "swaps"));
+    super::swaps_tests::search(&mut h, "Battlestaff");
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    super::swaps_tests::edit_line(&mut h, i);
+    assert!(h.query_by_label("Back to swaps").is_some(), "the editor page is open");
+    out.extend(overlapping_targets(&h, "swaps editor page"));
+    tap_on(&mut h, "Back to swaps", PointerButton::Primary);
+    h.run_steps(2);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    out.extend(overlapping_targets(&h, "bank"));
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// On the desktop a compact control is painted as big as its hit area, as before: the
+/// larger of 28 and its text + 8 tall; the boxed icon buttons 28 × 28.
+#[test]
+fn desktop_sizes_are_unchanged() {
+    assert_eq!(crate::ui::widgets::min_touch(), 28.0);
+    let mut h = phone_harness("desktop-sizes", (1280.0, 800.0));
+    let heights: Vec<f32> = [theme::game_style(), theme::label_style(), egui::TextStyle::Body]
+        .into_iter()
+        .map(|s| {
+            let f = s.resolve(&h.ctx.global_style());
+            h.ctx.fonts_mut(|fonts| fonts.row_height(&f) + 2.0 * theme::SPACE_XS).max(28.0)
+        })
+        .collect();
+    let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for scene in ["Swaps", "Swaps editor", "Bank"] {
+        match scene {
+            "Swaps" => screen_tab(&mut h, scene, Screen::Swaps),
+            "Swaps editor" => {
+                // The line's editor beside the list, after an edit (so Undo shows).
+                super::swaps_tests::edit_line(&mut h, 0);
+                let first = swaps(&h).lines[0].options[0].clone();
+                tap_on(&mut h, &format!("Move to bottom {first}"), PointerButton::Primary);
+                h.remove_cursor();
+                h.run_steps(3);
+            }
+            _ => screen_tab(&mut h, scene, Screen::Bank),
+        }
+        let screen = scene;
+        for (name, v) in crate::ui::widgets::painted_for_test(&h.ctx) {
+            seen.insert(name.clone());
+            let Some((node, _)) = painted_node(&h, &name, v) else {
+                out.push(format!("{screen}: {name:?} painted at {v:?} is outside its node"));
+                continue;
+            };
+            if !near(node.height(), v.height()) {
+                out.push(format!("{screen}: {name:?} is hit {:.1} tall but painted {:.1}", node.height(), v.height()));
+            }
+            if icon_button(&name) && !(near(v.width(), 28.0) && near(v.height(), 28.0)) {
+                out.push(format!("{screen}: {name:?} is painted {:.1} x {:.1}", v.width(), v.height()));
+            }
+            if !heights.iter().any(|&t| near(v.height(), t)) {
+                out.push(format!("{screen}: {name:?} is painted {:.1} tall, not one of {heights:?}", v.height()));
+            }
+        }
+    }
+    for name in ["Show All", "Undo", "Done", "+ custom"] {
+        assert!(seen.contains(name), "{name:?} was checked: {seen:?}");
     }
     assert!(out.is_empty(), "{}", out.join("\n"));
 }

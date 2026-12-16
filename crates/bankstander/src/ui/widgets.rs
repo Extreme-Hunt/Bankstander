@@ -66,6 +66,57 @@ pub fn row_min() -> f32 {
     min_touch().max(theme::SPACE_XXL + theme::SPACE_S)
 }
 
+/// The painted height of a compact control sized `token` (a `theme::CONTROL_*`) showing
+/// text `text_h` tall: the token, but never taller than the touch size (so on the desktop
+/// a control is painted as big as its hit area, as before) nor shorter than its text.
+pub fn painted_h(token: f32, text_h: f32) -> f32 {
+    (text_h + 2.0 * theme::SPACE_XS).max(token.min(min_touch()))
+}
+
+/// Allocates a hit slot for a control painted `visual` big: `visual` grown to
+/// [`min_touch`] in each axis. Returns the painted rect, centred in the slot, and the
+/// response, which covers the whole slot.
+pub fn touch_slot(ui: &mut Ui, visual: egui::Vec2, sense: Sense) -> (Rect, Response) {
+    let (slot, resp) = ui.allocate_exact_size(visual.max(egui::Vec2::splat(min_touch())), sense);
+    (Rect::from_center_size(slot.center(), visual), resp)
+}
+
+/// The hit area of a hand-placed control painted at `visual`: grown to [`min_touch`]
+/// about its centre, within `room`.
+pub fn touch_rect(visual: Rect, room: Rect) -> Rect {
+    Rect::from_center_size(visual.center(), visual.size().max(egui::Vec2::splat(min_touch()))).intersect(room)
+}
+
+#[cfg(test)]
+fn painted_id() -> Id {
+    Id::new("widgets-painted")
+}
+
+/// Tests: files the painted box of the compact control read out as `name` (see
+/// [`painted_for_test`]). Does nothing outside tests.
+#[cfg_attr(not(test), allow(unused_variables))]
+fn note_painted(ui: &Ui, name: &str, visual: Rect) {
+    #[cfg(test)]
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let (at, boxes) = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(painted_id());
+            if *at != pass {
+                *at = pass;
+                boxes.clear();
+            }
+            boxes.push((name.to_owned(), visual));
+        });
+    }
+}
+
+/// Tests: the painted boxes of the compact controls of the last pass that drew any, each
+/// with its accessible name.
+#[cfg(test)]
+pub(crate) fn painted_for_test(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<(String, Rect)>)>(painted_id())).map(|(_, b)| b).unwrap_or_default()
+}
+
 /// The font of `style`; the default proportional font if `install_fonts` hasn't run.
 fn font(ui: &Ui, style: TextStyle) -> FontId {
     ui.style().text_styles.get(&style).cloned().unwrap_or_else(|| FontId::proportional(theme::BODY_SIZE))
@@ -301,28 +352,31 @@ pub enum ChipKind {
     LeftClick,
     /// A `-` option: muted ink, dashed edge.
     Deprioritised,
+    /// Adds something ("+ custom"): muted ink, dashed edge, read out as its text.
+    Add,
 }
 
 /// What assistive tech (and the UI tests) read for a chip: its state is in its name.
 pub(crate) fn chip_name(text: &str, kind: ChipKind) -> String {
     match kind {
-        ChipKind::Normal => text.to_string(),
+        ChipKind::Normal | ChipKind::Add => text.to_string(),
         ChipKind::LeftClick => format!("{text}, left-click"),
         ChipKind::Deprioritised => format!("{text}, moved to the bottom"),
     }
 }
 
-/// A 2 px gold ring just outside a focused widget; returns whether it painted.
-pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
-    focus_ring_rounded(ui, resp, theme::RADIUS)
+/// A 2 px gold ring just outside `visual`, the painted box of a focused widget (a
+/// compact control's hit slot is larger); returns whether it painted.
+pub(crate) fn focus_ring(ui: &Ui, resp: &Response, visual: Rect) -> bool {
+    focus_ring_rounded(ui, resp, visual, theme::RADIUS)
 }
 
 /// [`focus_ring`] with corners of `radius`, for a control rounder than the rest (a pill).
-fn focus_ring_rounded(ui: &Ui, resp: &Response, radius: u8) -> bool {
+fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius: u8) -> bool {
     if !resp.has_focus() {
         return false;
     }
-    ui.painter().rect_stroke(resp.rect, radius, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
+    ui.painter().rect_stroke(visual, radius, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
     true
 }
 
@@ -331,24 +385,27 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let g = galley(ui, text, font(ui, game_style()), 0.0);
     let pad = vec2(theme::SPACE_M, theme::SPACE_XS);
     let bar = if kind == ChipKind::LeftClick { theme::SPACE_XS } else { 0.0 };
-    let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
-    let (rect, resp) = ui.allocate_exact_size(size, drag_sense(ui, Sense::click_and_drag()));
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, chip_name(text, kind)));
+    let size = vec2(g.size().x + pad.x * 2.0 + bar, painted_h(theme::CONTROL_S, g.size().y));
+    let (rect, resp) = touch_slot(ui, size, drag_sense(ui, Sense::click_and_drag()));
+    let name = chip_name(text, kind);
+    note_painted(ui, &name, rect);
+    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, &name));
     if !ui.is_rect_visible(rect) {
         return resp;
     }
     let hovered = resp.hovered();
-    focus_ring(ui, &resp);
+    focus_ring(ui, &resp, rect);
     let (fill, border, ink) = match kind {
         _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
         _ if hovered => (theme::HOVER_FILL, theme::LABEL, theme::TEXT),
         ChipKind::LeftClick => (theme::BG, theme::EDGE_CONTROL, theme::GOLD_INK),
         ChipKind::Deprioritised => (theme::INSET, theme::EDGE_CONTROL, theme::MUTED),
+        ChipKind::Add => (theme::BG, theme::EDGE_CONTROL, theme::MUTED),
         ChipKind::Normal => (theme::BG, theme::EDGE_CONTROL, theme::LABEL),
     };
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS, fill);
-    if kind == ChipKind::Deprioritised && !selected && !hovered {
+    if matches!(kind, ChipKind::Deprioritised | ChipKind::Add) && !selected && !hovered {
         dashed_edge(p, rect, border);
     } else {
         p.rect_stroke(rect, theme::RADIUS, edge(border), StrokeKind::Inside);
@@ -476,16 +533,21 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
         _ if lifted => muted_on(target),
         ChipKind::LeftClick => GOLD_INK,
         ChipKind::Deprioritised => muted_on(target),
+        ChipKind::Add => MUTED,
         ChipKind::Normal => TEXT,
     };
     p.galley(pos2(handle_r.right() + theme::SPACE_XS, rect.center().y - g.size().y / 2.0), g, ink);
     OptionRow { rect, handle, dash, remove }
 }
 
-/// The size of a button showing `g`.
+/// The painted size of a text button showing `g`.
+fn button_visual(g: &Galley, min_width: f32) -> egui::Vec2 {
+    vec2((g.size().x + theme::SPACE_L * 2.0).max(min_width), painted_h(theme::CONTROL_L, g.size().y))
+}
+
+/// The size of a button showing `g`: its hit slot (see [`touch_slot`]).
 fn button_size(g: &Galley, min_width: f32) -> egui::Vec2 {
-    let pad = vec2(theme::SPACE_L, theme::SPACE_XS);
-    vec2((g.size().x + pad.x * 2.0).max(min_width), (g.size().y + pad.y * 2.0).max(min_touch()))
+    button_visual(g, min_width).max(egui::Vec2::splat(min_touch()))
 }
 
 /// The height of a button (of one line of text).
@@ -552,18 +614,41 @@ pub fn disabled_look(ui: &mut Ui) {
     }
 }
 
+/// How big a button is painted.
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    /// A text button: [`theme::CONTROL_L`] tall, in a touch-sized slot.
+    Text,
+    /// A boxed icon button: square, [`theme::CONTROL_M`], in a touch-sized slot.
+    Icon,
+    /// As big as its slot ([`action_button`]): the thumb's main action.
+    Full,
+}
+
 /// Plain, primary and danger buttons; `min_width` widens it (text stays centred). `name`
 /// is what assistive tech (and the UI tests) read; usually `text`.
 fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -> Response {
+    sized_button(ui, text, name, look, min_width, Size::Text).1
+}
+
+/// [`any_button`] painted `size` big; returns the painted rect too.
+fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32, size: Size) -> (Rect, Response) {
     let g = galley(ui, text, font(ui, label_style()), 0.0);
-    let (rect, resp) = ui.allocate_exact_size(button_size(&g, min_width), Sense::click());
+    let (rect, resp) = match size {
+        Size::Full => ui.allocate_exact_size(button_size(&g, min_width), Sense::click()),
+        Size::Text => touch_slot(ui, button_visual(&g, min_width), Sense::click()),
+        Size::Icon => touch_slot(ui, egui::Vec2::splat(painted_h(theme::CONTROL_M, g.size().y)), Sense::click()),
+    };
+    if size != Size::Full {
+        note_painted(ui, name, rect);
+    }
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
-        return resp;
+        return (rect, resp);
     }
     let pressed = resp.is_pointer_button_down_on();
     let hovered = resp.hovered();
-    focus_ring(ui, &resp);
+    focus_ring(ui, &resp, rect);
     use theme::*;
     let primary = look == Look::Primary;
     let enabled = ui.is_enabled();
@@ -592,7 +677,7 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
         p.hline(rect.x_range().shrink(1.0), rect.top() + 0.5, edge(PRIMARY_TOP));
     }
     p.galley(centred(rect, &g), g, ink);
-    resp
+    (rect, resp)
 }
 
 pub fn button(ui: &mut Ui, text: &str) -> Response {
@@ -608,7 +693,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
 /// [`ACTION_MAX_W`], centred in it.
 pub fn action_button(ui: &mut Ui, text: &str) -> Response {
     let width = ui.available_width().min(ACTION_MAX_W);
-    ui.vertical_centered(|ui| any_button(ui, text, text, Look::Primary, width)).inner
+    ui.vertical_centered(|ui| sized_button(ui, text, text, Look::Primary, width, Size::Full).1).inner
 }
 
 /// A button whose accessible name says more than its short `text`, e.g. "Game" read
@@ -632,9 +717,9 @@ pub fn button_width(ui: &Ui, text: &str) -> f32 {
 
 /// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".
 pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
-    let resp = any_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0);
+    let (rect, resp) = sized_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0, Size::Text);
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-    let c = resp.rect.center();
+    let c = rect.center();
     let p = paint_as_is(ui);
     // The body runs from the lower left to the upper right; a short stroke is the tip's base.
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], Stroke::new(3.0, ink));
@@ -645,9 +730,9 @@ pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
 
 /// A back button ("←"), read out as `name`. The arrow is painted, as the pencil is.
 pub fn back_button(ui: &mut Ui, name: &str) -> Response {
-    let resp = any_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0);
+    let (rect, resp) = sized_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0, Size::Icon);
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-    let c = resp.rect.center();
+    let c = rect.center();
     let p = paint_as_is(ui);
     let tip = c + vec2(-6.0, 0.0);
     let stroke = Stroke::new(2.0, ink);
@@ -659,9 +744,9 @@ pub fn back_button(ui: &mut Ui, name: &str) -> Response {
 
 /// An undo button ("↶"), read out as `name`. The arrow is painted: the fonts have no "↶".
 pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
-    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let (rect, resp) = sized_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0, Size::Icon);
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-    let c = resp.rect.center() + vec2(0.0, 1.0);
+    let c = rect.center() + vec2(0.0, 1.0);
     let r = 6.0;
     // An arc over the top from the right, ending at the left in an arrowhead pointing down.
     let arc = (0..=12)
@@ -680,9 +765,9 @@ pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
 /// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the
 /// fonts have no "⋯".
 pub fn more_button(ui: &mut Ui, name: &str) -> Response {
-    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let (rect, resp) = sized_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0, Size::Icon);
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-    let c = resp.rect.center();
+    let c = rect.center();
     for dx in [-6.0, 0.0, 6.0] {
         paint_as_is(ui).circle_filled(c + vec2(dx, 0.0), 1.8, ink);
     }
@@ -729,7 +814,7 @@ fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOn
         return resp;
     }
     let hovered = resp.hovered();
-    focus_ring(ui, &resp);
+    focus_ring(ui, &resp, rect);
     let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(16.0, 16.0));
     mark(ui.painter(), b, hovered);
     let ink = if hovered { theme::TEXT } else { theme::LABEL };
@@ -842,7 +927,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     }
     // After every cell: a later cell's fill would cover an earlier cell's outside ring.
     for resp in &rings {
-        focus_ring(ui, resp);
+        focus_ring(ui, resp, resp.rect);
     }
     changed
 }
@@ -859,7 +944,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
     let mut changed = false;
     let mut x = rect.left();
     for (i, ((v, _), g)) in options.iter().zip(galleys).enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + theme::SPACE_XXL, h));
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 2.0 * theme::SPACE_M, h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
@@ -881,7 +966,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
             p.rect_filled(line, 0.0, theme::GOLD);
         }
         p.galley(centred(r, &g), g, ink);
-        focus_ring(ui, &resp);
+        focus_ring(ui, &resp, r);
     }
     changed
 }
@@ -894,27 +979,36 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
     let f = font(ui, TextStyle::Body);
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
     let room = ui.available_width();
-    let h = min_touch().max(galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + theme::SPACE_S);
+    // Painted compact, each in a touch-sized hit slot; the slots sit side by side.
+    let h = painted_h(theme::CONTROL_S, galleys.iter().map(|g| g.size().y).fold(0.0, f32::max));
+    let slot_h = h.max(min_touch());
+    // Rows a slot apart, and at least a gap between the painted pills.
+    let pitch = slot_h.max(h + theme::SPACE_S);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + theme::SPACE_L * 2.0).collect();
-    // Place each pill after the last, on a new row when it would pass `room`.
+    // Place each pill's slot after the last, on a new row when it would pass `room`.
     let (mut x, mut y, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
     let mut places = Vec::with_capacity(widths.len());
     for &w in &widths {
+        let w = w.max(min_touch());
         if x > 0.0 && x + w > room {
-            (x, y) = (0.0, y + h + theme::SPACE_S);
+            (x, y) = (0.0, y + pitch);
         }
         places.push(vec2(x, y));
         x += w + theme::SPACE_S;
         right = right.max(x - theme::SPACE_S);
     }
-    let (area, _) = ui.allocate_exact_size(vec2(right, y + h), Sense::hover());
+    let (area, _) = ui.allocate_exact_size(vec2(right, y + slot_h), Sense::hover());
     let radius = (h / 2.0) as u8;
     let mut changed = false;
     let mut rings = Vec::new();
     for (i, (((v, _), g), (at, w))) in options.iter().zip(galleys).zip(places.into_iter().zip(widths)).enumerate() {
-        let r = Rect::from_min_size(area.min + at, vec2(w, h));
-        let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        let cell = Rect::from_min_size(area.min + at, vec2(w.max(min_touch()), slot_h));
+        let r = Rect::from_center_size(cell.center(), vec2(w, h));
+        let slot = touch_rect(r, cell);
+        let resp = ui.interact(slot, segment_id(base, i), Sense::click());
+        let label = name(options[i].1);
+        note_painted(ui, &label, r);
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, &label));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -929,11 +1023,11 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
         let p = ui.painter();
         p.rect(r, radius, fill, edge(line), StrokeKind::Inside);
         p.galley(centred(r, &g), g, ink);
-        rings.push(resp);
+        rings.push((resp, r));
     }
     // After every pill, so none paints over another's ring.
-    for resp in &rings {
-        focus_ring_rounded(ui, resp, radius);
+    for (resp, r) in &rings {
+        focus_ring_rounded(ui, resp, *r, radius);
     }
     changed
 }
@@ -951,7 +1045,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
         ui.data_mut(|d| d.insert_temp(id, open));
     }
     let hovered = resp.hovered();
-    focus_ring(ui, &resp);
+    focus_ring(ui, &resp, rect);
     let (chevron, ink) = match (open, hovered) {
         (true, _) => (theme::GOLD, theme::GOLD),
         (false, true) => (theme::LABEL, theme::GOLD_INK),
@@ -1047,7 +1141,7 @@ pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, 
     }
     // After every cell: a later cell's hover fill would cover an earlier cell's ring.
     for resp in &rings {
-        focus_ring(ui, resp);
+        focus_ring(ui, resp, resp.rect);
     }
     changed
 }
@@ -2316,6 +2410,7 @@ mod tests {
         assert_eq!(chip_name("Deposit-All", ChipKind::LeftClick), "Deposit-All, left-click");
         assert_eq!(chip_name("Trade", ChipKind::Deprioritised), "Trade, moved to the bottom");
         assert_eq!(chip_name("Wield", ChipKind::Normal), "Wield");
+        assert_eq!(chip_name("+ custom", ChipKind::Add), "+ custom");
     }
 
     #[test]
@@ -2327,11 +2422,59 @@ mod tests {
                 if focus {
                     r.request_focus();
                 }
-                painted[k] = focus_ring(ui, &r);
+                painted[k] = focus_ring(ui, &r, r.rect);
             });
             h.run();
             h.run();
         }
         assert_eq!(painted, [false, true]);
+    }
+
+    /// A compact control is painted small, centred in a slot grown to the touch size.
+    #[test]
+    fn touch_slot_paints_small_and_hits_big() {
+        let _phone = phone_touch_for_test();
+        let got = RefCell::new(Vec::new());
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            got.borrow_mut().clear();
+            for size in [vec2(60.0, 28.0), vec2(20.0, 28.0)] {
+                let (visual, resp) = touch_slot(ui, size, Sense::click());
+                got.borrow_mut().push((visual, resp.rect));
+            }
+        });
+        h.run();
+        drop(h);
+        let got = got.into_inner();
+        let (visual, slot) = got[0];
+        assert_eq!(slot.size(), vec2(60.0, 48.0));
+        assert_eq!(visual.size(), vec2(60.0, 28.0));
+        assert_eq!(visual.center(), slot.center());
+        assert_eq!(got[1].1.width(), 48.0, "a narrow visual gets a touch-wide slot");
+        assert_eq!(got[1].0.center(), got[1].1.center());
+    }
+
+    #[test]
+    fn touch_rect_stays_in_its_room() {
+        let _phone = phone_touch_for_test();
+        let visual = Rect::from_min_size(pos2(100.0, 100.0), vec2(28.0, 28.0));
+        let room = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0));
+        let r = touch_rect(visual, room);
+        assert_eq!(r.size(), vec2(48.0, 48.0));
+        assert_eq!(r.center(), visual.center());
+        let low = Rect::from_min_max(pos2(0.0, 94.0), pos2(400.0, 134.0));
+        let r = touch_rect(visual, low);
+        assert_eq!(r.height(), 40.0, "clipped by its room");
+        assert_eq!(r.width(), 48.0);
+    }
+
+    #[test]
+    fn painted_h_is_the_token_on_the_phone_and_the_slot_on_the_desktop() {
+        {
+            let _phone = phone_touch_for_test();
+            assert_eq!(painted_h(theme::CONTROL_L, 18.0), 36.0);
+        }
+        assert_eq!(min_touch(), 28.0);
+        assert_eq!(painted_h(theme::CONTROL_L, 18.0), 28.0);
+        assert_eq!(painted_h(theme::CONTROL_S, 26.0), 34.0);
     }
 }

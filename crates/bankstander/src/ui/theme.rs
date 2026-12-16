@@ -93,6 +93,15 @@ pub const SPACE_L: f32 = 16.0;
 pub const SPACE_XL: f32 = 24.0;
 pub const SPACE_XXL: f32 = 32.0;
 
+// Compact controls (painted heights on the phone; a control's hit slot stays at least
+// `TOUCH`; see `widgets::painted_h`).
+/// Chips, filter pills, the unsaved pill.
+pub const CONTROL_S: f32 = 28.0;
+/// The boxed icon buttons (back, undo, more), painted square.
+pub const CONTROL_M: f32 = 32.0;
+/// Text buttons and option rows.
+pub const CONTROL_L: f32 = 36.0;
+
 // Text sizes (points). The fallback fonts use these as they are; the RuneScape faces are
 // snapped to the nearest crisp size (see `crisp_size`).
 pub const TITLE_SIZE: f32 = 22.0;
