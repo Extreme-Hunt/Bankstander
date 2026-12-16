@@ -78,10 +78,22 @@ impl Size {
     pub fn action_on_top(self) -> bool {
         self.short && !self.compact()
     }
+
+    /// The top bar (Medium, Expanded) is one row: the tabs and the gear, then the action's
+    /// `slot` (if it is there) and the session bar. Else they are a second row.
+    pub fn one_row_top_bar(self, slot: bool) -> bool {
+        self.width >= if slot { ONE_ROW_BAR_SLOT_MIN } else { ONE_ROW_BAR_MIN }
+    }
 }
 
 /// The width of the action's slot in the top bar (see [`Size::action_on_top`]).
 pub const TOP_SLOT_W: f32 = 160.0;
+/// From this width the session bar fits beside the screen tabs and the gear (the account
+/// chip keeps about 80 pt); narrower, it is a second row under them.
+pub const ONE_ROW_BAR_MIN: f32 = 760.0;
+/// The same with the action's slot in the row too: [`ONE_ROW_BAR_MIN`], the slot and its
+/// gap, and a little to spare.
+pub const ONE_ROW_BAR_SLOT_MIN: f32 = 940.0;
 
 /// What a screen gets to lay itself out by.
 #[derive(Clone, Debug)]
@@ -156,6 +168,14 @@ mod tests {
         assert!(Size::of(vec2(915.0, 412.0)).action_on_top());
         assert!(!Size::of(vec2(412.0, 915.0)).action_on_top());
         assert!(!Size::of(vec2(500.0, 400.0)).action_on_top());
+    }
+
+    #[test]
+    fn one_row_top_bar_from_760_or_940_with_the_slot() {
+        assert!(!Size::of(vec2(759.0, 800.0)).one_row_top_bar(false));
+        assert!(Size::of(vec2(760.0, 800.0)).one_row_top_bar(false));
+        assert!(!Size::of(vec2(939.0, 400.0)).one_row_top_bar(true));
+        assert!(Size::of(vec2(940.0, 400.0)).one_row_top_bar(true));
     }
 
     #[test]

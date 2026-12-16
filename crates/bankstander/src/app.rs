@@ -560,9 +560,10 @@ impl App {
         }
     }
 
-    /// The top bar. Medium and Expanded: the screen tabs, the gear, the action's slot (when
-    /// short, on a screen with an action; see `Size::action_on_top`) and the session bar, in
-    /// one row. Compact (the screens are in the bottom navigation): the session bar.
+    /// The top bar. Medium and Expanded: the screen tabs and the gear, then the action's slot
+    /// (when short, on a screen with an action; see `Size::action_on_top`) and the session
+    /// bar, in the same row when it is wide enough (`Size::one_row_top_bar`), else in a
+    /// second row. Compact (the screens are in the bottom navigation): the session bar.
     /// `session`: the session bar shows (not on Settings).
     fn top_bar(&mut self, ui: &mut egui::Ui, session: bool) {
         if self.room.size.compact() {
@@ -572,26 +573,42 @@ impl App {
             }
             return;
         }
-        ui.horizontal(|ui| {
-            let mut screen = self.screen;
-            if widgets::segmented(ui, &mut screen, &Screen::ALL) {
-                self.screen = screen;
-            }
-            if widgets::button_named(ui, "⚙", "Settings").clicked() {
-                self.screen = Screen::Settings;
-            }
-            self.close_note(ui);
-            // For this frame's screen: the one just picked.
-            let action = self.room.size.action_on_top() && self.screen.edits() && self.ws.is_some();
-            // The bank's action is in its inspector at Expanded.
-            if action && !(self.screen == Screen::Bank && self.room.size.expanded()) {
-                let (slot, _) = ui.allocate_exact_size(egui::vec2(TOP_SLOT_W, widgets::button_height(ui)), egui::Sense::hover());
-                self.room.top_slot = Some(slot);
+        // The action's slot and the session bar, beside the tabs or under them.
+        let rest = |app: &mut App, ui: &mut egui::Ui, slot: bool| {
+            if slot {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(TOP_SLOT_W, widgets::button_height(ui)), egui::Sense::hover());
+                app.room.top_slot = Some(r);
             }
             if session {
-                self.session_bar(ui);
+                app.session_bar(ui);
             }
-        });
+        };
+        let second_row = ui
+            .horizontal(|ui| {
+                let mut screen = self.screen;
+                if widgets::segmented(ui, &mut screen, &Screen::ALL) {
+                    self.screen = screen;
+                }
+                if widgets::button_named(ui, "⚙", "Settings").clicked() {
+                    self.screen = Screen::Settings;
+                }
+                self.close_note(ui);
+                // For this frame's screen: the one just picked. The bank's action is in its
+                // inspector at Expanded.
+                let size = self.room.size;
+                let inspector = self.screen == Screen::Bank && size.expanded();
+                let slot = size.action_on_top() && self.screen.edits() && self.ws.is_some() && !inspector;
+                if size.one_row_top_bar(slot) {
+                    rest(self, ui, slot);
+                    None
+                } else {
+                    Some(slot)
+                }
+            })
+            .inner;
+        if let Some(slot) = second_row.filter(|&slot| slot || session) {
+            ui.horizontal(|ui| rest(self, ui, slot));
+        }
     }
 
     /// Desktop, while a close waits for a job: what it waits for.
@@ -672,6 +689,12 @@ impl App {
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        // The navigation's colour runs on under the system bar below it, to the screen's
+        // edge (painted only).
+        if self.room.size.compact() && full.bottom() > safe.bottom() {
+            let under = egui::Rect::from_min_max(egui::pos2(full.left(), safe.bottom()), full.max);
+            ui.painter().rect_filled(under, 0.0, theme::BAR);
+        }
         // Ctrl+F's request is for this frame's search field: none drawn, it is dropped
         // (never kept for a later visit).
         self.swaps_view.focus_search = false;

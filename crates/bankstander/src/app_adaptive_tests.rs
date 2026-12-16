@@ -615,6 +615,10 @@ fn back_closes_the_page_then_the_screen() {
     let mut h = swaps_at("adaptive-swaps-page-back", (412.0, 915.0));
     tap_first(&mut h, "Edit Battlestaff");
     assert!(editing(&h).is_some());
+    // The page is under the bottom navigation, which stays.
+    let nav = h.get_by_role_and_label(Role::Button, "Swaps");
+    assert!(toggled(&nav), "the navigation shows on the page, at Swaps");
+    assert!(points(&h, nav.rect()).top() > 915.0 / 2.0, "at the bottom");
     back(&mut h);
     assert_eq!(editing(&h), None, "Back closed the page");
     assert_eq!(app(&h).screen, Screen::Swaps);
@@ -900,4 +904,110 @@ fn chrome_stays_inside_the_insets() {
             assert!(inside(safe, r), "{size:?}: {what} {r:?} outside the safe area {safe:?}");
         }
     }
+}
+
+/// The last frame's painted texts reading exactly `text`: rect (points) and font.
+fn painted_fonts(h: &AppHarness, text: &str) -> Vec<(Rect, egui::FontId)> {
+    fn walk(s: &egui::Shape, text: &str, out: &mut Vec<(Rect, egui::FontId)>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let font = t.galley.job.sections[0].format.font_id.clone();
+                out.push((t.galley.rect.translate(t.pos.to_vec2()), font));
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, text, &mut out);
+    }
+    out
+}
+
+/// The navigation's labels are the sans at the small size, never scaled, and each fits
+/// its cell on the narrowest phone.
+#[test]
+fn nav_labels_are_small_sans_and_fit() {
+    let mut h = harness("adaptive-nav-labels", vec2(360.0, 800.0));
+    bank_tests::wait_sync_idle(&mut h);
+    let nav = panel_rect(&h, "nav");
+    for (shown, name) in [("Accounts", "Accounts"), ("Swaps", "Swaps"), ("Bank", "Bank"), ("Ground", "Ground items"), ("⚙", "Settings")] {
+        let cell = button_rect(&h, name);
+        let (r, font) = painted_fonts(&h, shown).into_iter().find(|(r, _)| nav.contains_rect(*r)).unwrap_or_else(|| panic!("{shown:?} in the navigation"));
+        assert_eq!(font.size, theme::SMALL_SIZE, "{shown:?}: the small size");
+        assert_eq!(font.family, egui::FontFamily::Name("small".into()), "{shown:?}: the sans");
+        assert!(cell.contains_rect(r), "{shown:?} {r:?} fits its cell {cell:?}");
+    }
+}
+
+/// Short Medium widths: the tabs, the action and the session bar (Undo, the change count,
+/// Save) all fit, nothing past the edges and nothing on top of another.
+#[test]
+fn short_medium_top_bar_fits() {
+    // Either side of the one-row edge with the action's slot (940).
+    for size in [(600.0, 400.0), (640.0, 360.0), (760.0, 400.0), (939.0, 400.0), (940.0, 400.0)] {
+        let mut h = phone_harness(&format!("adaptive-short-bar-{}x{}", size.0, size.1), size);
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
+        s.note_edit(crate::session::Area::GroundItems);
+        to_swaps(&mut h);
+        let out = overflows(&h, "short top bar");
+        assert!(out.is_empty(), "{size:?}: {}", out.join("\n"));
+        let screen = h.ctx.content_rect().expand(0.5);
+        let mut rects = Vec::new();
+        for l in ["Accounts", "Ground items", "Settings", "+ New swap", "Undo", "• 2 changes", "Save"] {
+            let r = button_rect(&h, l);
+            assert!(screen.contains_rect(r), "{size:?}: {l:?} {r:?} on screen");
+            rects.push((l, r));
+        }
+        for (i, (a, ra)) in rects.iter().enumerate() {
+            for (b, rb) in &rects[i + 1..] {
+                assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{size:?}: {a:?} {ra:?} overlaps {b:?} {rb:?}");
+            }
+        }
+    }
+}
+
+/// Compact with the system navigation bar below: the navigation's colour runs on under
+/// that inset to the screen's edge (painted only: nothing to tap there).
+#[test]
+fn nav_colour_reaches_the_screen_edge() {
+    let mut h = harness("adaptive-nav-edge", vec2(PHONE.0, PHONE.1));
+    bank_tests::wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().safe_area = [0.0, 32.0, 0.0, 48.0];
+    h.run_steps(2);
+    let under = Rect::from_min_max(egui::pos2(0.0, PHONE.1 - 48.0), egui::pos2(PHONE.0, PHONE.1));
+    fn walk(s: &egui::Shape, under: Rect, found: &mut bool) {
+        match s {
+            egui::Shape::Rect(r) if r.fill == theme::BAR && r.rect.expand(0.5).contains_rect(under) => *found = true,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, under, found)),
+            _ => {}
+        }
+    }
+    let mut found = false;
+    for cs in &h.output().shapes {
+        walk(&cs.shape, under, &mut found);
+    }
+    assert!(found, "the bar colour under the inset {under:?}");
+    let low: Vec<Rect> = h.query_all_by_role(Role::Button).map(|n| points(&h, n.rect())).filter(|r| r.bottom() > PHONE.1 - 48.0 + 0.5).collect();
+    assert!(low.is_empty(), "nothing to tap under the inset: {low:?}");
+}
+
+/// The bank's side panel below the grid (Compact) is bottom chrome: a toast sits above it.
+#[test]
+fn toasts_sit_above_the_bank_side_panel() {
+    let mut h = bank_at("adaptive-toast-side", PHONE);
+    let (c, r) = tags0_cell(&h);
+    let at = app(&h).bank.cell_center_for_test(c, r);
+    tap(&mut h, at, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    assert!(app(&h).bank.swaps_open_for_test().is_some(), "the swaps panel is open");
+    h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+    h.run_steps(2);
+    let side = panel_rect(&h, "bank-side");
+    let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+    assert!(toast.bottom() <= side.top() - theme::SPACE_S + 0.5, "the toast {toast:?} above the side panel {side:?}");
 }

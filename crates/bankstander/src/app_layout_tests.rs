@@ -842,17 +842,18 @@ fn session_bar_fits_the_phone() {
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
 
-/// At 600 (the narrowest Medium) the tabs, the gear and the session bar share one row:
-/// nothing reaches past the edges and Save is on screen.
+/// At 600 (the narrowest Medium) the session bar is a row under the tabs and the gear (one
+/// row from 760): nothing reaches past the edges or overlaps, and Save is on screen.
 #[test]
 fn session_bar_fits_at_600() {
     let h = phone_harness("fit-session-bar-600", (600.0, 800.0));
     let out = overflows(&h, "session bar at 600");
     assert!(out.is_empty(), "{}", out.join("\n"));
     assert!(buttons_on_screen(&h, "session bar at 600", &["Save", "Settings"]).is_empty());
-    let save = points(&h, h.get_by_role_and_label(Role::Button, "Save").rect());
+    let rect = |l: &str| points(&h, h.get_by_role_and_label(Role::Button, l).rect());
+    let (save, gear, chip) = (rect("Save"), rect("Settings"), rect("Test Main · Personal"));
     let tab = points(&h, h.get_by_label("Swaps").rect());
-    assert!(save.center().y > tab.top() && save.center().y < tab.bottom(), "one row: {save:?} {tab:?}");
+    assert!(save.top() >= tab.bottom() && chip.top() >= gear.bottom(), "a row under the tabs: {save:?} {chip:?} {tab:?}");
 }
 
 /// What a handled configuration change looks like to the app: a new window size

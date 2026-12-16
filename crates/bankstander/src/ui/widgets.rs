@@ -980,21 +980,15 @@ pub fn bottom_nav_height() -> f32 {
 }
 
 /// The phone's bottom navigation: equal cells, `min_touch() + SPACE_S` tall, each showing
-/// its short text in the pixel face and read out by its name. The shown one has gold ink
+/// its short text in the small sans (the pixel face's "Accounts" outgrows a 360 pt phone's
+/// cell) and read out by its name. The shown one has gold ink
 /// and a 2 pt gold line on top. Returns true if the value changed.
 pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
     let base = ui.next_auto_id();
     let h = bottom_nav_height();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let w = rect.width() / items.len().max(1) as f32;
-    // One size for every cell: the label face's, or smaller where the widest text would
-    // not fit its cell (a 360 pt phone).
-    let mut f = font(ui, label_style());
-    let widest = items.iter().map(|(_, shown, _)| galley(ui, shown, f.clone(), 0.0).size().x).fold(0.0, f32::max);
-    let room = w - 2.0 * theme::SPACE_XS;
-    if widest > room {
-        f.size *= room / widest;
-    }
+    let f = font(ui, TextStyle::Small);
     let mut changed = false;
     let mut rings = Vec::with_capacity(items.len());
     for (i, (v, shown, name)) in items.iter().enumerate() {
