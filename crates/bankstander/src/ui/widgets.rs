@@ -587,6 +587,20 @@ pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
     resp
 }
 
+/// A back button ("←"), read out as `name`. The arrow is painted, as the pencil is.
+pub fn back_button(ui: &mut Ui, name: &str) -> Response {
+    let resp = any_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0);
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
+    let c = resp.rect.center();
+    let p = paint_as_is(ui);
+    let tip = c + vec2(-6.0, 0.0);
+    let stroke = Stroke::new(2.0, ink);
+    p.line_segment([tip, c + vec2(6.0, 0.0)], stroke);
+    p.line_segment([tip, c + vec2(-1.0, -5.0)], stroke);
+    p.line_segment([tip, c + vec2(-1.0, 5.0)], stroke);
+    resp
+}
+
 /// An undo button ("↶"), read out as `name`. The arrow is painted: the fonts have no "↶".
 pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
     let resp = any_button(ui, "    ", name, Look::Plain, 0.0);

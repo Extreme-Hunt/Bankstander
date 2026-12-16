@@ -361,3 +361,262 @@ fn ctrl_f_on_expanded_bank_focuses_the_inspector_search() {
     h.run_steps(2);
     assert!(in_inspector(&h, "Ranarr seed").rect().width() > 0.0, "typed into it");
 }
+
+// ---- Swaps: page, pane and dense list ------------------------------------------------
+
+use super::swaps_tests::swaps_harness;
+
+/// The swaps screen at `size` (no game menus).
+fn swaps_at(tag: &str, size: (f32, f32)) -> AppHarness {
+    swaps_harness(tag, vec2(size.0, size.1), None)
+}
+
+/// The first Battlestaff line (its deposit line, 7 options).
+fn battlestaff(h: &AppHarness) -> usize {
+    swaps(h).lines.iter().position(|l| l.name == "Battlestaff").unwrap()
+}
+
+/// The rects (points) of everything labelled `Edit …`: the ✎ buttons of the chip rows,
+/// the dense rows at Expanded.
+fn edit_rects(h: &AppHarness) -> Vec<Rect> {
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(h, n.rect())).collect()
+}
+
+/// Taps the first widget labelled `label`.
+fn tap_first(h: &mut AppHarness, label: &str) {
+    let at = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect()).center();
+    tap(h, at, PointerButton::Primary);
+    h.run_steps(2);
+}
+
+fn editing(h: &AppHarness) -> Option<usize> {
+    app(h).swaps_view.editing_for_test()
+}
+
+/// Below the pane width a line's editor replaces the list as a page: ← and the name on
+/// top, "Done" in the action bar.
+fn edit_opens_a_page(tag: &str, size: (f32, f32)) {
+    let mut h = swaps_at(tag, size);
+    let i = battlestaff(&h);
+    tap_first(&mut h, "Edit Battlestaff");
+    assert_eq!(editing(&h), Some(i), "{size:?}");
+    assert!(edit_rects(&h).is_empty(), "{size:?}: no other line is on screen");
+    assert!(bank_tests::has_button(&h, "Back to swaps") && bank_tests::has_button(&h, "Done"), "{size:?}");
+    assert!(h.query_by_label("Remove Deposit-All").is_some(), "{size:?}: its option rows");
+    let done = h.get_all_by_role_and_label(Role::Button, "Done").count();
+    assert_eq!(done, 1, "{size:?}: one Done, in the action bar");
+    bank_tests::tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(editing(&h), None, "{size:?}");
+    assert!(edit_rects(&h).len() > 1, "{size:?}: the list is back");
+    let out = overflows(&h, "swaps after the page");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+#[test]
+fn compact_edit_opens_a_page() {
+    edit_opens_a_page("adaptive-swaps-page-compact", (412.0, 915.0));
+}
+
+#[test]
+fn medium_below_840_uses_the_page() {
+    edit_opens_a_page("adaptive-swaps-page-medium", (700.0, 800.0));
+}
+
+#[test]
+fn medium_from_840_edits_in_a_right_pane() {
+    let mut h = swaps_at("adaptive-swaps-medium-pane", (1000.0, 720.0));
+    tap_first(&mut h, "Edit Battlestaff");
+    assert_eq!(editing(&h), Some(battlestaff(&h)));
+    let list = app(&h).swaps_view.list_rect_for_test();
+    let row = points(&h, h.get_by_label("Remove Deposit-All").rect());
+    assert!(row.left() >= list.right(), "the editor {row:?} is right of the list {list:?}");
+    assert!(edit_rects(&h).len() > 1, "the other lines stay");
+    assert!(h.query_by_label("Back to swaps").is_none(), "no page");
+    let out = overflows(&h, "swaps pane");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+#[test]
+fn expanded_has_list_and_editor_panes() {
+    let mut h = swaps_at("adaptive-swaps-expanded", DESKTOP);
+    assert!(h.query_by_label("Pick a line, or + New swap").is_some());
+    let rows = edit_rects(&h);
+    assert!(rows.len() > 5, "dense rows");
+    let max = crate::ui::widgets::row_min() + 1.0;
+    for r in &rows {
+        assert!(r.height() <= max, "a dense row is {r:?}, over {max}");
+    }
+    let pane = app(&h).swaps_view.list_pane_for_test();
+    let name = swaps(&h).lines[2].name.clone();
+    tap_first(&mut h, &format!("Edit {name}"));
+    assert_eq!(editing(&h), Some(2));
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2));
+    let delete = points(&h, h.get_by_label(&format!("Delete line {name}")).rect());
+    assert!(delete.left() >= pane.right(), "the editor {delete:?} is right of the list {pane:?}");
+    assert!(h.query_by_label("Pick a line, or + New swap").is_none());
+    let out = overflows(&h, "expanded swaps");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+#[test]
+fn expanded_new_swap_opens_in_the_pane() {
+    let mut h = swaps_harness("adaptive-swaps-expanded-new", vec2(DESKTOP.0, DESKTOP.1), Some(super::sample_menus(2778)));
+    super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
+    let pane = app(&h).swaps_view.list_pane_for_test();
+    let worn = points(&h, h.get_by_label("New swap: Worn").rect());
+    assert!(worn.left() >= pane.right(), "New swap {worn:?} is right of the list {pane:?}");
+}
+
+fn key(h: &mut AppHarness, k: egui::Key) {
+    h.key_press(k);
+    h.run_steps(2);
+}
+
+#[test]
+fn expanded_keys_move_select_edit_delete() {
+    let mut h = swaps_at("adaptive-swaps-keys", DESKTOP);
+    let before = swaps(&h);
+    key(&mut h, egui::Key::ArrowDown);
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(1));
+    key(&mut h, egui::Key::Enter);
+    assert_eq!(editing(&h), Some(1), "Enter edits the selected row");
+    key(&mut h, egui::Key::Delete);
+    assert_eq!(swaps(&h).lines.len(), before.lines.len() - 1);
+    let gone = &before.lines[1].name;
+    assert!(swaps(&h).lines.iter().all(|l| l != &before.lines[1]), "that line went");
+    assert!(h.query_by_label(&format!("Undo Removed \"{gone}\"")).is_some(), "said, with its Undo");
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h), before, "Ctrl+Z brings it back");
+}
+
+#[test]
+fn keys_ignored_while_typing_in_search() {
+    let mut h = swaps_at("adaptive-swaps-keys-typing", DESKTOP);
+    let before = swaps(&h);
+    ctrl(&mut h, egui::Key::F);
+    assert!(h.ctx.text_edit_focused());
+    for k in [egui::Key::ArrowDown, egui::Key::Enter, egui::Key::Delete] {
+        key(&mut h, k);
+    }
+    assert_eq!(app(&h).swaps_view.selected_for_test(), None);
+    assert_eq!(editing(&h), None);
+    assert_eq!(swaps(&h), before);
+}
+
+/// The list pane's right edge, dragged with the mouse.
+fn drag_edge(h: &mut AppHarness, to_x: f32) {
+    let pane = app(h).swaps_view.list_pane_for_test();
+    let from = egui::pos2(pane.right(), pane.center().y);
+    let to = egui::pos2(to_x, from.y);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    h.hover_at(from + (to - from) * 0.5);
+    h.run_steps(1);
+    h.hover_at(to);
+    h.run_steps(1);
+    h.drop_at(to);
+    h.remove_cursor();
+    h.run_steps(2);
+}
+
+#[test]
+fn list_pane_is_resizable() {
+    let mut h = swaps_at("adaptive-swaps-resize-pane", DESKTOP);
+    let before = app(&h).swaps_view.list_pane_for_test();
+    assert!((before.width() - 440.0).abs() <= 2.0, "440 at first: {before:?}");
+    drag_edge(&mut h, before.right() + 100.0);
+    let wider = app(&h).swaps_view.list_pane_for_test();
+    assert!((wider.width() - before.width() - 100.0).abs() <= 3.0, "{before:?} -> {wider:?}");
+    drag_edge(&mut h, 100.0);
+    let narrow = app(&h).swaps_view.list_pane_for_test();
+    assert!((narrow.width() - 320.0).abs() <= 2.0, "at least 320: {narrow:?}");
+}
+
+#[test]
+fn resizing_across_classes_keeps_the_open_line() {
+    let mut h = swaps_at("adaptive-swaps-resize-classes", DESKTOP);
+    let i = battlestaff(&h);
+    tap_first(&mut h, "Edit Battlestaff");
+    assert_eq!(editing(&h), Some(i));
+    h.set_size(vec2(412.0, 915.0));
+    h.run_steps(3);
+    assert_eq!(editing(&h), Some(i), "the same line");
+    assert!(bank_tests::has_button(&h, "Back to swaps"), "as the page");
+    assert!(h.query_by_label("Remove Deposit-All").is_some());
+    h.set_size(vec2(1000.0, 720.0));
+    h.run_steps(3);
+    assert_eq!(editing(&h), Some(i));
+    assert!(!bank_tests::has_button(&h, "Back to swaps") && edit_rects(&h).len() > 1, "in the pane beside the list");
+    h.set_size(vec2(DESKTOP.0, DESKTOP.1));
+    h.run_steps(3);
+    assert_eq!(editing(&h), Some(i));
+    assert!(h.query_by_label("Remove Deposit-All").is_some() && h.query_by_label("Pick a line, or + New swap").is_none());
+}
+
+#[test]
+fn page_keeps_keyboard_room() {
+    // The phone's touch sizes, so the field starts low on the page.
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_at("adaptive-swaps-page-keyboard", (412.0, 915.0));
+    super::swaps_tests::search(&mut h, "Battlestaff");
+    let fake = crate::text_input::fake::install(&h.ctx);
+    tap_first(&mut h, "Edit Battlestaff");
+    bank_tests::tap_on(&mut h, "+ custom", PointerButton::Primary);
+    h.run_steps(2);
+    let at = points(&h, h.get_by_label("Option name").rect());
+    tap(&mut h, at.center(), PointerButton::Primary);
+    h.run_steps(2);
+    let ppp = h.ctx.pixels_per_point();
+    let keyboard_top = 915.0 - 300.0;
+    fake.lock().unwrap().keyboard = (300.0 * ppp).round() as i32;
+    h.run_steps(4);
+    assert!(fake.lock().unwrap().calls.iter().any(|c| matches!(c, crate::text_input::fake::Call::Show(..))), "typing in place");
+    let now = points(&h, h.get_by_label("Option name").rect());
+    assert!(at.bottom() > keyboard_top, "the field starts under the keyboard: {at:?}");
+    assert!(now.bottom() <= keyboard_top + 0.5, "scrolled above the keyboard: {now:?}, keyboard from {keyboard_top}");
+}
+
+#[test]
+fn back_closes_the_page_then_the_screen() {
+    use super::accounts_tests::back;
+    let mut h = swaps_at("adaptive-swaps-page-back", (412.0, 915.0));
+    tap_first(&mut h, "Edit Battlestaff");
+    assert!(editing(&h).is_some());
+    back(&mut h);
+    assert_eq!(editing(&h), None, "Back closed the page");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    assert!(edit_rects(&h).len() > 1, "the list");
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+}
+
+#[test]
+fn undo_after_delete_keeps_selection_valid() {
+    let mut h = swaps_at("adaptive-swaps-undo-delete", DESKTOP);
+    let n = swaps(&h).lines.len();
+    // From nothing selected, ↑ selects the last row.
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(n - 1));
+    key(&mut h, egui::Key::Enter);
+    key(&mut h, egui::Key::Delete);
+    assert_eq!(swaps(&h).lines.len(), n - 1);
+    let sel = app(&h).swaps_view.selected_for_test();
+    assert_eq!(sel, Some(n - 2), "the row above takes the selection");
+    let kept = swaps(&h).lines[n - 2].clone();
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h).lines.len(), n);
+    let f = swaps(&h);
+    let sel = app(&h).swaps_view.selected_for_test().expect("a selection");
+    assert!(sel < n);
+    assert_eq!(f.lines[sel], kept, "still the same line");
+    if let Some(e) = editing(&h) {
+        assert!(e < n, "the editor is on a line that exists");
+    }
+    // The keys go on from there.
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(n - 1));
+}

@@ -29,10 +29,18 @@ pub(super) fn search(h: &mut AppHarness, text: &str) {
     h.run_steps(2);
 }
 
+/// Where the first line named `name` opens its menu: its name, or at Expanded its dense
+/// row (read out as "Edit {name}").
+pub(super) fn line_anchor(h: &AppHarness, name: &str) -> Rect {
+    let row = format!("Edit {name}");
+    let n = h.query_all_by_label(name).next().or_else(|| h.query_all_by_label(&row).next());
+    points(h, n.unwrap_or_else(|| panic!("no line {name:?}")).rect())
+}
+
 /// Opens line `i`'s edit mode through its Choose Option menu.
 pub(super) fn edit_line(h: &mut AppHarness, i: usize) {
     let name = swaps(h).lines[i].name.clone();
-    let at = points(h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    let at = line_anchor(h, &name).center();
     tap(h, at, PointerButton::Secondary);
     h.run_steps(2);
     tap_on(h, &format!("Edit {name}"), PointerButton::Primary);
@@ -795,14 +803,17 @@ fn hold_then_drag_chip_reorders() {
 }
 
 /// In edit mode, a swipe that starts on a row's drag handle scrolls; nothing reorders.
+/// (The phone's page of the 7-option Battlestaff line, low enough to scroll.)
 #[test]
 fn flick_on_handle_scrolls() {
-    let mut h = scrolling_swaps("swaps-handle-flick");
-    edit_line(&mut h, BANKER);
+    let mut h = swaps_harness("swaps-handle-flick", vec2(412.0, 480.0), None);
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff").unwrap();
+    search(&mut h, "Battlestaff");
+    edit_line(&mut h, i);
     let before = swaps(&h);
-    let from = button(&h, "Move Collect").center();
+    let from = button(&h, "Move Deposit-1").center();
     flick(&mut h, from, from - vec2(0.0, 150.0));
-    let after = button(&h, "Move Collect").center();
+    let after = button(&h, "Move Deposit-1").center();
     assert!(after.y < from.y - 50.0, "the list scrolled: {from:?} -> {after:?}");
     assert!(swaps(&h) == before, "nothing moved");
 }

@@ -525,13 +525,15 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Swaps", Screen::Swaps);
     out.extend(overflows(h, "swaps"));
     let name = swaps(h).lines[0].name.clone();
-    press_at(h, h.get_all_by_label(&name).next().unwrap().rect(), PointerButton::Secondary);
+    let line = super::swaps_tests::line_anchor(h, &name);
+    click(h, line.center(), PointerButton::Secondary);
     h.run_steps(3);
     out.extend(overflows(h, "swaps menu"));
     press_at(h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
     h.run_steps(3);
-    let (_, chips) = line_rects(h, 0);
-    h.hover_at(chips[0].center());
+    // A chip's tooltip; at Expanded a dense row's (its whole line, when cut).
+    let tip = if app(h).room_for_test().size.expanded() { line.center() } else { line_rects(h, 0).1[0].center() };
+    h.hover_at(tip);
     h.run_steps(8);
     out.extend(overflows(h, "swaps tooltip"));
     h.remove_cursor();
@@ -547,6 +549,8 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
     out.extend(overflows(h, "swaps edit mode"));
     tap_on(h, "Done", PointerButton::Primary);
+    // The list (and its search) back from the phone's page.
+    h.run_steps(2);
     super::swaps_tests::search(h, "");
     // Its add dialog, with suggestions (one with a long name).
     with_long_item(h);
@@ -769,31 +773,45 @@ fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     // With the New swap panel open the bar is gone, and the list runs to the screen's end.
     let bar_top = h.query_by_label("+ New swap").map_or(ht, |bar| points(h, bar.rect()).top());
     let list = app(h).swaps_view.list_rect_for_test();
+    // The editor's (or New swap's) pane beside the list, on Medium from 840.
+    let pane = app(h).swaps_view.pane_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
     assert!(list.bottom() <= bar_top, "{scene}: list {list:?} vs bar top {bar_top}");
+    if let Some(p) = pane {
+        assert!(p.bottom() <= bar_top, "{scene}: pane {p:?} vs bar top {bar_top}");
+        assert!(p.left() >= list.right(), "{scene}: pane {p:?} beside the list {list:?}");
+    }
+    let areas: Vec<Rect> = [Some(list), pane].into_iter().flatten().collect();
     for end in ["top", "end"] {
         let rows = app(h).swaps_view.rows_for_test();
         assert!(!rows.is_empty(), "{scene} ({end}): rows are on screen");
         for r in &rows {
             assert!(r.bottom() <= bar_top, "{scene} ({end}): row {r:?} reaches under the action bar (top {bar_top})");
         }
-        wheel(h, list.center(), -50_000.0);
+        for a in &areas {
+            wheel(h, a.center(), -50_000.0);
+        }
     }
-    wheel(h, list.center(), 50_000.0);
+    for a in &areas {
+        wheel(h, a.center(), 50_000.0);
+    }
     h.remove_cursor();
     h.run_steps(2);
 }
 
 /// Landscape: the header scrolls away with the list, so the list gets the room, and
 /// the action bar sits below the list instead of over its rows: in view mode, edit
-/// mode (a 7-option line) and the guided add.
+/// mode (a 7-option line) and the guided add. 915 wide is Medium from 840: the editor
+/// and New swap are a pane beside the list, both clear of the bar.
 #[test]
 fn landscape_list_has_room_and_bar_does_not_overlap() {
     let mut h = phone_harness("swap-landscape", SIZES[2]);
     screen_tab(&mut h, "Swaps", Screen::Swaps);
     list_clear_of_bar(&mut h, "view mode");
+    assert!(app(&h).swaps_view.pane_rect_for_test().is_none(), "no pane with nothing open");
     battlestaff_in_edit_mode(&mut h);
     assert!(h.query_by_label("Remove Deposit-All").is_some());
+    assert!(app(&h).swaps_view.pane_rect_for_test().is_some(), "edit mode is the pane");
     list_clear_of_bar(&mut h, "edit mode");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
