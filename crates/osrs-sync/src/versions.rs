@@ -67,9 +67,10 @@ pub fn same_version(a: &str, b: &str) -> bool {
     }
 }
 
-/// Whether `data`, a `kind` file, is in a version Bankstander knows.
+/// Whether `data`, a `kind` file, is in a version Bankstander knows (see
+/// [`same_version`]).
 pub fn is_known(kind: FileKind, data: &[u8]) -> bool {
-    version_of(kind, data) == Format::of(kind).known()
+    same_version(&version_of(kind, data), &Format::of(kind).known())
 }
 
 /// Whether `data`, a `kind` file, reads cleanly in its version, whatever that is.
@@ -166,6 +167,7 @@ mod tests {
         yes.insert(Format::Swaps, "2");
         yes.insert(Format::Prefs, "6");
         assert_eq!(none.check(FileKind::EntrySwaps, b"1\nA,B\n"), Ok(()));
+        assert_eq!(none.check(FileKind::EntrySwaps, b"01\nA,B\n"), Ok(()), "01 is 1");
         assert_eq!(none.check(FileKind::Preferences2, &prefs(5)), Ok(()));
         assert_eq!(none.check(FileKind::EntrySwapsAlt, SWAPS_V2), Err(Unusable { version: "2".into(), clean: true }));
         assert_eq!(yes.check(FileKind::EntrySwapsAlt, SWAPS_V2), Ok(()));

@@ -593,12 +593,15 @@ impl Session {
                 let mut m = SwapFile::merge(&parse_sorted(base).ok()?, model.ok()?, &theirs);
                 let baseline = encode_sorted(&theirs).ok()?;
                 sort_lines(&mut m.value);
+                // The version as the game's file writes it ("01" stays "01").
+                m.value.header = theirs.header.clone();
                 *model = Parsed::Ok(m.value);
                 (baseline, m.clashes)
             }
             FileKind::Preferences2 => {
                 let theirs = Prefs::parse_any_version(disk).ok()?;
-                let m = Prefs::merge(&Prefs::parse_any_version(base).ok()?, self.prefs.ok()?, &theirs);
+                let mut m = Prefs::merge(&Prefs::parse_any_version(base).ok()?, self.prefs.ok()?, &theirs);
+                m.value.version = theirs.version;
                 let baseline = theirs.to_bytes().ok()?;
                 self.prefs = Parsed::Ok(m.value);
                 (baseline, m.clashes)
@@ -897,7 +900,7 @@ impl Session {
     /// The version `kind` was read in, when the formats crate doesn't know it (the file
     /// reads cleanly with the known layout; see `SwapFile::parse_any_version`).
     pub fn unknown_version(&self, kind: FileKind) -> Option<String> {
-        self.version(kind).filter(|v| *v != Format::of(kind).known())
+        self.version(kind).filter(|v| !same_version(v, &Format::of(kind).known()))
     }
 
     /// The unknown version of `kind` (see [`Self::unknown_version`]) while it is not
@@ -925,7 +928,7 @@ impl Session {
     /// Whether a `kind` file in version `v` may be edited: the known version, or one
     /// accepted.
     fn editable(&self, kind: FileKind, v: &str) -> bool {
-        v == Format::of(kind).known() || self.accepted.contains(Format::of(kind), v)
+        same_version(v, &Format::of(kind).known()) || self.accepted.contains(Format::of(kind), v)
     }
 
     /// `kind`'s version as read and the version of `disk`, the file on disk now, when they
@@ -2224,6 +2227,26 @@ mod tests {
         let s = Session::load(&fs, &l, game());
         assert_eq!(s.version_clash(FileKind::EntrySwaps, b"\xef\xbb\xbf1\nA,x\n"), None, "a BOM");
         assert_eq!(s.version_clash(FileKind::EntrySwaps, b"01\nA,x\n"), None);
+    }
+
+    /// "01" is version 1 (versions compare as numbers): not read only, and a save keeps
+    /// the file's own header bytes, also when it merges with a file the game rewrote
+    /// as "01".
+    #[test]
+    fn a_number_written_another_way_is_the_same_version() {
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, b"01\nAltar,Pray-at\n")]);
+        let mut s = Session::load(&fs, &l, game());
+        assert_eq!(s.read_only(FileKind::EntrySwaps), None);
+        crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
+        let out = s.encode().unwrap();
+        assert!(out[0].1.starts_with(b"01\n"), "{:?}", String::from_utf8_lossy(&out[0].1));
+        // Edits on "1"; the game's file is "01" now: merged, saved as "01".
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, b"1\nAltar,Pray-at\n")]);
+        let mut s = Session::load(&fs, &l, game());
+        crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
+        assert!(s.merge_with_disk(FileKind::EntrySwaps, b"01\nAltar,Pray-at\nBanker,Bank\n").is_some_and(|m| m.clean()));
+        let out = s.encode().unwrap();
+        assert!(out[0].1.starts_with(b"01\n"), "{:?}", String::from_utf8_lossy(&out[0].1));
     }
 
     /// An edit refused because its file is read only is noted once, for the screen to
