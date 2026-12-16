@@ -714,7 +714,7 @@ fn with_sync_content(app: &mut App) {
         }
     }
     let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap().and_utc();
-    let report = osrs_sync::pull(&fs, &l, at).unwrap();
+    let report = crate::test_support::pull_every(&fs, &l, at);
     let status = FileKind::ALL
         .iter()
         .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Ok(Some(FileInfo { size: 1234, modified: None })) })

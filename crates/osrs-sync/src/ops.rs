@@ -186,7 +186,7 @@ fn read_if_there(fs: &dyn Fs, p: &Path) -> Bytes {
 /// or record type the parser doesn't know is not damage: such files still move (a game
 /// update may write them). An entry swap file is also damaged when its first line isn't
 /// `1` or its bytes don't end in a newline (cut short); the parser itself stays lenient.
-fn damaged(kind: FileKind, data: &[u8]) -> Option<String> {
+pub fn looks_damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     use osrs_formats::FormatError;
     if data.is_empty() {
         return Some("it is empty".into());
@@ -336,49 +336,12 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
     rows
 }
 
-/// Copies the game files of each account `mine` picks out (discovered, not removed) to its
-/// working copy (`Layout::current_path`), backing up the old copy. A file the account
-/// doesn't have is skipped, and so is one that looks damaged (see `damaged`): the game
-/// may run and be writing it, and only then does the line say to close it. With none, it says why: none found, or all of them on
-/// `side` ("this phone", "this PC") removed. A place whose accounts couldn't be listed
-/// gets its own failed line. An unreadable `removed-accounts.txt` fails the whole run
-/// with nothing pulled (it can't be told which accounts are removed). Each account's sync
-/// record is brought in line with the files it now has as pulled (see `record_synced`).
-fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(Place) -> bool, side: &str, now: DateTime<Utc>, rep: &mut Report) {
-    if !fs.root_ok() {
-        rep.fail(NO_ROOT.into());
-        return;
-    }
-    let removed = match crate::removed::try_read(fs, l) {
-        Ok(r) => r,
-        Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
-            return;
-        }
-    };
-    let discovered = discover(fs, l);
-    let found: Vec<AccountId> = discovered.accounts.into_iter().filter(|a| mine(a.place)).collect();
-    let mut listing_failed = false;
-    for (place, e) in discovered.failed.iter().filter(|(p, _)| mine(*p)) {
-        listing_failed = true;
-        rep.fail(format!("Could not read the accounts on {}: {e}", place.label()));
-    }
-    let accts: Vec<AccountId> = found.iter().filter(|a| !removed.contains(a)).cloned().collect();
-    if found.is_empty() && listing_failed {
-        // Said above: not that there are none.
-    } else if found.is_empty() {
-        rep.fail(fs.root_note().unwrap_or_else(|| "No account folders found (log in to the game once first)".into()));
-    } else if accts.is_empty() {
-        rep.ok(format!("All accounts on {side} are removed (see Removed accounts)."));
-    }
-    // Asked only once a game file looks damaged; a failed check counts as running.
-    let mut running = None;
-    for a in &accts {
-        pull_one(fs, l, a, now, &mut running, rep);
-    }
-}
-
-/// One account's share of [`pull_accounts`]. `running` caches the game check (see there).
+/// Copies `a`'s game files to its working copy (`Layout::current_path`), backing up the
+/// old copy. A file the account doesn't have is skipped, and so is one that looks
+/// damaged (see `looks_damaged`): the game may run and be writing it, and only then does the
+/// line say to close it. `running` caches the game check, asked only once a game file
+/// looks damaged (a failed check counts as running). The sync record is brought in line
+/// with the files it now has as pulled (see `record_synced`).
 fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running: &mut Option<bool>, rep: &mut Report) {
     let Some(base) = a.base(l) else { return };
     if !ensure_current(fs, l, a, rep) {
@@ -406,7 +369,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         };
         // The game may run during a pull, and be writing this file right now.
-        if let Some(how) = damaged(kind, &data) {
+        if let Some(how) = looks_damaged(kind, &data) {
             let name = kind.file_name();
             if *running.get_or_insert_with(|| fs.game_running().unwrap_or(true)) {
                 rep.fail(format!("{}: {name} not copied: the game file looked mid-write ({how}). Try again after closing the game.", a.key()));
@@ -424,7 +387,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     record_synced(fs, l, a, &done, rep);
 }
 
-/// Pulls one account's game files to its working copy, as `pull` does for every account.
+/// Pulls one account's game files to its working copy (see `pull_one`).
 /// Refused when the account is removed or not discovered (`UnknownAccount`), and without
 /// root or an unreadable removed list as a failed line. Backup retention runs afterwards.
 pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -> Result<Report, Refused> {
@@ -449,32 +412,13 @@ pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) 
     Ok(rep)
 }
 
-/// Pulls every discovered phone account (u0, u10) to its own working copies, except
-/// removed ones.
-pub fn pull(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
-    let mut rep = Report::default();
-    pull_accounts(fs, l, |p| p.is_phone(), "this phone", now, &mut rep);
-    crate::retention::after(fs, l, &mut rep);
-    Ok(rep)
-}
-
-/// Pulls every discovered PC account (except removed ones) to its own `current/<key>/`;
-/// nothing else in `current/` is touched.
-pub fn pull_pc(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
-    l.pc_users.as_deref().ok_or(Refused::NoPcClient)?;
-    let mut rep = Report::default();
-    pull_accounts(fs, l, |p| p == Place::Pc, "this PC", now, &mut rep);
-    crate::retention::after(fs, l, &mut rep);
-    Ok(rep)
-}
-
 /// Writes working copies into the game folders of `to`. Refused as a whole, with
 /// nothing written, while the game runs or if a target isn't a discovered account
 /// (of a place `allowed` accepts), so no account folder is ever made. A file the
 /// target's folder doesn't have is created there from the copy (through the same
 /// write, permissions and SELinux fix as any other), or skipped if there is no copy
 /// either; a missing copy of a file the target has is a failure for that file. A copy
-/// that can't be read or looks damaged (see `damaged`) stops its target: nothing of that
+/// that can't be read or looks damaged (see `looks_damaged`) stops its target: nothing of that
 /// account is written, and the line names the file and why. A file that would get its own bytes is left
 /// alone ("Unchanged"). A removed target is skipped without a word (the editor doesn't
 /// offer it). Each target's sync record is brought in line with the files it now has as
@@ -607,13 +551,13 @@ type PushData = Vec<(FileKind, PathBuf, Option<Vec<u8>>)>;
 /// its copy's path, and the bytes (`None`: no copy), another account's preferences2.dat
 /// with `t`'s own name. `Err` is the failed line of a target that gets nothing: a copy
 /// that can't be read or looks damaged, or an account name that can't be kept. Worked
-/// out before anything is written; the conflict check uses it too (see `push_conflicts`).
+/// out before anything is written; the conflict check uses it too (see `copy_conflicts`).
 fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &Copies) -> Result<PushData, String> {
     let mut out = Vec::new();
     for (k, p, d) in srcs {
         let data = match d {
             Err(e) => return Err(format!("{}: nothing copied: the copy {} could not be read: {}", t.key(), shown(p), why(e))),
-            Ok(Some(d)) => match damaged(*k, d) {
+            Ok(Some(d)) => match looks_damaged(*k, d) {
                 Some(how) => return Err(format!("{}: nothing copied: the copy {} looks damaged ({how})", t.key(), shown(p))),
                 None => Some(d.clone()),
             },
@@ -665,39 +609,15 @@ fn read_checked(fs: &dyn Fs, p: &Path, a: &AccountId, kind: FileKind, found: &mu
     read_if_there(fs, p).map_err(|e| found.unchecked.push(Unchecked { account: a.clone(), kind, why: why(&e) }))
 }
 
-/// The game files a push of `src` to `targets` would replace although they changed since
-/// the last sync: each whose game file differs from its recorded game hash and from what
-/// the push would write (see `synced`). A file without a record line, an account with no
-/// usable record, a file the push would not write (no copy), and every file of a target
-/// the push refuses as a whole (a copy unreadable or damaged, an account name that can't
-/// be kept: see `push_data`) are never flagged. A game file that can't be read is listed
-/// as not checked (`Found::unchecked`). Reads only; refused without root.
-pub fn push_conflicts(fs: &dyn Fs, l: &Layout, targets: &[AccountId], src: &PushSource) -> Result<Found, Refused> {
-    if !fs.root_ok() {
-        return Err(Refused::NoRoot);
-    }
-    let mut found = Found::default();
-    let mut shared = None;
-    for t in distinct(targets) {
-        let from = match src {
-            PushSource::Each => t,
-            PushSource::From(a) => a,
-        };
-        let own;
-        let srcs: &Copies = match src {
-            PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from)),
-            PushSource::Each => {
-                own = read_copies(fs, l, from);
-                &own
-            }
-        };
-        target_conflicts(fs, l, t, from, srcs, &mut found);
-    }
-    Ok(found)
-}
-
-/// As `push_conflicts` from `from`, for a copy of `from`'s settings (`pull_account` of
-/// `from`, then a push of its copy): what the push writes is what that pull leaves in the
+/// The game files of `targets` a copy of `from`'s settings would replace although they
+/// changed since the last sync: each whose game file differs from its recorded game hash
+/// and from what the copy would write (see `synced`). A file without a record line, an
+/// account with no usable record, a file the copy would not write, and every file of a
+/// target the push refuses as a whole (see `push_data`) are never flagged. A game file
+/// that can't be read is listed as not checked (`Found::unchecked`). Reads only; refused
+/// without root.
+///
+/// A copy is `pull_account` of `from`, then a push of its copy: what the push writes is what that pull leaves in the
 /// copy, so each file is compared with `from`'s game file, or, where the pull keeps the
 /// copy as it is (the game file missing or damaged), with the copy. A game file of `from`
 /// that can't be read stops the copy before the push, so nothing is flagged for it.
@@ -709,7 +629,7 @@ pub fn copy_conflicts(fs: &dyn Fs, l: &Layout, from: &AccountId, targets: &[Acco
     let srcs: Copies = read_copies(fs, l, from)
         .into_iter()
         .map(|(k, p, d)| match read_if_there(fs, &base.join(k.file_name())) {
-            Ok(Some(game)) if damaged(k, &game).is_none() => (k, p, Ok(Some(game))),
+            Ok(Some(game)) if looks_damaged(k, &game).is_none() => (k, p, Ok(Some(game))),
             Ok(_) => (k, p, d),
             Err(e) => (k, p, Err(e)),
         })
@@ -733,7 +653,7 @@ fn distinct(targets: &[AccountId]) -> Vec<&AccountId> {
 }
 
 /// Adds to `found` the game files of `t` a push of `srcs` (`from`'s) would replace
-/// although they changed since the last sync (see `push_conflicts`).
+/// although they changed since the last sync (see `copy_conflicts`).
 fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, srcs: &Copies, found: &mut Found) {
     let Some(base) = t.base(l) else { return };
     let record = crate::synced::read(fs, l, t);
@@ -752,40 +672,6 @@ fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, sr
             found.conflicts.push(Conflict { account: t.clone(), kind, side: Side::Game });
         }
     }
-}
-
-/// The copies a pull would replace although they changed since the last sync, of the
-/// accounts that pull finds as it does (`pc`: Pull PC's, else the phone's; discovered,
-/// not removed): each copy that differs from its recorded copy hash and from the game
-/// file. A file without a record line or with an unknown copy hash, an account with no
-/// usable record, and a game file the pull would not copy (missing or damaged) are never
-/// flagged. A file that can't be read is listed as not checked (`Found::unchecked`).
-/// Reads only; refused without root, and when `removed-accounts.txt` can't be read
-/// (`CheckFailed`: the pull itself would then write nothing). A place whose accounts
-/// can't be listed has none checked: the pull doesn't write them either.
-pub fn pull_conflicts(fs: &dyn Fs, l: &Layout, pc: bool) -> Result<Found, Refused> {
-    if !fs.root_ok() {
-        return Err(Refused::NoRoot);
-    }
-    let removed = crate::removed::try_read(fs, l).map_err(|e| Refused::CheckFailed(crate::removed::unread(&e)))?;
-    let accounts = discover(fs, l).accounts.into_iter().filter(|a| (a.place == Place::Pc) == pc && !removed.contains(a));
-    let mut found = Found::default();
-    for a in accounts {
-        let Some(base) = a.base(l) else { continue };
-        let record = crate::synced::read(fs, l, &a);
-        for kind in FileKind::ALL {
-            let Some(was) = record.get(&kind).and_then(|s| s.copy) else { continue };
-            let Ok(Some(copy)) = read_checked(fs, &l.current_path(&a, kind), &a, kind, &mut found) else { continue };
-            if content_hash(&copy) == was {
-                continue;
-            }
-            let Ok(Some(game)) = read_checked(fs, &base.join(kind.file_name()), &a, kind, &mut found) else { continue };
-            if damaged(kind, &game).is_none() && game != copy {
-                found.conflicts.push(Conflict { account: a.clone(), kind, side: Side::Copy });
-            }
-        }
-    }
-    Ok(found)
 }
 
 /// Writes the edited `files` to `target`, backing up each file it overwrites; a file that
@@ -834,60 +720,77 @@ fn save_files(
             }
         }
         SaveTarget::Game(a) => {
-            let base = a.base(l).ok_or(Refused::NoPcClient)?;
-            ensure_closed(fs)?;
-            let label = format!("{} client", a.key());
-            let backup_dir = l.backup_dir_for(a);
-            // The game files' backups are one set, the copy's the next round's.
-            let games: Vec<PathBuf> = files.iter().map(|(k, _)| base.join(k.file_name())).collect();
-            let copies: Vec<PathBuf> = files.iter().map(|(k, _)| l.current_path(a, *k)).collect();
-            let Some(bk) = backup_round(fs, &backup_dir, &games, now, 1, &mut rep) else { return Ok(rep) };
-            let Some(bk_copy) = backup_round(fs, &backup_dir, &copies, now, bk.round + 1, &mut rep) else { return Ok(rep) };
-            let mut cur_ready = None;
-            let mirror_label = current_label(a);
-            // The files whose game file and copy both hold what was saved.
-            let mut done: Vec<SyncedNow> = Vec::new();
-            let both = |kind: &FileKind, data: &[u8]| {
-                let h = content_hash(data);
-                (*kind, h, Some(h))
-            };
-            for (kind, data) in files {
-                let dst = base.join(kind.file_name());
-                let mirror = l.current_path(a, *kind);
-                let edited = End::Edited(kind.file_name().into());
-                let to_mirror = End::Copy { account: a.clone(), path: mirror.clone() };
-                if unchanged(fs, &dst, data) {
-                    rep.ok(format!("Unchanged: {}", kind.file_name()));
-                    // An earlier save may have written the game file but not the copy: an
-                    // account with copies gets this one brought in line.
-                    match fs.is_dir(&l.current_copies(a)) {
-                        Ok(true) => {
-                            if unchanged(fs, &mirror, data)
-                                || write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep)
-                            {
-                                done.push(both(kind, data));
-                            }
-                        }
-                        Ok(false) => {}
-                        Err(e) => rep.fail(format!("Could not check {}, so its copy was not brought in line: {}", shown(&l.current_copies(a)), why(&e))),
-                    }
-                    continue;
-                }
-                let to = End::Game { account: a.clone(), name: kind.file_name().into() };
-                if !write_target(fs, edited.clone(), to, &dst, data, &label, &l.sync_dir, bk, now, &mut rep) {
-                    continue;
-                }
-                if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, &mut rep)) {
-                    continue;
-                }
-                if write_target(fs, edited, to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, &mut rep) {
-                    done.push(both(kind, data));
-                }
-            }
-            record_synced(fs, l, a, &done, &mut rep);
+            let files: Vec<GameFile> = files.iter().map(|(k, d)| (*k, End::Edited(k.file_name().into()), d.as_slice())).collect();
+            write_to_game(fs, l, a, &files, now, &mut rep)?;
         }
     }
     Ok(rep)
+}
+
+/// One file written to a game folder: its kind, where its bytes come from (for the
+/// report) and the bytes.
+pub(crate) type GameFile<'a> = (FileKind, End, &'a [u8]);
+
+/// Writes `files` to `a`'s game folder, backing up each game file it overwrites (one
+/// round), and brings `a`'s copy in `current/<key>/` in line for those kinds only (its
+/// backups the next round): the copy mirrors only the kinds last written through it, so
+/// no other kind of it is read or written. A game file that already holds its bytes is
+/// left alone ("Unchanged"), and only its copy brought in line (an account with copies).
+/// Each file whose game file and copy both end up holding the bytes gets its sync record
+/// line. Refused, with nothing written, without root and while the game runs, and for a
+/// PC account without the PC client (`NoPcClient`).
+pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[GameFile], now: DateTime<Utc>, rep: &mut Report) -> Result<(), Refused> {
+    let base = a.base(l).ok_or(Refused::NoPcClient)?;
+    ensure_closed(fs)?;
+    let label = format!("{} client", a.key());
+    let backup_dir = l.backup_dir_for(a);
+    // The game files' backups are one set, the copy's the next round's.
+    let games: Vec<PathBuf> = files.iter().map(|(k, _, _)| base.join(k.file_name())).collect();
+    let copies: Vec<PathBuf> = files.iter().map(|(k, _, _)| l.current_path(a, *k)).collect();
+    let Some(bk) = backup_round(fs, &backup_dir, &games, now, 1, rep) else { return Ok(()) };
+    let Some(bk_copy) = backup_round(fs, &backup_dir, &copies, now, bk.round + 1, rep) else { return Ok(()) };
+    let mut cur_ready = None;
+    let mirror_label = current_label(a);
+    // The files whose game file and copy both hold what was written.
+    let mut done: Vec<SyncedNow> = Vec::new();
+    let both = |kind: &FileKind, data: &[u8]| {
+        let h = content_hash(data);
+        (*kind, h, Some(h))
+    };
+    for (kind, from, data) in files {
+        let dst = base.join(kind.file_name());
+        let mirror = l.current_path(a, *kind);
+        let to_mirror = End::Copy { account: a.clone(), path: mirror.clone() };
+        if unchanged(fs, &dst, data) {
+            rep.ok(format!("Unchanged: {}", kind.file_name()));
+            // An earlier write may have reached the game file but not the copy: an
+            // account with copies gets this one brought in line.
+            match fs.is_dir(&l.current_copies(a)) {
+                Ok(true) => {
+                    if unchanged(fs, &mirror, data)
+                        || write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, rep)
+                    {
+                        done.push(both(kind, data));
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => rep.fail(format!("Could not check {}, so its copy was not brought in line: {}", shown(&l.current_copies(a)), why(&e))),
+            }
+            continue;
+        }
+        let to = End::Game { account: a.clone(), name: kind.file_name().into() };
+        if !write_target(fs, from.clone(), to, &dst, data, &label, &l.sync_dir, bk, now, rep) {
+            continue;
+        }
+        if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, rep)) {
+            continue;
+        }
+        if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, bk_copy, now, rep) {
+            done.push(both(kind, data));
+        }
+    }
+    record_synced(fs, l, a, &done, rep);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -897,8 +800,33 @@ pub(crate) mod tests {
     use crate::delete::tests::*;
     use crate::delete::{delete_account, delete_plan, DeleteParts};
     use crate::fs::MemFs;
-    use crate::restore::restore;
     use std::io;
+
+    /// Every discovered account of one side (`pc`: the PC's, else the phone's), except
+    /// removed ones, pulled with `pull_account`, in one report: the setup many tests
+    /// start from (copies and sync records as a sync leaves them).
+    pub(crate) fn pull_side(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>, pc: bool) -> Result<Report, Refused> {
+        let removed = crate::removed::try_read(fs, l).unwrap_or_default();
+        let mut rep = Report::default();
+        for acct in discover(fs, l).accounts.into_iter().filter(|x| (x.place == Place::Pc) == pc && !removed.contains(x)) {
+            let r = pull_account(fs, l, &acct, now)?;
+            rep.lines.extend(r.lines);
+            rep.failures += r.failures;
+            rep.prune_failures += r.prune_failures;
+            rep.record_failures += r.record_failures;
+        }
+        Ok(rep)
+    }
+
+    /// [`pull_side`] of the phone.
+    pub(crate) fn pull_all(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
+        pull_side(fs, l, now, false)
+    }
+
+    /// [`pull_side`] of the PC.
+    pub(crate) fn pull_all_pc(fs: &dyn Fs, l: &Layout, now: DateTime<Utc>) -> Result<Report, Refused> {
+        pull_side(fs, l, now, true)
+    }
 
     #[test]
     fn folder_named_like_an_account_backs_up_apart() {
@@ -1002,7 +930,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         let src = game_file(&l, &a(), FileKind::EntrySwaps);
         fs.fail_reads_under(&src);
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
         assert!(bad[0].starts_with("Could not read ") && bad[0].contains("entryswaps.dat"), "{bad:?}");
@@ -1135,7 +1063,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         let src = a().base(&l).unwrap().join("entryswaps.dat");
         fs.vanish_on_read(&src.to_string_lossy());
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(
             fail_texts(&rep),
             [format!("{}: entryswaps.dat not copied: the game file {} went away while it was read", a().key(), shown(&src))]
@@ -1191,7 +1119,7 @@ pub(crate) mod tests {
         fs.set_running(true);
         fs.put(&game_file(&l, &a(), FileKind::Preferences2), &short_prefs("game", &a()));
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"");
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 2, "{:#?}", rep.lines);
         for t in fail_texts(&rep) {
             assert!(t.contains(&a().key()) && t.contains("looked mid-write") && t.contains("after closing the game"), "{t}");
@@ -1213,7 +1141,7 @@ pub(crate) mod tests {
         let mut long = bytes("game", &b(), FileKind::Preferences2);
         long.extend_from_slice(b"xyz");
         fs.put(&game_file(&l, &b(), FileKind::Preferences2), &long);
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         let bad = fail_texts(&rep);
         assert_eq!(bad.len(), 2, "{bad:#?}");
         for t in &bad {
@@ -1289,7 +1217,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         fs.set_running(true);
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nBank,Withdraw-1");
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         let t = &fail_texts(&rep)[0];
         assert!(t.contains(&a().key()) && t.contains("looked mid-write") && t.contains("after closing the game"), "{t}");
@@ -1366,7 +1294,7 @@ pub(crate) mod tests {
     fn pull_copies_every_account() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for acct in [a(), b(), c()] {
             for k in FileKind::ALL {
@@ -1374,7 +1302,7 @@ pub(crate) mod tests {
             }
             assert_eq!(count_under(&fs, &backups(&acct)), 3);
         }
-        // The PC is pull_pc's.
+        // The PC is pulled on its own.
         assert_eq!(fs.get(&cur_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &pc_a(), FileKind::EntrySwaps));
         let dst = l.current_path(&b(), FileKind::EntrySwaps);
         assert!(rep.lines.iter().any(|x| x.text == format!("{0}: entryswaps.dat -> current/{0}/", b().key())
@@ -1427,7 +1355,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         let old = format!("{}entryswaps_20261201_120000.dat", backups(&a()));
         fs.put(&old, &bytes("old", &a(), FileKind::EntrySwaps));
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000.dat");
         let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
@@ -1444,10 +1372,10 @@ pub(crate) mod tests {
     fn repeated_pull_and_push_add_no_backups() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let after_first = snapshot(&fs);
         let later = now() + chrono::Duration::minutes(5);
-        let rep = pull(&fs, &l, later).unwrap();
+        let rep = pull_all(&fs, &l, later).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(snapshot(&fs), after_first, "nothing written, nothing backed up");
         let unchanged = format!("Unchanged: entryswaps.dat in current/{}/", a().key());
@@ -1459,7 +1387,7 @@ pub(crate) mod tests {
         assert!(rep.lines.iter().any(|x| x.text == format!("Unchanged: entryswaps.dat in {} client", a().key())), "{:#?}", rep.lines);
     }
 
-    /// Removed accounts (b on u0, the PC's a) are left out of Pull, Pull PC and the status,
+    /// Removed accounts (b on u0, the PC's a) are left out of pulls and the status,
     /// and Push skips them as targets, saying nothing about them; nothing of theirs is
     /// written. A removed account is still removed after the game writes its folder again.
     #[test]
@@ -1468,7 +1396,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([b(), pc_a()])).unwrap();
         let mentions = |rep: &Report, x: &AccountId| rep.lines.iter().any(|r| r.text.contains(&x.key()) || r.text.contains(&x.id));
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for k in FileKind::ALL {
             assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k));
@@ -1476,12 +1404,8 @@ pub(crate) mod tests {
         }
         assert!(!mentions(&rep, &b()), "{:#?}", rep.lines);
         assert_eq!(count_under(&fs, &backups(&b())), 0);
-        // Pull PC: its only account is removed.
-        let rep = pull_pc(&fs, &l, now()).unwrap();
-        assert!(!mentions(&rep, &pc_a()), "{:#?}", rep.lines);
-        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["All accounts on this PC are removed (see Removed accounts)."]);
-        assert_eq!(rep.failures, 0, "removing them was the user's choice");
+        // A removed account is not pulled.
+        assert_eq!(pull_account(&fs, &l, &pc_a(), now()), Err(Refused::UnknownAccount(pc_a().key())));
         assert_eq!(fs.get(&cur_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &pc_a(), FileKind::EntrySwaps));
         // The status leaves it out.
         let accts: Vec<AccountId> = status(&fs, &l).unwrap().into_iter().map(|r| r.account).collect();
@@ -1503,29 +1427,6 @@ pub(crate) mod tests {
         fs.put(&game_file(&l, &b(), FileKind::EntrySwaps), b"new");
         assert!(!status(&fs, &l).unwrap().iter().any(|r| r.account == b()));
         assert!(crate::removed::read(&fs, &l).contains(&b()));
-        // Every phone account removed: Pull says so, not "No account folders found".
-        crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([a(), b(), c()])).unwrap();
-        let rep = pull(&fs, &l, now()).unwrap();
-        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, ["All accounts on this phone are removed (see Removed accounts)."]);
-    }
-
-    /// Root works but can't see the game's data (su stays in the app's mount namespace):
-    /// Pull finds no accounts and says why, not "log in to the game once first".
-    #[test]
-    fn pull_says_when_root_cannot_see_the_game() {
-        let fs = MemFs::new();
-        fs.set_root_note(Some(crate::rootfs::NAMESPACE_NOTE));
-        let rep = pull(&fs, &layout(), now()).unwrap();
-        let texts: Vec<&str> = rep.lines.iter().map(|x| x.text.as_str()).collect();
-        assert_eq!(texts, [crate::rootfs::NAMESPACE_NOTE]);
-        assert_eq!(rep.failures, 1);
-    }
-
-    #[test]
-    fn pull_with_no_accounts_fails_loudly() {
-        let rep = pull(&MemFs::new(), &layout(), now()).unwrap();
-        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
     }
 
     /// A `MemFs` whose `is_dir` of one path fails, as a timed-out `su` does.
@@ -1615,25 +1516,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pull_reports_a_profile_whose_listing_failed() {
-        let (fs, l) = seeded();
-        seed_current(&fs, &l, "old");
-        fs.fail_reads_under(&norm(l.users_root(Place::U10).unwrap()));
-        let rep = pull(&fs, &l, now()).unwrap();
-        let failed = failed_texts(&rep);
-        assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
-        assert!(failed[0].contains("Could not read the accounts on u10"), "{failed:?}");
-        // The other profile is still pulled.
-        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
-        // Both profiles failing says so, not "No account folders found".
-        fs.fail_reads_under(&norm(l.users_root(Place::U0).unwrap()));
-        let rep = pull(&fs, &l, now()).unwrap();
-        let failed = failed_texts(&rep);
-        assert_eq!(failed.len(), 2, "{:#?}", rep.lines);
-        assert!(!failed.iter().any(|t| t.contains("No account folders")), "{failed:?}");
-    }
-
-    #[test]
     fn push_reports_a_profile_whose_listing_failed() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
@@ -1654,7 +1536,8 @@ pub(crate) mod tests {
         crate::removed::write(&fs, &l, &std::collections::BTreeSet::from([b()])).unwrap();
         fs.fail_reads_under(&removed_file(&l));
         let before = snapshot(&fs);
-        for rep in [pull(&fs, &l, now()).unwrap(), pull_pc(&fs, &l, now()).unwrap()] {
+        for acct in [a(), pc_a()] {
+            let rep = pull_account(&fs, &l, &acct, now()).unwrap();
             let failed = failed_texts(&rep);
             assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
             assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was copied"), "{failed:?}");
@@ -1704,26 +1587,23 @@ pub(crate) mod tests {
         fs.set_root(false);
         let before = snapshot(&fs);
         let fail_texts = |rep: &Report| rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.clone()).collect::<Vec<_>>();
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_account(&fs, &l, &a(), now()).unwrap();
         assert_eq!(fail_texts(&rep), vec![NO_ROOT.to_string()], "{:#?}", rep.lines);
         assert_eq!(rep.failures, 1);
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
         assert_eq!(fail_texts(&rep), vec![NO_ROOT.to_string()], "{:#?}", rep.lines);
         assert_eq!(before, snapshot(&fs), "nothing written without root");
         assert_eq!(NO_ROOT, "No root access");
-        // With root and no account folder, the old line stays.
-        let rep = pull(&MemFs::new(), &l, now()).unwrap();
-        assert_eq!(fail_texts(&rep), vec!["No account folders found (log in to the game once first)".to_string()]);
         // Root came back ("Check again"): the pull works.
         fs.set_root(true);
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
     }
 
     #[test]
     fn pull_copies_unparseable_file() {
         let (fs, l) = seeded();
         fs.put(&game_file(&l, &a(), FileKind::Preferences2), b"\x09garbage");
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::Preferences2)).unwrap(), b"\x09garbage");
     }
@@ -1870,7 +1750,7 @@ pub(crate) mod tests {
     fn pc_ops_per_pc_account() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
-        let rep = pull_pc(&fs, &l, now()).unwrap();
+        let rep = pull_all_pc(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for k in FileKind::ALL {
             assert_eq!(fs.get(&cur_file(&l, &pc_a(), k)).unwrap(), bytes("game", &pc_a(), k));
@@ -1892,7 +1772,6 @@ pub(crate) mod tests {
         let fs = MemFs::new();
         let l = Layout::android_default();
         assert!(l.pc_users.is_none());
-        assert_eq!(pull_pc(&fs, &l, now()), Err(Refused::NoPcClient));
         assert_eq!(push_pc(&fs, &l, &PushSource::Each, &[pc_a()], now()), Err(Refused::NoPcClient));
     }
 
@@ -2073,7 +1952,7 @@ pub(crate) mod tests {
     #[test]
     fn every_account_uses_its_own_folder() {
         let (fs, l) = seeded();
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         // The original u0/u10 accounts as any other: current/<key>/ with game names.
         for (acct, key) in [(a(), "u0-5555555555555555555"), (c(), "u10-12222222222222222222"), (b(), &format!("u0-{}", b().id) as &str)] {
@@ -2108,7 +1987,7 @@ pub(crate) mod tests {
         };
         let before = phone(&fs);
         assert_eq!(before.len(), 9);
-        let rep = pull_pc(&fs, &l, now()).unwrap();
+        let rep = pull_all_pc(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let rep = push_pc(&fs, &l, &PushSource::Each, &[pc_a()], now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2127,7 +2006,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         let fs = without(&fs, &game_file(&l, &b(), FileKind::EntrySwapsAlt));
         let skip = format!("u0-{}: no entryswapsalt.dat (skipped)", b().id);
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let skipped = Subject::Skipped { account: b(), name: "entryswapsalt.dat".into() };
         assert!(rep.lines.iter().any(|x| x.ok && x.text == skip && x.subject == Some(skipped.clone())), "{:#?}", rep.lines);
@@ -2184,18 +2063,19 @@ pub(crate) mod tests {
         // operation goes to round 2, so each listed set is one operation's.
         let ts = "20261203_100000Z";
         fs.put(&format!("{}entryswaps_{ts}.dat", backups(&a())), b"earlier");
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let sets = crate::backup::list_backups(&fs, &l, &a());
         let shape: Vec<(u32, usize)> = sets.iter().map(|s| (s.round, s.files.len())).collect();
         assert_eq!(shape, [(2, 3), (1, 1)]);
-        // A push into the game (of changed copies), then a restore, in the same second:
-        // rounds 3 and 4, each whole.
+        // A push into the game (of changed copies), then a restore to the game, in the
+        // same second: rounds 3 and 4, each whole (the copy holds what the game did, so
+        // the game's backup is the copy's too: C9).
         seed_current(&fs, &l, "next");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.round == 2).unwrap();
-        restore(&fs, &l, &a(), &set, now()).unwrap();
+        crate::restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
         let shape: Vec<(u32, usize)> = crate::backup::list_backups(&fs, &l, &a()).iter().map(|s| (s.round, s.files.len())).collect();
         assert_eq!(shape, [(4, 3), (3, 3), (2, 3), (1, 1)]);
         // A game save backs up the game files and the copy's: two whole rounds after the
@@ -2215,7 +2095,7 @@ pub(crate) mod tests {
         (1..=n)
             .map(|d| {
                 let p = format!("{}entryswaps_202611{d:02}_100000.dat", backups(acct));
-                fs.put(&p, format!("old {d}").as_bytes());
+                fs.put(&p, format!("1\nold {d}\n").as_bytes());
                 p
             })
             .collect()
@@ -2254,7 +2134,7 @@ pub(crate) mod tests {
         keep_last(&fs, &l, 5);
         // Pull: every copy differs from its game file, so every account gets a backup;
         // a and b each have more entryswaps.dat backups than N.
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&old[2..], std::slice::from_ref(&made)].concat(), "the 2 oldest went");
@@ -2281,9 +2161,9 @@ pub(crate) mod tests {
         let left = swaps_backups(&fs, &a());
         assert_eq!(left.len(), 5);
         assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, 1, at(&old[3]), at(&old[3]))]);
-        // A restore backs up the copy first: one more, the oldest goes.
+        // A restore backs up the game file first: one more, the oldest goes.
         let set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.round == 1).unwrap();
-        let rep = restore(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = crate::restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(swaps_backups(&fs, &a()).len(), 5);
         assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, 1, at(&old[4]), at(&old[4]))]);
@@ -2301,7 +2181,7 @@ pub(crate) mod tests {
                 crate::retention::write(&fs, &l, k).unwrap();
             }
             old_backups(&fs, &a(), 30);
-            let rep = pull(&fs, &l, now()).unwrap();
+            let rep = pull_all(&fs, &l, now()).unwrap();
             assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
             assert_eq!(swaps_backups(&fs, &a()).len(), 31);
             assert!(pruned(&rep).is_empty());
@@ -2323,7 +2203,7 @@ pub(crate) mod tests {
             })
             .collect();
         keep_last(&fs, &l, 5);
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&[made][..], &later[..]].concat(), "none deleted");
@@ -2334,7 +2214,7 @@ pub(crate) mod tests {
         assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Pruned { .. }))), "{:#?}", rep.lines);
         // With the clock right again, the next run's backup is the newest: the oldest go.
         seed_current(&fs, &l, "newer");
-        let rep = pull(&fs, &l, chrono::NaiveDate::from_ymd_opt(2027, 2, 1).unwrap().and_hms_opt(9, 0, 0).unwrap().and_utc()).unwrap();
+        let rep = pull_all(&fs, &l, chrono::NaiveDate::from_ymd_opt(2027, 2, 1).unwrap().and_hms_opt(9, 0, 0).unwrap().and_utc()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(swaps_backups(&fs, &a()).len(), 5);
         assert!(!swaps_backups(&fs, &a()).contains(&later[0]));
@@ -2349,16 +2229,15 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         // entryswaps.dat's newest backup is the copy as it is.
         fs.put(&format!("{}entryswaps_20261201_120000.dat", backups(&a())), &bytes("old", &a(), FileKind::EntrySwaps));
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let sets = crate::backup::list_backups(&fs, &l, &a());
         let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();
         assert_eq!(kinds, [FileKind::EntrySwapsAlt, FileKind::Preferences2], "the pull's set");
-        seed_current(&fs, &l, "edited");
-        let rep = restore(&fs, &l, &a(), &sets[0], now() + chrono::Duration::minutes(1)).unwrap();
+        let rep = crate::restore_to_game(&fs, &l, &a(), &sets[0], now() + chrono::Duration::minutes(1)).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("old", &a(), FileKind::EntrySwapsAlt));
-        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("old", &a(), FileKind::Preferences2));
-        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("edited", &a(), FileKind::EntrySwaps), "not in the set");
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("old", &a(), FileKind::EntrySwapsAlt));
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("old", &a(), FileKind::Preferences2));
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "not in the set");
     }
 
     /// A restore keeps the set it restored from, however old, through the prune of the
@@ -2371,12 +2250,13 @@ pub(crate) mod tests {
         keep_last(&fs, &l, 5);
         let oldest = crate::backup::list_backups(&fs, &l, &a()).pop().unwrap();
         assert_eq!(norm(&oldest.files[0].1), old[0]);
-        let rep = restore(&fs, &l, &a(), &oldest, now()).unwrap();
+        let rep = crate::restore_to_game(&fs, &l, &a(), &oldest, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(fs.get(&old[0]).is_some(), "its own set stays");
-        // The copy's backup made it 6; the one beyond 5 is that set, so none went.
+        // The game's and the copy's backups made it 7: the newest 5 stay, and that set,
+        // beyond them, too; only the one between goes.
         assert_eq!(swaps_backups(&fs, &a()).len(), 6);
-        assert!(pruned(&rep).is_empty());
+        assert!(!fs.paths().contains(&old[1]));
     }
 
     // The sync record (I1): `current/<key>/synced.txt`, and the warnings it gives.
@@ -2402,29 +2282,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pull_then_game_edit_flags_push() {
+    fn pull_then_game_edit_flags_a_copy() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let prefs = game_file(&l, &a(), FileKind::Preferences2);
         // Played since: the game changed its preferences2.dat (only its name record, here).
+        // b's differs from it only in the name, which a copy keeps: nothing is lost.
         fs.put(&prefs, &bytes("played", &a(), FileKind::Preferences2));
-        let want = vec![conflict(a(), FileKind::Preferences2, Side::Game)];
-        assert_eq!(push_conflicts(&fs, &l, &[a(), b()], &PushSource::Each).unwrap().conflicts, want);
-        // b's copy differs from it only in the name, which a push keeps: nothing is lost.
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts.is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts.is_empty());
         // A ground item hidden in the game is.
         let mut played = osrs_formats::Prefs::parse(&bytes("played", &a(), FileKind::Preferences2)).unwrap();
         played.hidden_ground_items_mut().push("Played item".into());
         fs.put(&prefs, &played.to_bytes().unwrap());
-        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts, want);
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty(), "the copies are as pulled");
-        // A game file that already holds what would be pushed loses nothing.
-        fs.put(&prefs, &fs.get(&cur_file(&l, &a(), FileKind::Preferences2)).unwrap());
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty());
-        // Nor does one a push would not write: its copy is gone.
-        fs.put(&prefs, &bytes("played", &a(), FileKind::Preferences2));
-        fs.remove(&cur_file(&l, &a(), FileKind::Preferences2));
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty());
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, vec![conflict(a(), FileKind::Preferences2, Side::Game)]);
     }
 
     /// A copy's check compares with the source's game files, which the copy writes (its
@@ -2440,10 +2310,8 @@ pub(crate) mod tests {
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
         let want = vec![conflict(a(), k, Side::Game)];
         assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts.is_empty(), "a push has no copy to write");
         // A stale copy of b's that holds what a's game has now: b's game file is what goes.
         fs.put(&cur_file(&l, &b(), k), b"1\nplayed\n");
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts.is_empty());
         assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
         // b's game file holding it too: nothing is lost.
         fs.put(&game_file(&l, &b(), k), b"1\nplayed\n");
@@ -2458,77 +2326,40 @@ pub(crate) mod tests {
         assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]), Err(Refused::NoRoot));
     }
 
-    /// A target Push refuses as a whole (a copy unreadable or damaged, a name that can't be
-    /// kept) gets nothing written, so the check names none of its files either.
+    /// A target the copy's push refuses as a whole (a name that can't be kept) gets
+    /// nothing written, so the check names none of its files either; the other targets
+    /// are still checked.
     #[test]
-    fn push_conflicts_skip_a_target_push_refuses() {
+    fn copy_conflicts_skip_a_target_push_refuses() {
         let k = FileKind::EntrySwaps;
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
         let want = vec![conflict(a(), k, Side::Game)];
-        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts, want);
-        // Another of its copies looks damaged.
-        let alt = cur_file(&l, &a(), FileKind::EntrySwapsAlt);
-        fs.put(&alt, b"1\ncut sh");
-        assert!(push(&fs, &l, &PushSource::Each, &[a()], now() + chrono::Duration::minutes(1)).unwrap().op_failures() > 0);
-        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n", "refused: nothing written");
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().is_empty());
-        // ... or can't be read.
-        fs.put(&alt, &bytes("game", &a(), FileKind::EntrySwapsAlt));
-        fs.fail_reads_under(&alt);
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().is_empty());
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
         // Another account's preferences2.dat can't keep this account's name: its own
         // preferences2.dat is not in the known format.
-        let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
-        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
-        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts, want);
         fs.put(&game_file(&l, &a(), FileKind::Preferences2), b"junk");
         assert!(push(&fs, &l, &PushSource::From(b()), &[a()], now() + chrono::Duration::minutes(1)).unwrap().op_failures() > 0);
         assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n", "refused: nothing written");
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().is_empty());
-        // The other targets are still checked.
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().is_empty());
         fs.put(&game_file(&l, &c(), k), b"1\nplayed\n");
-        assert_eq!(push_conflicts(&fs, &l, &[a(), c()], &PushSource::From(b())).unwrap().conflicts, vec![conflict(c(), k, Side::Game)]);
-    }
-
-    #[test]
-    fn pull_then_copy_save_flags_pull() {
-        let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
-        // Edited and saved in the editor since.
-        fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited\n");
-        let want = vec![conflict(a(), FileKind::EntrySwaps, Side::Copy)];
-        assert_eq!(pull_conflicts(&fs, &l, false).unwrap().conflicts, want);
-        assert!(push_conflicts(&fs, &l, &[a(), b(), c()], &PushSource::Each).unwrap().conflicts.is_empty(), "the game files are as pulled");
-        // Pulling anyway brings the record in line: nothing more to warn about.
-        assert_eq!(pull(&fs, &l, now() + chrono::Duration::minutes(1)).unwrap().failures, 0);
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty());
-        // A game file Pull would not copy (damaged) replaces nothing.
-        fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited\n");
-        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\ncut sh");
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty());
-        // Without root nothing can be checked.
-        fs.set_root(false);
-        assert_eq!(pull_conflicts(&fs, &l, false), Err(Refused::NoRoot));
-        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::Each), Err(Refused::NoRoot));
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a(), c()]).unwrap().conflicts, vec![conflict(c(), k, Side::Game)]);
     }
 
     #[test]
     fn no_record_no_conflict() {
         let (fs, l) = seeded();
-        // Copies that differ from the game files, but no sync was ever recorded.
+        // Game files that differ from the source's, but no sync was ever recorded.
         seed_current(&fs, &l, "cur");
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty());
-        assert!(push_conflicts(&fs, &l, &[a(), b(), c()], &PushSource::Each).unwrap().conflicts.is_empty());
-        assert!(push_conflicts(&fs, &l, &[a(), c()], &PushSource::From(b())).unwrap().conflicts.is_empty());
-        // Neither check writes anything.
+        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
+        assert!(copy_conflicts(&fs, &l, &b(), &[a(), c()]).unwrap().conflicts.is_empty());
+        // The check writes nothing.
         assert_eq!(record_of(&fs, &l, &a()), None);
     }
 
     #[test]
-    fn push_updates_record_so_next_push_is_quiet() {
+    fn push_updates_record() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now()).unwrap();
@@ -2537,13 +2368,9 @@ pub(crate) mod tests {
             let h = hex(&bytes("cur", &a(), k));
             assert_eq!(recorded(&fs, &l, &a(), k), Some((h.clone(), h)), "{k:?}");
         }
-        // The copy is edited and saved again: the game file is as pushed, so the next
-        // push has nothing to warn about, but a pull would replace the edit.
+        // The copy is edited again and pushed: its line follows.
         fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited again\n");
-        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty());
-        assert_eq!(pull_conflicts(&fs, &l, false).unwrap().conflicts, vec![conflict(a(), FileKind::EntrySwaps, Side::Copy)]);
         assert_eq!(push(&fs, &l, &PushSource::Each, &[a()], now() + chrono::Duration::minutes(1)).unwrap().failures, 0);
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty());
         // An unchanged file refreshes its line too.
         fs.put(&crate::synced::record_path(&l, &a()).to_string_lossy().replace('\\', "/"), b"");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], now() + chrono::Duration::minutes(2)).unwrap();
@@ -2557,7 +2384,7 @@ pub(crate) mod tests {
     #[test]
     fn cross_account_push_updates_only_target_game_hash() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let (before_a, before_b) = (record_of(&fs, &l, &a()).unwrap(), record_of(&fs, &l, &b()).unwrap());
         // b's copy is edited, then pushed to a.
         fs.put(&cur_file(&l, &b(), FileKind::EntrySwaps), b"1\nfrom b\n");
@@ -2578,9 +2405,6 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let swaps = fs.get(&game_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap();
         assert_eq!(recorded(&fs, &l, &pc_a(), FileKind::EntrySwaps), Some((hex(&swaps), "-".into())));
-        // An unknown copy hash never warns before a pull.
-        fs.put(&cur_file(&l, &pc_a(), FileKind::EntrySwaps), b"1\nsomething\n");
-        assert!(pull_conflicts(&fs, &l, true).unwrap().conflicts.is_empty());
         // A target without a copy folder gets no record, and no folder.
         fs.remove(&norm(&crate::synced::record_path(&l, &c())));
         let mut no_copy = l.clone();
@@ -2593,22 +2417,21 @@ pub(crate) mod tests {
     #[test]
     fn damaged_record_is_ignored() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let record = norm(&crate::synced::record_path(&l, &a()));
-        fs.put(&game_file(&l, &a(), FileKind::Preferences2), &bytes("played", &a(), FileKind::Preferences2));
-        fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited\n");
+        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
+        assert!(!copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts.is_empty(), "a good record warns");
         for junk in [&b"entryswaps.dat 12 34\n"[..], b"garbage", &[0xff, 0x00]] {
             fs.put(&record, junk);
-            assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty(), "{junk:?}");
-            assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty(), "{junk:?}");
+            assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts.is_empty(), "{junk:?}");
         }
         // Unreadable counts as none too.
         fs.fail_reads_under(&record);
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts.is_empty());
         // A pull writes a good one again.
         let (fs, l) = seeded();
         fs.put(&norm(&crate::synced::record_path(&l, &a())), b"garbage");
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let h = hex(&bytes("game", &a(), FileKind::EntrySwaps));
         assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwaps), Some((h.clone(), h)));
     }
@@ -2619,46 +2442,13 @@ pub(crate) mod tests {
     fn a_failed_check_is_listed_not_taken_for_no_conflict() {
         let unchecked = |found: &Found| found.unchecked.iter().map(|u| (u.account.clone(), u.kind)).collect::<Vec<_>>();
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &b(), FileKind::EntrySwaps), b"1\nplayed\n");
-        fs.fail_reads_under(&game_file(&l, &a(), FileKind::Preferences2));
-        let found = push_conflicts(&fs, &l, &[a(), b()], &PushSource::Each).unwrap();
-        assert_eq!(unchecked(&found), [(a(), FileKind::Preferences2)]);
+        fs.fail_reads_under(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
+        let found = copy_conflicts(&fs, &l, &c(), &[a(), b()]).unwrap();
+        assert_eq!(unchecked(&found), [(a(), FileKind::EntrySwapsAlt)]);
         assert!(found.unchecked[0].why.contains("blocked"), "{:?}", found.unchecked);
         assert_eq!(found.conflicts, [conflict(b(), FileKind::EntrySwaps, Side::Game)]);
-        let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
-        fs.put(&cur_file(&l, &b(), FileKind::EntrySwaps), b"1\nedited\n");
-        fs.fail_reads_under(&cur_file(&l, &a(), FileKind::Preferences2));
-        let found = pull_conflicts(&fs, &l, false).unwrap();
-        assert_eq!(unchecked(&found), [(a(), FileKind::Preferences2)]);
-        assert_eq!(found.conflicts, [conflict(b(), FileKind::EntrySwaps, Side::Copy)]);
-        // A game file that can't be read, once the copy has changed, too.
-        let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
-        fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), b"1\nedited\n");
-        fs.fail_reads_under(&game_file(&l, &a(), FileKind::EntrySwaps));
-        assert_eq!(unchecked(&pull_conflicts(&fs, &l, false).unwrap()), [(a(), FileKind::EntrySwaps)]);
-    }
-
-    /// Pull checks the accounts it would pull, found afresh: a new account, not a removed
-    /// one, the PC's only for Pull PC.
-    #[test]
-    fn pull_conflicts_finds_the_accounts_pull_does() {
-        let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
-        assert_eq!(pull_pc(&fs, &l, now()).unwrap().failures, 0);
-        for acct in [a(), c(), pc_a()] {
-            fs.put(&cur_file(&l, &acct, FileKind::EntrySwaps), b"1\nedited\n");
-        }
-        let accounts = |found: Found| found.conflicts.into_iter().map(|c| c.account).collect::<Vec<_>>();
-        assert_eq!(accounts(pull_conflicts(&fs, &l, false).unwrap()), [a(), c()]);
-        assert_eq!(accounts(pull_conflicts(&fs, &l, true).unwrap()), [pc_a()]);
-        crate::removed::set_removed(&fs, &l, &c(), true).unwrap();
-        assert_eq!(accounts(pull_conflicts(&fs, &l, false).unwrap()), [a()], "removed: not pulled, not checked");
-        // removed-accounts.txt can't be read: the pull would write nothing, and says why.
-        fs.fail_reads_under(&format!("{}/removed-accounts.txt", norm(&l.sync_dir)));
-        assert!(matches!(pull_conflicts(&fs, &l, false), Err(Refused::CheckFailed(_))));
     }
 
     /// The record follows what was written: a copy that couldn't be written keeps its old
@@ -2666,12 +2456,12 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_pull_write_keeps_the_old_record_line() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let before = recorded(&fs, &l, &a(), FileKind::EntrySwaps).unwrap();
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
         fs.put(&game_file(&l, &a(), FileKind::Preferences2), &bytes("played", &a(), FileKind::Preferences2));
         fs.fail_writes_under(&cur_file(&l, &a(), FileKind::EntrySwaps));
-        let rep = pull(&fs, &l, now() + chrono::Duration::minutes(1)).unwrap();
+        let rep = pull_all(&fs, &l, now() + chrono::Duration::minutes(1)).unwrap();
         assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
         assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwaps).unwrap(), before, "not written: its line stays");
         let h = hex(&bytes("played", &a(), FileKind::Preferences2));
@@ -2684,7 +2474,7 @@ pub(crate) mod tests {
     #[test]
     fn save_to_the_game_records_the_sync() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let k = FileKind::EntrySwaps;
         let saved = b"1\nsaved\n".to_vec();
         let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
@@ -2692,13 +2482,12 @@ pub(crate) mod tests {
         assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
         let alt = hex(&bytes("game", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwapsAlt), Some((alt.clone(), alt)), "files not saved keep their line");
-        // The game writes the file again after the save.
+        // The game writes the file again after the save: a copy over it warns.
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
-        assert!(pull_conflicts(&fs, &l, false).unwrap().conflicts.is_empty(), "the copy is as saved");
-        assert_eq!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts, vec![conflict(a(), k, Side::Game)]);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, vec![conflict(a(), k, Side::Game)]);
         // An unchanged game file whose copy is brought in line gets its line too.
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &a(), k), &saved);
         let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2713,7 +2502,7 @@ pub(crate) mod tests {
         let saved = b"1\nsaved\n".to_vec();
         for blocked in [true, false] {
             let (fs, l) = seeded();
-            assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+            assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
             let before = record_of(&fs, &l, &a()).unwrap();
             let fail = if blocked { game_file(&l, &a(), k) } else { cur_file(&l, &a(), k) };
             fs.fail_writes_under(&fail);
@@ -2722,7 +2511,7 @@ pub(crate) mod tests {
             assert_eq!(record_of(&fs, &l, &a()).unwrap(), before, "game written: {}", !blocked);
         }
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let before = record_of(&fs, &l, &a()).unwrap();
         let rep = save_profile(&fs, &l, &SaveTarget::current(&l, &a()), &[(k, saved.clone())], now() + chrono::Duration::minutes(1)).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2735,12 +2524,12 @@ pub(crate) mod tests {
     #[test]
     fn an_unreadable_record_is_not_written_over() {
         let (fs, l) = seeded();
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let record = norm(&crate::synced::record_path(&l, &a()));
         let before = fs.get(&record).unwrap();
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
         fs.fail_reads_under(&record);
-        let rep = pull(&fs, &l, now() + chrono::Duration::minutes(1)).unwrap();
+        let rep = pull_all(&fs, &l, now() + chrono::Duration::minutes(1)).unwrap();
         let line = format!("Could not record the sync state of {}: ", a().key());
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&line)), "{:#?}", rep.lines);
         assert_eq!((rep.failures, rep.op_failures()), (1, 0));
@@ -2752,7 +2541,7 @@ pub(crate) mod tests {
     fn record_write_failure_does_not_fail_the_run() {
         let (fs, l) = seeded();
         fs.fail_writes_under(&norm(&crate::synced::record_path(&l, &a())));
-        let rep = pull(&fs, &l, now()).unwrap();
+        let rep = pull_all(&fs, &l, now()).unwrap();
         let line = format!("Could not record the sync state of {}: ", a().key());
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&line)), "{:#?}", rep.lines);
         assert_eq!((rep.failures, rep.op_failures()), (1, 0));
@@ -2766,7 +2555,7 @@ pub(crate) mod tests {
         fs.put(&norm(&crate::synced::record_path(&l, &c())), b"");
         assert!(!crate::accounts::accounts_with_copies(&fs, &l).contains(&c()));
         // Deleting the copy folder takes the record with it.
-        assert_eq!(pull(&fs, &l, now()).unwrap().failures, 0);
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         assert!(record_of(&fs, &l, &a()).is_some());
         let rep = delete_account(&fs, &l, &a(), DeleteParts::COPY).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);

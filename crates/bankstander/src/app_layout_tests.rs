@@ -271,7 +271,7 @@ fn accounts_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
 /// from an in-memory phone synced once and changed in the game since; cancelled.
 fn changed_since_sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let (fs, l) = super::accounts_tests::accounts_fs();
-    osrs_sync::pull(fs.as_ref(), &l, chrono::Utc::now()).unwrap();
+    crate::test_support::pull_every(fs.as_ref(), &l, chrono::Utc::now());
     let (u0, u10) = (super::accounts_tests::alt_u0(), super::accounts_tests::alt_u10());
     for a in [&u0, &u10] {
         fs.put(&a.base(&l).unwrap().join("entryswaps.dat").to_string_lossy(), b"1\nplayed\n");

@@ -46,15 +46,6 @@ pub enum Subject {
     /// copies, `current/<key>/` (`copy`), its backups, `osrs_backups/<key>/` (`backups`),
     /// and took its line out of `removed-accounts.txt` (`unlisted`).
     Deleted { account: AccountId, game: bool, copy: bool, backups: bool, unlisted: bool },
-    /// Before a restore wrote over it, the copy's `name` was backed up to `to` (`made`:
-    /// just now; else `to`, its newest backup, already held the same bytes).
-    BackedUp { name: String, to: PathBuf, made: bool },
-    /// A restore wrote `files` (game file names) from `account`'s backups made `at` into
-    /// its copy, `current/<key>/`.
-    Restored { account: AccountId, files: Vec<String>, at: DateTime<Utc> },
-    /// A restore into `account`'s copy stopped when writing `file` failed, after writing
-    /// `done`; `backups` are the names of the backups it made of the copy's files first.
-    RestoreStopped { account: AccountId, file: String, done: Vec<String>, backups: Vec<String> },
     /// Backup retention deleted `count` old backups of `account`'s `kind` file from
     /// `osrs_backups/<key>/` (see `retention`), the oldest made `oldest`, the newest
     /// `newest`. Their names are in the log, not in the report.
@@ -113,9 +104,6 @@ impl Subject {
                     format!("{}: deleted {}", label(a), and_list(&parts))
                 }
             }
-            Subject::RestoreStopped { account, file, done, backups } => restore_stopped_text(&label(account), account, file, done, backups),
-            Subject::BackedUp { name, to, made: true } => format!("backed up {name} -> {}", rel_to(base, to)),
-            Subject::BackedUp { name, to, made: false } => format!("{name} already backed up: {}", rel_to(base, to)),
             Subject::Pruned { account, kind, count, oldest, newest } => {
                 // The names of the files are in the log (`retention::delete`), not here.
                 let s = if *count == 1 { "" } else { "s" };
@@ -135,13 +123,6 @@ impl Subject {
             Subject::Removed { account } => format!("{} is removed. Nothing was deleted.", label(account)),
             Subject::BroughtBack { account } => format!("{} is back.", label(account)),
             Subject::StillRemoved { account, why } => format!("{why}; {} is still removed", label(account)),
-            Subject::Restored { account, files, at } => format!(
-                "{}: restored {} from {} to current/{}/. They are not in the game yet.",
-                label(account),
-                files.join(", "),
-                crate::shown_time(*at),
-                account.key()
-            ),
         }
     }
 }
@@ -173,22 +154,6 @@ fn and_list(items: &[String]) -> String {
         [one] => one.clone(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-/// The line of a restore into `a`'s copy (called `name`) that stopped at `file` after
-/// writing `done`; `backups` are the backups it made of the copy's files first.
-fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], backups: &[String]) -> String {
-    let mut t = format!("{name}: restore stopped at {file}");
-    if !done.is_empty() {
-        t.push_str(&format!("; restored {}", done.join(", ")));
-    }
-    if backups.is_empty() {
-        t.push_str(". The copy had none of these files before.");
-    } else {
-        t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
-    }
-    t.push_str(" Try the restore again once this is fixed.");
-    t
 }
 
 /// One line of a [`Report`]. A line with a `subject` is worded from it by
@@ -282,10 +247,10 @@ pub enum Refused {
     /// checked or written ([`NO_ROOT`]).
     ///
     /// Missing root is reported in two forms, not (yet) one:
-    /// - `Err(Refused::NoRoot)`: `save_profile` to a game folder, `delete_plan`,
-    ///   `delete_account`, `push_conflicts` and `pull_conflicts`;
-    /// - `Ok` with one failed [`NO_ROOT`] line: `pull`, `pull_pc`, `push`, `push_pc`,
-    ///   `restore` and `retention::apply`, so Results shows the run under its own title.
+    /// - `Err(Refused::NoRoot)`: `save_profile` to a game folder, `restore_to_game`,
+    ///   `delete_plan`, `delete_account` and `copy_conflicts`;
+    /// - `Ok` with one failed [`NO_ROOT`] line: `pull_account`, `push`, `push_pc` and
+    ///   `retention::apply`, so Results shows the run under its own title.
     ///
     /// A caller that needs to know must check both.
     NoRoot,

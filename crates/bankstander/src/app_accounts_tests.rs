@@ -83,10 +83,12 @@ fn source(h: &AppHarness) -> SaveTarget {
     app(h).ws.as_ref().expect("a session").session.source.clone()
 }
 
-/// Makes every account's copy in `current/` and its sync record (as the old Pull did),
-/// then reads the accounts again.
+/// Makes every account's copy in `current/` of all its files and its sync record (as a
+/// Copy's first step does for its source), then reads the accounts again. A save alone
+/// makes only the copies of the kinds it writes: the copy mirrors only the kinds last
+/// written through it.
 pub(super) fn make_copies(h: &mut AppHarness, fs: &MemFs, l: &Layout) {
-    osrs_sync::pull(fs, l, chrono::Utc::now()).unwrap();
+    crate::test_support::pull_every(fs, l, chrono::Utc::now());
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
     wait_idle(h);
@@ -1286,7 +1288,9 @@ fn backups_dialog_lists_and_confirms() {
     assert!(backup_files(&fs, &l, &main).iter().any(|p| p.contains("/entryswaps_") && fs.get(p).unwrap() == game_before));
     assert_eq!(results(&mut h)[0], "Restore Test Main · Personal");
     let lines = newest_run(&h);
-    assert!(lines.iter().any(|l| l.starts_with(&format!("backed up entryswaps.dat -> osrs_backups/{MAIN_KEY}/entryswaps_"))), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.starts_with(&format!("Backup: osrs_backups/{MAIN_KEY}/entryswaps_"))), "{lines:#?}");
+    let from_backup = format!("osrs_backups/{MAIN_KEY}/entryswaps_20261207_185204.dat -> Test Main · Personal: entryswaps.dat");
+    assert!(lines.contains(&from_backup), "the backup goes straight to the game: {lines:#?}");
     assert!(shown(&h, "Restored Test Main · Personal from 2026-12-07 18:52:04"), "the toast");
     // The clean open account was read again.
     let w = app(&h).ws.as_ref().expect("still open");
@@ -1370,27 +1374,6 @@ fn session_edited_during_restore_is_not_reloaded() {
 
 fn bankstander_session_load(fs: &MemFs, l: &Layout, a: &AccountId) -> crate::session::Session {
     crate::session::Session::load(fs, l, SaveTarget::Game(a.clone()))
-}
-
-/// A restore that stopped partway says so in Results, with the account's name, and
-/// never says to push.
-#[test]
-fn stopped_restore_line_names_the_account() {
-    let line = osrs_sync::ReportLine {
-        ok: false,
-        text: String::new(),
-        subject: Some(osrs_sync::Subject::RestoreStopped {
-            account: AccountId::fixture(Place::U0),
-            file: "entryswapsalt.dat".into(),
-            done: vec!["entryswaps.dat".into()],
-            backups: vec!["entryswaps_20261207_185204.dat".into()],
-        }),
-    };
-    let text = crate::ui::accounts::line_text(&line, Path::new("/s"), &|_| "Test Main · Personal".to_string());
-    assert_eq!(
-        text,
-        format!("Test Main · Personal: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/{MAIN_KEY}/ (entryswaps_20261207_185204.dat). Try the restore again once this is fixed.")
-    );
 }
 
 // ---- The Back button (Task 12u) --------------------------------------------------------

@@ -245,11 +245,11 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
     let mut protected: BTreeSet<PathBuf> = also.iter().cloned().collect();
     for line in &rep.lines {
         match &line.subject {
-            Some(Subject::Backup(p)) | Some(Subject::BackedUp { to: p, made: true, .. }) => {
+            Some(Subject::Backup(p)) => {
                 made.push(p.clone());
                 protected.insert(p.clone());
             }
-            Some(Subject::BackupThere(p)) | Some(Subject::BackedUp { to: p, made: false, .. }) => {
+            Some(Subject::BackupThere(p)) => {
                 protected.insert(p.clone());
             }
             _ => {}

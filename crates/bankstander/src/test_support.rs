@@ -2,7 +2,7 @@
 //! holds some of them.
 
 use crate::session::Session;
-use osrs_sync::{AccountId, FileKind, Layout, MemFs, Place, SaveTarget};
+use osrs_sync::{AccountId, FileKind, Fs, Layout, MemFs, Place, Report, SaveTarget};
 
 pub const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
 pub const SWAPS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat");
@@ -18,6 +18,19 @@ pub fn session_with(files: &[(FileKind, &[u8])]) -> Session {
         fs.put(&base.join(k.file_name()).to_string_lossy().replace('\\', "/"), bytes);
     }
     Session::load(&fs, &l, SaveTarget::Game(a))
+}
+
+/// Every account on the phone (u0 and u10) pulled into its copy with `pull_account`, in
+/// one report: the setup of tests that need copies and sync records, as a Copy's first
+/// step makes them (a save makes only those of the kinds it writes).
+pub fn pull_every(fs: &dyn Fs, l: &Layout, at: chrono::DateTime<chrono::Utc>) -> Report {
+    let mut rep = Report::default();
+    for a in osrs_sync::discover(fs, l).accounts.into_iter().filter(|a| a.place.is_phone()) {
+        let r = osrs_sync::pull_account(fs, l, &a, at).expect("a discovered account");
+        rep.lines.extend(r.lines);
+        rep.failures += r.failures;
+    }
+    rep
 }
 
 /// Calls `done` until it says yes, briefly yielding between calls (background work runs

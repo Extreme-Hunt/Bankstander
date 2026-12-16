@@ -1705,7 +1705,7 @@ mod tests {
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
         let pull = job(&|fs| {
-            let rep = crate::pull(fs, &l, now + chrono::Duration::seconds(2)).unwrap();
+            let rep = crate::ops::tests::pull_all(fs, &l, now + chrono::Duration::seconds(2)).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
         println!("su spawns (before: one per call / now: one per job), 4 accounts:");

@@ -138,7 +138,8 @@ enum Action {
     /// A copy target is open with unsaved edits: drop them, then go on to the confirm.
     DiscardThenCheckCopy(CopyDialog),
     Open(SaveTarget, Layout),
-    /// Restore the backups `set` into `account`'s copy and then into its game files.
+    /// Restore the backups `set` into `account`'s game files (its copy follows for those
+    /// kinds only).
     Restore { account: AccountId, set: BackupSet },
     /// Save the open session, then (only if every write succeeded) the same restore.
     SaveThenRestore { account: AccountId, set: BackupSet },
@@ -1567,8 +1568,9 @@ impl AccountsScreen {
         });
     }
 
-    /// Restores `set` into `a`'s copy and then its game files, in a job (the game's files
-    /// are backed up first; refused while the game runs). The open session of `a` is read
+    /// Restores `set` into `a`'s game files, in a job (see `osrs_sync::restore_to_game`:
+    /// only the set's kinds are written, the game's files backed up first; refused while
+    /// the game runs). The open session of `a` is read
     /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
     /// any (the confirm asked), are discarded with it.
     fn start_restore(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
@@ -2492,7 +2494,7 @@ impl AccountsScreen {
                             // Backups and skips are the quieter lines; copies and failures stand out.
                             let color = match (&l.subject, l.ok) {
                                 (_, false) => FAIL,
-                                (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::BackedUp { .. } | Subject::Skipped { .. }), true) => theme::MUTED,
+                                (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
                                 _ => theme::TEXT,
                             };
                             ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));

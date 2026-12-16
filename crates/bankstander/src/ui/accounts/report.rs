@@ -56,33 +56,11 @@ mod tests {
     const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
 
     #[test]
-    fn restore_stopped_line_names_what_was_written_and_the_backups() {
-        let a = AccountId::new(Place::U0, "42");
-        let (done, backups) = (vec!["entryswaps.dat".to_owned()], vec!["entryswaps_20261203_100000.dat".to_owned()]);
-        let restore_stopped_text = |file: &str, done: &[String], backups: &[String]| {
-            let subject = Subject::RestoreStopped { account: a.clone(), file: file.into(), done: done.to_vec(), backups: backups.to_vec() };
-            line_text(&ReportLine { ok: false, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "X".into())
-        };
-        assert_eq!(
-            restore_stopped_text("entryswapsalt.dat", &done, &backups),
-            "X: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/u0-42/ (entryswaps_20261203_100000.dat). Try the restore again once this is fixed."
-        );
-        // Nothing to back up: it says so instead.
-        assert_eq!(
-            restore_stopped_text("entryswaps.dat", &[], &[]),
-            "X: restore stopped at entryswaps.dat. The copy had none of these files before. Try the restore again once this is fixed."
-        );
-    }
-
-    #[test]
     fn a_backup_already_there_says_so() {
         let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("entryswaps_20261201_120000.dat");
         let text = |subject| line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
         assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
         assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
-        let backed = |made| Subject::BackedUp { name: "entryswaps.dat".into(), to: p.clone(), made };
-        assert_eq!(text(backed(true)), "backed up entryswaps.dat -> osrs_backups/u0-42/entryswaps_20261201_120000.dat");
-        assert_eq!(text(backed(false)), "entryswaps.dat already backed up: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
     }
 
     #[test]
@@ -171,7 +149,7 @@ mod tests {
     #[test]
     fn pull_line_names_account_and_target() {
         let (fs, l) = seeded();
-        let rep = osrs_sync::pull(&fs, &l, at()).unwrap();
+        let rep = crate::test_support::pull_every(&fs, &l, at());
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 2222 · Work: entryswaps.dat -> current/u10-12222222222222222222/"), "{lines:#?}");
         let backup = "Backup: osrs_backups/u10-12222222222222222222/entryswaps_20261202_224505Z.dat";

@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, copy_to, make_copies, more, phone_on, press_last, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, more, phone_on, press_last, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -172,9 +172,8 @@ fn restore_rows(h: &AppHarness) -> Vec<String> {
 /// Two saves a second apart (so each has its own backup time), then the Backups list.
 fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>) {
     let (fs, l) = accounts_fs();
+    // No copies yet: the first save makes the copy of the kind it writes, and nothing else.
     let mut h = phone_on(tag, fs.clone(), l.clone());
-    // The copies made (as every save keeps them).
-    make_copies(&mut h, &fs, &l);
     open_main_game(&mut h);
     let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
     edit_and_save(&mut h);
@@ -275,6 +274,35 @@ fn toast_restore_opens_the_confirm() {
     assert!(h.query_by_label_contains("Restore Test Main").is_some(), "the confirm");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some());
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), saved, "asked, not done");
+}
+
+/// A first save of a live account (no copies made before) writes swaps only; the game then
+/// changes its settings file. The save toast's Restore puts back the swaps file and nothing
+/// else: the game's settings file is never reverted, and the restore goes through.
+#[test]
+fn toast_restore_writes_only_the_saved_kinds() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-restore-kinds", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    let alt = fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap();
+    edit_and_save(&mut h);
+    assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original);
+    // Played since: the game wrote its settings file.
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let mut played = osrs_formats::Prefs::parse(&fs.get(&prefs).unwrap()).unwrap();
+    played.hidden_ground_items_mut().push("Played item".into());
+    let played = played.to_bytes().unwrap();
+    fs.put(&prefs, &played);
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the save's backup is back");
+    assert_eq!(fs.get(&prefs).unwrap(), played, "the game's settings file is not reverted");
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), alt);
+    assert!(h.query_by_label_contains("Restored Test Main · Personal from ").is_some(), "the toast says it went through");
 }
 
 #[test]
