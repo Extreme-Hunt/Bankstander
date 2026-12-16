@@ -1661,8 +1661,9 @@ fn settings_interface_size_sets_the_zoom() {
 #[test]
 fn interface_size_keeps_game_text_crisp() {
     let mut h = harness("zoom-crisp", vec2(1280.0, 800.0));
-    let rs = theme::RsFonts { plain12: Some(osrs_fonts::testutil::sample_ttf()), ..Default::default() };
-    theme::install_fonts(&h.ctx, &rs);
+    let f = || Some(osrs_fonts::testutil::sample_ttf());
+    let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
+    theme::install_fonts(&h.ctx, &rs, crate::ui::theme::FontChoice::RuneScape);
     h.state_mut().as_mut().unwrap().fonts = rs;
     h.run_steps(2);
     for key in [egui::Key::Equals, egui::Key::Equals, egui::Key::Equals] {
@@ -1755,14 +1756,22 @@ fn large_desktops_bank_fits_and_keys_work() {
 
 /// Review PNGs for the desktop follow-ups (`.superpowers/sdd/2026-12-16-followups/`,
 /// git-ignored): the phone (412x915 at x2.625) and 1920x1080 and 2560x1440 at 100 % and
-/// 125 %, Swaps with a line open and the bank. `BANKSTANDER_FONTS` as for the other
-/// screenshots; `OSRS_SHOT_SUFFIX` is added to each name (e.g. "-before").
+/// 125 %, Swaps with a line open and the bank, in each font ("-rs" RuneScape, needs
+/// `BANKSTANDER_FONTS` as the other screenshots do; "-noto" Noto Sans).
+/// `OSRS_SHOT_SUFFIX` is added to each name (e.g. "-before").
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn followups_screenshots() {
+    let rs = std::env::var_os("BANKSTANDER_FONTS").is_some();
+    if rs {
+        followups_shots(theme::FontChoice::RuneScape, "-rs");
+    }
+    followups_shots(theme::FontChoice::NotoSans, "-noto");
+}
+
+fn followups_shots(choice: theme::FontChoice, fonts: &str) {
     use super::layout_tests::{screen_tab, shot_at};
     let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
-    let fonts = if std::env::var_os("BANKSTANDER_FONTS").is_some() { "-rs" } else { "" };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
     let runs: [((f32, f32), Option<u16>); 5] =
         [(PHONE, None), ((1920.0, 1080.0), Some(100)), ((1920.0, 1080.0), Some(125)), ((2560.0, 1440.0), Some(100)), ((2560.0, 1440.0), Some(125))];
@@ -1779,15 +1788,14 @@ fn followups_screenshots() {
             img.save(&path).unwrap();
             eprintln!("wrote {}", path.display());
         };
-        let mut h = match pct {
-            None => shot_at(&format!("followups-{name}"), size, 2.625),
-            Some(p) => {
-                let mut h = shot_at(&format!("followups-{name}"), size, 1.0);
-                h.state_mut().as_mut().unwrap().labels.ui_scale = Some(p);
-                h.run_steps(3);
-                h
-            }
-        };
+        let mut h = shot_at(&format!("followups-{name}{fonts}"), size, if pct.is_none() { 2.625 } else { 1.0 });
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.labels.ui_scale = pct;
+        a.labels.font = choice;
+        let rs = a.fonts.clone();
+        a.install_fonts(&ctx, rs);
+        h.run_steps(3);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
         let first = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).nth(2).map(|n| points(&h, n.rect()));
         tap(&mut h, first.expect("a line").center(), PointerButton::Primary);

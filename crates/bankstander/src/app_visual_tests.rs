@@ -1,31 +1,53 @@
-//! Type roles and text shadows (UX step 4): pixel faces for chrome and game words, a
-//! readable sans for data and prose, a text shadow only on imagery. Each check runs with
-//! the RuneScape fonts built and without them (the pixel families then lead with
-//! Pixelify Sans).
+//! Type roles and text shadows (UX step 4, fonts as the desktop follow-ups chose): with
+//! "Font: RuneScape" and the faces built every role is in a RuneScape face (Bold 12 for
+//! chrome, Plain 12 for game words and body, Plain 11 for meta text and overlays), else
+//! every role is in Noto Sans; a text shadow only on imagery. Each check runs with the
+//! RuneScape fonts not built, built, and built with Noto Sans chosen.
 
 use eframe::egui::epaint::TextShape;
 use eframe::egui::{self, vec2, Color32, FontFamily, Shape};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
-use crate::ui::theme::{self, RsFonts};
+use crate::ui::theme::{self, FontChoice, RsFonts};
 use crate::ui::widgets::{self, ChipKind, MenuEntry};
 
-const PIXELIFY: &[u8] = include_bytes!("../assets/fonts/PixelifySans-Regular.ttf");
+/// The RuneScape faces built (if any) and the font chosen.
+#[derive(Clone)]
+pub(super) struct Fonts {
+    rs: RsFonts,
+    choice: FontChoice,
+}
 
-/// Every RuneScape face "built" (Pixelify's bytes stand in for them).
+impl Fonts {
+    /// None built (so Noto Sans, though RuneScape is chosen).
+    pub(super) fn none() -> Fonts {
+        Fonts { rs: RsFonts::default(), choice: FontChoice::RuneScape }
+    }
+
+    /// Is the text in the RuneScape faces?
+    fn on(&self) -> bool {
+        theme::rs_in_use(&self.rs, self.choice)
+    }
+}
+
+/// Every RuneScape face "built" (the test face stands in for each).
 fn built() -> RsFonts {
-    let f = || Some(PIXELIFY.to_vec());
+    let f = || Some(osrs_fonts::testutil::sample_ttf());
     RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() }
 }
 
-/// Both font set-ups: none built, all built.
-fn both() -> [(&'static str, RsFonts); 2] {
-    [("no RS fonts", RsFonts::default()), ("RS fonts", built())]
+/// The font set-ups: none built, all built, all built but Noto Sans chosen.
+fn both() -> [(&'static str, Fonts); 3] {
+    [
+        ("no RS fonts", Fonts::none()),
+        ("RS fonts", Fonts { rs: built(), choice: FontChoice::RuneScape }),
+        ("Noto Sans chosen", Fonts { rs: built(), choice: FontChoice::NotoSans }),
+    ]
 }
 
 /// A harness drawing `add` with the theme and `rs` installed, run until settled.
-pub(super) fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
+pub(super) fn themed<'a>(rs: &Fonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
     // The harness runs a first frame before the fonts are in: draw nothing until they are.
     let draw = move |ui: &mut egui::Ui| {
         if ui.style().text_styles.contains_key(&theme::game_style()) {
@@ -34,7 +56,7 @@ pub(super) fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) 
     };
     let mut h = Harness::builder().with_size(vec2(412.0, 915.0)).build_ui(draw);
     theme::apply(&h.ctx);
-    theme::install_fonts(&h.ctx, rs);
+    theme::install_fonts(&h.ctx, &rs.rs, rs.choice);
     h.run_steps(3);
     h
 }
@@ -67,18 +89,23 @@ fn lead<S>(h: &Harness<'_, S>, family: &FontFamily) -> String {
     h.ctx.fonts(|f| f.definitions().families[family][0].clone())
 }
 
-/// `text` is painted only in a family led by the default sans (egui's Ubuntu).
-fn assert_sans<S>(h: &Harness<'_, S>, text: &str, case: &str) {
-    let sans = lead(h, &FontFamily::Proportional);
+/// `text` (data or prose) is painted only in a body family: led by RuneScape Plain 12 or
+/// Plain 11 when those are in use, else by Noto Sans.
+fn assert_body<S>(h: &Harness<'_, S>, text: &str, rs: &Fonts, case: &str) {
     for fam in families_of(h, text) {
-        assert_eq!(lead(h, &fam), sans, "{case}: {text:?} in {fam:?}");
+        let lead = lead(h, &fam);
+        if rs.on() {
+            assert!(lead == "rs_plain12" || lead == "rs_plain11", "{case}: {text:?} in {fam:?} led by {lead}");
+        } else {
+            assert_eq!(lead, "noto_sans", "{case}: {text:?} in {fam:?}");
+        }
     }
 }
 
-/// `text` is painted only in `family`, led by `rs_face` when the RS fonts are built and
-/// by Pixelify when not.
-fn assert_pixel(h: &Harness, text: &str, family: &str, rs_face: &str, rs: &RsFonts, case: &str) {
-    let want = if rs.count() > 0 { rs_face } else { "pixelify" };
+/// `text` is painted only in `family`, led by `rs_face` when the RuneScape faces are in
+/// use and by Noto Sans when not.
+fn assert_pixel<S>(h: &Harness<'_, S>, text: &str, family: &str, rs_face: &str, rs: &Fonts, case: &str) {
+    let want = if rs.on() { rs_face } else { "noto_sans" };
     for fam in families_of(h, text) {
         assert_eq!(fam, FontFamily::Name(family.into()), "{case}: {text:?}");
         assert_eq!(lead(h, &fam), want, "{case}: {text:?}");
@@ -149,7 +176,7 @@ fn dialog_body_uses_sans() {
         let h = themed(&rs, |ui| {
             widgets::confirm_choice(ui.ctx(), "Delete backup?", &["Taken at 21:40, 3 files.".into()], &["Delete"]);
         });
-        assert_sans(&h, "Taken at 21:40, 3 files.", case);
+        assert_body(&h, "Taken at 21:40, 3 files.", &rs, case);
         assert_pixel(&h, "Delete backup?", "label", "rs_bold12", &rs, case);
         assert_no_shadow(&h, "Delete backup?", case);
     }
@@ -163,9 +190,9 @@ fn checkbox_label_uses_sans() {
             widgets::checkbox(ui, &mut on, "Herb seeds");
             widgets::muted(ui, "150 of 150 lines");
         });
-        assert_sans(&h, "Herb seeds", case);
+        assert_body(&h, "Herb seeds", &rs, case);
         assert_no_shadow(&h, "Herb seeds", case);
-        assert_sans(&h, "150 of 150 lines", case);
+        assert_body(&h, "150 of 150 lines", &rs, case);
         let small = h.ctx.global_style().text_styles[&egui::TextStyle::Small].size;
         assert!(small >= 13.0, "{case}: meta text is at least 13 pt, not {small}");
     }
@@ -189,7 +216,7 @@ fn herb_label_stays_pixel() {
 fn herb_label_bottom_left_with_shadow() {
     let cell = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
     let seen = cell.clone();
-    let h = themed(&RsFonts::default(), move |ui| {
+    let h = themed(&Fonts::none(), move |ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::hover());
         seen.set(rect);
         crate::herb_labels::paint(ui.ctx(), ui.painter(), rect, "Ranarr seed");
@@ -224,11 +251,12 @@ fn no_shadow_on_buttons() {
 }
 
 /// The app's fonts set to `rs` (as a font refresh would).
-fn app_fonts(h: &mut super::AppHarness, rs: &RsFonts) {
-    theme::install_fonts(&h.ctx, rs);
+fn app_fonts(h: &mut super::AppHarness, rs: &Fonts) {
+    theme::install_fonts(&h.ctx, &rs.rs, rs.choice);
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
-    a.fonts = rs.clone();
+    a.fonts = rs.rs.clone();
+    a.labels.font = rs.choice;
     a.fonts_ppp = ppp;
     h.run_steps(2);
 }
@@ -240,7 +268,7 @@ fn account_name_on_card_uses_sans() {
         let (fs, l) = super::accounts_tests::accounts_fs();
         let mut h = super::accounts_tests::phone_on("visual-card-name", fs, l);
         app_fonts(&mut h, &rs);
-        assert_sans(&h, "Test Main", case);
+        assert_body(&h, "Test Main", &rs, case);
     }
 }
 
@@ -252,7 +280,7 @@ fn new_swap_name_uses_sans() {
         app_fonts(&mut h, &rs);
         super::swaps_tests::guided_add(&mut h, "Zzz");
         h.run_steps(2);
-        assert_sans(&h, "Zzz", case);
+        assert_body(&h, "Zzz", &rs, case);
     }
 }
 
@@ -269,8 +297,8 @@ fn item_tooltip_title_uses_sans() {
         app_fonts(&mut h, &rs);
         h.hover_at(super::bank_tests::centre_of(&h, "Ranarr seed"));
         h.run_steps(8);
-        assert_sans(&h, "Ranarr seed", case);
-        assert_sans(&h, &format!("Item {id}"), case);
+        assert_body(&h, "Ranarr seed", &rs, case);
+        assert_body(&h, &format!("Item {id}"), &rs, case);
     }
 }
 
@@ -421,7 +449,7 @@ fn controls_use_edge_control() {
 }
 
 /// The session bar's pill and its Save, with `changes` edits.
-fn bar_harness<'a>(rs: &RsFonts, changes: usize, enabled: bool) -> Harness<'a> {
+fn bar_harness<'a>(rs: &Fonts, changes: usize, enabled: bool) -> Harness<'a> {
     themed(rs, move |ui| {
         ui.add_enabled_ui(enabled, |ui| {
             crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: "Test Main", open: true, others: &[], changes, blocker: None, undo: false, busy: false });
@@ -523,7 +551,7 @@ fn filters_are_pills_without_gold() {
         let fills: Vec<Color32> = pills.iter().map(|r| r.fill).collect();
         assert_eq!(fills, [Color32::TRANSPARENT, theme::SELECTED_FILL, Color32::TRANSPARENT], "{case}");
         for t in PILLS.map(|(_, l)| l) {
-            assert_sans(&h, t, case);
+            assert_body(&h, t, &rs, case);
         }
         assert_eq!(ink_of(&h, "Entry").0, theme::HEADING, "{case}: selected ink");
         assert_eq!(ink_of(&h, "All").0, theme::LABEL, "{case}: idle ink");
@@ -544,7 +572,7 @@ fn filters_are_pills_without_gold() {
 #[test]
 fn filter_pills_keep_their_names_and_change_the_value() {
     let mut value = 0;
-    let mut h = themed(&RsFonts::default(), move |ui| {
+    let mut h = themed(&Fonts::none(), move |ui| {
         widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
         ui.label(format!("value {value}"));
     });
@@ -565,7 +593,7 @@ fn filter_pills_wrap_on_a_narrow_width() {
         }
     });
     theme::apply(&h.ctx);
-    theme::install_fonts(&h.ctx, &RsFonts::default());
+    theme::install_fonts(&h.ctx, &RsFonts::default(), FontChoice::RuneScape);
     h.run_steps(3);
     let tops: std::collections::BTreeSet<i32> = PILLS.iter().map(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().top() as i32).collect();
     assert!(tops.len() > 1, "pills wrap onto more rows: {tops:?}");
@@ -599,7 +627,7 @@ fn filter_pill_focus_ring_is_round() {
 #[test]
 fn focus_ring_hugs_the_visual() {
     let _phone = widgets::phone_touch_for_test();
-    let mut h = themed(&RsFonts::default(), |ui| {
+    let mut h = themed(&Fonts::none(), |ui| {
         widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
     });
     h.get_by_label("Talk-to").focus();
@@ -613,7 +641,7 @@ fn focus_ring_hugs_the_visual() {
     assert!(h.get_by_label("Talk-to").rect().height() >= widgets::row_touch(), "hit a chip row tall");
     drop(h);
     let mut value = 0;
-    let mut h = themed(&RsFonts::default(), move |ui| {
+    let mut h = themed(&Fonts::none(), move |ui| {
         widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
         ui.label(format!("value {value}"));
     });
@@ -628,7 +656,7 @@ fn focus_ring_hugs_the_visual() {
 #[test]
 fn filter_pill_enter_picks_it() {
     let mut value = 0;
-    let mut h = themed(&RsFonts::default(), move |ui| {
+    let mut h = themed(&Fonts::none(), move |ui| {
         widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
         ui.label(format!("value {value}"));
     });
@@ -652,7 +680,7 @@ fn swaps_filter_pills_fit_360() {
             }
         });
         theme::apply(&h.ctx);
-        theme::install_fonts(&h.ctx, &rs);
+        theme::install_fonts(&h.ctx, &rs.rs, rs.choice);
         h.run_steps(3);
         let room = h.ctx.content_rect().right();
         for (_, l) in crate::ui::swaps::CATEGORIES {

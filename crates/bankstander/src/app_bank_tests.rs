@@ -490,7 +490,7 @@ fn missing_sprite_shows_letters_everywhere() {
     let db = bank_db();
     let dir = std::env::temp_dir().join("bankstander-ui-tests").join(format!("row-letters-{}", std::process::id()));
     let mut icons = Icons::new(&dir, crate::icons::offline);
-    let rh = super::visual_tests::themed(&theme::RsFonts::default(), move |ui| {
+    let rh = super::visual_tests::themed(&super::visual_tests::Fonts::none(), move |ui| {
         crate::ui::widgets::RowIcons { db: &db, icons: &mut icons }.slot(ui, "Spade", true);
     });
     let t = super::visual_tests::texts(&rh, |t| t == "Sp");

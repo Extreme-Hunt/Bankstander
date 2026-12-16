@@ -2286,7 +2286,7 @@ mod tests {
         fn sized(size: egui::Vec2) -> Harness {
             let ctx = egui::Context::default();
             theme::apply(&ctx);
-            theme::install_fonts(&ctx, &theme::RsFonts::default());
+            theme::install_fonts(&ctx, &theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
             Harness { ctx, t: 0.0, size, shapes: Vec::new(), repaint_in: std::time::Duration::MAX }
         }
 

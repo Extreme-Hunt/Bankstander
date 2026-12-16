@@ -513,19 +513,58 @@ fn vanished_job_leaves_screen_idle_and_shows_failure() {
     assert!(h.query_by_label("Stopped without a result.").is_some(), "failure in Results");
 }
 
+/// Settings > Display > "Font": RuneScape (the default) or Noto Sans, switched at once
+/// and saved; with RuneScape chosen but not built, a note says Noto Sans is used.
+#[test]
+fn font_choice_switches_every_text_and_is_saved() {
+    let mut h = harness("font-choice", vec2(1000.0, 720.0));
+    to_settings(&mut h);
+    h.run_steps(1);
+    let lead = |h: &AppHarness, fam: &str| h.ctx.fonts(|f| f.definitions().families[&egui::FontFamily::Name(fam.into())][0].clone());
+    let note = "The RuneScape fonts aren't built yet: Noto Sans is used until they are.";
+    assert!(h.query_by_label(note).is_some(), "none built: the note");
+    let f = || Some(osrs_fonts::testutil::sample_ttf());
+    let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().install_fonts(&ctx, rs);
+    h.run_steps(2);
+    assert!(h.query_by_label(note).is_none(), "built: no note");
+    assert_eq!(lead(&h, "body"), "rs_plain12");
+    let toggled = |h: &AppHarness, l: &str| h.get_by_label(l).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(toggled(&h, "Font RuneScape"), "the default");
+    let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(&h).labels.font, theme::FontChoice::NotoSans);
+    for fam in ["title", "label", "game", "body", "small", "overlay"] {
+        assert_eq!(lead(&h, fam), "noto_sans", "{fam}");
+    }
+    assert!(toggled(&h, "Font Noto Sans"));
+    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
+    assert!(std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("font=noto_sans\n"), "saved");
+    let at = points(&h, h.get_by_label("Font RuneScape").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(lead(&h, "label"), "rs_bold12", "back without a restart");
+}
+
 #[test]
 fn successful_font_refresh_installs_the_fonts() {
     let mut h = harness("fonts-ok", vec2(1000.0, 720.0));
     to_settings(&mut h);
     h.run_steps(1);
-    let ttf = include_bytes!("../assets/fonts/PixelifySans-Regular.ttf").to_vec();
+    let fams = |h: &AppHarness| h.ctx.fonts(|f| f.definitions().families.clone());
+    assert_eq!(fams(&h)[&egui::FontFamily::Name("game".into())][0], "noto_sans", "none built: Noto Sans");
+    let ttf = osrs_fonts::testutil::sample_ttf();
     let line = format!("Built RuneScape-Plain-12.ttf ({} KB)", ttf.len().div_ceil(1024));
-    h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(vec![(osrs_fonts::Face::Plain12, ttf)]));
+    let built = osrs_fonts::Face::ALL.iter().map(|&f| (f, ttf.clone())).collect();
+    h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(built));
     h.run_steps(3);
     assert!(h.query_by_label(&line).is_some(), "{line} in Results");
-    assert_eq!(app(&h).fonts.count(), 1);
-    let fams = h.ctx.fonts(|f| f.definitions().families.clone());
-    assert_eq!(fams[&egui::FontFamily::Name("game".into())][0], "rs_plain12");
+    assert_eq!(app(&h).fonts.count(), 4);
+    // In use at once, no restart.
+    assert_eq!(fams(&h)[&egui::FontFamily::Name("game".into())][0], "rs_plain12");
+    assert_eq!(fams(&h)[&egui::FontFamily::Name("body".into())][0], "rs_plain12");
 }
 
 // ---- Game menus ------------------------------------------------------------------
@@ -976,7 +1015,7 @@ fn with_rs_fonts(h: &mut AppHarness) {
     }
     let rs = crate::fonts::load(&dir);
     assert_eq!(rs.count(), 4);
-    theme::install_fonts(&h.ctx, &rs);
+    theme::install_fonts(&h.ctx, &rs, crate::ui::theme::FontChoice::RuneScape);
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
     a.fonts = rs;

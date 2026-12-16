@@ -16,7 +16,7 @@ use crate::ui::widgets::DragHold;
 use crate::session::Workspace;
 use crate::ui::accounts::{button_if, error_line};
 use crate::ui::layout::{self, Room, READABLE_W};
-use crate::ui::theme::{DANGER as FAIL, SUCCESS as OK};
+use crate::ui::theme::{FontChoice, DANGER as FAIL, SUCCESS as OK};
 use crate::ui::{theme, widgets};
 
 /// Space between sections.
@@ -77,6 +77,8 @@ pub struct ItemsInfo<'a> {
     pub error: Option<&'a str>,
     /// RuneScape faces in use (of 4).
     pub fonts: usize,
+    /// The faces the text roles use are all there (see `RsFonts::usable`).
+    pub fonts_usable: bool,
     /// The start's rebuild of fonts saved by an older build runs (see `App::rebuild_old_fonts`).
     pub fonts_rebuilding: bool,
     pub menus: MenusInfo,
@@ -102,7 +104,7 @@ impl SettingsScreen {
                 error_line(ui, ctl);
                 items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
-                display_section(ui, items.labels, &mut out);
+                display_section(ui, items.labels, items.fonts_usable, &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
                 log_section(ui, ctl);
@@ -290,7 +292,7 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
             let fonts = match items.fonts {
                 _ if items.fonts_rebuilding => "Updating the RuneScape fonts…".to_string(),
                 4 => "RuneScape fonts in use".to_string(),
-                0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, fallback fonts are used)".to_string(),
+                0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, Noto Sans is used)".to_string(),
                 n => format!("{n} of 4 RuneScape fonts in use"),
             };
             ui.label(RichText::new(fonts).color(theme::TEXT));
@@ -378,11 +380,24 @@ fn interface_size(ui: &mut egui::Ui, s: &mut LabelSettings) {
     ui.add_space(theme::SPACE_S);
 }
 
-/// "Display": the interface size (desktop) and the herb labels on item slots.
-fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) {
+/// "Font": the RuneScape faces or Noto Sans for every text; RuneScape not built yet (or
+/// not all of it) says Noto Sans is used meanwhile.
+fn font_choice(ui: &mut egui::Ui, s: &mut LabelSettings, rs_usable: bool) {
+    ui.label(RichText::new("Font").color(theme::TEXT));
+    let options = [(FontChoice::RuneScape, "RuneScape"), (FontChoice::NotoSans, "Noto Sans")];
+    widgets::segmented_named(ui, &mut s.font, &options, |l| format!("Font {l}"));
+    if s.font == FontChoice::RuneScape && !rs_usable {
+        widgets::muted(ui, "The RuneScape fonts aren't built yet: Noto Sans is used until they are.");
+    }
+    ui.add_space(theme::SPACE_S);
+}
+
+/// "Display": the font, the interface size (desktop) and the herb labels on item slots.
+fn display_section(ui: &mut egui::Ui, labels: LabelSettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
             let mut s = labels;
+            font_choice(ui, &mut s, rs_usable);
             #[cfg(not(target_os = "android"))]
             interface_size(ui, &mut s);
             widgets::muted(ui, "Labels on item slots for herbs, herb seeds and potted trees, like RuneLite's Item Identification.");

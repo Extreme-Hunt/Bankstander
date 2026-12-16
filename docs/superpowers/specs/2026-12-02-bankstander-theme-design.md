@@ -64,7 +64,11 @@ the fallback.
   to "Refresh item list" on the Sync screen. Writes are atomic, and an existing
   good font is never replaced by a failed build.
 - **Fallback chain:** RuneScape font → bundled pixel font (Pixelify Sans, OFL)
-  for titles and labels → egui's default sans for body text.
+  for titles and labels → egui's default sans for body text. *Superseded
+  2026-12-16 (desktop follow-ups):* a "Font" setting picks RuneScape (every text
+  role in a RuneScape face, each falling back per glyph to Noto Sans) or Noto Sans
+  (bundled, OFL) for everything; Noto Sans is also used while the RuneScape fonts
+  aren't built. Pixelify Sans and egui's Ubuntu are no longer shipped.
 - **Crispness:** use pixel-font sizes that are whole multiples of the cell
   height at the current `pixels_per_point`. Text softens slightly at fractional
   scales; we accept that.

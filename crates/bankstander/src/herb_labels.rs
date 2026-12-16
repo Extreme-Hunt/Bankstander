@@ -78,11 +78,13 @@ pub struct LabelSettings {
     /// "Interface size" in percent (one of `layout::UI_SCALES`; desktop), `None` until
     /// the user picks one (then it follows the window, see `layout::auto_scale`).
     pub ui_scale: Option<u16>,
+    /// "Font": the RuneScape faces (the default) or Noto Sans.
+    pub font: theme::FontChoice,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None }
+        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: theme::FontChoice::RuneScape }
     }
 }
 
@@ -246,6 +248,9 @@ fn render(s: &LabelSettings) -> String {
     if let Some(pct) = s.ui_scale {
         text.push_str(&format!("ui_scale={pct}\n"));
     }
+    if s.font == theme::FontChoice::NotoSans {
+        text.push_str("font=noto_sans\n");
+    }
     text
 }
 
@@ -283,6 +288,13 @@ fn parse(text: &str) -> Option<LabelSettings> {
                     s.swaps_drag_hold = h;
                 }
             }
+            "font" => {
+                s.font = match v.trim() {
+                    "runescape" => theme::FontChoice::RuneScape,
+                    "noto_sans" => theme::FontChoice::NotoSans,
+                    _ => return None,
+                }
+            }
             "ui_scale" => {
                 let pct = v.trim().parse::<u16>().ok()?;
                 s.ui_scale = Some(pct).filter(|p| crate::ui::layout::UI_SCALES.contains(p));
@@ -291,7 +303,7 @@ fn parse(text: &str) -> Option<LabelSettings> {
             _ => return None,
         }
         // Keys added later may be missing from an older file.
-        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold" | "ui_scale") {
+        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold" | "ui_scale" | "font") {
             seen += 1;
         }
     }
@@ -313,7 +325,7 @@ pub fn current(ctx: &egui::Context) -> LabelSettings {
 }
 
 /// Draws the herb label for `item_name` (if any) at the bottom-left of `rect`, in the
-/// overlay face (RuneScape Small, or Pixelify) with a 1 px shadow.
+/// overlay face (RuneScape Plain 11, or Noto Sans) with a 1 px shadow.
 pub fn paint(ctx: &egui::Context, painter: &Painter, rect: Rect, item_name: &str) {
     let Some((text, kind)) = label(item_name, &current(ctx)) else { return };
     let font = theme::overlay_style().resolve(&ctx.global_style());
@@ -377,7 +389,7 @@ mod tests {
         assert_eq!(load(&dir), LabelSettings::default(), "missing");
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
-            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None };
+            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None, font: theme::FontChoice::RuneScape };
             save(&dir, &s).unwrap();
             assert_eq!(load(&dir), s, "each kept on its own");
         }
@@ -422,6 +434,22 @@ mod tests {
         }
         let text = render(&LabelSettings::default()).replace("length=short\n", "length=short\nui_scale=137\n");
         assert_eq!(parse(&text), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Font": RuneScape unless Noto Sans was picked (an older file has none).
+    #[test]
+    fn font_choice_is_saved() {
+        let dir = std::env::temp_dir().join(format!("bankstander-font-choice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(load(&dir).font, theme::FontChoice::RuneScape, "the default");
+        let s = LabelSettings { font: theme::FontChoice::NotoSans, ..LabelSettings::default() };
+        save(&dir, &s).unwrap();
+        assert!(std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("font=noto_sans\n"));
+        assert_eq!(load(&dir), s);
+        let text = render(&LabelSettings::default()) + "font=runescape\n";
+        assert_eq!(parse(&text).unwrap().font, theme::FontChoice::RuneScape);
+        assert_eq!(parse(&(render(&LabelSettings::default()) + "font=comic\n")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -36,7 +36,12 @@ mod tests {
     fn notices_name_runelite_and_the_crates() {
         assert!(TEXT.contains("Copyright (c) 2016-2017, Adam <Adam@sigterm.info>"), "RuneLite's notice");
         assert!(TEXT.contains("Copyright (c) 2019, Hydrox6"), "the herb names' notice");
-        assert!(TEXT.contains("SIL OPEN FONT LICENSE Version 1.1"), "Pixelify Sans' licence");
+        assert!(TEXT.contains("SIL OPEN FONT LICENSE Version 1.1"), "Noto Sans' licence");
+        assert!(TEXT.contains("Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)"));
+        assert!(TEXT.contains("Copyright (c) 2014 John Slegers"), "emoji-icon-font's licence");
+        for gone in ["Pixelify", "Ubuntu", "- epaint_default_fonts"] {
+            assert!(!TEXT.contains(gone), "{gone} is not shipped");
+        }
         assert!(TEXT.contains("- eframe 0.35.0"), "the crates are listed");
         assert!(!TEXT.contains("- osrs-"), "the app's own crates are not third-party");
         assert!(!TEXT.contains('\r'));

@@ -480,3 +480,5 @@ Tokens and type roles come from review 2, proposal A (`2-visual-design.md`):
   `ui/settings`. Moving the existing functions is preferred to rewriting them.
 - **Font.** Whether the readable font is the bundled Ubuntu (today's fallback) or another
   licence-compatible sans. If a new one is bundled, the licence goes into the notices.
+  *Decided 2026-12-16:* Noto Sans is bundled in place of Ubuntu, and a "Font" setting
+  picks RuneScape or Noto Sans for every text.

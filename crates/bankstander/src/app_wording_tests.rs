@@ -28,9 +28,10 @@ fn result_lines(h: &AppHarness) -> Vec<String> {
     (0..s.log_len_for_test()).flat_map(|i| s.run_lines_for_test(i)).collect()
 }
 
-/// A full path on disk (a folder or file shown as it is): its folder names are not wording.
+/// A full path on disk (a folder or file shown as it is), or a row of one wrapped
+/// (slashes, no spaces): its folder names are not wording.
 fn is_path(t: &str) -> bool {
-    t.starts_with('/') || t.get(1..3) == Some(":\\")
+    t.starts_with('/') || t.get(1..3) == Some(":\\") || (t.contains('/') && !t.contains(' '))
 }
 
 /// What the last frame shows of the old words, as "scene: word in text".

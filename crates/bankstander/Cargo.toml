@@ -21,8 +21,9 @@ osrs-items = { path = "../osrs-items" }
 osrs-fonts = { path = "../osrs-fonts" }
 osrs-menus = { path = "../osrs-menus" }
 # No accesskit here: its Android adapter needs Java classes that cargo-apk can't package
-# (the desktop entry below adds it).
-eframe = { version = "0.35", default-features = false, features = ["default_fonts", "wgpu"] }
+# (the desktop entry below adds it). No default_fonts: the app bundles its own (Noto Sans
+# and the symbol fonts, see ui/theme.rs), so egui's Ubuntu and Hack are not shipped.
+eframe = { version = "0.35", default-features = false, features = ["wgpu"] }
 # Window handles for the wgpu surface (eframe's default features would add this).
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -30,6 +31,8 @@ log = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
+# Reads the bundled fonts' character maps (the version egui's font parser uses).
+skrifa = "0.42"
 osrs-sync = { path = "../osrs-sync", features = ["testing"] }
 osrs-fonts = { path = "../osrs-fonts", features = ["testing"] }
 # Headless UI tests and wgpu-rendered screenshots (desktop only).

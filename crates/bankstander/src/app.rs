@@ -59,6 +59,14 @@ fn write_last_account(file: &Path, a: &osrs_sync::AccountId) -> std::io::Result<
     std::fs::write(file, a.key())
 }
 
+/// Installs the fonts for `choice`, and tells the native dialog where the RuneScape fonts
+/// are when the text is in them (else it keeps the system font too).
+fn install_rs(ctx: &egui::Context, rs: &theme::RsFonts, choice: theme::FontChoice, dir: &Path) {
+    theme::install_fonts(ctx, rs, choice);
+    let rs_dir = if theme::rs_in_use(rs, choice) { dir } else { Path::new("") };
+    crate::native_bus::set_fonts_dir(rs_dir);
+}
+
 /// What this frame's Back press does (see [`App::begin_back`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Back {
@@ -243,9 +251,9 @@ impl App {
         // 10 % zoom keys would apply on top of them.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
-        crate::native_bus::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
-        theme::install_fonts(ctx, &fonts);
+        let labels = herb_labels::load(&fonts_dir);
+        install_rs(ctx, &fonts, labels.font, &fonts_dir);
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
@@ -287,7 +295,7 @@ impl App {
             zoom_set: None,
             fonts_rx: None,
             fonts_fetch: osrs_fonts::fetch_fonts,
-            labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
+            labels,
             cache_dir,
         }
     }
@@ -359,9 +367,9 @@ impl App {
         }
     }
 
-    /// Installs `rs` and sizes the text for the current scale.
+    /// Installs `rs` (in the font chosen) and sizes the text for the current scale.
     fn install_fonts(&mut self, ctx: &egui::Context, rs: theme::RsFonts) {
-        theme::install_fonts(ctx, &rs);
+        install_rs(ctx, &rs, self.labels.font, &crate::fonts::fonts_dir(&self.cache_dir));
         self.fonts = rs;
         self.fonts_ppp = ctx.pixels_per_point();
     }
@@ -514,7 +522,11 @@ impl App {
             self.install_fonts(ctx, rs);
         }
         if let Some(s) = out.labels {
+            let font = s.font != self.labels.font;
             self.labels = s;
+            if font {
+                self.install_fonts(ctx, self.fonts.clone());
+            }
             if let Err(e) = herb_labels::save(&crate::fonts::fonts_dir(&self.cache_dir), &s) {
                 log::warn!("saving the display settings failed: {e}");
             }
@@ -732,7 +744,7 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         if ppp != self.fonts_ppp {
             self.fonts_ppp = ppp;
-            theme::size_text(ui.ctx(), &self.fonts);
+            theme::size_text(ui.ctx(), &self.fonts, self.labels.font);
             ui.ctx().request_repaint();
         }
         text_input::poll(ui.ctx());
@@ -1078,6 +1090,7 @@ impl App {
                             busy: self.items_busy(),
                             error: self.db_error.as_deref(),
                             fonts: self.fonts.count(),
+                            fonts_usable: self.fonts.usable(),
                             fonts_rebuilding: self.fonts_rx.is_some(),
                             labels: self.labels,
                             menus: MenusInfo {

@@ -749,7 +749,8 @@ fn tap_targets_never_overlap() {
 }
 
 /// On the desktop a compact control is painted as big as its hit area, as before: the
-/// larger of 28 and its text + 8 tall; the boxed icon buttons 28 × 28.
+/// larger of 28 and its text + 8 tall; the boxed icon buttons square, as tall (28 × 28
+/// unless the label face's line is taller than 20, as Noto Sans's 16 pt line is).
 #[test]
 fn desktop_sizes_are_unchanged() {
     assert_eq!(crate::ui::widgets::min_touch(), 28.0);
@@ -761,6 +762,8 @@ fn desktop_sizes_are_unchanged() {
             h.ctx.fonts_mut(|fonts| fonts.row_height(&f) + 2.0 * theme::SPACE_XS).max(28.0)
         })
         .collect();
+    let label = theme::label_style().resolve(&h.ctx.global_style());
+    let icon = h.ctx.fonts_mut(|f| f.row_height(&label)).ceil().max(20.0) + 2.0 * theme::SPACE_XS;
     let near = |a: f32, b: f32| (a - b).abs() <= 0.5;
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
@@ -791,7 +794,7 @@ fn desktop_sizes_are_unchanged() {
             if !near(node.height(), v.height()) {
                 out.push(format!("{screen}: {name:?} is hit {:.1} tall but painted {:.1}", node.height(), v.height()));
             }
-            if icon_button(&name) && !(near(v.width(), 28.0) && near(v.height(), 28.0)) {
+            if icon_button(&name) && !(near(v.width(), icon) && near(v.height(), icon)) {
                 out.push(format!("{screen}: {name:?} is painted {:.1} x {:.1}", v.width(), v.height()));
             }
             if !heights.iter().any(|&t| near(v.height(), t)) {

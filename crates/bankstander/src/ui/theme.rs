@@ -107,8 +107,8 @@ pub const CONTROL_M: f32 = 32.0;
 /// Text buttons and option rows.
 pub const CONTROL_L: f32 = 36.0;
 
-// Text sizes (points). The fallback fonts use these as they are; the RuneScape faces are
-// snapped to the nearest crisp size (see `crisp_size`).
+// Text sizes (points). Noto Sans uses these as they are; the RuneScape faces are snapped
+// to the nearest crisp size (see `crisp_size`).
 pub const TITLE_SIZE: f32 = 22.0;
 pub const LABEL_SIZE: f32 = 16.0;
 pub const BODY_SIZE: f32 = 15.0;
@@ -117,12 +117,31 @@ pub const SMALL_SIZE: f32 = 13.0;
 /// Text painted over item sprites (herb labels, overlays).
 pub const OVERLAY_SIZE: f32 = 12.0;
 
-const PIXELIFY: &[u8] = include_bytes!("../../assets/fonts/PixelifySans-Regular.ttf");
+/// The app's plain font: Noto Sans Regular (OFL 1.1, bundled). Every text is in it when
+/// "Font" is Noto Sans or the RuneScape fonts aren't built, and it is the per-glyph
+/// fallback under the RuneScape faces.
+const NOTO_SANS: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
+/// Symbols neither face has: the ⚙ and ⏷ of the chrome (emoji-icon-font, MIT) and emoji
+/// in names typed by the user (Noto Emoji, OFL 1.1), as egui's default fonts had them.
+const EMOJI_ICONS: &[u8] = include_bytes!("../../assets/fonts/emoji-icon-font.ttf");
+const NOTO_EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf");
+
+/// The plain chain: Noto Sans, then the symbol fonts.
+const PLAIN: [&str; 3] = ["noto_sans", "noto_emoji", "emoji_icons"];
 
 /// Font units per em of the RuneScape faces (`osrs_fonts`): one unit is one pixel.
 pub const RS_EM_UNITS: f32 = 16.0;
 
-/// RuneScape fonts built on the device (Task 10c); `None` uses the fallbacks.
+/// Settings > Display > "Font": the RuneScape faces (the default) or Noto Sans for every
+/// text. Android's native text fields keep the system font either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontChoice {
+    #[default]
+    RuneScape,
+    NotoSans,
+}
+
+/// RuneScape fonts built on the device (Task 10c); `None` uses Noto Sans.
 #[derive(Debug, Clone, Default)]
 pub struct RsFonts {
     pub plain11: Option<Vec<u8>>,
@@ -136,6 +155,18 @@ impl RsFonts {
     pub fn count(&self) -> usize {
         [&self.plain11, &self.plain12, &self.bold12, &self.quill8].iter().filter(|f| f.is_some()).count()
     }
+
+    /// Whether the faces the text roles use (Plain 11, Plain 12, Bold 12) are all there
+    /// and parse: only then can "Font: RuneScape" apply.
+    pub fn usable(&self) -> bool {
+        [&self.plain11, &self.plain12, &self.bold12].iter().all(|f| f.as_deref().is_some_and(osrs_fonts::font_parses))
+    }
+}
+
+/// Whether the text is in the RuneScape faces: chosen, and all usable (else Noto Sans,
+/// whatever the choice).
+pub fn rs_in_use(rs: &RsFonts, choice: FontChoice) -> bool {
+    choice == FontChoice::RuneScape && rs.usable()
 }
 
 /// The crisp point size nearest `target_pt` for a RuneScape face.
@@ -152,18 +183,17 @@ pub fn crisp_size(target_pt: f32, pixels_per_point: f32) -> f32 {
     RS_EM_UNITS * k / pixels_per_point
 }
 
-/// Chrome: buttons, tabs, screen and section titles (the bold pixel face).
+/// Chrome: buttons, tabs, screen and section titles (Bold 12).
 pub fn label_style() -> TextStyle {
     TextStyle::Name("label".into())
 }
 
-/// Game words: swap chips and option rows, tag names, the Choose Option menu (the
-/// plain pixel face).
+/// Game words: swap chips and option rows, tag names, the Choose Option menu (Plain 12).
 pub fn game_style() -> TextStyle {
     TextStyle::Name("game".into())
 }
 
-/// Text over item sprites: herb labels and overlays (the small pixel face).
+/// Text over item sprites: herb labels and overlays (Plain 11).
 pub fn overlay_style() -> TextStyle {
     TextStyle::Name("overlay".into())
 }
@@ -172,68 +202,73 @@ fn family(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-/// Font definitions: named families by role. The pixel ones (title, label, game,
-/// overlay) lead with their RuneScape face (if built), then Pixelify Sans; body and small
-/// are egui's default proportional chain (the readable sans). Every family ends in the
-/// default chain, for glyphs the pixel faces lack.
-fn definitions(rs: &RsFonts) -> FontDefinitions {
-    let mut defs = FontDefinitions::default();
-    defs.font_data.insert("pixelify".into(), Arc::new(FontData::from_static(PIXELIFY)));
-    let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let pixel: [(&str, &str, &Option<Vec<u8>>); 4] = [
-        ("title", "rs_quill8", &rs.quill8),
-        ("label", "rs_bold12", &rs.bold12),
-        ("game", "rs_plain12", &rs.plain12),
-        ("overlay", "rs_plain11", &rs.plain11),
-    ];
-    for (fam, key, bytes) in pixel {
-        let mut chain = Vec::new();
-        if let Some(b) = bytes {
-            // No hinting and no subpixel shifts: the outlines are already on the pixel grid.
-            let tweak = FontTweak { hinting: Some(false), subpixel_binning: Some(false), ..Default::default() };
-            defs.font_data.insert(key.into(), Arc::new(FontData::from_owned(b.clone()).tweak(tweak)));
-            chain.push(key.to_string());
+/// The families by role, and the RuneScape face each leads with when those are in use:
+/// titles, chrome and buttons in Bold 12, body, game words and monospace in Plain 12,
+/// meta text and overlays in Plain 11.
+const ROLES: [(&str, &str); 6] =
+    [("title", "rs_bold12"), ("label", "rs_bold12"), ("game", "rs_plain12"), ("body", "rs_plain12"), ("small", "rs_plain11"), ("overlay", "rs_plain11")];
+
+/// Font definitions: Noto Sans and the symbol fonts; with the RuneScape faces in use
+/// (`rs_in_use`) each role's family leads with its face, falling back per glyph to the
+/// plain chain (so "…", "⏷" and the like come from it); else every family is the plain
+/// chain. egui's own Proportional and Monospace are the plain chain too.
+fn definitions(rs: &RsFonts, choice: FontChoice) -> FontDefinitions {
+    let mut defs = FontDefinitions::empty();
+    // The symbol fonts scaled down as egui's own defaults have them.
+    let scaled = |scale| FontTweak { scale, ..Default::default() };
+    defs.font_data.insert("noto_sans".into(), Arc::new(FontData::from_static(NOTO_SANS)));
+    defs.font_data.insert("noto_emoji".into(), Arc::new(FontData::from_static(NOTO_EMOJI).tweak(scaled(0.81))));
+    defs.font_data.insert("emoji_icons".into(), Arc::new(FontData::from_static(EMOJI_ICONS).tweak(scaled(0.90))));
+    let plain: Vec<String> = PLAIN.iter().map(|s| s.to_string()).collect();
+    defs.families.insert(FontFamily::Proportional, plain.clone());
+    defs.families.insert(FontFamily::Monospace, plain.clone());
+    let on = rs_in_use(rs, choice);
+    if on {
+        // No hinting and no subpixel shifts: the outlines are already on the pixel grid.
+        let tweak = FontTweak { hinting: Some(false), subpixel_binning: Some(false), ..Default::default() };
+        for (key, bytes) in [("rs_plain11", &rs.plain11), ("rs_plain12", &rs.plain12), ("rs_bold12", &rs.bold12)] {
+            if let Some(b) = bytes {
+                defs.font_data.insert(key.into(), Arc::new(FontData::from_owned(b.clone()).tweak(tweak.clone())));
+            }
         }
-        chain.push("pixelify".to_string());
-        chain.extend(fallback.iter().cloned());
-        defs.families.insert(family(fam), chain);
     }
-    for fam in ["body", "small"] {
-        defs.families.insert(family(fam), fallback.clone());
+    for (fam, face) in ROLES {
+        let mut chain = if on { vec![face.to_string()] } else { Vec::new() };
+        chain.extend(plain.iter().cloned());
+        defs.families.insert(family(fam), chain);
     }
     defs
 }
 
-/// Installs the fonts and maps the text styles onto them, sized for the current scale.
-pub fn install_fonts(ctx: &egui::Context, rs: &RsFonts) {
-    ctx.set_fonts(definitions(rs));
-    size_text(ctx, rs);
+/// Installs the fonts for `choice` and maps the text styles onto them, sized for the
+/// current scale.
+pub fn install_fonts(ctx: &egui::Context, rs: &RsFonts, choice: FontChoice) {
+    ctx.set_fonts(definitions(rs, choice));
+    size_text(ctx, rs, choice);
 }
 
-/// Text style sizes: a family led by a RuneScape face gets the crisp size nearest its
-/// target (`crisp_size`); a fallback family keeps the target as it is.
-pub fn text_styles(rs: &RsFonts, pixels_per_point: f32) -> std::collections::BTreeMap<TextStyle, FontId> {
-    let size = |target: f32, face: &Option<Vec<u8>>| match face {
-        Some(_) => crisp_size(target, pixels_per_point),
-        None => target,
-    };
-    let body = FontId::new(BODY_SIZE, family("body"));
+/// Text style sizes: with the RuneScape faces in use each gets the crisp size nearest its
+/// target (`crisp_size`); in Noto Sans the targets as they are.
+pub fn text_styles(rs: &RsFonts, choice: FontChoice, pixels_per_point: f32) -> std::collections::BTreeMap<TextStyle, FontId> {
+    let on = rs_in_use(rs, choice);
+    let size = |target: f32| if on { crisp_size(target, pixels_per_point) } else { target };
+    let id = |target: f32, fam: &str| FontId::new(size(target), family(fam));
     [
-        (TextStyle::Heading, FontId::new(size(TITLE_SIZE, &rs.quill8), family("title"))),
-        (label_style(), FontId::new(size(LABEL_SIZE, &rs.bold12), family("label"))),
-        (game_style(), FontId::new(size(BODY_SIZE, &rs.plain12), family("game"))),
-        (overlay_style(), FontId::new(size(OVERLAY_SIZE, &rs.plain11), family("overlay"))),
-        (TextStyle::Body, body.clone()),
-        (TextStyle::Button, body),
-        (TextStyle::Small, FontId::new(SMALL_SIZE, family("small"))),
-        (TextStyle::Monospace, FontId::monospace(13.0)),
+        (TextStyle::Heading, id(TITLE_SIZE, "title")),
+        (label_style(), id(LABEL_SIZE, "label")),
+        (game_style(), id(BODY_SIZE, "game")),
+        (overlay_style(), id(OVERLAY_SIZE, "overlay")),
+        (TextStyle::Body, id(BODY_SIZE, "body")),
+        (TextStyle::Button, id(BODY_SIZE, "body")),
+        (TextStyle::Small, id(SMALL_SIZE, "small")),
+        (TextStyle::Monospace, id(SMALL_SIZE, "body")),
     ]
     .into()
 }
 
 /// Re-applies the text sizes for the current `pixels_per_point` (call when it changes).
-pub fn size_text(ctx: &egui::Context, rs: &RsFonts) {
-    let styles = text_styles(rs, ctx.pixels_per_point());
+pub fn size_text(ctx: &egui::Context, rs: &RsFonts, choice: FontChoice) {
+    let styles = text_styles(rs, choice, ctx.pixels_per_point());
     ctx.all_styles_mut(|s| s.text_styles = styles.clone());
 }
 
@@ -363,48 +398,83 @@ mod tests {
         assert_eq!(v.selection.stroke.color, GOLD);
     }
 
-    /// Without the RuneScape fonts the pixel families lead with Pixelify; body and small
-    /// are the default sans chain itself; every family ends in the default chain.
-    #[test]
-    fn install_fonts_without_rs_uses_fallbacks() {
-        let ctx = egui::Context::default();
-        install_fonts(&ctx, &RsFonts::default());
-        let fams = families(&ctx);
-        let prop = fams[&FontFamily::Proportional].clone();
-        for name in ["title", "label", "game", "overlay"] {
-            assert_eq!(fams[&family(name)][0], "pixelify", "{name}");
-            assert!(fams[&family(name)].ends_with(&prop), "{name} falls back to the default");
-        }
-        for name in ["body", "small"] {
-            assert_eq!(fams[&family(name)], prop, "{name} is the readable sans");
-        }
-        let st = ctx.global_style().text_styles.clone();
-        assert_eq!(st[&label_style()].family, family("label"));
-        assert_eq!(st[&game_style()].family, family("game"));
-        assert_eq!(st[&overlay_style()].family, family("overlay"));
-        assert_eq!(st[&TextStyle::Heading].family, family("title"));
-        assert_eq!(st[&TextStyle::Body].family, family("body"));
-        assert_eq!(st[&TextStyle::Small].family, family("small"));
+    /// Every RuneScape face "built" (the test face stands in for each).
+    fn built() -> RsFonts {
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() }
     }
 
-    /// With the RuneScape fonts each pixel family leads with its face; body and small
-    /// stay sans.
+    const ROLE_NAMES: [&str; 6] = ["title", "label", "game", "body", "small", "overlay"];
+
+    /// Noto Sans everywhere: chosen, or the RuneScape fonts not built (or not all of the
+    /// three in use, or not parsing) whatever the choice. Every family is the plain chain:
+    /// Noto Sans, then the symbol fonts; no Ubuntu, no Pixelify.
     #[test]
-    fn install_fonts_with_rs_puts_rs_first() {
+    fn noto_sans_everywhere_without_usable_rs_fonts_or_when_chosen() {
+        let broken = RsFonts { plain11: Some(b"not a font".to_vec()), ..built() };
+        let partial = RsFonts { bold12: None, ..built() };
+        let cases = [
+            ("none built", RsFonts::default(), FontChoice::RuneScape),
+            ("one broken", broken, FontChoice::RuneScape),
+            ("Bold 12 missing", partial, FontChoice::RuneScape),
+            ("Noto Sans chosen", built(), FontChoice::NotoSans),
+        ];
+        for (case, rs, choice) in cases {
+            assert!(!rs_in_use(&rs, choice), "{case}");
+            let ctx = egui::Context::default();
+            install_fonts(&ctx, &rs, choice);
+            let fams = families(&ctx);
+            let plain: Vec<String> = PLAIN.iter().map(|s| s.to_string()).collect();
+            assert_eq!(fams[&FontFamily::Proportional], plain, "{case}");
+            assert_eq!(fams[&FontFamily::Monospace], plain, "{case}");
+            for name in ROLE_NAMES {
+                assert_eq!(fams[&family(name)], plain, "{case}: {name}");
+            }
+            let data = ctx.fonts(|f| f.definitions().font_data.keys().cloned().collect::<Vec<_>>());
+            assert_eq!(data, ["emoji_icons", "noto_emoji", "noto_sans"], "{case}: only the bundled fonts");
+            let st = ctx.global_style().text_styles.clone();
+            assert_eq!(st[&TextStyle::Body], FontId::new(BODY_SIZE, family("body")), "{case}: sizes as they are");
+            assert_eq!(st[&label_style()], FontId::new(LABEL_SIZE, family("label")), "{case}");
+        }
+    }
+
+    /// "Font: RuneScape" with the faces built: every text style is in a RuneScape face
+    /// (titles, chrome and buttons Bold 12; body, game words and monospace Plain 12; meta
+    /// text and overlays Plain 11), each falling back per glyph to the plain chain.
+    #[test]
+    fn runescape_choice_puts_a_face_first_in_every_role() {
         let ctx = egui::Context::default();
-        let f = || Some(PIXELIFY.to_vec());
-        let rs = RsFonts { bold12: f(), plain12: f(), plain11: f(), quill8: None };
-        install_fonts(&ctx, &rs);
+        install_fonts(&ctx, &built(), FontChoice::RuneScape);
         let fams = families(&ctx);
-        let prop = fams[&FontFamily::Proportional].clone();
-        assert_eq!(fams[&family("label")][..2], ["rs_bold12", "pixelify"]);
-        assert_eq!(fams[&family("game")][..2], ["rs_plain12", "pixelify"]);
-        assert_eq!(fams[&family("overlay")][..2], ["rs_plain11", "pixelify"]);
-        assert_eq!(fams[&family("title")][0], "pixelify", "no Quill 8: Pixelify first");
-        assert_eq!(fams[&family("body")], prop, "body stays the readable sans");
-        assert_eq!(fams[&family("small")], prop, "small stays the readable sans");
-        for name in ["title", "label", "game", "overlay"] {
-            assert!(fams[&family(name)].ends_with(&prop), "{name} falls back to the default");
+        for (name, face) in ROLES {
+            let chain = &fams[&family(name)];
+            assert_eq!(chain[0], face, "{name}");
+            assert_eq!(chain[1..], PLAIN.map(String::from), "{name} falls back to Noto Sans and the symbols");
+        }
+        let st = ctx.global_style().text_styles.clone();
+        let lead = |s: &TextStyle| fams[&st[s].family][0].clone();
+        assert_eq!(lead(&TextStyle::Heading), "rs_bold12");
+        assert_eq!(lead(&label_style()), "rs_bold12");
+        assert_eq!(lead(&TextStyle::Body), "rs_plain12");
+        assert_eq!(lead(&TextStyle::Button), "rs_plain12");
+        assert_eq!(lead(&TextStyle::Monospace), "rs_plain12");
+        assert_eq!(lead(&game_style()), "rs_plain12");
+        assert_eq!(lead(&TextStyle::Small), "rs_plain11");
+        assert_eq!(lead(&overlay_style()), "rs_plain11");
+    }
+
+    /// Every symbol the UI draws as text is in Noto Sans or a symbol font of the chain
+    /// (Noto Sans has no "⏷" or "⚙"; the RuneScape faces fall back to the chain too).
+    #[test]
+    fn ui_symbols_are_in_the_plain_chain() {
+        use skrifa::MetadataProvider;
+        let fonts = [NOTO_SANS, NOTO_EMOJI, EMOJI_ICONS].map(|b| skrifa::FontRef::new(b).unwrap());
+        for c in "…·•×é\u{a0}“”⏷⚙\u{1f600}".chars() {
+            let at = fonts.iter().position(|f| f.charmap().map(c).is_some());
+            assert!(at.is_some(), "{c:?} is in no font of the chain");
+            if c.is_ascii_alphanumeric() || "…·•×é\u{a0}“”".contains(c) {
+                assert_eq!(at, Some(0), "{c:?} comes from Noto Sans");
+            }
         }
     }
 
@@ -413,8 +483,7 @@ mod tests {
     #[test]
     fn game_text_ellipsis_falls_back_from_the_rs_face() {
         let ctx = egui::Context::default();
-        let rs = RsFonts { plain12: Some(osrs_fonts::testutil::sample_ttf()), ..Default::default() };
-        install_fonts(&ctx, &rs);
+        install_fonts(&ctx, &built(), FontChoice::RuneScape);
         let _ = families(&ctx);
         let font = game_style().resolve(&ctx.global_style());
         let galley = ctx.fonts_mut(|f| f.layout_no_wrap("Backups\u{2026}".into(), font, Color32::WHITE));
@@ -482,12 +551,15 @@ mod tests {
     }
 
     #[test]
-    fn rs_faces_get_crisp_sizes_and_fallbacks_keep_theirs() {
-        let rs = RsFonts { plain12: Some(Vec::new()), ..Default::default() };
-        let st = text_styles(&rs, 2.0);
+    fn rs_faces_get_crisp_sizes_and_noto_keeps_its_own() {
+        let st = text_styles(&built(), FontChoice::RuneScape, 2.0);
         assert_eq!(st[&game_style()].size, crisp_size(BODY_SIZE, 2.0));
-        assert_eq!(st[&TextStyle::Body].size, BODY_SIZE, "the sans keeps its size");
-        assert_eq!(st[&TextStyle::Heading].size, TITLE_SIZE, "Pixelify title keeps its size");
+        assert_eq!(st[&TextStyle::Body].size, crisp_size(BODY_SIZE, 2.0), "body in Plain 12 is crisp too");
+        assert_eq!(st[&TextStyle::Small].size, crisp_size(SMALL_SIZE, 2.0));
+        assert_eq!(st[&TextStyle::Heading].size, crisp_size(TITLE_SIZE, 2.0));
+        let st = text_styles(&built(), FontChoice::NotoSans, 2.0);
+        assert_eq!(st[&TextStyle::Body].size, BODY_SIZE, "Noto Sans keeps its size");
+        assert_eq!(st[&TextStyle::Heading].size, TITLE_SIZE);
         assert_eq!(st[&label_style()].size, LABEL_SIZE);
     }
 }

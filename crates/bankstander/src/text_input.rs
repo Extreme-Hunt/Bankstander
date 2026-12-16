@@ -125,8 +125,7 @@ pub fn inline_rects(field: egui::Rect, visible: egui::Rect, ppp: f32) -> Option<
 pub struct FieldLook {
     pub fonts_dir: String,
     pub px_per_point: f32,
-    /// The text size (the field's button text, the app's sans body), drawn in the
-    /// system sans.
+    /// The text size (the app's body size), drawn in the system sans.
     pub text_px: f32,
     /// The text's left margin.
     pub pad_px: i32,
@@ -150,9 +149,10 @@ impl FieldLook {
     pub fn of(ui: &egui::Ui) -> FieldLook {
         let ppp = ui.ctx().pixels_per_point();
         let v = ui.visuals();
-        // The native field draws the system sans at the size of the text it covers (the
-        // idle field's button text, the app's sans body), so typing keeps face and size.
-        let size = ui.style().text_styles.get(&egui::TextStyle::Button).map_or(crate::ui::theme::BODY_SIZE, |f| f.size);
+        // The native field draws the system sans at the app's body size (the target:
+        // in Noto Sans the size of the idle field's text, so typing keeps it; in the
+        // RuneScape font that text snaps to the pixel face's crisp size instead).
+        let size = crate::ui::theme::BODY_SIZE;
         FieldLook {
             fonts_dir: fonts_dir(),
             px_per_point: ppp,
@@ -725,7 +725,7 @@ mod tests {
     #[test]
     fn look_uses_the_app_text_sizes() {
         let ctx = egui::Context::default();
-        crate::ui::theme::install_fonts(&ctx, &Default::default());
+        crate::ui::theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0))),
             ..Default::default()
@@ -749,10 +749,11 @@ mod tests {
         use crate::ui::theme;
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        theme::install_fonts(&ctx, &Default::default());
+        theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         ctx.set_pixels_per_point(2.625);
-        let rs = theme::RsFonts { plain12: Some(Vec::new()), bold12: Some(Vec::new()), ..Default::default() };
-        let styles = theme::text_styles(&rs, 2.625);
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
+        let styles = theme::text_styles(&rs, theme::FontChoice::RuneScape, 2.625);
         ctx.all_styles_mut(|s| s.text_styles = styles.clone());
         ctx
     }
@@ -781,7 +782,7 @@ mod tests {
     fn field_look_is_the_box_it_covers() {
         let ctx = egui::Context::default();
         crate::ui::theme::apply(&ctx);
-        crate::ui::theme::install_fonts(&ctx, &Default::default());
+        crate::ui::theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         let mut l = None;
         let _ = ctx.run_ui(Default::default(), |ui| l = Some(FieldLook::of(ui)));
         let l = l.unwrap();
@@ -1222,6 +1223,7 @@ mod tests {
     #[test]
     fn desktop_number_field_drops_what_is_not_a_digit() {
         let ctx = egui::Context::default();
+        crate::ui::theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         let mut text = String::new();
         let r = desktop_number(&ctx, &mut text, vec![]).rect;
         for events in click_at(r.left_center() + vec2(10.0, 0.0)) {

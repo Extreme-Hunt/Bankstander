@@ -168,7 +168,10 @@ A card's menu (the three dots):
   RuneScape fonts) and **Refresh menus** (the game menus, from the newest OpenRS2 cache;
   **Update menus** appears when a newer cache is out). The menus load at start-up and are
   checked against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
-- **Display**: herb labels on item slots.
+- **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
+  RuneScape fonts are built Noto Sans is used either way), **Interface size** (desktop:
+  100/125/150/200 %, also Ctrl+= / Ctrl+- / Ctrl+0; until one is picked a window at
+  least 2200 pt wide starts at 125 %), and herb labels on item slots.
 - **Backups folder** and **Open folder…** (desktop): where the backups live, and an
   advanced way to edit any folder holding files with the game's names (its backups go to
   `osrs_backups/<folder name>/` of the backups folder).
@@ -308,7 +311,8 @@ starts. Closing the window while a job runs waits for the job: the top bar says
 ## Third-party notes
 
 `THIRD-PARTY-NOTICES.txt` holds every notice the app must carry: the code derived
-from other projects, the embedded Pixelify Sans font, the MinGW-w64 runtime that the
+from other projects, the embedded fonts (Noto Sans and Noto Emoji, OFL 1.1, and
+emoji-icon-font, MIT; egui's own default fonts are not built in), the MinGW-w64 runtime that the
 GNU toolchain links into the Windows app, and the licences of all the Rust crates it
 is built from. The app embeds it and shows it under **Licences**
 beside the build label at the foot of Settings (on the phone too). After a

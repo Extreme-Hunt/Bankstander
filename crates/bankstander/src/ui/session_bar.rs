@@ -463,7 +463,7 @@ mod tests {
     #[test]
     fn bar_symbols_have_glyphs() {
         let ctx = egui::Context::default();
-        theme::install_fonts(&ctx, &theme::RsFonts::default());
+        theme::install_fonts(&ctx, &theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let _ = ctx.run_ui(Default::default(), |_| {});
         let body = egui::TextStyle::Body.resolve(&ctx.global_style());
         for s in [change_count(2), chip_text("Test Main")] {
