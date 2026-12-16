@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bankstander UX review</title>
+<meta name="claude:search" content="A UI and UX review of an Old School RuneScape settings editor app that runs on Android phones and Windows desktops. It ranks the problems four reviewers found, and compares redesign proposals with drawn phone and desktop mockups in a dark brown and gold game-like style. It ends with a roadmap and the decisions to make. Also: design review, redesign proposal, responsive layout study.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;600&family=Ubuntu:wght@300;400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#14110d;--panel:#1f1914;--bar:#2a221a;--inset:#0e0b08;--line:#3e3428;--edge:#7a6a52;--ink:#d8c7a6;--muted:#a39478;--gold:#cf8a3e;--head:#f2dcae;--warn:#e0b04a;--red:#e6795f;--ok:#8cc274;--px:"Pixelify Sans",ui-monospace,monospace;--sans:Ubuntu,system-ui,sans-serif}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:var(--px);color:var(--head);font-weight:600;line-height:1.05;margin:0 0 .5em}
+h1{font-size:clamp(32px,5vw,52px)}
+h2{font-size:clamp(26px,3.4vw,38px)}
+h3{font-size:21px}
+p{margin:0 0 1em;max-width:70ch}
+a{color:var(--gold)}
+.lede{font-size:18px;color:var(--ink);max-width:62ch}
+.muted{color:var(--muted)}
+.small{font-size:14px}
+.top{background:linear-gradient(#211a13,#14110d);border-bottom:1px solid var(--line)}
+.hero{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,56px);align-items:center}
+@media(max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+.verdict{border-left:3px solid var(--gold);padding:4px 0 4px 16px;margin:18px 0;font-size:18px;color:var(--head)}
+nav.scroll{display:flex;gap:6px;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--panel);white-space:nowrap}
+nav.scroll a{flex:none;padding:10px 14px;border-radius:6px;text-decoration:none;color:var(--ink);font-size:15px;min-height:44px;display:inline-flex;align-items:center}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--bar);outline:2px solid var(--gold);outline-offset:-2px}
+.alt{background:var(--panel);border-block:1px solid var(--line)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:20px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:20px}
+
+/* ---- mockup kit ---- */
+.dk{background:var(--bg);border:1px solid #000;border-radius:10px;box-shadow:0 18px 40px #0008,0 0 0 6px #0a0806;overflow:hidden;font:11px/1.35 var(--sans);color:var(--ink)}
+.dk .win{height:20px;background:#0a0806;display:flex;gap:5px;align-items:center;padding:0 8px}
+.dk .win i{width:8px;height:8px;border-radius:50%;background:#3e3428}
+.ph{width:min(100%,250px);aspect-ratio:412/880;background:var(--bg);border-radius:26px;border:7px solid #0a0806;box-shadow:0 18px 40px #0008;overflow:hidden;display:flex;flex-direction:column;font:10.5px/1.35 var(--sans);color:var(--ink);margin-inline:auto}
+.tabs{display:flex;gap:2px;background:var(--bar);border-bottom:1px solid var(--line);padding:5px}
+.tabs span{padding:4px 8px;border-radius:3px;font-family:var(--px)}
+.tabs .on{background:#3a2d1c;color:var(--gold);box-shadow:inset 0 0 0 1px var(--gold)}
+.bnav{display:flex;justify-content:space-around;background:var(--bar);border-top:1px solid var(--line);padding:7px 2px;font-family:var(--px);font-size:10px}
+.bnav .on{color:var(--gold)}
+.sess{display:flex;align-items:center;gap:6px;padding:6px 8px;background:#231b12;border-bottom:1px solid var(--line);white-space:nowrap}
+.acct{color:var(--head);font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.pill{color:var(--warn);background:#3a2e12;border-radius:10px;padding:1px 7px;font-size:.95em}
+.btn{display:inline-block;padding:3px 9px;border:1px solid var(--edge);border-radius:3px;font-family:var(--px);font-size:.95em;background:var(--inset);white-space:nowrap}
+.btn.pri{background:#5a3d1c;border-color:var(--gold);color:var(--head)}
+.btn.red{background:#4a1c14;border-color:#b0452e;color:#f3c6b8}
+.btn.ghost{border-style:dashed;color:var(--muted)}
+.sp{flex:1}
+.body{flex:1;padding:8px;display:flex;flex-direction:column;gap:6px;overflow:hidden}
+.line{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:6px 7px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.line.sel{box-shadow:inset 0 0 0 1px var(--gold);background:#2b2116}
+.ico{width:14px;height:14px;border-radius:3px;background:linear-gradient(135deg,#7d9b4e,#3e5a2a);flex:none}
+.ico.b{background:linear-gradient(135deg,#7a6fb0,#3b3366)}.ico.c{background:linear-gradient(135deg,#c08a4a,#6a4520)}.ico.n{background:linear-gradient(135deg,#8a8a8a,#444)}
+.nm{color:var(--head);font-weight:500}
+.ctx{color:var(--muted);font-size:.9em}
+.chip{font-family:var(--px);font-size:.92em;padding:1px 6px;border:1px solid var(--line);border-radius:3px;background:var(--inset)}
+.chip.lc{border-left:3px solid var(--gold);color:var(--gold)}
+.chip.dp{border-style:dashed;color:var(--muted)}
+.search{border:1px solid var(--edge);border-radius:3px;padding:4px 7px;color:var(--muted);background:var(--inset)}
+.filt{display:flex;gap:4px;flex-wrap:wrap}.filt span{padding:1px 7px;border-radius:9px;background:var(--bar);color:var(--muted)}.filt .on{background:#3a2d1c;color:var(--ink)}
+.cap{font-family:var(--px);color:var(--muted);font-size:.95em}
+.opt{display:flex;align-items:center;gap:8px;padding:5px 8px;border:1px solid var(--line);border-radius:3px;background:var(--panel);font-family:var(--px)}
+.opt b{color:var(--muted);font-weight:400}
+.opt.lc{border-left:3px solid var(--gold);color:var(--gold)}
+.bgrid{display:grid;grid-template-columns:repeat(8,1fr);gap:3px}
+.bgrid i{aspect-ratio:1;border-radius:2px;background:radial-gradient(circle at 50% 55%,var(--c,#0000) 0 38%,#0000 40%)}
+.bgrid i.e{background:radial-gradient(circle,#3e3428 0 1px,#0000 1.5px)}
+.side{display:flex;flex-direction:column;gap:4px}.side i{width:22px;height:22px;border:1px solid var(--line);border-radius:3px;background:var(--panel)}.side i.on{border-color:var(--gold)}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 8px;display:flex;flex-direction:column;gap:5px}
+.card .hd{display:flex;align-items:center;gap:6px}
+.toast{background:#22311a;border:1px solid #4f7a3a;color:#cfe8bf;border-radius:4px;padding:5px 8px;display:flex;gap:8px}
+.cols{display:grid;gap:0;flex:1;min-height:0}
+.pane{padding:9px;display:flex;flex-direction:column;gap:6px;overflow:hidden;border-right:1px solid var(--line)}
+.pane:last-child{border-right:0}
+
+/* old-look bits for the "today" mock */
+.old .btn{background:var(--inset);border-color:#3e3428;color:#e7d3a8}
+.old .btn.red{background:#4a1c14;border-color:#c0503a}
+.old .ttl{font-family:var(--px);letter-spacing:.06em;color:var(--head);font-size:.95em}
+
+.mockrow{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:28px;align-items:start}
+figure{margin:0}
+figcaption{margin-top:10px;font-size:14px;color:var(--muted);text-align:center}
+
+/* findings */
+.find{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px 18px;align-items:start}
+.rank{font-family:var(--px);font-size:30px;color:var(--gold);line-height:1;width:1.4em;text-align:right}
+.find h3{margin-bottom:.25em}
+.find p{margin-bottom:.4em}
+.who{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.who span{font-size:13px;padding:2px 8px;border-radius:10px;background:var(--bar);color:var(--muted)}
+.who .h{background:#4a1c14;color:#f3c6b8}
+.who .m{background:#3a2e12;color:var(--warn)}
+
+/* options */
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:22px}
+.optc{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:12px}
+.optc.rec{border-color:var(--gold);box-shadow:0 0 0 1px var(--gold)}
+.tag{align-self:flex-start;font-family:var(--px);font-size:14px;padding:2px 10px;border-radius:12px;background:#5a3d1c;color:var(--head)}
+.eff{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--muted)}
+.eff b{display:block;height:8px;border-radius:4px;background:var(--gold)}
+.eff span{flex:1;background:var(--inset);border-radius:4px}
+ul.t{margin:0;padding-left:1.1em}ul.t li{margin-bottom:.35em}
+
+/* directions */
+.dir{border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:10px;border:1px solid var(--line)}
+.sw{display:flex;gap:6px}.sw i{width:28px;height:28px;border-radius:5px;border:1px solid #0006}
+
+/* roadmap */
+.steps{display:flex;flex-direction:column;gap:10px}
+.step{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) 80px;gap:14px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.step .bar{height:12px;border-radius:6px;background:var(--inset);overflow:hidden}
+.step .bar b{display:block;height:100%;background:var(--gold)}
+.step .e{font-family:var(--px);color:var(--gold);text-align:right}
+@media(max-width:640px){.step{grid-template-columns:minmax(0,1fr) 54px}.step .bar{display:none}}
+.dec{counter-reset:d;display:grid;gap:14px}
+.dec div{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--gold);border-radius:6px;padding:14px 16px}
+.dec strong{color:var(--head)}
+@media(prefers-reduced-motion:no-preference){nav.scroll a{transition:background .15s}}
+</style>
+</head>
+<body>
+
+<header class="top band">
+ <div class="wrap hero">
+  <div>
+   <h1>bankstander: UI &amp; UX review</h1>
+   <p class="lede">Four independent reviewers looked at the phone and desktop app from four angles: structure and task flows, visual design, mobile versus desktop, and interaction and safety. They worked from 46 screenshots at four screen sizes and the code.</p>
+   <div class="verdict">Keep the four screens and the RuneScape look. Fix the session model first, then let the layout adapt to the window. A ground-up redesign isn't needed.</div>
+   <p class="muted small">The mockups on this page are drawings of the proposals with sample data, not screenshots.</p>
+  </div>
+  <figure>
+   <div class="dk" role="img" aria-label="Proposed desktop Swaps screen: a session bar with the open account, changes and Save; the swap list on the left; the selected line's editor on the right">
+    <div class="win"><i></i><i></i><i></i></div>
+    <div class="tabs"><span>Accounts</span><span class="on">Swaps</span><span>Bank</span><span>Ground</span><span class="sp"></span></div>
+    <div class="sess"><span class="acct">Test Main · Personal · copy ▾</span><span class="pill">● 3 changes</span><span class="sp"></span><span class="btn">Undo</span><span class="btn pri">Save  Ctrl+S</span></div>
+    <div class="cols" style="grid-template-columns:minmax(0,5fr) minmax(0,6fr);height:250px">
+     <div class="pane">
+      <div style="display:flex;gap:6px;align-items:center"><span class="search" style="flex:1">Search swaps…</span><span class="btn">+ New swap</span></div>
+      <div class="filt"><span class="on">All</span><span>Withdraw</span><span>Deposit</span><span>Shop</span><span>NPC</span><span>Worn</span></div>
+      <div class="line"><i class="ico c"></i><span class="nm">Ardougne cloak 4</span><span class="ctx">Worn</span><span class="sp"></span><span class="chip lc">Farm Teleport</span></div>
+      <div class="line"><i class="ico"></i><span class="nm">Avantoe</span><span class="ctx">Bank · Deposit</span><span class="sp"></span><span class="chip lc">Deposit-All</span></div>
+      <div class="line sel"><i class="ico b"></i><span class="nm">Battlestaff</span><span class="ctx">Bank · Deposit</span><span class="sp"></span><span class="chip lc">Deposit-All</span></div>
+      <div class="line"><i class="ico b"></i><span class="nm">Battlestaff</span><span class="ctx">Shop · Buy</span><span class="sp"></span><span class="chip lc">Buy 50</span></div>
+      <div class="line"><i class="ico n"></i><span class="nm">Banker</span><span class="ctx">NPC</span><span class="sp"></span><span class="chip lc">Bank</span></div>
+     </div>
+     <div class="pane">
+      <div style="display:flex;align-items:center;gap:6px"><span class="nm" style="font-size:1.15em">Battlestaff</span><span class="ctx">Bank · Deposit</span><span class="sp"></span><span class="btn ghost">Delete line</span></div>
+      <div class="opt lc">≡ Deposit-All <span class="sp"></span><b>left-click</b></div>
+      <div class="opt">≡ Deposit-5 <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="opt">≡ Deposit-10 <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="opt">≡ Deposit-X <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="cap">Available: <span class="chip">Examine</span> <span class="chip dp">+ custom</span></div>
+     </div>
+    </div>
+   </div>
+   <figcaption>Proposed desktop Swaps: the list and the editor side by side, with the account and Save on every screen</figcaption>
+  </figure>
+ </div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+ <a href="#keep">What works</a><a href="#problems">Top problems</a><a href="#desktop">Mobile vs desktop</a><a href="#session">Session &amp; safety</a><a href="#look">Visual direction</a><a href="#roadmap">Roadmap</a><a href="#decide">Your decisions</a>
+</nav>
+
+<section id="keep" class="band">
+ <div class="wrap">
+  <h2>Keep these: the reviewers praised them</h2>
+  <div class="grid3">
+   <div><h3>Screens named after the game</h3><p>Swaps, Bank and Ground items map onto what a player sees in game, not onto files. The Bank looks like the real bank: a tag strip and an 8-column grid.</p></div>
+   <div><h3>Guided "New swap"</h3><p>It starts from the item's real menu in the game's order ("the first is the left-click"). The structure reviewer called it the best flow in the app.</p></div>
+   <div><h3>Safety you can trust</h3><p>Every write is backed up and confirmed, Push warns about unsaved edits, Delete needs a tick, and drafts survive restarts.</p></div>
+   <div><h3>Chips you can scan</h3><p>A gold bar marks the left-click and dashed chips mark deprioritised options, so a swap list reads at a glance.</p></div>
+   <div><h3>One action bar, one place</h3><p>"+ New swap", "+ Add items" and "+ Hide items" sit in the same spot on every screen, within thumb reach.</p></div>
+   <div><h3>A solid base</h3><p>Safe-area insets, landscape and keyboard handling are done, and the four-size screenshot harness makes layout work testable.</p></div>
+  </div>
+ </div>
+</section>
+
+<section id="problems" class="band alt">
+ <div class="wrap">
+  <h2>The eight problems that matter most</h2>
+  <p class="muted">Merged from the four reports. A tag shows which reviewers raised each one: structure, visual, layout or safety.</p>
+  <div class="find">
+   <div class="rank">1</div><div><h3>You can't see which account you're editing</h3><div class="who"><span class="h">High</span><span>structure</span><span>safety</span><span>layout</span></div><p>Swaps, Bank and Ground never name the open account or say whether it's the game folder or a copy. With 4+ accounts and Push overwriting others, editing the wrong one is easy, and the design spec lists exactly this as an anti-goal.</p></div>
+   <div class="rank">2</div><div><h3>Saving is far away and slow</h3><div class="who"><span class="h">High</span><span>structure</span><span>safety</span><span>layout</span></div><p>Save exists only on the Sync screen, and "1 unsaved" can't be tapped. Getting one changed swap into the game takes about 11 actions and 3 screen switches, and Push sits below the fold on the phone.</p></div>
+   <div class="rank">3</div><div><h3>Easy accidental edits, and no undo</h3><div class="who"><span class="h">High · check on phone</span><span>safety</span><span>structure</span></div><p>A tap on a chip deprioritises it. Delete line, Ground "Remove" and bank Remove act at once. A flick that starts on a bank item probably drags it instead of scrolling. The only way back is Discard, which drops every edit, and "1 unsaved" counts files, so edits 2 to 50 change nothing on screen.</p></div>
+   <div class="rank">4</div><div><h3>The Sync screen is a catch-all</h3><div class="who"><span class="h">High</span><span>all four</span></div><p>It holds the session, accounts (4 rows of buttons each), Pull/Push, a second file list with byte sizes, item list, fonts and menus, herb labels, retention, the log and licences. Four red Delete… buttons are the loudest thing on it, and progress and errors appear at the top while you're working at the bottom.</p></div>
+   <div class="rank">5</div><div><h3>Desktop is a stretched phone</h3><div class="who"><span class="h">High</span><span>layout</span><span>visual</span></div><p>Swaps shows about 5 of 150 lines, the bank grid fills a third of the window with its panel 800 px away, Ground puts "Remove" 1,170 px from its name, and there's no Ctrl+S, Ctrl+F or arrow-key support.</p></div>
+   <div class="rank">6</div><div><h3>Pixel font on data</h3><div class="who"><span class="h">High</span><span>visual</span></div><p>With the real RuneScape fonts installed, almost everything is pixel text: account names, dates, file sizes and dialog text, in long bold lines that are slow to scan just when you choose which accounts to overwrite. Before those fonts are built, the fallback pixel font even makes "6543" read as "6S43".</p></div>
+   <div class="rank">7</div><div><h3>Hierarchy is flat or upside down</h3><div class="who"><span class="m">Medium</span><span>visual</span><span>safety</span></div><p>Three tab rows in two styles (the top level in the plainest type), primary and normal buttons almost alike (1.28:1), control borders at 1.5:1, a weak disabled state, and gold meaning selection, left-click and unsaved all at once. Save is enabled with nothing to save, and Discard is styled as the safe choice.</p></div>
+   <div class="rank">8</div><div><h3>Swap lines lack context</h3><div class="who"><span class="m">Medium</span><span>structure</span><span>visual</span></div><p>Searching "Battlestaff" gives five lines all called "Battlestaff" (deposit, shop, withdraw…). The filter chips and the New swap tabs use two different vocabularies, and each line spends a whole row on its Edit button.</p></div>
+  </div>
+ </div>
+</section>
+
+<section id="desktop" class="band">
+ <div class="wrap">
+  <h2>Mobile vs desktop: adapt the layout, don't redesign it</h2>
+  <p class="lede">You asked whether desktop should look different, or whether that depends on a full redesign. The layout reviewer compared three routes, and the other reviewers reached the same answer independently: an adaptive layout gives desktop most of what a redesign would, at a third of the cost, without touching the phone you use daily.</p>
+  <div class="opts">
+   <div class="optc">
+    <h3>A. One layout, polished</h3>
+    <div class="dk" aria-hidden="true"><div class="win"><i></i><i></i><i></i></div><div style="height:120px;display:flex;justify-content:center;padding:10px"><div style="width:55%;display:flex;flex-direction:column;gap:5px"><div class="search">Search…</div><div class="line"><i class="ico"></i><span class="nm">Avantoe</span><span class="sp"></span><span class="chip lc">Deposit-All</span></div><div class="line"><i class="ico b"></i><span class="nm">Battlestaff</span><span class="sp"></span><span class="chip lc">Buy 50</span></div><div class="line"><i class="ico n"></i><span class="nm">Banker</span><span class="sp"></span><span class="chip lc">Bank</span></div></div></div></div>
+    <p class="small">Cap content at about 960 pt and centre it, add keyboard shortcuts, put Edit inline, and use 48 dp touch targets. Desktop stays a big phone, just a tidier one.</p>
+    <div class="eff">Effort<span><b style="width:25%"></b></span>S</div>
+    <p class="small muted">Right if desktop stays an occasional fallback.</p>
+   </div>
+   <div class="optc rec">
+    <span class="tag">Recommended</span>
+    <h3>B. Adaptive layout</h3>
+    <div class="dk" aria-hidden="true"><div class="win"><i></i><i></i><i></i></div><div class="cols" style="grid-template-columns:28px minmax(0,4fr) minmax(0,3fr);height:120px"><div class="pane" style="padding:5px"><div class="side"><i class="on"></i><i></i><i></i><i></i></div></div><div class="pane"><div class="bgrid"><i style="--c:#7d9b4e"></i><i style="--c:#7a6fb0"></i><i class="e"></i><i style="--c:#c08a4a"></i><i style="--c:#7d9b4e"></i><i class="e"></i><i style="--c:#8a8a8a"></i><i style="--c:#7a6fb0"></i><i class="e"></i><i style="--c:#c08a4a"></i><i style="--c:#7d9b4e"></i><i class="e"></i><i class="e"></i><i style="--c:#7d9b4e"></i><i class="e"></i><i style="--c:#8a8a8a"></i></div></div><div class="pane"><div class="cap">Add items · Bank swaps</div><div class="search">Search items…</div><div class="line"><i class="ico"></i>Ranarr seed</div></div></div></div>
+    <p class="small">Same screens, same code. Three shared size classes (under 600, 600–1023, 1024+). On desktop: list and editor side by side for Swaps; tags, grid and an always-open inspector for Bank; two columns for Sync. On the phone: bottom navigation and full-screen editor pages.</p>
+    <div class="eff">Effort<span><b style="width:55%"></b></span>M</div>
+    <p class="small muted">Ships one screen at a time: Bank (S), then Swaps (M), then Sync (S–M).</p>
+   </div>
+   <div class="optc">
+    <h3>C. Two separate shells</h3>
+    <div class="dk" aria-hidden="true"><div class="win"><i></i><i></i><i></i></div><div class="cols" style="grid-template-columns:70px minmax(0,1fr);height:120px"><div class="pane small" style="font-size:10px"><span class="cap">ACCOUNTS</span><span>▸ Main</span><span>Alt</span><span class="cap">EDIT</span><span>Swaps</span></div><div class="pane"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:3px;font-size:10px"><b class="cap">Target</b><b class="cap">Left-click</b><b class="cap">Others</b><span>Avantoe</span><span>Deposit-All</span><span>—</span><span>Banker</span><span>Bank</span><span>Talk-to</span><span>Battlestaff</span><span>Buy 50</span><span>Buy 1</span></div></div></div></div>
+    <p class="small">A desktop workbench (sidebar, sortable tables, compare two accounts, bulk edit, an undo history) and a task-first phone shell. Every screen exists twice, and the two can drift apart.</p>
+    <div class="eff">Effort<span><b style="width:95%"></b></span>L</div>
+    <p class="small muted">Right only if desktop gets its own users, or the app grows into a multi-account workbench. Even then, start from B's panes.</p>
+   </div>
+  </div>
+
+  <h3 style="margin-top:40px">Route B on the phone</h3>
+  <div class="mockrow">
+   <figure>
+    <div class="ph" aria-hidden="true">
+     <div class="sess"><span class="acct">Test Main · copy ▾</span><span class="sp"></span><span class="pill">● 3</span><span class="btn pri">Save</span></div>
+     <div class="body">
+      <div class="search">Search swaps…</div>
+      <div class="filt"><span class="on">All</span><span>Withdraw</span><span>Deposit</span><span>Shop</span></div>
+      <div class="line"><i class="ico c"></i><span class="nm">Ardougne cloak 4</span><span class="ctx">Worn</span><span class="sp"></span>✎<div style="width:100%"><span class="chip lc">Farm Teleport</span></div></div>
+      <div class="line"><i class="ico b"></i><span class="nm">Battlestaff</span><span class="ctx">Bank · Deposit</span><span class="sp"></span>✎<div style="width:100%"><span class="chip lc">Deposit-All</span> <span class="chip">Deposit-5</span> <span class="chip">Deposit-10</span></div></div>
+      <div class="line"><i class="ico b"></i><span class="nm">Battlestaff</span><span class="ctx">Shop · Buy</span><span class="sp"></span>✎<div style="width:100%"><span class="chip lc">Buy 50</span> <span class="chip">Buy 1</span></div></div>
+      <div class="line"><i class="ico n"></i><span class="nm">Baker</span><span class="ctx">NPC</span><span class="sp"></span>✎<div style="width:100%"><span class="chip lc">Talk-to</span> <span class="chip dp">Trade</span></div></div>
+      <div class="sp"></div>
+      <div class="btn" style="text-align:center;padding:7px">+ New swap</div>
+     </div>
+     <div class="bnav"><span>Accounts</span><span class="on">Swaps</span><span>Bank</span><span>Ground</span></div>
+    </div>
+    <figcaption>Swaps list: context on each line, Edit inline, navigation in thumb reach</figcaption>
+   </figure>
+   <figure>
+    <div class="ph" aria-hidden="true">
+     <div class="sess"><span>←</span><span class="acct">Battlestaff · Bank · Deposit</span><span class="sp"></span><span>⋮</span></div>
+     <div class="body">
+      <div class="cap">The first is the left-click</div>
+      <div class="opt lc">≡ Deposit-All <span class="sp"></span><b>left-click</b></div>
+      <div class="opt">≡ Deposit-5 <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="opt">≡ Deposit-10 <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="opt">≡ Deposit-X <span class="sp"></span><b>⤓ ✕</b></div>
+      <div class="cap">Available</div>
+      <div><span class="chip">Examine</span> <span class="chip dp">+ custom</span></div>
+      <div class="sp"></div>
+      <div class="toast">Removed "Deposit-1"<span class="sp"></span><b>UNDO</b></div>
+      <div class="btn pri" style="text-align:center;padding:7px">Done</div>
+     </div>
+     <div class="bnav"><span>Accounts</span><span class="on">Swaps</span><span>Bank</span><span>Ground</span></div>
+    </div>
+    <figcaption>The editor as a full page; Back closes it; an undo bar instead of confirms</figcaption>
+   </figure>
+   <figure>
+    <div class="ph" aria-hidden="true">
+     <div class="sess"><span class="acct">Test Main · copy ▾</span><span class="sp"></span><span class="pill">● 3</span><span class="btn pri">Save</span></div>
+     <div class="body" style="flex-direction:row;gap:6px">
+      <div class="side"><i class="on"></i><i></i><i></i><i></i><i></i><i style="border-style:dashed"></i></div>
+      <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+       <div><span class="nm" style="font-family:var(--px)">Farming</span> <span class="muted">46 items</span></div>
+       <div class="bgrid"><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i style="--c:#7d9b4e"></i><i style="--c:#b07ad0"></i><i style="--c:#8a8a8a"></i><i style="--c:#c08a4a"></i><i style="--c:#7d9b4e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i style="--c:#e8e0d0"></i><i style="--c:#5fb08a"></i><i style="--c:#6a6a4a"></i><i style="--c:#7a6fb0"></i><i style="--c:#3fa040"></i><i class="e"></i><i class="e"></i><i class="e"></i><i style="--c:#c0a050"></i><i style="--c:#7a2fb0"></i><i style="--c:#3fa040"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i class="e"></i><i style="--c:#9ab040"></i><i style="--c:#9ab040"></i><i class="e"></i><i class="e"></i><i style="--c:#5a6ad0"></i><i style="--c:#d0a030"></i><i style="--c:#c0c8d0"></i><i style="--c:#3fa040"></i></div>
+       <div class="muted" style="font-size:.9em">Tap an item for its swaps · hold for more</div>
+       <div class="sp"></div>
+       <div class="btn" style="text-align:center;padding:7px">+ Add items</div>
+      </div>
+     </div>
+     <div class="bnav"><span>Accounts</span><span>Swaps</span><span class="on">Bank</span><span>Ground</span></div>
+    </div>
+    <figcaption>Bank: empty slots as faint dots, items unboxed like the in-game bank, a hint line</figcaption>
+   </figure>
+  </div>
+ </div>
+</section>
+
+<section id="session" class="band alt">
+ <div class="wrap">
+  <h2>Session &amp; safety: the fixes that help on every screen size</h2>
+  <p class="lede">Problems 1 to 4 aren't about screen size at all. They come from where the session lives. Three proposals fix them, and work on the phone and desktop alike.</p>
+  <div class="mockrow">
+   <figure>
+    <div class="ph old" aria-hidden="true">
+     <div class="tabs"><span class="on">Sync</span><span>Swaps</span><span>Bank</span><span>Ground</span><span class="sp"></span><span style="color:var(--gold)">1 unsaved</span></div>
+     <div class="body">
+      <span class="ttl">OPEN FOR EDITING</span><span>Test Main · u0 copy</span><span>entryswaps.dat <span style="color:var(--ok)">OK</span></span><span>preferences2.dat <span style="color:var(--ok)">OK</span></span><span style="color:var(--gold)">Unsaved: preferences2.dat</span>
+      <div><span class="btn">Save</span> <span class="btn">Discard</span></div>
+      <span>Wwwwwwwww Wwwwww 6789 · u0</span><div><span class="btn">Game folder</span> <span class="btn">Copy in current/</span></div><div><span class="btn">Remove…</span></div><div><span class="btn red">Delete…</span></div>
+      <span>Test Main · u0</span><div><span class="btn">Game folder</span> <span class="btn">Copy in current/</span></div><div><span class="btn">Remove…</span></div><div><span class="btn red">Delete…</span></div>
+      <span>Test Alt · u10</span><div><span class="btn">Game folder</span> <span class="btn">Copy in current/</span></div>
+     </div>
+    </div>
+    <figcaption>Today: Sync on the phone. The red Delete buttons dominate, and Pull/Push is below the fold</figcaption>
+   </figure>
+   <figure>
+    <div class="ph" aria-hidden="true">
+     <div class="sess"><span class="acct">Test Main · Personal · copy</span><span class="sp"></span><span class="pill">● 3</span><span class="btn pri">Save</span></div>
+     <div class="body">
+      <div class="card"><div class="hd"><span class="cap">This phone</span><span class="sp"></span><span class="btn">Pull</span><span class="btn">Push…</span></div><span class="muted" style="font-size:.9em">Last pull 10:42</span></div>
+      <div class="card" style="box-shadow:inset 0 0 0 1px var(--gold)"><div class="hd"><span class="nm">Test Main</span><span class="ctx">Personal</span><span class="sp"></span>⋯</div><span class="muted" style="font-size:.9em">Editing the copy · game ✓ copy ✓</span><div><span class="btn">Edit live</span> <span class="btn pri">Edit copy</span></div></div>
+      <div class="card"><div class="hd"><span class="nm">Wwwwwwwww Wwwww 6789</span><span class="sp"></span>⋯</div><span class="muted" style="font-size:.9em">Personal · game ✓ copy ⚠ older</span><div><span class="btn">Edit live</span> <span class="btn">Edit copy</span></div></div>
+      <div class="card"><div class="hd"><span class="nm">Test Alt</span><span class="ctx">Work</span><span class="sp"></span>⋯</div><div><span class="btn">Edit live</span> <span class="btn">Edit copy</span></div></div>
+      <div class="sp"></div>
+      <div class="toast">✓ Pulled 4 accounts<span class="sp"></span><b>Details</b></div>
+     </div>
+     <div class="bnav"><span class="on">Accounts</span><span>Swaps</span><span>Bank</span><span>Ground</span><span>⚙</span></div>
+    </div>
+    <figcaption>Proposed: one card per account, rare actions behind ⋯, Pull/Push on top, results as a toast</figcaption>
+   </figure>
+   <div>
+    <div class="steps">
+     <div class="optc"><h3>Session bar</h3><p class="small">On every screen: the open account (tap it to switch), a count of <em>changes</em> rather than files, Undo and Save. Save without a confirm for a copy, and with one for a live game-folder save. A job strip shows progress and errors where you are; results come as toasts.</p><div class="eff">Effort<span><b style="width:40%"></b></span>S–M</div><p class="small muted">Fixes 1, 2 and part of 4. Cuts the edit-to-game path from about 11 actions to about 6.</p></div>
+     <div class="optc"><h3>Undo and touch-safe gestures</h3><p class="small">Keep about 50 snapshots per session; Delete line, Remove and chip taps become undoable with a 5-second undo bar. Keep confirms only for writes to disk or the game. On touch, start a drag only after a 250 ms hold so flicks scroll. Back closes the innermost mode first.</p><div class="eff">Effort<span><b style="width:55%"></b></span>M</div><p class="small muted">Fixes 3. There are only three places in the code where edits are written, so undo is contained.</p></div>
+     <div class="optc"><h3>Accounts home + Settings</h3><p class="small">Split Sync into an Accounts home (cards, Pull/Push, backups with "Restore to the game") and a Settings page (item list, fonts, menus, herb labels, retention, log, licences). Plain words: "Edit live" and "Edit copy" instead of "Game folder" and "Copy in current/", "Personal" and "Work" instead of u0 and u10.</p><div class="eff">Effort<span><b style="width:55%"></b></span>M</div><p class="small muted">Fixes 4. The sections are already separate functions; mostly they move.</p></div>
+    </div>
+   </div>
+  </div>
+  <div class="optc" style="margin-top:26px">
+   <h3>A bigger idea that needs your call: live-first editing</h3>
+   <p class="small">The structure reviewer suggests making the game files the default thing you edit, with Save writing to the game (after a backup, and only with the game closed). The copy in <code>current/</code> would become a snapshot and the PC transfer folder; Push would become "Copy these settings to other accounts…". It matches how you use the phone, but it changes behaviour, removes "edit offline, push later" as the main path, and touches the sync jobs and many tests.</p>
+   <div class="eff">Effort<span><b style="width:95%"></b></span>L · needs a design spec first</div>
+  </div>
+ </div>
+</section>
+
+<section id="look" class="band">
+ <div class="wrap">
+  <h2>Visual direction: refine the RuneScape look</h2>
+  <p class="lede">The visual reviewer drew three directions. Recommended: A now, plus one rule from C. Use the pixel font for game words and app chrome (tabs, buttons, swap options, tag names) and a readable sans for data and prose (account names, numbers, paths, dialog text).</p>
+  <div class="grid3">
+   <div class="dir" style="background:#1f1914;border-color:var(--gold)">
+    <span class="tag">Recommended</span>
+    <h3>A. Refined RuneScape</h3>
+    <div class="sw"><i style="background:#181410"></i><i style="background:#5a3d1c"></i><i style="background:#cf8a3e"></i><i style="background:#e0b04a"></i><i style="background:#7a6a52"></i></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><span class="btn pri" style="font-size:14px">Save</span><span class="btn" style="font-size:14px">Discard</span><span class="pill" style="font-size:13px">● 3 changes</span></div>
+    <p class="small">The same brown and gold, but a real primary fill, control borders above 3:1, one amber for "unsaved", spacing on a 4-pt scale, sentence-case section titles and account cards. Effort S–M, mostly in <code>theme.rs</code> and <code>widgets.rs</code>.</p>
+   </div>
+   <div class="dir" style="background:#2b2621">
+    <h3>B. Game interface</h3>
+    <div class="sw"><i style="background:#2b2621"></i><i style="background:#4a4136"></i><i style="background:#ff981f"></i><i style="background:#ffff00"></i><i style="background:#3e3529"></i></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><span style="font:600 15px var(--px);color:#ff981f;border:2px solid;border-color:#4a4136 #1a1714 #1a1714 #4a4136;padding:3px 10px;background:#3e3529">Save</span><span style="font:15px var(--px);color:#ffff00">46</span></div>
+    <p class="small">Stone windows with bevels, orange titles, a true in-game bank. The strongest identity, but noisy on the form-heavy Sync screen and a new painter for every component. Effort M–L. Best used as a skin for the Bank screen only.</p>
+   </div>
+   <div class="dir" style="background:#202226">
+    <h3>C. Modern dark, RS accents</h3>
+    <div class="sw"><i style="background:#17181a"></i><i style="background:#2a2d32"></i><i style="background:#d9a441"></i><i style="background:#8cc274"></i><i style="background:#e6795f"></i></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap"><span style="font:500 14px var(--sans);background:#d9a441;color:#17181a;padding:4px 12px;border-radius:4px">Save</span><span style="font:14px var(--px);color:#d9a441;border-left:3px solid #d9a441;padding-left:6px">Deposit-All</span></div>
+    <p class="small">A calm, neutral tool where only game content looks like the game. Best legibility and the most desktop-like, but it gives up some of the RuneScape mood you want. Effort M.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section id="roadmap" class="band alt">
+ <div class="wrap">
+  <h2>Suggested order: biggest win per hour first</h2>
+  <div class="steps">
+   <div class="step"><div><strong>1. Quick wins</strong><div class="small muted">Save disabled when nothing changed; "Can't save" disables the button; Ctrl+S / Ctrl+F; Pull/Push above the accounts on the phone; errors beside their cause; named repeat buttons; focus rings; 48 dp targets</div></div><div class="bar"><b style="width:20%"></b></div><div class="e">S</div></div>
+   <div class="step"><div><strong>2. Session bar and swap context labels</strong><div class="small muted">Account, changes and Save on every screen; "Bank · Deposit" on each line; one vocabulary for filters and New swap</div></div><div class="bar"><b style="width:40%"></b></div><div class="e">S–M</div></div>
+   <div class="step"><div><strong>3. Undo and touch-safe drags</strong><div class="small muted">First check on your phone whether flicking the bank grid moves items</div></div><div class="bar"><b style="width:55%"></b></div><div class="e">M</div></div>
+   <div class="step"><div><strong>4. Accounts home + Settings</strong><div class="small muted">Account cards with ⋯, plain wording, restore straight to the game</div></div><div class="bar"><b style="width:55%"></b></div><div class="e">M</div></div>
+   <div class="step"><div><strong>5. Visual pass: refined RuneScape</strong><div class="small muted">Type roles, button weights, spacing scale, unboxed bank grid</div></div><div class="bar"><b style="width:40%"></b></div><div class="e">S–M</div></div>
+   <div class="step"><div><strong>6. Adaptive desktop</strong><div class="small muted">Bank inspector (S), then Swaps list and editor (M), then two-column Sync (S–M); bottom nav on the phone</div></div><div class="bar"><b style="width:65%"></b></div><div class="e">M</div></div>
+   <div class="step"><div><strong>Later, if wanted</strong><div class="small muted">Live-first editing; multi-select in the bank grid; compare and copy settings between accounts</div></div><div class="bar"><b style="width:95%"></b></div><div class="e">L</div></div>
+  </div>
+ </div>
+</section>
+
+<section id="decide" class="band">
+ <div class="wrap">
+  <h2>Four decisions to make</h2>
+  <div class="dec">
+   <div><strong>Layout route.</strong> B, the adaptive layout, is recommended. A is right if desktop stays a rare fallback; C only if desktop gets its own users.</div>
+   <div><strong>Visual direction.</strong> A, refined RuneScape with the pixel-for-game-words rule, is recommended; B as an optional Bank skin.</div>
+   <div><strong>Live-first editing.</strong> Yes, no, or later? It's the one proposal that changes how saving and pushing behave.</div>
+   <div><strong>A check on your phone.</strong> Flick the bank grid starting on an item: does it scroll, or does the item move? If it moves, undo and touch-safe drags jump to the front of the queue.</div>
+  </div>
+  <p class="muted small" style="margin-top:24px">Each step would go through the usual process: a short design doc, a plan, then implementation with review, and screenshots at all four sizes before and after.</p>
+ </div>
+</section>
+
+</body>
+</html>
