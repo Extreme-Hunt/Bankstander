@@ -318,7 +318,7 @@ pub fn item_slot(ui: &mut Ui, size: f32, selected: bool, paint: impl FnOnce(&Pai
 
 /// Between a slot's edge and what is painted in it: 3 pt, kept off the scale (it is the
 /// sprite's breathing room in a 36 pt slot, as in the bank grid's cells).
-const SLOT_INSET: f32 = 3.0;
+pub const SLOT_INSET: f32 = 3.0;
 
 /// Paints an [`item_slot`] into `rect` (for slots placed by the caller, such as the
 /// cells of a grid whose hit areas touch, so each may be under [`min_touch`]).
@@ -331,27 +331,35 @@ pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, selected: bool, paint
     paint(&painter, rect.shrink(SLOT_INSET));
 }
 
-/// A bank cell's item, bare as in the game's bank: a box only while `hovered` (or the
-/// drop target) or `selected`; `paint` draws into the whole cell (room for a sprite at
-/// 2x in a 72 px cell).
-pub fn paint_bare_item(ui: &Ui, rect: Rect, hovered: bool, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
+/// A sunken cell, as in RS3's bank: [`theme::SLOT_FILL`] with a 1 px
+/// [`theme::SLOT_SHADE`] edge along the top and left and a 1 px [`theme::SLOT_LIGHT`]
+/// edge along the bottom and right, on whole pixels.
+pub fn paint_sunken(painter: &Painter, rect: Rect) {
+    let ppp = painter.pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let r = Rect::from_min_max(egui::pos2(snap(rect.left()), snap(rect.top())), egui::pos2(snap(rect.right()), snap(rect.bottom())));
+    let px = 1.0 / ppp;
+    painter.rect_filled(r, 0.0, theme::SLOT_FILL);
+    let strip = |x0: f32, y0: f32, x1: f32, y1: f32, c| painter.rect_filled(Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)), 0.0, c);
+    strip(r.left(), r.top(), r.right(), r.top() + px, theme::SLOT_SHADE);
+    strip(r.left(), r.top(), r.left() + px, r.bottom(), theme::SLOT_SHADE);
+    strip(r.left(), r.bottom() - px, r.right(), r.bottom(), theme::SLOT_LIGHT);
+    strip(r.right() - px, r.top(), r.right(), r.bottom(), theme::SLOT_LIGHT);
+}
+
+/// A bank cell or tag tab: a sunken cell, with a box on top while `hovered` (or the drop
+/// target) or `selected`; `paint` draws the item into the whole cell (room for a sprite
+/// at 2x in a 72 px cell).
+pub fn paint_bank_cell(ui: &Ui, rect: Rect, hovered: bool, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    paint_sunken(&painter, rect);
     if hovered || selected {
         paint_slot(&painter, rect, hovered, selected);
     }
     paint(&painter, rect);
-}
-
-/// An empty bank cell: a faint dot at its centre, or a box while it is the drop target.
-pub fn paint_empty_cell(painter: &Painter, rect: Rect, drop_target: bool) {
-    if drop_target {
-        paint_slot(painter, rect, true, false);
-    } else {
-        painter.circle_filled(rect.center(), 1.5, theme::BORDER);
-    }
 }
 
 /// A 1 px dashed edge just inside `rect` (a hidden chip, the bank's new-tag slot).

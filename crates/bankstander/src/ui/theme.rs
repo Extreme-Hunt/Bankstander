@@ -13,6 +13,12 @@ pub const BG: Color32 = Color32::from_rgb(0x18, 0x14, 0x10);
 pub const PANEL: Color32 = Color32::from_rgb(0x22, 0x1c, 0x14);
 pub const BAR: Color32 = Color32::from_rgb(0x2a, 0x22, 0x1a);
 pub const INSET: Color32 = Color32::from_rgb(0x0c, 0x0a, 0x06);
+// The bank's sunken cells (grid and tag strip), as in RS3's bank: a fill a little darker
+// than PANEL, a dark top/left edge and a light bottom/right one.
+pub const SLOT_FILL: Color32 = Color32::from_rgb(0x19, 0x14, 0x0e);
+pub const SLOT_SHADE: Color32 = Color32::from_rgb(0x0a, 0x08, 0x05);
+/// 1.8:1 on PANEL: the cell's visible outline.
+pub const SLOT_LIGHT: Color32 = Color32::from_rgb(0x52, 0x45, 0x34);
 // Edges and hover.
 /// Passive frames (panels, cards, dividers).
 pub const BORDER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x28);
@@ -362,6 +368,21 @@ mod tests {
         for fill in [HOVER_FILL, SELECTED_FILL] {
             assert!(contrast(MUTED, fill) < 4.5, "why muted_on exists");
             assert!(contrast(muted_on(true), fill) >= 4.5, "{fill:?}");
+        }
+    }
+
+    /// The bank's sunken cells: a fill a little darker than the panel, a dark top/left
+    /// edge and a light bottom/right one. On the panel this dark, no darker edge can
+    /// reach 1.5:1 (black is 1.24:1), so the light edge carries the cell's outline. The
+    /// gold selection box stays well apart from all three.
+    #[test]
+    fn slot_cells_read_on_the_panel() {
+        let lum = |c: Color32| contrast(c, Color32::BLACK);
+        assert!(lum(SLOT_SHADE) < lum(SLOT_FILL) && lum(SLOT_FILL) < lum(PANEL), "sunken: darker than the panel, its shade darker still");
+        assert!(contrast(SLOT_LIGHT, PANEL) >= 1.5, "{}", contrast(SLOT_LIGHT, PANEL));
+        assert!(contrast(SLOT_LIGHT, SLOT_SHADE) >= 2.0, "a visible bevel");
+        for c in [SLOT_FILL, SLOT_SHADE, SLOT_LIGHT] {
+            assert!(contrast(GOLD, c) >= 3.0, "{c:?}");
         }
     }
 

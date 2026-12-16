@@ -316,31 +316,57 @@ pub(super) fn flat_shapes(h: &AppHarness) -> Vec<egui::Shape> {
     out
 }
 
-/// The (fill, edge) of every box painted exactly over grid cell (`c`, `r`).
+/// The (fill, edge) of every edged box painted exactly over grid cell (`c`, `r`): a
+/// hover, drop-target or selection box (the sunken cell under it has no stroke).
 fn boxes_on(h: &AppHarness, c: i32, r: i32) -> Vec<(egui::Color32, egui::Color32)> {
     let cell = bank(h).cell_rect_for_test(c, r);
     flat_shapes(h)
         .into_iter()
         .filter_map(|s| match s {
-            egui::Shape::Rect(r) if r.rect == cell => Some((r.fill, r.stroke.color)),
+            egui::Shape::Rect(r) if r.rect == cell && r.stroke.width > 0.0 => Some((r.fill, r.stroke.color)),
             _ => None,
         })
         .collect()
 }
 
-/// An empty cell is a faint dot, not a box, as in the game's bank; the cell an item is
-/// dragged over still shows a box.
+/// Whether `rect` is drawn as a sunken cell: a SLOT_FILL square over it, a 1 px
+/// SLOT_SHADE edge along its top and left and a 1 px SLOT_LIGHT edge along its bottom
+/// and right (each a thin filled rect on the edge).
+pub(super) fn is_sunken(h: &AppHarness, rect: egui::Rect) -> bool {
+    let px = 1.0 / h.ctx.pixels_per_point();
+    let near = |a: f32, b: f32| (a - b).abs() <= px;
+    let rects: Vec<egui::epaint::RectShape> = flat_shapes(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.stroke.width == 0.0 && rect.expand(px).contains_rect(r.rect) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let has = |color: egui::Color32, f: &dyn Fn(egui::Rect) -> bool| rects.iter().any(|r| r.fill == color && f(r.rect));
+    let thin_h = |r: egui::Rect| near(r.height(), px) && near(r.width(), rect.width());
+    let thin_v = |r: egui::Rect| near(r.width(), px) && near(r.height(), rect.height());
+    has(theme::SLOT_FILL, &|r| near(r.left(), rect.left()) && near(r.right(), rect.right()) && near(r.top(), rect.top()) && near(r.bottom(), rect.bottom()))
+        && has(theme::SLOT_SHADE, &|r| thin_h(r) && near(r.top(), rect.top()))
+        && has(theme::SLOT_SHADE, &|r| thin_v(r) && near(r.left(), rect.left()))
+        && has(theme::SLOT_LIGHT, &|r| thin_h(r) && near(r.bottom(), rect.bottom()))
+        && has(theme::SLOT_LIGHT, &|r| thin_v(r) && near(r.right(), rect.right()))
+}
+
+/// Every cell, empty or holding an item, is the same sunken cell (no dots); the cell an
+/// item is dragged over shows the drop-target box on top.
 #[test]
-fn empty_cells_are_dots() {
-    let mut h = bank_harness("bank-empty-dots", vec2(1000.0, 720.0));
+fn empty_and_filled_cells_are_the_same_sunken_cell() {
+    let mut h = bank_harness("bank-sunken-cells", vec2(1000.0, 720.0));
     wait_sync_idle(&mut h);
     to_bank(&mut h);
     h.remove_cursor();
     h.run_steps(2);
     let (c, r) = bank(&h).state().unwrap().first_free_cell();
     let centre = bank(&h).cell_center_for_test(c, r);
-    let dot = flat_shapes(&h).into_iter().any(|s| matches!(s, egui::Shape::Circle(d) if d.center == centre && d.radius == 1.5 && d.fill == theme::BORDER));
-    assert!(dot, "a dot at the empty cell's centre");
+    assert!(is_sunken(&h, bank(&h).cell_rect_for_test(c, r)), "the empty cell");
+    let first = tags(&h)[0].items[0].clone();
+    assert!(is_sunken(&h, bank(&h).cell_rect_for_test(first.col, first.row)), "a filled cell");
+    assert!(!flat_shapes(&h).into_iter().any(|s| matches!(s, egui::Shape::Circle(_))), "no dots");
     assert_eq!(boxes_on(&h, c, r), [], "no box");
     // Dragged over, it is the drop target: a box.
     let it = tags(&h)[0].items[0].clone();
@@ -406,6 +432,24 @@ fn new_tag_slot_has_a_dashed_edge() {
     assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == open && r.stroke.color == theme::GOLD)), "the open tag's gold box");
 }
 
+/// The tag strip's tabs are sunken cells like the grid's; the open one has its gold box
+/// on top.
+#[test]
+fn tag_tabs_are_sunken_cells() {
+    let mut h = bank_harness("bank-sunken-tabs", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    let t = tags(&h);
+    assert!(t.len() >= 2, "a closed tag to look at");
+    let tab = |h: &AppHarness, i: usize| points(h, h.get_all_by_label(t[i].name.trim_end()).next().unwrap().rect());
+    assert!(is_sunken(&h, tab(&h, 1)), "a closed tag");
+    assert!(is_sunken(&h, tab(&h, 0)), "the open tag, under its box");
+    let open = tab(&h, 0);
+    assert!(flat_shapes(&h).iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == open && r.stroke.color == theme::GOLD)), "its gold box");
+}
+
 /// On a wide desktop window the cells grow to 77 pt, room for a sprite at 2x.
 #[test]
 fn wide_window_cells_fit_double_sprites() {
@@ -431,8 +475,8 @@ fn wide_window_cells_fit_double_sprites() {
     assert_eq!(images[0].size(), vec2(72.0, 64.0));
 }
 
-/// An item sits bare in its cell; a box only while hovered, and the selected one keeps
-/// its gold box.
+/// An item sits in its sunken cell; a box on top only while hovered, and the selected one
+/// keeps its gold box.
 #[test]
 fn items_are_unboxed_until_hovered() {
     let mut h = bank_harness("bank-unboxed", vec2(1000.0, 720.0));

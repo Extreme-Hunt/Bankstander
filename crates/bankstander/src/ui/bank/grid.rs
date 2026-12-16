@@ -38,9 +38,9 @@ impl BankView {
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
                 rects.push(rect);
                 let hovered = resp.hovered() || (target == Some(i) && dragged != Some(i));
-                widgets::paint_item_slot(ui, rect, hovered, i == st.open, |p, r| {
+                widgets::paint_bank_cell(ui, rect, hovered, i == st.open, |p, r| {
                     if dragged != Some(i) {
-                        items.paint(ui.ctx(), p, r, t.icon);
+                        items.paint(ui.ctx(), p, r.shrink(widgets::SLOT_INSET), t.icon);
                     }
                 });
                 if let Some(k) = widgets::choose_option_on_release(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
@@ -167,7 +167,7 @@ impl BankView {
             for r in shown.clone() {
                 for c in 0..GRID_COLS {
                     if !taken.contains(&(c, r)) {
-                        widgets::paint_empty_cell(ui.painter(), grid.cell_rect(c, r), drop_cell == Some((c, r)));
+                        widgets::paint_bank_cell(ui, grid.cell_rect(c, r), drop_cell == Some((c, r)), false, |_, _| {});
                     }
                 }
             }
@@ -183,7 +183,7 @@ impl BankView {
                 let label = items.label(it.id);
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
                 let hovered = resp.hovered() || drop_cell == Some((c, r));
-                widgets::paint_bare_item(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
+                widgets::paint_bank_cell(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
                     if dragged != Some(idx) {
                         items.paint(ui.ctx(), p, cell, it.id);
                     }
