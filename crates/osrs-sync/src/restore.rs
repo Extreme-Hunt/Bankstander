@@ -279,18 +279,4 @@ pub(crate) mod tests {
         assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
         assert_eq!(game(&fs), before, "the game is untouched");
     }
-
-    #[test]
-    fn game_set_of_picks_round_one() {
-        let (fs, l) = seeded();
-        // A save's game files (round 1) and its copy (round 2), and another time's set.
-        put_set(&fs, &a(), "20261201_120000Z", "game");
-        put_set(&fs, &a(), "20261201_120000Z_2", "copy");
-        put_set(&fs, &a(), "20261202_120000Z", "other");
-        let sets = crate::backup::list_backups(&fs, &l, &a());
-        let got = crate::backup::game_set_of(&sets, at("20261201_120000Z")).expect("the set");
-        assert_eq!((got.at, got.round), (at("20261201_120000Z"), 1));
-        assert_eq!(fs.get(&got.files[0].1.to_string_lossy().replace('\\', "/")).unwrap(), bytes("game", &a(), got.files[0].0));
-        assert!(crate::backup::game_set_of(&sets, at("20261203_120000Z")).is_none());
-    }
 }

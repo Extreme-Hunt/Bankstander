@@ -279,12 +279,23 @@ impl Session {
 
     /// The files whose bytes on disk now differ from what this session read (or that
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
-    /// never makes a reload.
+    /// never makes a reload; so does one that looks mid-write (cut short, say: the game
+    /// or a restore is writing it), so the next check reads it again once written.
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
         FileKind::ALL
             .into_iter()
-            .filter(|k| matches!(read(fs, l, &self.source, *k), Ok(now) if now.as_ref() != self.original.get(k)))
+            .filter(|&k| match read(fs, l, &self.source, k) {
+                Ok(Some(now)) => Some(&now) != self.original.get(&k) && osrs_sync::looks_damaged(k, &now).is_none(),
+                Ok(None) => self.original.contains_key(&k),
+                Err(_) => false,
+            })
             .collect()
+    }
+
+    /// The files `other`, a read of the same files, read differently from this session
+    /// (bytes, or which are there).
+    pub fn kinds_differing(&self, other: &Session) -> Vec<FileKind> {
+        FileKind::ALL.into_iter().filter(|k| self.original.get(k) != other.original.get(k)).collect()
     }
 
     /// Reads just `kinds` again (model, original and baseline), dropping their edits and
@@ -552,6 +563,26 @@ mod tests {
             fs.put(&cur_file(k), b);
         }
         (fs, l)
+    }
+
+    /// A game file that looks mid-write (cut short) is not a change: nothing is reloaded
+    /// from it, and the next check reads it again.
+    #[test]
+    fn changed_on_disk_skips_a_file_that_looks_mid_write() {
+        let (fs, l) = seeded(PREFS);
+        let s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let swaps = game_file(&l, FileKind::EntrySwaps);
+        let cut = &SWAPS[..SWAPS.len() - 1];
+        assert!(!cut.ends_with(b"\n"));
+        fs.put(&swaps, cut);
+        let prefs = game_file(&l, FileKind::Preferences2);
+        fs.put(&prefs, &PREFS[..PREFS.len() / 2]);
+        assert_eq!(s.changed_on_disk(&fs, &l), Vec::<FileKind>::new(), "both look mid-write");
+        // Written whole: a change.
+        let mut whole = SWAPS.to_vec();
+        whole.extend_from_slice(b"Zz new,Drop,Use\n");
+        fs.put(&swaps, &whole);
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::EntrySwaps]);
     }
 
     fn new_line() -> SwapLine {

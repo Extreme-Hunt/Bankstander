@@ -185,6 +185,17 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     assert!(draft(&h).is_none());
 }
 
+/// A restored draft of an account's game files makes that account the one the next start
+/// opens, as opening it does.
+#[test]
+fn restoring_a_draft_remembers_its_account() {
+    let (mut h, _fs, _l, _d) = restart_with_draft("draft-last-account", |_, _| {});
+    assert_eq!(app(&h).sync.last_account(), None, "none remembered before");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).sync.last_account(), Some(&AccountId::fixture(Place::U0)));
+}
+
 #[test]
 fn start_up_says_when_the_source_changed_since() {
     let (mut h, fs, l, d) = restart_with_draft("draft-changed", |fs, l| {

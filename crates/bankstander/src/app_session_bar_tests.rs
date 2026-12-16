@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, copy_to, more, phone_on, press_last, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, dismiss_toasts, more, phone_on, press_last, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -672,4 +672,190 @@ fn save_first_then_open_asks_when_the_game_changed_the_file() {
     assert_eq!(open_source(&h), alt, "opened after the save");
     assert_ne!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "saved over it");
     assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
+}
+
+// ---- Final review fixes (UX step 2) ---------------------------------------------------
+
+/// The save toast's "Restore" pressed while a job runs (the read after every save, say) is
+/// kept and done once nothing runs.
+#[test]
+fn toast_restore_pressed_while_busy_runs_once_idle() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-busy", fs, l);
+    open_main_game(&mut h);
+    edit_and_save(&mut h);
+    let hold = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    h.run_steps(1);
+    press_button(&mut h, "Restore");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Restore Test Main").is_none(), "nothing asked while busy");
+    drop(hold);
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Restore Test Main · Personal's files from ").is_some(), "asked once idle");
+}
+
+/// Discard on the change sheet drops the edits and stays on the screen it was pressed on.
+#[test]
+fn discard_from_the_sheet_stays_on_the_screen() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-discard-stays", fs, l);
+    open_main_game(&mut h);
+    h.state_mut().as_mut().unwrap().screen = Screen::Bank;
+    h.run_steps(2);
+    edit(&mut h);
+    discard_changes(&mut h);
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "discarded");
+    assert_eq!(app(&h).screen, Screen::Bank, "still on Bank");
+}
+
+/// Coming back after the game wrote only its settings file reloads that file, and keeps a
+/// New swap dialog being filled in (its file didn't change).
+#[test]
+fn quiet_reload_of_settings_keeps_the_new_swap_dialog() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-reload-keeps-form", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
+    h.run_steps(2);
+    super::bank_tests::tap_on(&mut h, "+ New swap", PointerButton::Primary);
+    h.run_steps(3);
+    super::add_tests::dialog_type(&mut h, crate::ui::swaps::ADD_TITLE, "ranarr");
+    assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_some(), "the dialog is open");
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let mut played = osrs_formats::Prefs::parse(&fs.get(&prefs).unwrap()).unwrap();
+    played.hidden_ground_items_mut().push("Played item".into());
+    fs.put(&prefs, &played.to_bytes().unwrap());
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.sync.check_disk(&ctx, &mut a.ws, false);
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "reloaded");
+    assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_some(), "the New swap dialog stays");
+}
+
+/// A focus-return check while a confirm is open waits for it to close (a job started under
+/// it would be replaced by the confirm's own).
+#[test]
+fn return_check_waits_for_an_open_confirm() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-return-waits", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let mut played = osrs_formats::Prefs::parse(&fs.get(&prefs).unwrap()).unwrap();
+    played.hidden_ground_items_mut().push("Played item".into());
+    fs.put(&prefs, &played.to_bytes().unwrap());
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    let ws = a.ws.clone();
+    a.sync.ask_discard(&ws);
+    a.sync.check_disk(&ctx, &mut a.ws, false);
+    assert!(!app(&h).sync.busy_for_test(), "not under the confirm");
+    h.run_steps(2);
+    assert!(!app(&h).sync.busy_for_test(), "still waiting");
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "checked once the confirm closed");
+    assert_eq!(s.changes(), 1, "the swaps edit is kept");
+}
+
+/// "Discard and restore" whose restore fails keeps the edits: the user expected a restore.
+#[test]
+fn discard_and_restore_keeps_edits_when_the_restore_fails() {
+    let (mut h, fs, l, _) = two_saves_then_backups("bar-restore-fails-keeps");
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    edit(&mut h);
+    more(&mut h, "Test Main · Personal", "Backups…");
+    wait_idle(&mut h);
+    let oldest = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &oldest);
+    h.run_steps(3);
+    fs.fail_writes_under(&game_file(&l, FileKind::EntrySwaps));
+    press_last(&mut h, "Discard and restore");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Restored Test Main").is_none(), "it failed");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
+}
+
+/// The save toast's Restore restores that save's own backup, also when the same second
+/// already had backups (another save, a Retry): its round is the save's, not round 1.
+#[test]
+fn toast_restore_uses_the_saves_own_backup() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-own-round", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    // Round 1 of the next seconds is taken by other backups.
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    let start = chrono::Utc::now();
+    for s in -2..20 {
+        let t = (start + chrono::Duration::seconds(s)).format("%Y%m%d_%H%M%S");
+        fs.put(&format!("{dir}/entryswaps_{t}Z.dat"), b"1\nplanted\n");
+    }
+    edit_and_save(&mut h);
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the file as it was before the save");
+}
+
+/// "Save first" whose save ends with edits made meanwhile drops what it was for, and
+/// says so.
+#[test]
+fn save_first_says_when_it_does_not_go_on() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-first-dropped", fs, l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    let ws = a.ws.clone();
+    a.sync.save_then_open_for_test(&ctx, &ws, SaveTarget::Game(AccountId::fixture(Place::U10)), l);
+    edit(&mut h);
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()), "not opened");
+    assert!(h.query_by_label("Not opened: edits were made while saving").is_some(), "the toast says so");
+}
+
+/// Settings has no session bar.
+#[test]
+fn settings_has_no_session_bar() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-settings", fs, l);
+    open_main_game(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the bar on Accounts");
+    to_settings(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_none(), "no account chip");
+    assert!(h.query_by_role_and_label(Role::Button, "Save").is_none(), "no Save");
+}
+
+/// A save that wrote some files and failed on others: the files it wrote are what was
+/// read now, so the next Save doesn't take them for the game's changes.
+#[test]
+fn a_partly_failed_save_is_not_taken_for_a_game_change() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-partial-save", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
+        s.note_edit(Area::GroundItems);
+    }
+    fs.fail_writes_under(&game_file(&l, FileKind::Preferences2));
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Saved to the game").is_none(), "it failed");
+    dismiss_toasts(&mut h);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("The game changed entryswaps.dat").is_none(), "its own write is not the game's");
 }

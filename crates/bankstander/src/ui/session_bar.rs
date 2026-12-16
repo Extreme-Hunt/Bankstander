@@ -1,7 +1,6 @@
 //! The session bar under the screen tabs (the open account, its change count and Save),
 //! the change sheet behind the count, the job strip and toasts.
 
-use chrono::{DateTime, Utc};
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Id, Margin, RichText, Stroke};
 use osrs_sync::AccountId;
 
@@ -121,8 +120,9 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, label: &str) {
 /// What a toast's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToastAction {
-    /// Restore the game files' backup of the save made `at` (asks first).
-    RestoreSave { account: AccountId, at: DateTime<Utc> },
+    /// Restore `backups`, a save's own backups of the game files it wrote over (asks
+    /// first).
+    RestoreSave { account: AccountId, backups: Vec<std::path::PathBuf> },
     ForceClose,
     RetrySave,
     /// Show the Results log.

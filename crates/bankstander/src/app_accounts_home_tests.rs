@@ -158,6 +158,38 @@ fn no_accounts_found_offers_refresh() {
     assert!(h.query_by_role_and_label(Role::Button, "Refresh").is_some());
 }
 
+/// Desktop on a computer without the PC client: Accounts says so and points to "Open
+/// folder…" in Settings; with the client there and no accounts yet, it says to log in.
+#[test]
+fn desktop_without_pc_client_points_to_open_folder() {
+    const NO_CLIENT: &str = "No PC client found on this computer. To edit a folder of game files, use Open folder… in Settings.";
+    let desktop = |tag: &str, fs: MemFs, pc_users: Option<&str>| {
+        let mut h = harness(tag, vec2(1000.0, 720.0));
+        let ctx = h.ctx.clone();
+        let mut l = Layout::windows_default("/s".into());
+        l.pc_users = pc_users.map(Into::into);
+        let a = h.state_mut().as_mut().unwrap();
+        a.sync.use_fs_for_test(Arc::new(fs), l);
+        a.sync.refresh_accounts(&ctx);
+        wait_idle(&mut h);
+        h
+    };
+    for (tag, pc_users) in [("home-no-pc-none", None), ("home-no-pc-missing", Some("/pc/users"))] {
+        let mut h = desktop(tag, MemFs::new(), pc_users);
+        assert!(shown(&h, NO_CLIENT), "{tag}");
+        assert!(!shown(&h, "No accounts found yet: log in to the game once, then Refresh."), "{tag}");
+        press_button(&mut h, "Open Settings");
+        h.run_steps(2);
+        assert_eq!(app(&h).screen, Screen::Settings, "{tag}");
+        assert!(h.query_by_role_and_label(Role::Button, "Open folder…").is_some(), "{tag}");
+    }
+    let fs = MemFs::new();
+    fs.mkdir("/pc/users");
+    let h = desktop("home-pc-empty", fs, Some("/pc/users"));
+    assert!(shown(&h, "No accounts found yet: log in to the game once, then Refresh."));
+    assert!(!shown(&h, NO_CLIENT));
+}
+
 #[test]
 fn back_from_settings_goes_to_accounts() {
     let (fs, l) = accounts_fs();

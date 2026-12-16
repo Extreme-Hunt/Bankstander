@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use osrs_items::ItemDb;
+use osrs_sync::FileKind;
 use osrs_menus::MenuIndex;
 
 use crate::drafts::{self, Keeper, Offer};
@@ -385,9 +386,20 @@ impl App {
 
     /// Re-reads the tags after a session was opened, saved or reloaded.
     fn session_changed(&mut self) {
-        self.bank.reload(self.ws.as_ref().map(|w| &w.session));
-        self.swaps_view.reset();
-        self.ground.reset();
+        self.kinds_reloaded(&FileKind::ALL);
+    }
+
+    /// The open session's files of `kinds` were read again: the views of those files
+    /// start afresh (the bank and ground items are the settings file's, the swaps the
+    /// swaps files'); the others keep what is under way.
+    fn kinds_reloaded(&mut self, kinds: &[FileKind]) {
+        if kinds.contains(&FileKind::Preferences2) {
+            self.bank.reload(self.ws.as_ref().map(|w| &w.session));
+            self.ground.reset();
+        }
+        if kinds.iter().any(|k| matches!(k, FileKind::EntrySwaps | FileKind::EntrySwapsAlt)) {
+            self.swaps_view.reset();
+        }
     }
 
     /// Takes in what finished in the background: every frame, whichever screen is shown.
@@ -424,9 +436,14 @@ impl App {
         }
         if out.opened {
             self.session_changed();
+        } else {
+            self.kinds_reloaded(&out.reloaded);
         }
         if out.edit {
             self.screen = Screen::Swaps;
+        }
+        if out.settings {
+            self.screen = Screen::Settings;
         }
         if out.refresh_items && !self.items_busy() {
             self.load_db(ctx, true);
@@ -441,15 +458,10 @@ impl App {
 
     /// Does what a toast's button asks.
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
-        match action {
-            ToastAction::RestoreSave { account, at } => self.sync.restore_save(ctx, account, at),
-            ToastAction::ForceClose => self.sync.ask_force_close(),
-            ToastAction::RetrySave => self.sync.save_now(ctx, &mut self.ws),
-            ToastAction::ShowResults => {
-                self.screen = Screen::Settings;
-                self.sync.show_results();
-            }
+        if action == ToastAction::ShowResults {
+            self.screen = Screen::Settings;
         }
+        self.sync.toast_action(ctx, &mut self.ws, action);
     }
 
     /// The change sheet, while open: Discard closes it and asks first.
@@ -490,14 +502,20 @@ impl App {
                 widgets::muted(ui, format!("Will close when this finishes: {label}"));
             }
         };
+        // Settings is the app's, not the open account's: no session bar there.
+        let bar = self.screen != Screen::Settings;
         if ui.available_width() >= INLINE_BAR {
             ui.horizontal(|ui| {
                 tabs(self, ui);
-                self.session_bar(ui);
+                if bar {
+                    self.session_bar(ui);
+                }
             });
         } else {
             ui.horizontal_wrapped(|ui| tabs(self, ui));
-            self.session_bar(ui);
+            if bar {
+                self.session_bar(ui);
+            }
         }
     }
 

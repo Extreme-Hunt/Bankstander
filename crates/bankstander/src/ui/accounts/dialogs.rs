@@ -478,7 +478,7 @@ impl AccountsScreen {
                         let (target, layout) = (w.session.source.clone(), w.layout.clone());
                         let shown = self.describe(&target, &layout, true);
                         let label = format!("Reading {shown} again…");
-                        self.start_open(ctx, ws, target, layout, &label, format!("Discard changes to {shown}"));
+                        self.start_open(ctx, ws, target, layout, &label, format!("Discard changes to {shown}"), false);
                     }
                 }
                 Action::DiscardThenCheckCopy(d) => {
@@ -551,8 +551,14 @@ impl AccountsScreen {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
                 self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
-                if let Some(note) = self.replace(ws, new, &mut out) {
-                    self.error = Some(note);
+                match self.replace(ws, new, &mut out) {
+                    Some(note) => self.error = Some(note),
+                    // Open now as an Open makes it: the next start opens it.
+                    None => {
+                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
+                            self.last_account = Some(a.clone());
+                        }
+                    }
                 }
                 self.start_dir = None;
                 self.next_draft(ctx, ws);
