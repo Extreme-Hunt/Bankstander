@@ -930,10 +930,11 @@ impl Session {
 
     /// `kind`'s version as read and the version of `disk`, the file on disk now, when they
     /// differ: edits made in one version are never merged with, or written over, another.
-    /// Only a `disk` that reads cleanly has a version (a damaged one is not "another
-    /// version").
+    /// Every `disk` that isn't damaged has a version (see `osrs_sync::looks_damaged`):
+    /// one that doesn't read cleanly in it (a new layout) is another version too, never
+    /// merged with nor written over.
     pub fn version_clash(&self, kind: FileKind, disk: &[u8]) -> Option<(String, String)> {
-        if !osrs_sync::reads_cleanly(kind, disk) {
+        if osrs_sync::looks_damaged(kind, disk).is_some() {
             return None;
         }
         let (mine, theirs) = (self.version(kind)?, version_of(kind, disk));

@@ -281,6 +281,41 @@ fn another_version_on_disk_is_never_merged_or_written_over() {
     assert!(session(&h).dirty().is_empty(), "the edits went");
 }
 
+/// The game rewrote the edited file in another version that doesn't read cleanly (a
+/// real layout change, not damage): Save still offers only the game's, and writes
+/// nothing over it. For a swap file and for preferences2.dat.
+#[test]
+fn an_unclean_new_version_on_disk_is_never_written_over() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("versions-clash-unclean", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    let mut p6 = super::accounts_tests::prefs_named("Test Main");
+    p6[0] = 6;
+    p6.extend_from_slice(&[0, 1]);
+    let cases: [(FileKind, Vec<u8>, &str); 2] = [
+        (FileKind::EntrySwaps, b"2\r\nAltar,Pray-at\r\n".to_vec(), "The game's file is version 2 now; yours is version 1."),
+        (FileKind::Preferences2, p6, "The game's file is version 6 now; yours is version 5."),
+    ];
+    for (k, disk, line) in cases {
+        let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+        match k {
+            FileKind::Preferences2 => crate::test_support::edit_prefs(&mut w.session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Zz mine".into())),
+            _ => crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz new,Drop,Use"))),
+        }
+        assert!(osrs_sync::looks_damaged(k, &disk).is_none() && !osrs_sync::reads_cleanly(k, &disk), "{k:?}: unclean, not damaged");
+        let path = game_path(&l, &main_account(), k);
+        fs.put(&path, &disk);
+        let a = h.state_mut().as_mut().unwrap();
+        a.ctl.save_now(&mut a.ws);
+        wait_idle(&mut h);
+        assert!(h.query_by_label(line).is_some(), "{k:?}: the clash");
+        assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_none(), "{k:?}: only the game's");
+        press_button(&mut h, "Use the game's");
+        wait_idle(&mut h);
+        assert_eq!(fs.get(&path).unwrap(), disk, "{k:?}: never written over");
+    }
+}
+
 /// The scratch folder's entryswaps.dat in version 2, opened as the app opens it, at
 /// `size`.
 fn scratch_v2(tag: &str, size: egui::Vec2) -> AppHarness {
