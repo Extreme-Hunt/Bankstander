@@ -514,6 +514,29 @@ fn display_switches_save_and_apply() {
     assert_eq!(crate::herb_labels::load(&dir).length, crate::herb_labels::LabelLength::Medium);
 }
 
+/// "Hold before dragging": Short at first; each choice is saved, put in use for the
+/// drags, and Off says how to scroll.
+#[test]
+fn drag_hold_setting_saves_and_applies() {
+    use crate::ui::widgets::DragHold;
+    let mut h = bank_harness("bank-drag-hold", vec2(1000.0, 1800.0));
+    wait_sync_idle(&mut h);
+    to_settings(&mut h);
+    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
+    assert_eq!(crate::herb_labels::current(&h.ctx).drag_hold, DragHold::Short);
+    assert!(h.query_by_label("Hold before dragging").is_some());
+    let help = "Off: swipes on items move them; scroll with the scrollbar";
+    assert!(h.query_by_label(help).is_none(), "the help shows with Off");
+    for (label, want) in [("Off", DragHold::Off), ("Long (0.5 s)", DragHold::Long), ("Short (0.25 s)", DragHold::Short), ("Off", DragHold::Off)] {
+        tap_on(&mut h, label, PointerButton::Primary);
+        h.run_steps(2);
+        assert_eq!(app(&h).labels.drag_hold, want, "{label}");
+        assert_eq!(crate::herb_labels::load(&dir).drag_hold, want, "{label}: saved");
+        assert_eq!(crate::herb_labels::current(&h.ctx).drag_hold, want, "{label}: in use");
+    }
+    assert!(h.query_by_label(help).is_some());
+}
+
 #[test]
 fn bank_hand_check() {
     let mut h = bank_harness("bank-hand-check", vec2(1000.0, 720.0));

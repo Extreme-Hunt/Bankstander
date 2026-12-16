@@ -1683,6 +1683,42 @@ enum Hold {
     Off,
 }
 
+/// "Hold before dragging" (Settings > Display): how long a touch on a draggable must be
+/// held still before a move drags it rather than scrolling. A mouse never waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DragHold {
+    /// A move past the touch slop drags at once (swipes on items move them).
+    Off,
+    /// [`theme::DRAG_HOLD`].
+    #[default]
+    Short,
+    Long,
+}
+
+impl DragHold {
+    pub fn secs(self) -> f64 {
+        match self {
+            DragHold::Off => 0.0,
+            DragHold::Short => theme::DRAG_HOLD,
+            DragHold::Long => 0.5,
+        }
+    }
+}
+
+/// The scroll bars for the "Hold before dragging" setting in use: with "Off" on a touch
+/// screen a swipe on an item drags it, so the bars are shown at rest and a finger wide
+/// (dragging one scrolls); otherwise egui's own floating ones.
+pub fn touch_scroll_bars(ctx: &egui::Context) {
+    let scroll = if touch_screen(ctx) && crate::herb_labels::current(ctx).drag_hold == DragHold::Off {
+        egui::style::ScrollStyle { bar_width: 16.0, handle_min_length: 32.0, floating_allocated_width: 8.0, ..egui::style::ScrollStyle::thin() }
+    } else {
+        egui::style::ScrollStyle::default()
+    };
+    if ctx.global_style().spacing.scroll != scroll {
+        ctx.all_styles_mut(|s| s.spacing.scroll = scroll);
+    }
+}
+
 /// Escape (or Back, which becomes one) while one of this caller's drags is in progress
 /// (`dragging`): true, and the key is taken, so that press cancels the drag and nothing
 /// else (no closing of a mode; see `App::back_fallback`). The caller drops its drag.
@@ -1692,7 +1728,7 @@ pub fn escape_cancels_drag(ctx: &egui::Context, dragging: bool) -> bool {
 
 /// The one drag gesture for everything that can be dragged (sensed with [`drag_sense`]).
 /// With a mouse it is egui's own drag. On a touch screen a press must be held still for
-/// [`theme::DRAG_HOLD`] first: then it is `Armed` (taking the drag from the scroll area)
+/// the "Hold before dragging" time ([`DragHold`], 0.25 s unless set) first: then it is `Armed` (taking the drag from the scroll area)
 /// and the first move beyond the touch slop starts the drag. A move before that leaves
 /// the touch to the scroll area. Armed, it stays armed until the release: a
 /// [`choose_option_on_release`] menu opens only then, if it never moved. (A
@@ -1753,7 +1789,7 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
         Hold::Waiting if moved => (Hold::Off, DragGesture::None),
         Hold::Waiting => {
             // A mouse on a touch screen needs no hold.
-            let wait = if touch { theme::DRAG_HOLD } else { 0.0 };
+            let wait = if touch { crate::herb_labels::current(ctx).drag_hold.secs() } else { 0.0 };
             if !primary {
                 // Only the primary button drags (a hybrid device's secondary press is a menu's).
                 (Hold::Off, DragGesture::None)
@@ -2392,7 +2428,18 @@ mod tests {
     /// it down by each of `moves` (a frame each) and lets go where it is; returns what
     /// was seen from the touch on.
     fn touch_sequence(menu: MenuFn, hold: f64, moves: &[f32]) -> Vec<DragSeen> {
+        touch_sequence_with(DragHold::Short, menu, hold, moves)
+    }
+
+    /// Makes `hold` the "Hold before dragging" setting of `h`'s context.
+    fn set_hold(h: &Harness, hold: DragHold) {
+        crate::herb_labels::install(&h.ctx, crate::herb_labels::LabelSettings { drag_hold: hold, ..Default::default() });
+    }
+
+    /// [`touch_sequence`] with "Hold before dragging" set to `setting`.
+    fn touch_sequence_with(setting: DragHold, menu: MenuFn, hold: f64, moves: &[f32]) -> Vec<DragSeen> {
         let mut h = Harness::new();
+        set_hold(&h, setting);
         let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
         h.run(vec![], 0.1, menu_drag_frame(menu, &mut id, &mut seen));
         let pos = h.rect(id).center();
@@ -2414,7 +2461,13 @@ mod tests {
     /// Touches the square, holds it still for `hold` s (frames of 0.05 s), then moves
     /// 30 points over two frames; returns the gestures seen from the touch on.
     fn touch_drag_gestures(hold: f64) -> Vec<DragGesture> {
+        touch_drag_gestures_with(DragHold::Short, hold)
+    }
+
+    /// [`touch_drag_gestures`] with "Hold before dragging" set to `setting`.
+    fn touch_drag_gestures_with(setting: DragHold, hold: f64) -> Vec<DragGesture> {
         let mut h = Harness::new();
+        set_hold(&h, setting);
         let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
         h.run(vec![], 0.1, drag_frame(&mut id, &mut seen));
         let pos = h.rect(id).center();
@@ -2485,6 +2538,74 @@ mod tests {
             h.run(vec![], 0.05, handle_frame(&mut id, &mut seen));
         }
         assert!(seen.iter().all(|g| *g == DragGesture::None), "{seen:?}");
+    }
+
+    /// "Hold before dragging: Off": a move past the slop drags at once; a quick tap is
+    /// still a tap, and a still hold still opens the menu on its release.
+    #[test]
+    fn hold_off_drags_at_once_and_keeps_taps_and_menus() {
+        use DragGesture::*;
+        let seen = touch_drag_gestures_with(DragHold::Off, 0.0);
+        assert!(seen.ends_with(&[Started, Dragging, Released]), "{seen:?}");
+        let seen = touch_sequence_with(DragHold::Off, on_release, 0.05, &[]);
+        assert_eq!(seen.iter().filter(|s| s.tapped).count(), 1, "a tap: {seen:?}");
+        assert!(seen.iter().all(|s| !s.open && s.gesture != Started), "{seen:?}");
+        let seen = touch_sequence_with(DragHold::Off, on_release, 0.6, &[]);
+        assert!(seen.last().unwrap().open, "the menu on the release: {seen:?}");
+        assert!(seen.iter().all(|s| !s.tapped && s.gesture != Started), "{seen:?}");
+    }
+
+    /// "Long": armed after 0.5 s, not at 0.25 s.
+    #[test]
+    fn hold_long_arms_after_500_ms() {
+        use DragGesture::*;
+        let seen = touch_drag_gestures_with(DragHold::Long, 0.3);
+        assert!(seen.iter().all(|g| *g == None), "not armed at 0.3 s: {seen:?}");
+        let seen = touch_drag_gestures_with(DragHold::Long, 0.55);
+        assert!(seen.ends_with(&[Started, Dragging, Released]), "{seen:?}");
+        assert_eq!(DragHold::default(), DragHold::Short);
+        assert_eq!([DragHold::Off.secs(), DragHold::Short.secs(), DragHold::Long.secs()], [0.0, theme::DRAG_HOLD, 0.5]);
+    }
+
+    /// With "Off" on a touch screen, swipes on items drag them, so the scroll bar is
+    /// shown and wide enough to take a finger, and dragging it scrolls.
+    #[test]
+    fn hold_off_scroll_bar_scrolls_on_touch() {
+        let mut h = Harness::new();
+        set_hold(&h, DragHold::Off);
+        let offset = Cell::new(0.0);
+        let frame = |ui: &mut Ui| {
+            ui.ctx().set_os(egui::os::OperatingSystem::Android);
+            touch_scroll_bars(ui.ctx());
+            let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for _ in 0..40 {
+                    let (_, r) = ui.allocate_exact_size(vec2(300.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+                    drag_gesture(ui, &r);
+                }
+            });
+            offset.set(out.state.offset.y);
+        };
+        h.run(vec![], 0.1, frame);
+        h.run(vec![], 0.1, frame);
+        let scroll = h.ctx.global_style().spacing.scroll;
+        assert!(scroll.dormant_handle_opacity > 0.0, "shown at rest");
+        assert!(scroll.bar_width >= 16.0, "a finger's width: {}", scroll.bar_width);
+        // Down the bar at the right edge.
+        let x = h.size.x - 5.0;
+        let from = pos2(x, 30.0);
+        h.run(vec![touch_at(from, TouchPhase::Start), Event::PointerMoved(from), button_at(from, true)], 0.05, frame);
+        for dy in [20.0, 60.0, 120.0] {
+            let p = from + vec2(0.0, dy);
+            h.run(vec![touch_at(p, TouchPhase::Move), Event::PointerMoved(p)], 0.05, frame);
+        }
+        let end = from + vec2(0.0, 120.0);
+        h.run(vec![touch_at(end, TouchPhase::End), button_at(end, false), Event::PointerGone], 0.05, frame);
+        h.run(vec![], 0.1, frame);
+        assert!(offset.get() > 100.0, "the bar scrolled: {}", offset.get());
+        // Back to Short: egui's own floating bars.
+        set_hold(&h, DragHold::Short);
+        h.run(vec![], 0.1, frame);
+        assert_eq!(h.ctx.global_style().spacing.scroll, egui::style::ScrollStyle::default());
     }
 
     #[test]

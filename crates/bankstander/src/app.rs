@@ -959,6 +959,8 @@ impl App {
     /// screen's: above its action bar, or at its bottom on a screen without one.
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
+        // "Hold before dragging: Off" on a touch screen shows the scroll bars.
+        widgets::touch_scroll_bars(ui.ctx());
         self.room = Room::of(ui.max_rect().size());
         self.room.job = self.ctl.job_label_any().map(str::to_owned);
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));

@@ -12,6 +12,7 @@ use osrs_sync::{AccountId, Refused, Subject};
 use crate::controller::report::{line_text, refusal_line};
 use crate::controller::{Controller, Outcome, Refusal};
 use crate::herb_labels::{LabelLength, LabelSettings};
+use crate::ui::widgets::DragHold;
 use crate::session::Workspace;
 use crate::ui::accounts::{button_if, error_line};
 use crate::ui::layout::{self, Room, READABLE_W};
@@ -340,6 +341,14 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) 
             widgets::checkbox(ui, &mut s.grimy, "Grimy herbs");
             widgets::checkbox(ui, &mut s.plants, "Tree seedlings and saplings");
             widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
+            ui.add_space(theme::SPACE_S);
+            ui.label(RichText::new("Hold before dragging").color(theme::TEXT));
+            widgets::muted(ui, "How long to hold an item, tag or swap option still before moving it drags it.");
+            let holds = [(DragHold::Off, "Off"), (DragHold::Short, "Short (0.25 s)"), (DragHold::Long, "Long (0.5 s)")];
+            widgets::segmented(ui, &mut s.drag_hold, &holds);
+            if s.drag_hold == DragHold::Off {
+                widgets::muted(ui, "Off: swipes on items move them; scroll with the scrollbar");
+            }
             if s != labels {
                 out.labels = Some(s);
             }
