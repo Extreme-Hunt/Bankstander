@@ -99,7 +99,7 @@ pub(super) fn scratch_dir(h: &AppHarness) -> PathBuf {
 }
 
 /// Painted texts of the last frame that read exactly `text`, as (pos, colour).
-fn painted(h: &AppHarness, text: &str) -> Vec<egui::Color32> {
+pub(super) fn painted(h: &AppHarness, text: &str) -> Vec<egui::Color32> {
     fn walk(s: &egui::Shape, text: &str, out: &mut Vec<egui::Color32>) {
         match s {
             egui::Shape::Text(t) if t.galley.text() == text => {
@@ -251,6 +251,163 @@ fn bank_grid_shows_herb_label() {
     let shapes = painted(&h, "R");
     assert!(shapes.contains(&theme::GRIMY), "grimy is green");
     assert!(shapes.iter().all(|c| *c == theme::GRIMY || *c == black), "no white ink on grimy: {shapes:?}");
+}
+
+/// The last frame's shapes, nested ones flattened.
+fn flat_shapes(h: &AppHarness) -> Vec<egui::Shape> {
+    fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, &mut out);
+    }
+    out
+}
+
+/// The (fill, edge) of every box painted exactly over grid cell (`c`, `r`).
+fn boxes_on(h: &AppHarness, c: i32, r: i32) -> Vec<(egui::Color32, egui::Color32)> {
+    let cell = bank(h).cell_rect_for_test(c, r);
+    flat_shapes(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect == cell => Some((r.fill, r.stroke.color)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An empty cell is a faint dot, not a box, as in the game's bank; the cell an item is
+/// dragged over still shows a box.
+#[test]
+fn empty_cells_are_dots() {
+    let mut h = bank_harness("bank-empty-dots", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    let (c, r) = bank(&h).state().unwrap().first_free_cell();
+    let centre = bank(&h).cell_center_for_test(c, r);
+    let dot = flat_shapes(&h).into_iter().any(|s| matches!(s, egui::Shape::Circle(d) if d.center == centre && d.radius == 1.5 && d.fill == theme::BORDER));
+    assert!(dot, "a dot at the empty cell's centre");
+    assert_eq!(boxes_on(&h, c, r), [], "no box");
+    // Dragged over, it is the drop target: a box.
+    let it = tags(&h)[0].items[0].clone();
+    let from = bank(&h).cell_center_for_test(it.col, it.row);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    // Off the centre, so the dragged copy's box isn't on the cell.
+    let over = centre + vec2(5.0, 5.0);
+    h.hover_at(over);
+    h.run_steps(2);
+    assert_eq!(boxes_on(&h, c, r), [(theme::HOVER_FILL, theme::HOVER_EDGE)], "the drop target");
+    h.drop_at(over);
+    h.run_steps(2);
+}
+
+/// The strip's "+" slot is drawn with a dashed control edge, apart from the tags (the
+/// open one keeps its gold box).
+#[test]
+fn new_tag_slot_has_a_dashed_edge() {
+    let mut h = bank_harness("bank-new-tag-dashed", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    let slot = points(&h, h.get_by_label("New tag").rect());
+    let shapes = flat_shapes(&h);
+    let dashes = shapes
+        .iter()
+        .filter(|s| matches!(s, egui::Shape::LineSegment { points, stroke } if stroke.color == theme::EDGE_CONTROL && points.iter().all(|p| slot.expand(1.0).contains(*p))))
+        .count();
+    assert!(dashes >= 8, "a dashed edge: {dashes} dashes");
+    assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == slot && r.stroke.width > 0.0)), "no solid box");
+    let open = points(&h, h.get_all_by_label(tags(&h)[0].name.trim_end()).next().unwrap().rect());
+    assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == open && r.stroke.color == theme::GOLD)), "the open tag's gold box");
+}
+
+/// On a wide desktop window the cells grow to 77 pt, room for a sprite at 2x.
+#[test]
+fn wide_window_cells_fit_double_sprites() {
+    let mut h = bank_harness("bank-wide-cells", vec2(1600.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    let cell = bank(&h).cell_rect_for_test(0, 0);
+    assert_eq!(cell.width(), 77.0, "the 80 pt step less the gap");
+    let sprite = crate::ui::picker::sprite_rect(cell, vec2(36.0, 32.0), h.ctx.pixels_per_point());
+    assert_eq!(sprite.size(), vec2(72.0, 64.0));
+}
+
+/// An item sits bare in its cell; a box only while hovered, and the selected one keeps
+/// its gold box.
+#[test]
+fn items_are_unboxed_until_hovered() {
+    let mut h = bank_harness("bank-unboxed", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    let it = tags(&h)[0].items[0].clone();
+    assert_eq!(boxes_on(&h, it.col, it.row), [], "no box");
+    let centre = bank(&h).cell_center_for_test(it.col, it.row);
+    h.hover_at(centre);
+    h.run_steps(2);
+    assert_eq!(boxes_on(&h, it.col, it.row), [(theme::HOVER_FILL, theme::HOVER_EDGE)], "hovered");
+    click(&h, centre, PointerButton::Primary);
+    h.run_steps(3);
+    h.remove_cursor();
+    h.run_steps(2);
+    assert_eq!(bank(&h).selected_for_test(), Some(0));
+    assert_eq!(boxes_on(&h, it.col, it.row), [(theme::SELECTED_FILL, theme::GOLD)], "selected");
+}
+
+/// An item without a sprite shows its first letters (muted, in the overlay face) in the
+/// grid, the add dialog and a row's icon; its id only in the tooltip.
+#[test]
+fn missing_sprite_shows_letters_everywhere() {
+    let mut h = bank_harness("bank-letters", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    // Grid: Magic secateurs is known, other items of the tag are not.
+    let overlay = egui::FontFamily::Name("overlay".into());
+    let fams = painted_families(&h, "Ms");
+    assert!(!fams.is_empty(), "letters for Magic secateurs");
+    assert!(fams.iter().all(|f| *f == overlay), "{fams:?}");
+    assert!(painted(&h, "Ms").iter().all(|c| *c == theme::MUTED));
+    let unknown = tags(&h)[0].items.iter().any(|it| app(&h).db.get(it.id).is_none());
+    assert_eq!(!painted(&h, "?").is_empty(), unknown, "\"?\" for an item the list doesn't know");
+    for it in &tags(&h)[0].items {
+        assert!(painted(&h, &it.id.to_string()).is_empty(), "no id {} in the grid", it.id);
+    }
+    // ...the id is in its tooltip.
+    h.hover_at(centre_of(&h, "Magic secateurs"));
+    h.run_steps(8);
+    assert!(!painted(&h, &format!("Item {MAGIC_SECATEURS}")).is_empty(), "id in the tooltip");
+    h.remove_cursor();
+    h.run_steps(2);
+    // Add dialog rows.
+    let before = painted(&h, "Rw").len();
+    open_bank_add(&mut h, "ranarr");
+    h.run_steps(2);
+    assert!(painted(&h, "Rw").len() > before, "letters for Ranarr weed in the add dialog");
+    assert!(painted_families(&h, "Rw").iter().all(|f| *f == overlay));
+    // A row's icon (ground items, swap lines).
+    let db = bank_db();
+    let dir = std::env::temp_dir().join("bankstander-ui-tests").join(format!("row-letters-{}", std::process::id()));
+    let mut icons = Icons::new(&dir, crate::icons::offline);
+    let rh = super::visual_tests::themed(&theme::RsFonts::default(), move |ui| {
+        crate::ui::widgets::RowIcons { db: &db, icons: &mut icons }.slot(ui, "Spade", true);
+    });
+    let t = super::visual_tests::texts(&rh, |t| t == "Sp");
+    assert_eq!(t.len(), 1, "letters for Spade in its row icon");
+    assert_eq!(t[0].galley.job.sections[0].format.font_id.family, overlay);
+    assert!(super::visual_tests::texts(&rh, |t| t == "952").is_empty(), "no id");
 }
 
 #[test]

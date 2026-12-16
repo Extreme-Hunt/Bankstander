@@ -798,7 +798,7 @@ public final class AndroidUi {
      * query) the list goes back to the top.
      */
     public static void setAddRows(final long id, final String[] labels, final int[] ids, final String[] icons,
-            final boolean[] ticked, final String noteText) {
+            final String[] letters, final boolean[] ticked, final String noteText) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -818,7 +818,7 @@ public final class AndroidUi {
                     st.list.addView(newRow(st));
                 }
                 for (int i = 0; i < labels.length; i++) {
-                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], ticked[i]);
+                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i]);
                 }
                 if (newLabels) {
                     st.scroll.scrollTo(0, 0);
@@ -857,6 +857,8 @@ public final class AndroidUi {
     /** A result row's views and what it shows now (read by its click listener). */
     private static final class RowViews {
         ImageView sprite;
+        /** The name's first letters, over the sprite's box while there is no sprite. */
+        TextView letters;
         TextView name;
         TextView tick;
         TextView id;
@@ -887,13 +889,24 @@ public final class AndroidUi {
         row.setBackground(bg);
         row.setClickable(true);
 
+        FrameLayout spriteBox = new FrameLayout(act);
         rv.sprite = new ImageView(act);
         rv.sprite.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        spriteBox.addView(rv.sprite, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rv.letters = new TextView(act);
+        rv.letters.setTextColor(MUTED);
+        rv.letters.setTypeface(look.overlay);
+        rv.letters.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.smallSize);
+        rv.letters.setIncludeFontPadding(false);
+        rv.letters.setGravity(Gravity.CENTER);
+        spriteBox.addView(rv.letters, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout.LayoutParams spriteLp = new LinearLayout.LayoutParams(
                 Math.round(36 * look.pt), Math.round(32 * look.pt));
         spriteLp.leftMargin = Math.round(4 * look.pt);
         spriteLp.rightMargin = Math.round(10 * look.pt);
-        row.addView(rv.sprite, spriteLp);
+        row.addView(spriteBox, spriteLp);
 
         rv.name = new TextView(act);
         rv.name.setTextColor(TEXT);
@@ -940,8 +953,13 @@ public final class AndroidUi {
         return row;
     }
 
-    /** Shows one row's label, id, ✓ and sprite in {@code row}'s views (only what changed). */
-    private static void bindRow(AddDialog st, View row, String label, int itemId, String icon, boolean tick) {
+    /**
+     * Shows one row's label, id, ✓ and sprite in {@code row}'s views (only what changed);
+     * an item row without a sprite shows {@code letters} (Rust's, null for a row that
+     * isn't an item) in its place.
+     */
+    private static void bindRow(AddDialog st, View row, String label, int itemId, String icon, String letters,
+            boolean tick) {
         RowViews rv = (RowViews) row.getTag();
         if (!label.equals(rv.label)) {
             rv.name.setText(label);
@@ -963,6 +981,11 @@ public final class AndroidUi {
                 rv.sprite.setImageDrawable(null);
             }
         }
+        String shown = letters == null ? "" : letters;
+        if (!shown.contentEquals(rv.letters.getText())) {
+            rv.letters.setText(shown);
+        }
+        rv.letters.setVisibility(rv.sprite.getDrawable() == null ? View.VISIBLE : View.GONE);
         rv.label = label;
         rv.itemId = itemId;
         rv.icon = icon;
@@ -1035,6 +1058,8 @@ public final class AndroidUi {
         final float smallSize;
         final Typeface bold;
         final Typeface plain;
+        /** Item overlays (a sprite's stand-in letters): the game's small face. */
+        final Typeface overlay;
         /** The border of buttons and fields. */
         final int edgeControl;
         /** The primary button's fill. */
@@ -1055,6 +1080,7 @@ public final class AndroidUi {
             gap = Math.round(12 * pt);
             bold = font(fontsDir, "RuneScape-Bold-12.ttf", Typeface.DEFAULT_BOLD);
             plain = font(fontsDir, "RuneScape-Plain-12.ttf", Typeface.DEFAULT);
+            overlay = font(fontsDir, "RuneScape-Plain-11.ttf", plain);
         }
 
         /** The dialog's panel: the app's panel fill and border, its inner margin. */

@@ -201,6 +201,36 @@ pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, 
     paint(&painter, inner);
 }
 
+/// A bank cell's item, bare as in the game's bank: a box only while `hovered` (or the
+/// drop target) or `selected`; `paint` draws into the whole cell (room for a sprite at
+/// 2x in a 72 px cell).
+pub fn paint_bare_item(ui: &Ui, rect: Rect, hovered: bool, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if hovered || selected {
+        paint_slot(&painter, rect, hovered, selected);
+    }
+    paint(&painter, rect);
+}
+
+/// An empty bank cell: a faint dot at its centre, or a box while it is the drop target.
+pub fn paint_empty_cell(painter: &Painter, rect: Rect, drop_target: bool) {
+    if drop_target {
+        paint_slot(painter, rect, true, false);
+    } else {
+        painter.circle_filled(rect.center(), 1.5, theme::BORDER);
+    }
+}
+
+/// A 1 px dashed edge just inside `rect` (a deprioritised chip, the bank's new-tag slot).
+pub fn dashed_edge(painter: &Painter, rect: Rect, color: Color32) {
+    let r = rect.shrink(0.5);
+    let ring = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+    painter.extend(Shape::dashed_line(&ring, edge(color), 3.0, 3.0));
+}
+
 /// The side of the inventory sprite shown left of a name in a list row.
 pub const ROW_ICON: f32 = theme::SPACE_XXL;
 /// The gap between a row's sprite slot and its name.
@@ -215,21 +245,27 @@ pub struct RowIcons<'a> {
 
 impl RowIcons<'_> {
     /// Paints the sprite of the item `name` (ignoring case and surrounding spaces) into
-    /// the [`ROW_ICON`] square `rect`, if the name is `wanted`, is an item, and its icon
-    /// has loaded; otherwise the square stays empty. Never blocks.
+    /// the [`ROW_ICON`] square `rect`, if the name is `wanted` and is an item: its icon,
+    /// or (not loaded, or none) its first letters with the id in a tooltip. Otherwise
+    /// the square stays empty. Never blocks.
     pub fn paint(&mut self, ui: &mut Ui, rect: Rect, name: &str, wanted: bool) {
         if !wanted || name.contains('*') || !ui.is_rect_visible(rect) {
             return;
         }
         let Some(id) = self.db.id_for_name_folded(name) else { return };
-        let Some(tex) = self.icons.texture(ui.ctx(), self.db, id) else { return };
-        let size = tex.size_vec2();
-        let fit = (rect.width() / size.x).min(rect.height() / size.y);
-        let scale = if fit >= 1.0 { fit.floor() } else { fit };
-        let r = Rect::from_center_size(rect.center(), size * scale);
-        ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         let resp = ui.interact(rect, Id::new(("row-icon", name, rect.min.y.to_bits())), Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{} sprite", name.trim())));
+        match self.icons.texture(ui.ctx(), self.db, id) {
+            Some(tex) => {
+                resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{} sprite", name.trim())));
+                let r = crate::ui::picker::sprite_rect(rect, tex.size_vec2(), ui.ctx().pixels_per_point());
+                ui.painter().image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                let item = self.db.get(id).map_or(name.trim(), |i| i.name.as_str());
+                crate::ui::picker::paint_letters(ui.ctx(), ui.painter(), rect, &crate::ui::picker::fallback_letters(item));
+                item_tooltip(resp, item, &format!("Item {id}"));
+            }
+        }
     }
 
     /// A [`ROW_ICON`] square in the layout, with the sprite in it (see [`RowIcons::paint`]).
@@ -290,9 +326,7 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS, fill);
     if kind == ChipKind::Deprioritised && !selected && !hovered {
-        let r = rect.shrink(0.5);
-        let ring = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-        p.extend(Shape::dashed_line(&ring, edge(border), 3.0, 3.0));
+        dashed_edge(p, rect, border);
     } else {
         p.rect_stroke(rect, theme::RADIUS, edge(border), StrokeKind::Inside);
     }

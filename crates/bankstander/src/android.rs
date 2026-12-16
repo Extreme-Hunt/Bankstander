@@ -279,6 +279,8 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
         let n = rows.len() as i32;
         let labels = string_array(env, rows, |r| Some(r.label.clone()))?;
         let icons = string_array(env, rows, |r| r.icon.as_ref().map(|p| p.to_string_lossy().into_owned()))?;
+        // What an item row shows while it has no sprite.
+        let letters = string_array(env, rows, |r| r.id.map(|_| r.letters()))?;
         let ids = env.new_int_array(n)?;
         let id_vals: Vec<i32> = rows.iter().map(|r| r.id.unwrap_or(NO_ID)).collect();
         env.set_int_array_region(&ids, 0, &id_vals)?;
@@ -289,12 +291,13 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
         env.call_static_method(
             class,
             "setAddRows",
-            "(J[Ljava/lang/String;[I[Ljava/lang/String;[ZLjava/lang/String;)V",
+            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[ZLjava/lang/String;)V",
             &[
                 JValue::Long(id as i64),
                 JValue::Object(&labels),
                 JValue::Object(&ids),
                 JValue::Object(&icons),
+                JValue::Object(&letters),
                 JValue::Object(&ticked),
                 JValue::Object(&note),
             ],

@@ -25,7 +25,7 @@ fn both() -> [(&'static str, RsFonts); 2] {
 }
 
 /// A harness drawing `add` with the theme and `rs` installed, run until settled.
-fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
+pub(super) fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<'a> {
     // The harness runs a first frame before the fonts are in: draw nothing until they are.
     let draw = move |ui: &mut egui::Ui| {
         if ui.style().text_styles.contains_key(&theme::game_style()) {
@@ -40,7 +40,7 @@ fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<
 }
 
 /// The last frame's painted texts whose text satisfies `want`.
-fn texts<S>(h: &Harness<'_, S>, want: impl Fn(&str) -> bool) -> Vec<TextShape> {
+pub(super) fn texts<S>(h: &Harness<'_, S>, want: impl Fn(&str) -> bool) -> Vec<TextShape> {
     fn walk(s: &Shape, want: &dyn Fn(&str) -> bool, out: &mut Vec<TextShape>) {
         match s {
             Shape::Text(t) if want(t.galley.text()) => out.push(t.clone()),
@@ -182,6 +182,26 @@ fn herb_label_stays_pixel() {
         let shadows = texts(&h, |t| t == "R").iter().filter(|t| t.galley.job.sections[0].format.color == Color32::BLACK).count();
         assert_eq!(shadows, 1, "{case}: herb labels keep their 1 px shadow");
     }
+}
+
+/// A herb label sits at its cell's bottom-left, its 1 px shadow down and right of it.
+#[test]
+fn herb_label_bottom_left_with_shadow() {
+    let cell = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+    let seen = cell.clone();
+    let h = themed(&RsFonts::default(), move |ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(48.0, 48.0), egui::Sense::hover());
+        seen.set(rect);
+        crate::herb_labels::paint(ui.ctx(), ui.painter(), rect, "Ranarr seed");
+    });
+    let rect = cell.get();
+    let shapes = texts(&h, |t| t == "R");
+    let colour = |t: &TextShape| t.galley.job.sections[0].format.color;
+    let ink = shapes.iter().find(|t| colour(t) == Color32::WHITE).expect("ink");
+    let shadow = shapes.iter().find(|t| colour(t) == Color32::BLACK).expect("shadow");
+    assert_eq!(ink.pos.x, rect.left(), "left edge");
+    assert_eq!(ink.pos.y + ink.galley.size().y, rect.bottom(), "bottom edge");
+    assert_eq!(shadow.pos, ink.pos + vec2(1.0, 1.0), "1 px shadow");
 }
 
 #[test]

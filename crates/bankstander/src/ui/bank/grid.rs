@@ -67,10 +67,17 @@ impl BankView {
             if st.tags.len() < MAX_TAGS {
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
-                widgets::paint_item_slot(ui, rect, resp.hovered(), None, false, |p, r| {
+                // Not a tag: a dashed control edge (a hovered fill, the edge brighter).
+                if ui.is_rect_visible(rect) {
+                    let p = ui.painter();
+                    let hovered = resp.hovered();
+                    if hovered {
+                        p.rect_filled(rect, 0.0, theme::HOVER_FILL);
+                    }
+                    widgets::dashed_edge(p, rect, if hovered { theme::LABEL } else { theme::EDGE_CONTROL });
                     let font = egui::FontId::proportional(theme::TITLE_SIZE);
-                    p.text(r.center(), Align2::CENTER_CENTER, "+", font, theme::GOLD_INK);
-                });
+                    p.text(rect.center(), Align2::CENTER_CENTER, "+", font, theme::LABEL);
+                }
                 if widgets::tooltip(resp, "New tag", "").clicked() {
                     self.open_new_tag_picker();
                 }
@@ -117,8 +124,9 @@ impl BankView {
         ui.add_space(theme::SPACE_XS);
 
         let cells = placements(&tag.items);
-        // Fills the width on a phone; on a wide window cells stop at a comfortable size.
-        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 60.0);
+        // Fills the width on a phone; on a wide window cells stop at 77 pt, room for a
+        // sprite at 2x.
+        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
             Some(Drag { src: Source::Item(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
@@ -144,7 +152,7 @@ impl BankView {
             for r in shown.clone() {
                 for c in 0..GRID_COLS {
                     if !taken.contains(&(c, r)) {
-                        widgets::paint_slot(ui.painter(), grid.cell_rect(c, r), drop_cell == Some((c, r)), false);
+                        widgets::paint_empty_cell(ui.painter(), grid.cell_rect(c, r), drop_cell == Some((c, r)));
                     }
                 }
             }
@@ -160,9 +168,9 @@ impl BankView {
                 let label = items.label(it.id);
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
                 let hovered = resp.hovered() || drop_cell == Some((c, r));
-                widgets::paint_item_slot(ui, rect, hovered, None, self.selected == Some(idx), |p, inner| {
+                widgets::paint_bare_item(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
                     if dragged != Some(idx) {
-                        items.paint(ui.ctx(), p, inner, it.id);
+                        items.paint(ui.ctx(), p, cell, it.id);
                     }
                 });
                 if let Some(k) = widgets::choose_option(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
@@ -259,6 +267,6 @@ impl BankView {
         let rect = Rect::from_center_size(p, vec2(size, size));
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("bank-drag")));
         widgets::paint_slot(&painter, rect, false, true);
-        items.paint(ctx, &painter, rect.shrink(3.0), id);
+        items.paint(ctx, &painter, rect, id);
     }
 }

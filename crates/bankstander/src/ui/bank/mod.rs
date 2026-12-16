@@ -523,6 +523,12 @@ impl BankView {
         self.grid.expect("grid drawn").cell_rect(c, r).center()
     }
 
+    /// The rect of grid cell (`c`, `r`) as drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn cell_rect_for_test(&self, c: i32, r: i32) -> Rect {
+        self.grid.expect("grid drawn").cell_rect(c, r)
+    }
+
     /// The open tag's items, replaced (a synthetic tag for screenshots).
     #[cfg(test)]
     pub(crate) fn set_open_items_for_test(&mut self, items: Vec<osrs_formats::TagItem>) {

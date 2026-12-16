@@ -1,9 +1,9 @@
 //! Item search over the Wiki item list: tap a result to pick it. Used for "Change icon"
 //! and for the icon of a new tag (adding items goes through the add dialog). Also the
-//! shared item painting (icon, or a placeholder box with the id when there is no icon)
+//! shared item painting (icon, or the name's first letters when there is no icon)
 //! and the cached item search the add dialogs use.
 
-use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Painter, Rect, RichText, Sense, Ui, Vec2, WidgetInfo, WidgetType};
 use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 
@@ -45,29 +45,50 @@ impl Items<'_> {
         self.name(id).map_or_else(|| format!("Item {id}"), str::to_owned)
     }
 
-    /// Paints item `id` into `rect`: its icon, or (unknown or still loading) a
-    /// placeholder box with its number. An item is never left out.
+    /// Paints item `id` into `rect`: its icon, or (unknown or still loading) its
+    /// [`fallback_letters`]. An item is never left out.
     pub fn paint(&mut self, ctx: &egui::Context, painter: &Painter, rect: Rect, id: i32) {
         match self.icons.texture(ctx, self.db, id) {
             Some(tex) => {
-                let size = tex.size_vec2();
-                // Whole-pixel scaling keeps the pixel art sharp when it fits.
-                let fit = (rect.width() / size.x).min(rect.height() / size.y);
-                let scale = if fit >= 1.0 { fit.floor() } else { fit };
-                let r = Rect::from_center_size(rect.center(), size * scale);
+                let r = sprite_rect(rect, tex.size_vec2(), ctx.pixels_per_point());
                 painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
-            None => {
-                let r = rect.shrink(ICON_INSET);
-                painter.rect_stroke(r, theme::RADIUS, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-                let font = theme::overlay_style().resolve(&ctx.global_style());
-                painter.text(r.center(), Align2::CENTER_CENTER, id.to_string(), font, theme::MUTED);
-            }
+            // The id is in the item's tooltip.
+            None => paint_letters(ctx, painter, rect, &fallback_letters(self.name(id).unwrap_or(""))),
         }
         if let Some(name) = self.name(id) {
             herb_labels::paint(ctx, painter, rect, name);
         }
     }
+}
+
+/// Where a sprite of `size` texels goes in `rect` (points) on a screen of `ppp` pixels
+/// per point: centred, at whole-pixel scale when it fits.
+pub(crate) fn sprite_rect(rect: Rect, size: Vec2, ppp: f32) -> Rect {
+    // Physical pixels per texel: whole when the sprite fits at 1 px per texel or more.
+    let fit = (rect.width() * ppp / size.x).min(rect.height() * ppp / size.y);
+    let per_texel = if fit >= 1.0 { fit.floor() } else { fit };
+    let shown = size * per_texel / ppp;
+    let min = rect.center() - shown / 2.0;
+    // On a whole pixel, so no texel is split between two.
+    Rect::from_min_size(pos2((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), shown)
+}
+
+/// What stands in for an item without a sprite: the first letters of up to two words of
+/// its `name` ("Rune arrow" → "Ra", "Coal" → "Co"), or "?" for an unknown (blank) name.
+pub(crate) fn fallback_letters(name: &str) -> String {
+    let mut words = name.split_whitespace();
+    let Some(first) = words.next() else { return "?".to_owned() };
+    let mut chars = first.chars();
+    let mut out: String = chars.next().into_iter().flat_map(char::to_uppercase).collect();
+    out.extend(words.next().map_or_else(|| chars.next(), |w| w.chars().next()));
+    out
+}
+
+/// Paints [`fallback_letters`] centred in `rect`: muted, in the overlay face.
+pub(crate) fn paint_letters(ctx: &egui::Context, painter: &Painter, rect: Rect, letters: &str) {
+    let font = theme::overlay_style().resolve(&ctx.global_style());
+    painter.text(rect.center(), Align2::CENTER_CENTER, letters, font, theme::MUTED);
 }
 
 /// `ItemDb::search` for a query, kept until the query or the item list changes (a
@@ -193,5 +214,49 @@ mod tests {
     #[test]
     fn limit_note_names_the_limit() {
         assert!(LIMIT_NOTE.contains(&LIMIT.to_string()));
+    }
+
+    #[test]
+    fn fallback_letters_cases() {
+        assert_eq!(fallback_letters("Rune arrow"), "Ra");
+        assert_eq!(fallback_letters("Coal"), "Co");
+        assert_eq!(fallback_letters("coal"), "Co", "the first letter capitalised");
+        assert_eq!(fallback_letters("Dragon dagger(p++)"), "Dd", "up to two words");
+        assert_eq!(fallback_letters("Ring of wealth (5)"), "Ro");
+        assert_eq!(fallback_letters("  Rake "), "Ra");
+        assert_eq!(fallback_letters("3rd age amulet"), "3a");
+        assert_eq!(fallback_letters("X"), "X");
+        assert_eq!(fallback_letters(""), "?", "an unknown name");
+        assert_eq!(fallback_letters("   "), "?");
+    }
+
+    /// The 36x32 sprite doubles once the cell is 72 physical pixels wide (2 pt at 36
+    /// points per sprite on a 2x screen), and is never scaled by a fraction of a pixel.
+    #[test]
+    fn sprites_double_at_72_physical_px() {
+        let sprite = vec2(36.0, 32.0);
+        let at = |side: f32, ppp: f32| sprite_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(side, side)), sprite, ppp).size();
+        // Desktop (1 px per point): 2x from a 72 pt cell.
+        assert_eq!(at(71.0, 1.0), sprite);
+        assert_eq!(at(72.0, 1.0), sprite * 2.0);
+        // A 2x screen: a 36 pt cell is 72 px, so 2 px per texel, 36 points.
+        assert_eq!(at(36.0, 2.0), sprite);
+        assert_eq!(at(35.5, 2.0), sprite / 2.0, "71 px: 1 px per texel");
+        // A phone at 2.625: a 40 pt cell is 105 px, 2 px per texel.
+        let s = at(40.0, 2.625);
+        assert!((s.x * 2.625 - 72.0).abs() < 1e-3, "{s:?}");
+        // Too small for 1 px per texel: shrunk to fit, as before.
+        let s = at(18.0, 1.0);
+        assert!((s.x - 18.0).abs() < 1e-3 && s.y <= 18.0, "{s:?}");
+    }
+
+    /// The sprite's corner sits on a whole physical pixel, so no texel is split.
+    #[test]
+    fn sprite_rect_is_pixel_aligned() {
+        let r = sprite_rect(Rect::from_min_size(pos2(10.3, 4.1), vec2(41.0, 41.0)), vec2(36.0, 32.0), 2.625);
+        for v in [r.min.x, r.min.y] {
+            let px = v * 2.625;
+            assert!((px - px.round()).abs() < 1e-3, "{r:?}");
+        }
     }
 }

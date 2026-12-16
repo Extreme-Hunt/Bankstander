@@ -280,7 +280,8 @@ fn ground_row_shows_item_sprite() {
 #[test]
 fn ground_sprite_waits_for_icon() {
     let h = sprite_harness("ground-sprite-loading", false);
-    assert_eq!(h.query_all_by_label_contains(" sprite").count(), 0, "still loading: empty slot");
+    assert_eq!(h.query_all_by_label_contains(" sprite").count(), 0, "still loading: no sprite");
+    assert!(!super::bank_tests::painted(&h, "Bu").is_empty(), "...but Bucket's first letters");
     assert!(h.query_all_by_label_contains("Zzz").next().is_some(), "rows still drawn");
 }
 

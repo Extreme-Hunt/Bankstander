@@ -38,6 +38,13 @@ pub struct AddRow {
     pub ticked: bool,
 }
 
+impl AddRow {
+    /// What its sprite's slot shows while it has no sprite (see `picker::fallback_letters`).
+    pub fn letters(&self) -> String {
+        picker::fallback_letters(&self.label)
+    }
+}
+
 /// What happened in the dialog this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AddEvent {
@@ -306,11 +313,10 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
         widgets::paint_item_slot(ui, slot, hovered, None, false, |p, s| {
             if let Some(tex) = tex {
                 // The sprite's 36x32 box, at whole-pixel scale when it fits.
-                let size = tex.size_vec2();
-                let fit = (s.width() / size.x).min(s.height() / size.y);
-                let scale = if fit >= 1.0 { fit.floor() } else { fit };
-                let at = Rect::from_center_size(s.center(), size * scale);
+                let at = picker::sprite_rect(s, tex.size_vec2(), ui.ctx().pixels_per_point());
                 p.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+            } else {
+                picker::paint_letters(ui.ctx(), p, s, &r.letters());
             }
         });
     }
