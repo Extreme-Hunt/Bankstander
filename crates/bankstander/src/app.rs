@@ -178,7 +178,7 @@ pub struct App {
     insets_watch: insets::Watch,
     /// The installed RuneScape fonts (any may be missing).
     fonts: theme::RsFonts,
-    /// The `pixels_per_point` the text sizes were picked for (see `theme::crisp_size`).
+    /// The screen's scale the text sizes were picked for (see `theme::crisp_size`).
     fonts_ppp: f32,
     /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
     #[cfg_attr(target_os = "android", allow(dead_code))]
@@ -291,7 +291,7 @@ impl App {
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
             fonts,
-            fonts_ppp: ctx.pixels_per_point(),
+            fonts_ppp: theme::native_ppp(ctx),
             zoom_set: None,
             fonts_rx: None,
             fonts_fetch: osrs_fonts::fetch_fonts,
@@ -371,7 +371,7 @@ impl App {
     fn install_fonts(&mut self, ctx: &egui::Context, rs: theme::RsFonts) {
         install_rs(ctx, &rs, self.labels.font, &crate::fonts::fonts_dir(&self.cache_dir));
         self.fonts = rs;
-        self.fonts_ppp = ctx.pixels_per_point();
+        self.fonts_ppp = theme::native_ppp(ctx);
     }
 
     /// Is a menus read, check or build running?
@@ -740,8 +740,9 @@ impl App {
         self.remember_last_account();
         #[cfg(not(target_os = "android"))]
         self.apply_zoom(ui.ctx(), ui.max_rect().width());
-        // Crisp RuneScape text depends on the scale: re-pick the sizes when it changes.
-        let ppp = ui.ctx().pixels_per_point();
+        // Crisp RuneScape text depends on the screen's scale (not on Interface size,
+        // which scales it as it is): re-pick the sizes when it changes.
+        let ppp = theme::native_ppp(ui.ctx());
         if ppp != self.fonts_ppp {
             self.fonts_ppp = ppp;
             theme::size_text(ui.ctx(), &self.fonts, self.labels.font);

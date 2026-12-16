@@ -1656,21 +1656,63 @@ fn settings_interface_size_sets_the_zoom() {
     assert!(toggled(&h.get_by_label("Interface size 150%")));
 }
 
-/// The RuneScape faces' crisp sizes follow the zoom: at each step the game text is a
-/// whole multiple of the face's pixel em.
+/// The physical pixel height of `text` laid out in `style`, as drawn this frame.
+fn drawn_height(h: &AppHarness, style: &egui::TextStyle, text: &str) -> f32 {
+    let font = style.resolve(&h.ctx.global_style());
+    let galley = h.ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE));
+    galley.size().y * h.ctx.pixels_per_point()
+}
+
+/// Interface size scales every text by exactly its factor, in both fonts: each role's
+/// drawn height at 125, 150 and 200 % is its height at 100 % times the zoom (to egui's
+/// pixel snapping), so the roles keep their size relations at every step. The RuneScape faces
+/// are crisp at 100 % and 200 % (whole multiples of their pixel em) and soft between.
 #[test]
-fn interface_size_keeps_game_text_crisp() {
-    let mut h = harness("zoom-crisp", vec2(1280.0, 800.0));
-    let f = || Some(osrs_fonts::testutil::sample_ttf());
-    let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
-    theme::install_fonts(&h.ctx, &rs, crate::ui::theme::FontChoice::RuneScape);
-    h.state_mut().as_mut().unwrap().fonts = rs;
-    h.run_steps(2);
-    for key in [egui::Key::Equals, egui::Key::Equals, egui::Key::Equals] {
-        ctrl(&mut h, key);
-        let ppp = h.ctx.pixels_per_point();
-        let size = theme::game_style().resolve(&h.ctx.global_style()).size;
-        assert_eq!(size, theme::crisp_size(theme::BODY_SIZE, ppp), "at {ppp}");
+fn interface_size_scales_text_by_its_factor() {
+    let roles = [egui::TextStyle::Heading, theme::label_style(), theme::game_style(), egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small, theme::overlay_style()];
+    let text = "Withdraw-All Hg";
+    for choice in [theme::FontChoice::RuneScape, theme::FontChoice::NotoSans] {
+        let mut h = harness(&format!("zoom-scales-{choice:?}"), vec2(1280.0, 800.0));
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.labels.font = choice;
+        a.labels.ui_scale = Some(100);
+        a.install_fonts(&ctx, sweep_rs_fonts());
+        h.run_steps(3);
+        assert_eq!(h.ctx.zoom_factor(), 1.0);
+        let base: Vec<f32> = roles.iter().map(|r| drawn_height(&h, r, text)).collect();
+        let sizes: Vec<f32> = roles.iter().map(|r| r.resolve(&h.ctx.global_style()).size).collect();
+        for z in [1.25, 1.5, 2.0] {
+            ctrl(&mut h, egui::Key::Equals);
+            assert_eq!(h.ctx.zoom_factor(), z, "{choice:?}");
+            for (i, r) in roles.iter().enumerate() {
+                let now = drawn_height(&h, r, text);
+                // egui snaps each line's ascent and height to whole pixels: up to 1.5 px.
+                assert!((now - base[i] * z).abs() <= 1.5, "{choice:?} {r:?} at {z}: {now} px, {} at 100 %", base[i]);
+                assert_eq!(r.resolve(&h.ctx.global_style()).size, sizes[i], "{choice:?} {r:?}: the same points at {z}");
+                if choice == theme::FontChoice::RuneScape && z == 2.0 {
+                    let px = sizes[i] * h.ctx.pixels_per_point() / theme::RS_EM_UNITS;
+                    assert!((px - px.round()).abs() < 1e-3, "{r:?}: crisp at 200 %");
+                }
+            }
+        }
+    }
+}
+
+/// The RuneScape faces at 100 % on the desktop and on the phone keep the roles' order and
+/// are never smaller than the body text was in the sans: body, buttons and game words at
+/// least the body size, labels at least the body text.
+#[test]
+fn rs_text_is_not_smaller_than_the_sans_body() {
+    for ppp in [1.0, 2.0, 2.625, 3.0] {
+        let st = theme::text_styles(&sweep_rs_fonts(), theme::FontChoice::RuneScape, ppp);
+        let size = |s: &egui::TextStyle| st[s].size;
+        for s in [egui::TextStyle::Body, egui::TextStyle::Button, theme::game_style(), theme::label_style()] {
+            assert!(size(&s) >= theme::BODY_SIZE, "{s:?} at {ppp}: {}", size(&s));
+        }
+        assert!(size(&egui::TextStyle::Heading) >= size(&theme::label_style()), "at {ppp}");
+        assert!(size(&theme::label_style()) >= size(&egui::TextStyle::Body), "at {ppp}");
+        assert!(size(&egui::TextStyle::Body) >= size(&egui::TextStyle::Small), "at {ppp}");
     }
 }
 

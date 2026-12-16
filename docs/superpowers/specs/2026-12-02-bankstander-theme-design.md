@@ -70,8 +70,11 @@ the fallback.
   (bundled, OFL) for everything; Noto Sans is also used while the RuneScape fonts
   aren't built. Pixelify Sans and egui's Ubuntu are no longer shipped.
 - **Crispness:** use pixel-font sizes that are whole multiples of the cell
-  height at the current `pixels_per_point`. Text softens slightly at fractional
-  scales; we accept that.
+  height at the screen's own `pixels_per_point` (before Interface size): the
+  smallest not below the role's Noto Sans size, unless that is more than a quarter
+  over it (then the one below). *Amended 2026-12-16:* Interface size scales these
+  by exactly its factor ("scale it anyway"), so text is crisp at 100 % and 200 %
+  and slightly soft at 125 % and 150 %; we accept that.
 - **Character set:** cp1252 only. Missing characters fall through to the
   fallback fonts.
 
