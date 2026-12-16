@@ -31,6 +31,10 @@ pub trait Fs {
     /// `None` means the file is missing; a check that fails for any other reason is an
     /// error, never `None`.
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>>;
+    /// [`Fs::info`] of each of `paths`, in order: on the phone one root command for all.
+    fn stat_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Option<FileInfo>>> {
+        paths.iter().map(|p| self.info(p)).collect()
+    }
     /// `Ok(false)` when `p` is missing or is not a folder; a check that fails for any
     /// other reason is an error, never `Ok(false)`.
     fn is_dir(&self, p: &Path) -> io::Result<bool>;
@@ -108,6 +112,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
         (**self).info(p)
+    }
+    fn stat_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Option<FileInfo>>> {
+        (**self).stat_many(paths)
     }
     fn is_dir(&self, p: &Path) -> io::Result<bool> {
         (**self).is_dir(p)
@@ -690,6 +697,11 @@ pub mod counting {
         fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
             self.count("info");
             self.inner.info(p)
+        }
+        /// One call (one root command on the phone), however many paths.
+        fn stat_many(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<Option<FileInfo>>> {
+            self.count("stat_many");
+            paths.iter().map(|p| self.inner.info(p)).collect()
         }
         fn is_dir(&self, p: &Path) -> io::Result<bool> {
             self.count("is_dir");

@@ -128,8 +128,8 @@ fn copy_cost() {
 
 // The most each may cost. Before the speed-ups (0a3ec8e): refresh 47 commands; save
 // 3 jobs, 86 commands; copy 4 jobs, 175 commands.
-const REFRESH_CMDS: usize = 31;
+const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 28;
+const SAVE_CMDS: usize = 26;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 81;
+const COPY_CMDS: usize = 70;

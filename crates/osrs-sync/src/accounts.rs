@@ -41,12 +41,15 @@ pub fn discover(fs: &dyn Fs, l: &Layout) -> Discovered {
                 continue;
             }
         };
-        for id in names.into_iter().filter(|n| is_account_id(n)) {
-            let dir = root.join(&id);
+        // Every account folder's files, checked in one batch.
+        let ids: Vec<String> = names.into_iter().filter(|n| is_account_id(n)).collect();
+        let files: Vec<std::path::PathBuf> = ids.iter().flat_map(|id| FileKind::ALL.map(|k| root.join(id).join(k.file_name()))).collect();
+        let mut checked = fs.stat_many(&files).into_iter();
+        for id in ids {
             let mut has_file = false;
             let mut unchecked = None;
-            for k in FileKind::ALL {
-                match fs.info(&dir.join(k.file_name())) {
+            for _ in FileKind::ALL {
+                match checked.next().unwrap_or_else(|| Err(std::io::Error::other("not checked"))) {
                     Ok(Some(_)) => has_file = true,
                     Ok(None) => {}
                     Err(e) => unchecked = Some(why(&e)),
@@ -78,9 +81,14 @@ fn sort_accounts(v: &mut Vec<AccountId>) {
 /// fails leaves accounts out of this list, which only fills the account lists;
 /// nothing is written or deleted from it.
 pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
-    let has_copy = |a: &AccountId| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))));
     let names = fs.list_dir(&l.current_dir()).unwrap_or_default();
-    let mut found: Vec<AccountId> = names.iter().filter_map(|n| AccountId::from_key(n)).filter(has_copy).collect();
+    let keyed: Vec<AccountId> = names.iter().filter_map(|n| AccountId::from_key(n)).collect();
+    // Every copy checked in one batch.
+    let files: Vec<std::path::PathBuf> = keyed.iter().flat_map(|a| FileKind::ALL.map(|k| l.current_path(a, k))).collect();
+    let checked = fs.stat_many(&files);
+    let n = FileKind::ALL.len();
+    let mut found: Vec<AccountId> =
+        keyed.into_iter().enumerate().filter(|(i, _)| checked[i * n..(i + 1) * n].iter().any(|c| matches!(c, Ok(Some(_))))).map(|(_, a)| a).collect();
     sort_accounts(&mut found);
     found
 }
@@ -417,6 +425,31 @@ pub(crate) mod tests {
         assert_eq!(short_names(&names)[0], "New Name");
         // No backups folder at all: none.
         assert!(accounts_with_backups(&MemFs::new(), &l).is_empty());
+    }
+
+    /// Discovery lists each users folder once and checks all of its accounts' files in one
+    /// batch (on the phone one root command), and a status read of what it found asks for
+    /// nothing more when the same files were just checked.
+    #[test]
+    fn discover_checks_each_place_in_one_batch() {
+        use crate::fs::counting::Counting;
+        let mem = MemFs::new();
+        let l = layout();
+        for (place, id) in [(Place::U0, "1"), (Place::U0, "2"), (Place::U10, "3"), (Place::U10, "4")] {
+            let base = norm(&AccountId::new(place, id).base(&l).unwrap());
+            mem.put(&format!("{base}/entryswaps.dat"), b"1\n");
+        }
+        let fs = Counting::new(mem);
+        assert_eq!(discover(&fs, &l).accounts.len(), 4);
+        // One listing per place (the PC's users folder isn't there), one batch per place found.
+        assert_eq!((fs.of("stat_many"), fs.of("info")), (2, 0), "{:?}", fs.calls());
+        fs.reset();
+        let rows = crate::status_for(&fs, &l, &discover(&fs, &l).accounts);
+        assert_eq!(rows.len(), 12);
+        assert_eq!((fs.of("stat_many"), fs.of("info")), (3, 0), "{:?}", fs.calls());
+        fs.reset();
+        assert_eq!(accounts_with_copies(&fs, &l), Vec::<AccountId>::new());
+        assert!(fs.total() <= 2, "{:?}", fs.calls());
     }
 
     /// The name fallback reads at most the newest 5 preferences2 backups, and stops at the

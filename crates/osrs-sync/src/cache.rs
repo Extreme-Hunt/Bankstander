@@ -200,6 +200,42 @@ impl<F: Fs> Fs for CachedFs<F> {
         Ok(i)
     }
 
+    /// Only what this job hasn't checked yet is asked, in one batch.
+    fn stat_many(&self, paths: &[PathBuf]) -> Vec<io::Result<Option<FileInfo>>> {
+        let mut out: Vec<Option<io::Result<Option<FileInfo>>>> = Vec::with_capacity(paths.len());
+        let mut ask = Vec::new();
+        {
+            let m = self.memo();
+            for p in paths {
+                let known = match m.info.get(p) {
+                    Some(i) => Some(i.clone()),
+                    None if matches!(m.read.get(p), Some(None)) || m.listed_missing(p) => Some(None),
+                    None => None,
+                };
+                if known.is_none() {
+                    ask.push(p.clone());
+                }
+                out.push(known.map(Ok));
+            }
+        }
+        let mut asked = if ask.is_empty() { Vec::new() } else { self.inner.stat_many(&ask) }.into_iter();
+        let mut m = self.memo();
+        paths
+            .iter()
+            .zip(out)
+            .map(|(p, known)| match known {
+                Some(r) => r,
+                None => {
+                    let r = asked.next().unwrap_or_else(|| Err(io::Error::other("no answer")));
+                    if let Ok(i) = &r {
+                        m.info.insert(p.clone(), i.clone());
+                    }
+                    r
+                }
+            })
+            .collect()
+    }
+
     fn is_dir(&self, p: &Path) -> io::Result<bool> {
         if let Some(d) = self.memo().known_dir(p) {
             return Ok(d);

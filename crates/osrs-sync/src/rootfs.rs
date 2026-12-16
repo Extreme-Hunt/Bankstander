@@ -60,12 +60,87 @@ const SYSTEM_DEPTH: usize = 3;
 /// and closing it would need a different design (`openat`-style walking in a helper
 /// binary), which a shell over `su` can't do.
 fn no_symlinks(p: &str) -> String {
-    let names: Vec<&str> = p.split('/').collect();
-    let checked: Vec<String> = (SYSTEM_DEPTH + 2..=names.len()).map(|i| sh_quote(&names[..i].join("/"))).collect();
+    let checked = no_symlinks_args(p);
     if checked.is_empty() {
         return String::new();
     }
-    format!("for x in {}; do [ -L \"$x\" ] && {{ echo {SYMLINK} >&2; exit 4; }}; done; ", checked.join(" "))
+    format!("for x in {checked}; do [ -L \"$x\" ] && {{ echo {SYMLINK} >&2; exit 4; }}; done; ")
+}
+
+/// The paths [`no_symlinks`] checks for `p`, quoted, separated by spaces: `p` and each
+/// folder above it below the system's own.
+fn no_symlinks_args(p: &str) -> String {
+    let names: Vec<&str> = p.split('/').collect();
+    let checked: Vec<String> = (SYSTEM_DEPTH + 2..=names.len()).map(|i| sh_quote(&names[..i].join("/"))).collect();
+    checked.join(" ")
+}
+
+/// Checks many paths in one script, as [`info_script`] checks one, with one `stat` for
+/// all those that are there. Each path `i` first gets its own symlink check (as in
+/// [`no_symlinks`], builtins only): a link prints `<i> L`. One that isn't there (`[ -e ]`)
+/// is checked alone, as `missing_check` does: `<i> M` only when `stat` says "No such file
+/// or directory", else `<i> E <stat's words>`. Every other path goes to one
+/// `stat -c '%s %Y %n'`, which prints `<size> <mtime> <path>` for each (see
+/// [`parse_stat_many`]).
+fn stat_many_script(paths: &[PathBuf]) -> String {
+    let mut s = String::from(
+        "__osrs_c() { i=$1; shift; for x in \"$@\"; do [ -L \"$x\" ] && { echo \"$i L\"; return 1; }; done; return 0; }; \
+         __osrs_m() { [ -e \"$2\" ] && return 0; e=$(stat -c %F -- \"$2\" 2>&1 >/dev/null) && return 0; \
+         case \"$e\" in *'No such file or directory'*) echo \"$1 M\";; *) echo \"$1 E $e\";; esac; return 1; }; set --; ",
+    );
+    for (i, p) in paths.iter().enumerate() {
+        let p = path_str(p);
+        let q = sh_quote(&p);
+        let chain = no_symlinks_args(&p);
+        s += &format!("__osrs_c {i} {chain} && __osrs_m {i} {q} && set -- \"$@\" {q}; ");
+    }
+    s += "[ $# -eq 0 ] || stat -c '%s %Y %n' -- \"$@\" || true";
+    s
+}
+
+/// What `stat_many_script` printed, for each of `paths` in order: `None` only for a path it
+/// said is missing (`M`); a link it refused, a check that failed, or a path it didn't
+/// answer for is an error. `success`: the command itself ran (not refused by `su`).
+fn parse_stat_many(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<Option<FileInfo>>> {
+    let failed = || su_failure("su stat failed", stdout, stderr);
+    if !success {
+        return paths.iter().map(|_| Err(failed())).collect();
+    }
+    let out = String::from_utf8_lossy(stdout);
+    let mut said: std::collections::HashMap<usize, std::io::Result<Option<FileInfo>>> = std::collections::HashMap::new();
+    let mut found: std::collections::HashMap<&str, FileInfo> = std::collections::HashMap::new();
+    for line in out.lines() {
+        let mut it = line.splitn(3, ' ');
+        let (Some(a), Some(b)) = (it.next(), it.next()) else { continue };
+        let rest = it.next();
+        match (a.parse::<usize>(), b) {
+            (Ok(i), "L") => {
+                said.insert(i, Err(su_failure("su stat failed", b"", SYMLINK)));
+            }
+            (Ok(i), "M") => {
+                said.insert(i, Ok(None));
+            }
+            (Ok(i), "E") => {
+                said.insert(i, Err(su_failure("su stat failed", b"", rest.unwrap_or_default())));
+            }
+            _ => {
+                if let (Some(info), Some(name)) = (parse_stat(&format!("{a} {b}")), rest) {
+                    found.insert(name, info);
+                }
+            }
+        }
+    }
+    paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match said.remove(&i) {
+            Some(r) => r,
+            None => match found.get(path_str(p).as_str()) {
+                Some(info) => Ok(Some(info.clone())),
+                None => Err(failed()),
+            },
+        })
+        .collect()
 }
 
 fn guard(p: &Path) -> String {
@@ -934,6 +1009,21 @@ impl Fs for RootFs {
         interpret_info(out.success(), &out.stdout, &out.stderr_text())
     }
 
+    /// One root command for all of them (see `stat_many_script`).
+    fn stat_many(&self, paths: &[PathBuf]) -> Vec<std::io::Result<Option<FileInfo>>> {
+        if let Some(bad) = paths.iter().find(|p| shell_path(p).is_err()) {
+            let e = shell_path(bad).unwrap_err();
+            return paths.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect();
+        }
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        match self.run(&stat_many_script(paths)) {
+            Ok(out) => parse_stat_many(paths, out.success(), &out.stdout, &out.stderr_text()),
+            Err(e) => paths.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
+        }
+    }
+
     fn is_dir(&self, p: &Path) -> std::io::Result<bool> {
         shell_path(p)?;
         let out = self.run(&is_dir_script(p))?;
@@ -1198,6 +1288,31 @@ mod tests {
         assert_eq!(parse_flush(b"OSRS_FSYNC=9\n"), Flush::Global, "no such command");
     }
 
+    /// Many paths are checked in one script: each path's own symlink check (builtins only),
+    /// then one `stat` for every path that is there; a path that isn't is told missing only
+    /// when `stat` says "No such file or directory" for it.
+    #[test]
+    fn stat_many_is_one_script() {
+        let (a, b) = (PathBuf::from(GAME_FILE), PathBuf::from("/data/user/0/x/b c.dat"));
+        let s = stat_many_script(&[a.clone(), b.clone()]);
+        assert!(s.contains(&format!("__osrs_c 0 {}", no_symlinks_args(GAME_FILE))), "{s}");
+        assert!(s.contains("__osrs_c 1 '/data/user/0/x' '/data/user/0/x/b c.dat'"), "{s}");
+        assert_eq!(s.matches("stat -c '%s %Y %n' -- \"$@\"").count(), 1, "{s}");
+        let out = format!("1 L\n12 1700000000 {GAME_FILE}\n");
+        let got = parse_stat_many(&[a.clone(), b.clone()], true, out.as_bytes(), "");
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("symlink"), "{got:?}");
+        assert_eq!(got[0].as_ref().unwrap().as_ref().unwrap().size, 12);
+        let got = parse_stat_many(&[a.clone(), b.clone()], true, b"0 M\n1 E stat: Permission denied\n", "");
+        assert!(got[0].as_ref().unwrap().is_none(), "{got:?}");
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("Permission denied"), "{got:?}");
+        // Not answered at all: an error, never missing.
+        let got = parse_stat_many(std::slice::from_ref(&a), true, b"", "stat: something\n");
+        assert!(got[0].is_err(), "{got:?}");
+        // The command failed (su refused): every path is an error.
+        let got = parse_stat_many(&[a, b], false, b"", "su: denied\n");
+        assert!(got.iter().all(|r| r.as_ref().is_err_and(|e| e.to_string().contains("su: denied"))), "{got:?}");
+    }
+
     /// The first write of a job's shell probes the flush; the next writes use what it found.
     #[test]
     fn the_flush_is_probed_once_per_shell() {
@@ -1330,6 +1445,38 @@ mod tests {
         assert_eq!(sh(&format!("cat {}", sh_quote(&file))).1, b"again");
         assert_eq!(sh(&format!("ls -A {}", sh_quote(&root))).1, b"f.dat\nstaged\n", "no temporary file left");
         assert!(sh(&format!("rm -rf -- {}", sh_quote(&root))).0);
+    }
+
+    /// `stat_many` through a real `sh`: present files (a name with a space and a quote),
+    /// a missing one, one under a plain file (an error, not missing) and a link, in one
+    /// command. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_stat_many_behaves() {
+        let (launch, shells) = sh_shells();
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(20));
+        let root = format!("/tmp/osrs-sync-statmany-{}/a/b/c", std::process::id());
+        let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
+        fs.create_dir_all(&p("d")).unwrap();
+        fs.write(&p("d/it's here.dat"), b"12345").unwrap();
+        fs.write(&p("d/plain"), b"x").unwrap();
+        let link_made = std::process::Command::new("sh").arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{root}/d/plain")), sh_quote(&format!("{root}/d/link")), sh_quote(&format!("{root}/d/link")))).status().is_ok_and(|s| s.success());
+        let paths = [p("d/it's here.dat"), p("d/gone.dat"), p("d/plain/under.dat"), p("d/link"), p("d")];
+        let got = fs.stat_many(&paths);
+        assert_eq!(got[0].as_ref().unwrap().as_ref().unwrap().size, 5, "{got:?}");
+        assert!(got[1].as_ref().unwrap().is_none(), "{got:?}");
+        assert!(got[2].is_err(), "not missing: {got:?}");
+        if link_made {
+            assert!(got[3].as_ref().unwrap_err().to_string().contains("symlink"), "{got:?}");
+        }
+        assert!(got[4].as_ref().unwrap().is_some(), "a folder: {got:?}");
+        for (path, r) in paths.iter().zip(&got) {
+            let one = fs.info(path);
+            assert_eq!(one.as_ref().ok().map(|i| i.as_ref().map(|i| i.size)), r.as_ref().ok().map(|i| i.as_ref().map(|i| i.size)), "{path:?}");
+        }
+        assert_eq!(shells.load(Ordering::Relaxed), 1);
+        fs.remove_dir_all(&PathBuf::from(format!("/tmp/osrs-sync-statmany-{}", std::process::id()))).unwrap();
     }
 
     use crate::rootshell::fake::{self, Answer};

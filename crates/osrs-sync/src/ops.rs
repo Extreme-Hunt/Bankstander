@@ -328,16 +328,19 @@ pub fn status(fs: &dyn Fs, l: &Layout) -> io::Result<Vec<StatusRow>> {
 }
 
 /// The three files of each of `accts` (already discovered).
+/// All of them checked in one batch ([`Fs::stat_many`]).
 pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow> {
-    let mut rows = Vec::new();
-    for account in accts {
-        let Some(base) = account.base(l) else { continue };
-        for kind in FileKind::ALL {
-            let info = fs.info(&base.join(kind.file_name())).map_err(|e| why(&e));
-            rows.push(StatusRow { account: account.clone(), kind, info });
-        }
-    }
-    rows
+    let files: Vec<(AccountId, FileKind, PathBuf)> = accts
+        .iter()
+        .filter_map(|a| Some((a, a.base(l)?)))
+        .flat_map(|(a, base)| FileKind::ALL.map(|k| (a.clone(), k, base.join(k.file_name()))))
+        .collect();
+    let paths: Vec<PathBuf> = files.iter().map(|f| f.2.clone()).collect();
+    files
+        .into_iter()
+        .zip(fs.stat_many(&paths))
+        .map(|((account, kind, _), info)| StatusRow { account, kind, info: info.map_err(|e| why(&e)) })
+        .collect()
 }
 
 /// Copies `a`'s game files to its working copy (`Layout::current_path`), backing up the

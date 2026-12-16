@@ -235,7 +235,10 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
     accounts.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
     accounts.dedup();
     let rows = osrs_sync::status_for(fs, l, &accounts);
-    let copies = accounts.iter().filter(|a| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))))).cloned().collect();
+    let files: Vec<PathBuf> = accounts.iter().flat_map(|a| FileKind::ALL.map(|k| l.current_path(a, k))).collect();
+    let checked = fs.stat_many(&files);
+    let n = FileKind::ALL.len();
+    let copies = accounts.iter().enumerate().filter(|(i, _)| checked[i * n..(i + 1) * n].iter().any(|c| matches!(c, Ok(Some(_))))).map(|(_, a)| a.clone()).collect();
     let sets: Vec<(AccountId, Vec<BackupSet>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::list_backups(fs, l, a))).collect();
     let backups = sets.iter().filter(|(_, s)| !s.is_empty()).map(|(a, _)| a.clone()).collect();
     let last_backup = sets.iter().filter_map(|(a, s)| Some((a.clone(), s.first()?.at))).collect();
