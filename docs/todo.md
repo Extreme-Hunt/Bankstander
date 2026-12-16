@@ -19,7 +19,6 @@ reports) are in `.superpowers/sdd/`, which git ignores.
   `bankstander-android`; drafts flush on pause; a hung root command ends the job with a
   timeout; the folder listing under mksh and toybox; Keep my edits after playing; Save,
   Copy settings and Restore on the root listing.
-- [ ] R10 Clean the git history (the controller, after all merges).
 
 ## Done
 

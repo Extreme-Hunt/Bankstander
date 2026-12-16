@@ -5,7 +5,7 @@
 //! Every write rewrites the whole file from the keys it read: a line that isn't an
 //! account key (a comment, or a line of a newer format) is dropped on write.
 //!
-//! [`remove`] and [`bring_back`] are the Sync screen's "Remove…" and "Bring back".
+//! [`remove`] and [`bring_back`] are the Accounts screen's "Remove from list" and "Bring back".
 
 use std::collections::BTreeSet;
 use std::io;

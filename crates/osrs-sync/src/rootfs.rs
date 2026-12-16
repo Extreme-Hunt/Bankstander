@@ -401,7 +401,7 @@ fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool> {
 
 /// How long one root command may take before its shell is killed and the command
 /// reported as failed (and nothing runs until "Check again", see [`Hung`]). A hung root
-/// daemon would otherwise block the Sync screen for good. A new shell first has
+/// daemon would otherwise block the app for good. A new shell first has
 /// [`FIRST_ANSWER_WAIT`] to start; the timeout counts from when the command is sent.
 ///
 /// Killing the `su` client may leave the root daemon's shell running the script. If it
@@ -1682,7 +1682,7 @@ mod tests {
             f(&counted);
             (counted.calls.load(Ordering::Relaxed), shells.load(Ordering::Relaxed))
         };
-        // The Sync screen's status read (`read_accounts` with names, as at start-up).
+        // The Accounts screen's status read (`read_accounts` with names, as at start-up).
         let status = job(&|fs| {
             assert!(fs.root_ok());
             let removed = crate::removed::read(fs, &l);

@@ -868,7 +868,9 @@ impl Session {
     }
 
     /// Why the edits can't be saved, in plain words naming the text and where (`None` when
-    /// they can). Shown to the person who typed the text; never logged.
+    /// they can). Shown to the person who typed the text; never logged. The file says
+    /// where the text is; within preferences2 the area (bank tag or hidden ground item) is
+    /// told by the text, since the format error carries only the text.
     pub fn save_error(&self) -> Option<String> {
         FileKind::ALL.into_iter().find_map(|kind| {
             let e = self.encoded(kind)?.err()?;

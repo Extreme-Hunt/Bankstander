@@ -75,7 +75,7 @@ fn sort_accounts(v: &mut Vec<AccountId>) {
 /// Every account that has at least one working copy in the sync folder (in
 /// `current/<key>/`), whether or not its game folder is on this machine: the desktop
 /// pushes the phone accounts' copies to the PC client. Lenient: a listing or check that
-/// fails leaves accounts out of this list, which only fills the Sync screen's lists;
+/// fails leaves accounts out of this list, which only fills the account lists;
 /// nothing is written or deleted from it.
 pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let has_copy = |a: &AccountId| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))));
