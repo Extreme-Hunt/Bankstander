@@ -2,8 +2,9 @@
 //! account key per line. Pull, Push and the status leave them out; nothing of theirs is
 //! deleted. The file lives in the sync folder, so the choice survives a reinstall.
 //!
-//! Every write rewrites the whole file from the keys it read: a line that isn't an
-//! account key (a comment, or a line of a newer format) is dropped on write.
+//! Adding or taking out one account ([`set_removed`]) rewrites the file with its keys
+//! sorted, then every line that isn't an account key (a comment, or a line of a newer
+//! format) as it was, in order: the file is shared between the phone and the PC.
 //!
 //! [`remove`] and [`bring_back`] are the Accounts screen's "Remove from list" and "Bring back".
 
@@ -26,15 +27,31 @@ fn file(l: &Layout) -> Option<PathBuf> {
 /// leading byte order mark, are ignored. Any other failed read is an error, never "none":
 /// only a read that says the file is not there (`NotFound`) counts as missing.
 pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<BTreeSet<AccountId>> {
-    let Some(p) = file(l) else { return Ok(BTreeSet::new()) };
+    read_all(fs, l).map(|(keys, _)| keys)
+}
+
+/// The removed accounts, and the other lines of the file (not empty, without their line
+/// ends), in order; as [`try_read`].
+fn read_all(fs: &dyn Fs, l: &Layout) -> io::Result<(BTreeSet<AccountId>, Vec<String>)> {
+    let Some(p) = file(l) else { return Ok(Default::default()) };
     let bytes = match fs.read(&p) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(e) => return Err(e),
     };
     // A byte order mark (an editor's "UTF-8 with BOM") is not part of the first key.
     let text = String::from_utf8_lossy(&bytes);
-    Ok(text.trim_start_matches('\u{feff}').lines().filter_map(|k| AccountId::from_key(k.trim())).collect())
+    let (mut keys, mut other) = (BTreeSet::new(), Vec::new());
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        match AccountId::from_key(line.trim()) {
+            Some(a) => {
+                keys.insert(a);
+            }
+            None if line.trim().is_empty() => {}
+            None => other.push(line.to_string()),
+        }
+    }
+    Ok((keys, other))
 }
 
 /// The removed accounts; none if the file is missing or can't be read.
@@ -45,24 +62,30 @@ pub fn read(fs: &dyn Fs, l: &Layout) -> BTreeSet<AccountId> {
 /// Writes `set` as the removed accounts: their keys sorted, one per line, each ending in a
 /// newline. No accounts writes an empty file (the `Fs` deletes only folders).
 pub fn write(fs: &dyn Fs, l: &Layout, set: &BTreeSet<AccountId>) -> io::Result<()> {
+    write_all(fs, l, set, &[])
+}
+
+/// [`write`], then the `other` lines, each ending in a newline.
+fn write_all(fs: &dyn Fs, l: &Layout, set: &BTreeSet<AccountId>, other: &[String]) -> io::Result<()> {
     let p = file(l).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no sync folder chosen"))?;
     let mut keys: Vec<String> = set.iter().map(AccountId::key).collect();
     keys.sort();
-    let text: String = keys.into_iter().map(|k| k + "\n").collect();
+    let text: String = keys.into_iter().chain(other.iter().cloned()).map(|k| k + "\n").collect();
     fs.create_dir_all(&l.sync_dir)?;
     fs.write(&p, text.as_bytes())
 }
 
-/// Adds (`removed`) or takes out `a` in the file, keeping the others. Refused, with the
-/// file as it was, if it can't be read or written.
+/// Adds (`removed`) or takes out `a` in the file, keeping the others, and the lines that
+/// aren't account keys after them. Refused, with the file as it was, if it can't be read
+/// or written.
 pub fn set_removed(fs: &dyn Fs, l: &Layout, a: &AccountId, removed: bool) -> io::Result<()> {
-    let mut set = try_read(fs, l)?;
+    let (mut set, other) = read_all(fs, l)?;
     if removed {
         set.insert(a.clone());
     } else {
         set.remove(a);
     }
-    write(fs, l, &set)
+    write_all(fs, l, &set, &other)
 }
 
 /// Removes `a` from the app: adds it to `removed-accounts.txt` and nothing else (no file
@@ -186,6 +209,22 @@ mod tests {
         write(&fs, &l, &BTreeSet::new()).unwrap();
         assert_eq!(fs.get(&path(&l)).unwrap(), b"");
         assert!(read(&fs, &l).is_empty());
+    }
+
+    /// Lines that aren't account keys (a newer build's, or a comment) are kept, as they
+    /// are and in order, after the keys: the file is shared with other installs.
+    #[test]
+    fn set_removed_keeps_lines_it_cannot_read() {
+        let fs = MemFs::new();
+        let l = layout();
+        fs.put(&path(&l), b"u0-1\nzz-new-place-9\n# note\r\n");
+        set_removed(&fs, &l, &c(), true).unwrap();
+        let mut keys = ["u0-1".to_string(), c().key()];
+        keys.sort();
+        let want = format!("{}\n{}\nzz-new-place-9\n# note\n", keys[0], keys[1]);
+        assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), want);
+        set_removed(&fs, &l, &AccountId::from_key("u0-1").unwrap(), false).unwrap();
+        assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), format!("{}\nzz-new-place-9\n# note\n", c().key()));
     }
 
     /// A file saved by an editor that writes a UTF-8 byte order mark keeps its first line.
