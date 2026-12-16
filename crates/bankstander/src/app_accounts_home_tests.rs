@@ -12,7 +12,7 @@ use std::sync::Arc;
 const SETTINGS: [&str; 4] = ["Keep backups", "Display", "Item list, fonts and menus", "Licences"];
 
 /// The four entries of a card's ⋯ menu.
-const MORE: [&str; 4] = ["Copy settings to accounts…", "Backups…", "Remove from list…", "Delete…"];
+const MORE: [&str; 4] = ["Copy settings to accounts…", "Backups…", "Remove from list", "Delete…"];
 
 fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
@@ -103,7 +103,7 @@ fn more_menu_has_the_four_actions() {
     for gone in ["Copy settings from Test Main · Personal", "Show backups of Test Main · Personal", "Remove Test Main · Personal", "Delete Test Main · Personal"] {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
-    press_button(&mut h, "Remove from list…");
+    press_button(&mut h, "Remove from list");
     wait_idle(&mut h);
     assert!(!shown(&h, "Remove Test Main · Personal?"), "Remove asks nothing");
     assert!(shown(&h, "Removed Test Main · Personal from the list"));

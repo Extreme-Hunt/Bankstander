@@ -510,8 +510,7 @@ fn delete_tag_has_no_confirm() {
     assert_eq!(tags(&h).len(), 5);
     assert!(tags(&h).iter().all(|t| t.name != "Thieving"));
     assert!(h.query_by_label("Deleted tag \"Thieving\"").is_some(), "the snack");
-    let undo = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| points(&h, n.rect())).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
-    click(&h, undo.center(), PointerButton::Primary);
+    press_button(&mut h, "Undo Deleted tag \"Thieving\"");
     h.run_steps(3);
     assert_eq!(tags(&h), before, "the tag is back");
     assert!(dirty(&h).is_empty());

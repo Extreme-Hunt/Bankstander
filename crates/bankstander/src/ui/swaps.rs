@@ -258,10 +258,10 @@ impl SwapsView {
         self.new_swap.suggested_for = None;
     }
 
-    /// The open file's lines were added or removed by an undo or redo: per-line state
-    /// goes; the search, the tab and "+ New swap" stay.
-    pub fn lines_moved(&mut self) {
-        self.lines.reset();
+    /// An undo or redo changed a swaps file (`lines_moved`: lines were added or removed);
+    /// see [`LineEditor::undone`]. The search, the tab and "+ New swap" stay.
+    pub fn undone(&mut self, lines_moved: bool) {
+        self.lines.undone(lines_moved);
     }
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
@@ -771,6 +771,17 @@ impl LineEditor {
         self.heights.clear();
     }
 
+    /// An undo or redo changed the file: a drag (by option position in the file as it
+    /// was) goes; with `lines_moved` (lines added or removed) all per-line state goes,
+    /// else the line in edit mode stays (the same line at the same position).
+    pub fn undone(&mut self, lines_moved: bool) {
+        if lines_moved {
+            return self.reset();
+        }
+        self.drag = None;
+        self.list.drag = None;
+    }
+
     /// The hit area of line `i`'s name, which opens the line's menu.
     fn name_id(&self, i: usize) -> egui::Id {
         self.base.with(("name", i))
@@ -968,6 +979,20 @@ mod tests {
 
     fn session(swaps: &[u8]) -> Session {
         session_with(&[(FileKind::EntrySwaps, swaps)])
+    }
+
+    /// An undo or redo while a chip or a row is dragged: the drag (by option position in
+    /// the file as it was) goes; the line in edit mode stays unless lines moved.
+    #[test]
+    fn undo_drops_drags_and_keeps_the_editor_unless_lines_moved() {
+        let mut e = LineEditor::default();
+        e.set_editing(Some(3));
+        e.drag = Some(Dragging { line: 3, opt: 1, pos: None });
+        e.list.drag = Some(ListDrag { opt: 1, pos: None });
+        e.undone(false);
+        assert_eq!((e.editing, e.drag, e.list.drag.is_none()), (Some(3), None, true));
+        e.undone(true);
+        assert_eq!(e.editing, None, "lines moved: per-line state goes");
     }
 
     fn themed() -> egui::Context {

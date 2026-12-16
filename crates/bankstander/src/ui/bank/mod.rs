@@ -262,44 +262,42 @@ impl BankView {
         }
     }
 
-    /// Re-derives the tags after an undo or redo changed the file: the open tag stays
-    /// open (followed if it moved), and the selection, the rename row and the side panel
-    /// stay while what they are of is still there.
+    /// Re-derives the tags after an undo or redo changed the file. What is kept by tag
+    /// position (the open tag, the rename row, the icon picker) follows its tag by name if
+    /// it moved, or closes; the selection and the bank swaps panel stay while their item is
+    /// still there. Nothing ends up on another tag or item than before.
     pub(crate) fn refresh(&mut self, session: &Session) {
-        let was = self.state.as_ref().ok().and_then(|s| Some((s.open, s.open_tag()?.name.clone())));
+        let Ok(old) = std::mem::replace(&mut self.state, state_of(session)) else { return self.reload(Some(session)) };
         self.drag = None;
         self.error = None;
-        self.state = state_of(session).map(|mut st| {
-            st.open = match &was {
-                Some((i, name)) if st.tags.get(*i).is_some_and(|t| t.name == *name) => *i,
-                Some((i, name)) => st.tags.iter().position(|t| t.name == *name).unwrap_or(*i),
-                None => 0,
-            };
-            st.open = st.open.min(st.tags.len().saturating_sub(1));
-            st
-        });
-        let Ok(st) = &self.state else { return };
-        let items = st.open_tag().map_or(&[][..], |t| &t.items[..]);
-        if self.selected.is_some_and(|i| i >= items.len()) {
+        let Ok(st) = &mut self.state else { return };
+        // Where the tag that was at `i` is now.
+        let follow = |st: &BankState, i: usize| {
+            let name = &old.tags.get(i)?.name;
+            match st.tags.get(i) {
+                Some(t) if t.name == *name => Some(i),
+                _ => st.tags.iter().position(|t| t.name == *name),
+            }
+        };
+        st.open = follow(st, old.open).unwrap_or(old.open).min(st.tags.len().saturating_sub(1));
+        let same_tag = old.open_tag().map(|t| &t.name) == st.open_tag().map(|t| &t.name);
+        let item = |s: &BankState, i: usize| s.open_tag().and_then(|t| t.items.get(i)).map(|it| it.id);
+        if self.selected.is_some_and(|i| !same_tag || item(st, i).is_none() || item(st, i) != item(&old, i)) {
             self.selected = None;
         }
-        if self.renaming.as_ref().is_some_and(|(i, _)| *i >= st.tags.len()) {
-            self.renaming = None;
-        }
-        let gone = match self.side {
-            Side::Swaps(id) => !items.iter().any(|it| it.id == id),
-            Side::Picker(PickFor::Icon(i)) => i >= st.tags.len(),
-            Side::Picker(PickFor::NewTag) | Side::None => false,
+        self.renaming = self.renaming.take().and_then(|(i, text)| Some((follow(st, i)?, text)));
+        let side = match self.side {
+            Side::Swaps(id) => Some(self.side).filter(|_| st.open_tag().is_some_and(|t| t.items.iter().any(|it| it.id == id))),
+            Side::Picker(PickFor::Icon(i)) => follow(st, i).map(|i| Side::Picker(PickFor::Icon(i))),
+            Side::Picker(PickFor::NewTag) | Side::None => Some(self.side),
         };
-        if gone {
-            self.side = Side::None;
-        }
+        self.side = side.unwrap_or(Side::None);
     }
 
-    /// The swap lines were added or removed by an undo or redo: the bank swaps panel's
-    /// per-line state goes.
-    pub(crate) fn swap_lines_moved(&mut self) {
-        self.lines.reset();
+    /// An undo or redo changed the swaps file the bank swaps panel edits; see
+    /// [`LineEditor::undone`].
+    pub(crate) fn swaps_undone(&mut self, lines_moved: bool) {
+        self.lines.undone(lines_moved);
     }
 
     #[cfg(test)]
@@ -622,6 +620,37 @@ mod tests {
         s.undo();
         v.refresh(&s);
         assert_eq!((v.side, v.selected), (Side::None, None));
+    }
+
+    /// What is kept by tag position (the rename row, the icon picker) or by item position
+    /// (the selection) follows its tag or item through an undo, or closes: never another's.
+    #[test]
+    fn undo_refresh_never_points_at_another_tag() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        let names: Vec<String> = v.state().unwrap().tags.iter().map(|t| t.name.clone()).collect();
+        let b = names[1].clone();
+        // Tag 0 goes to the end: B is at 0 now; its rename row and icon picker open there.
+        v.commit(&mut s, Op::MoveTag(0, 5), &label);
+        assert_eq!(v.state().unwrap().tags[0].name, b);
+        v.renaming = Some((0, b.clone()));
+        v.side = Side::Picker(PickFor::Icon(0));
+        s.undo();
+        v.refresh(&s);
+        let st = v.state().unwrap();
+        let on = |i: usize| st.tags[i].name.clone();
+        assert!(v.renaming.as_ref().is_none_or(|(i, _)| on(*i) == b), "rename row on {:?}", v.renaming);
+        assert!(matches!(v.side, Side::None) || v.side == Side::Picker(PickFor::Icon(1)), "{:?}", v.side);
+        assert_eq!(v.renaming.as_ref().map(|(i, _)| *i), Some(1), "followed to B");
+        // The selection: on another item after the undo, it goes.
+        v.state.as_mut().unwrap().open = 0;
+        v.selected = Some(0);
+        v.commit(&mut s, Op::RemoveItem(0), &label);
+        v.selected = Some(0);
+        s.undo();
+        v.refresh(&s);
+        assert_eq!(v.selected, None, "item 0 is another item again");
     }
 
     #[test]

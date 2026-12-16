@@ -1,5 +1,5 @@
 //! The Accounts home: one card per account, tapped to edit it live, with "Copy settings
-//! to accounts…", "Backups…", "Remove from list…" and "Delete…" behind its ⋯; plus the
+//! to accounts…", "Backups…", "Remove from list" and "Delete…" behind its ⋯; plus the
 //! jobs behind them, saving, and the Results log (shown in Settings).
 //!
 //! Every file operation runs on a background thread (root commands and disk access
@@ -1119,7 +1119,7 @@ impl AccountsScreen {
             ToastAction::ShowResults => self.show_results(),
             ToastAction::PutBack(a) => self.start_removal(ctx, ws, a, false, None),
             // The open session's: the app does it.
-            ToastAction::Undo => {}
+            ToastAction::Undo(_) => {}
         }
     }
 
@@ -2398,7 +2398,7 @@ impl AccountsScreen {
             v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts…", None)));
         }
         v.push((More::Backups, widgets::MenuEntry::new("Backups…", None)));
-        v.push((More::Remove, widgets::MenuEntry::new("Remove from list…", None)));
+        v.push((More::Remove, widgets::MenuEntry::new("Remove from list", None)));
         v.push((More::Delete, widgets::MenuEntry::danger("Delete…")));
         v
     }

@@ -1408,9 +1408,9 @@ fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
     fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).map(|b| String::from_utf8(b).unwrap())
 }
 
-/// Picks "Remove from list…" in `label`'s ⋯ menu (it asks nothing), and waits.
+/// Picks "Remove from list" in `label`'s ⋯ menu (it asks nothing), and waits.
 fn remove(h: &mut AppHarness, label: &str) {
-    more(h, label, "Remove from list…");
+    more(h, label, "Remove from list");
     wait_idle(h);
 }
 
@@ -1495,14 +1495,14 @@ fn bring_back_restores_row() {
 fn remove_from_list_has_no_confirm_and_can_be_put_back() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-remove-undo", fs.clone(), l.clone());
-    more(&mut h, "Test Alt · Work", "Remove from list…");
+    more(&mut h, "Test Alt · Work", "Remove from list");
     h.run_steps(1);
     assert!(!shown(&h, "Remove Test Alt · Work?"), "no confirm");
     wait_idle(&mut h);
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
     assert!(h.query_by_label("Open Test Alt · Work").is_none(), "its card is gone");
     assert!(shown(&h, "Removed Test Alt · Work from the list"), "the toast");
-    press_last(&mut h, "Undo");
+    press_last(&mut h, "Undo Removed Test Alt · Work from the list");
     wait_idle(&mut h);
     assert_eq!(removed_file(&fs, &l).unwrap(), "", "put back");
     assert!(h.query_by_label("Open Test Alt · Work").is_some(), "its card is back");
@@ -1517,7 +1517,7 @@ fn remove_refused_with_unsaved_edits() {
     let a = h.state_mut().as_mut().unwrap();
     a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
     h.run_steps(2);
-    more(&mut h, "Test Main · Personal", "Remove from list…");
+    more(&mut h, "Test Main · Personal", "Remove from list");
     wait_idle(&mut h);
     assert!(shown(&h, "Save or discard Test Main · Personal's changes first."));
     assert!(!shown(&h, "Removed Test Main · Personal from the list"), "not removed");

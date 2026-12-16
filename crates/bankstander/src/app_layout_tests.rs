@@ -303,12 +303,13 @@ fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     wait_idle(h);
     h.run_steps(3);
     let long = format!("{} 6789 · Personal", super::accounts_tests::LONG);
-    super::accounts_tests::more(h, &long, "Remove from list…");
+    super::accounts_tests::more(h, &long, "Remove from list");
     wait_idle(h);
     h.run_steps(3);
     // Removed at once, with an Undo toast.
     out.extend(overflows(h, "remove toast"));
-    out.extend(buttons_on_screen(h, "remove toast", &["Undo"]));
+    let undo = format!("Undo Removed {long} from the list");
+    out.extend(buttons_on_screen(h, "remove toast", &[undo.as_str()]));
     // Gone before the section is unfolded (on a short screen it lies over it).
     h.run_steps(55);
     let at = bring_into_view(h, "Removed accounts (2)");
@@ -468,11 +469,11 @@ fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "bank tag menu"));
     press_at(h, h.get_by_label(&format!("Delete {tag}")).rect(), PointerButton::Primary);
     h.run_steps(4);
-    // Deleted at once; its snack's Undo (the lowest Undo) puts it back.
+    // Deleted at once; its snack's Undo puts it back.
     out.extend(overflows(h, "bank delete snack"));
-    out.extend(buttons_on_screen(h, "bank delete snack", &["Undo"]));
-    let undo = h.query_all_by_role_and_label(Role::Button, "Undo").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().rect();
-    press_at(h, undo, PointerButton::Primary);
+    let undo = format!("Undo Deleted tag \"{}\"", tag.trim_end());
+    out.extend(buttons_on_screen(h, "bank delete snack", &[undo.as_str()]));
+    press_at(h, h.get_by_role_and_label(Role::Button, &undo).rect(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).bank.state().unwrap().tags.len(), n, "put back");
     // With no item list, "+ Add items" says why instead.

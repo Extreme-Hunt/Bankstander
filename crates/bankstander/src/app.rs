@@ -414,12 +414,11 @@ impl App {
         match kind {
             // The ground items keep nothing of the file between frames.
             FileKind::Preferences2 => self.bank.refresh(&w.session),
-            FileKind::EntrySwaps if moved => {
-                self.swaps_view.lines_moved();
-                self.bank.swap_lines_moved();
+            FileKind::EntrySwaps => {
+                self.swaps_view.undone(moved);
+                self.bank.swaps_undone(moved);
             }
-            FileKind::EntrySwapsAlt if moved => self.swaps_view.lines_moved(),
-            FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {}
+            FileKind::EntrySwapsAlt => self.swaps_view.undone(moved),
         }
     }
 
@@ -479,9 +478,13 @@ impl App {
 
     /// Does what a toast's button asks.
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
-        // The open session's: after a save, reload or open there is nothing to undo.
-        if action == ToastAction::Undo {
-            return self.undo(false);
+        // The snack's own edit only: if the open session moved on since (another edit, an
+        // undo, a save, another account), the Undo does nothing.
+        if let ToastAction::Undo(revision) = action {
+            if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
+                self.undo(false);
+            }
+            return;
         }
         if action == ToastAction::ShowResults {
             self.screen = Screen::Settings;
@@ -625,8 +628,10 @@ impl App {
         self.accounts.backups_dialog(ui.ctx(), &self.ws);
         self.accounts.force_close_dialog(ui.ctx());
         // A remove or reorder made this frame offers its Undo.
-        if let Some(snack) = self.ws.as_mut().and_then(|w| w.session.take_snack()) {
-            self.toasts.push(Toast::snack(snack.text));
+        if let Some(w) = self.ws.as_mut() {
+            if let Some(snack) = w.session.take_snack() {
+                self.toasts.push(Toast::snack(snack.text, w.session.revision()));
+            }
         }
         if let Some(action) = self.toasts.ui(ui.ctx()) {
             self.toast_action(ui.ctx(), action);

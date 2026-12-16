@@ -960,17 +960,24 @@ fn open_another_after_hand_revert_asks_nothing() {
 
 // ---- Undo in the UI (UX step 3, task 2) ---------------------------------------------
 
-/// The Undo buttons shown (the session bar's, and a toast's), top first.
+/// The session bar's Undo buttons shown (a toast's is named after its text).
 fn undo_buttons(h: &AppHarness) -> Vec<Rect> {
     let mut v: Vec<Rect> = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| points(h, n.rect())).collect();
     v.sort_by(|a, b| a.top().total_cmp(&b.top()));
     v
 }
 
-/// Taps the lowest Undo: a toast's (toasts sit at the bottom, the bar at the top).
-fn press_toast_undo(h: &mut AppHarness) {
-    let r = *undo_buttons(h).last().expect("an Undo");
-    click(h, r.center(), PointerButton::Primary);
+/// Taps the Undo of the toast reading `text` (named "Undo {text}").
+fn press_toast_undo(h: &mut AppHarness, text: &str) {
+    press_button(h, &format!("Undo {text}"));
+    h.run_steps(1);
+}
+
+/// The swap line `name` with one more option: an edit with no snack.
+fn add_option(h: &mut AppHarness) {
+    let s = session_mut(h);
+    crate::ui::swaps::apply_edit(s, false, &crate::ui::swaps::Edit::Add { line: 0, opt: "Zz use".into() });
+    assert_eq!(s.take_snack(), None);
     h.run_steps(2);
 }
 
@@ -998,9 +1005,10 @@ fn undo_button_undoes_across_screens() {
     }
     h.run_steps(2);
     assert_eq!(app(&h).bank.state().unwrap().tags[open].items.len(), n - 1);
-    assert_eq!(undo_buttons(&h).len(), 2, "the bar's and the snack's");
+    let snack = |h: &AppHarness| h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Undo Removed \""))).count();
+    assert_eq!((undo_buttons(&h).len(), snack(&h)), (1, 1), "the bar's and the snack's, named apart");
     h.run_steps(55);
-    assert_eq!(undo_buttons(&h).len(), 1, "the snack is gone; the bar's stays");
+    assert_eq!((undo_buttons(&h).len(), snack(&h)), (1, 0), "the snack is gone; the bar's stays");
     // On every screen that shows the session bar, touch-sized; not on Settings.
     for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps] {
         show(&mut h, screen);
@@ -1075,15 +1083,16 @@ fn snackbar_undo_restores_deleted_line() {
     h.get_by_label(&format!("Delete line {name}")).click();
     h.run_steps(3);
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "the snack");
-    assert_eq!(undo_buttons(&h).len(), 2, "the bar's and the snack's");
+    assert!(h.query_by_role_and_label(Role::Button, &format!("Undo Removed \"{name}\"")).is_some(), "its Undo, named");
     let second = delete_first_line(&mut h);
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_none(), "replaced");
     assert!(h.query_by_label(&format!("Removed \"{second}\"")).is_some());
-    press_toast_undo(&mut h);
+    press_toast_undo(&mut h, &format!("Removed \"{second}\""));
     assert!(h.query_by_label(&format!("Removed \"{second}\"")).is_none(), "the snack went");
     assert_eq!(swaps(&h).lines[0].name, second, "the line is back");
     // The bar's Undo takes back the first.
-    press_toast_undo(&mut h);
+    press_button(&mut h, "Undo");
+    h.run_steps(1);
     assert_eq!(swaps(&h), before);
     assert!(dirty(&h).is_empty());
 }
@@ -1113,7 +1122,25 @@ fn snack_undo_after_save_does_nothing() {
     let saved = swaps(&h);
     assert!(dirty(&h).is_empty(), "saved");
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "the snack still shows");
-    press_toast_undo(&mut h);
-    assert_eq!(swaps(&h), saved, "nothing undone");
-    assert!(dirty(&h).is_empty());
+    // An edit after the save: the old snack's Undo must not take it.
+    add_option(&mut h);
+    let edited = swaps(&h);
+    press_toast_undo(&mut h, &format!("Removed \"{name}\""));
+    assert_eq!(swaps(&h), edited, "nothing undone");
+    assert_ne!(edited, saved);
+}
+
+/// A snack's Undo undoes its own edit only: after a later edit it does nothing (the
+/// later edit stays, the removed line stays removed).
+#[test]
+fn snack_undo_after_a_later_edit_does_nothing() {
+    let mut h = harness("undo-snack-later", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let name = delete_first_line(&mut h);
+    add_option(&mut h);
+    let edited = swaps(&h);
+    press_toast_undo(&mut h, &format!("Removed \"{name}\""));
+    assert_eq!(swaps(&h), edited, "nothing undone");
+    assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_none(), "the toast went");
 }
