@@ -348,8 +348,10 @@ impl Toasts {
         if t.is_snack() {
             self.shown.retain(|s| !s.toast.is_snack());
         }
-        // The same toast again (a second tap on a read-only control) replaces the first.
-        self.shown.retain(|s| s.toast.text != t.text);
+        // A read-only toast again (a second tap on a read-only control) replaces the first.
+        if t.actions.iter().any(|(_, a)| matches!(a, ToastAction::EditAnyway(_))) {
+            self.shown.retain(|s| s.toast.text != t.text);
+        }
         self.shown.push(Shown { toast: t, since: None, drawn: false });
         if self.shown.len() > MOST {
             // A failure stays until dismissed: the oldest Ok toast goes first.
@@ -495,6 +497,21 @@ mod tests {
 
     fn toast(text: &str, kind: ToastKind) -> Toast {
         Toast::new(text.into(), kind, Vec::new())
+    }
+
+    /// A read-only toast again (a second tap) replaces the first; other toasts with the
+    /// same text each stay (two runs that failed alike are two failures).
+    #[test]
+    fn only_a_read_only_toast_replaces_its_twin() {
+        let mut t = Toasts::default();
+        t.push(toast("Not saved", ToastKind::Failed));
+        t.push(toast("Not saved", ToastKind::Failed));
+        assert_eq!(texts(&t), ["Not saved", "Not saved"]);
+        let ask = crate::controller::VersionAsk { format: crate::versions::Format::Swaps, version: "2".into() };
+        let ro = || Toast::new("Read only: entryswaps.dat is version 2.".into(), ToastKind::Ok, vec![("Edit anyway…", ToastAction::EditAnyway(ask.clone()))]);
+        t.push(ro());
+        t.push(ro());
+        assert_eq!(texts(&t), ["Not saved", "Not saved", "Read only: entryswaps.dat is version 2."]);
     }
 
     fn texts(t: &Toasts) -> Vec<&str> {
