@@ -87,7 +87,8 @@ fn in_app_data(dst: &str) -> bool {
 ///   before it is visible. There is no `chmod` on the temporary name: it is 600 from the
 ///   start, and every write into app data (`ops::write_target`) runs `fix_app_perms`
 ///   (600, on the final name) right after;
-/// - synced, then renamed over `dst` (atomic on one filesystem).
+/// - flushed to storage, then renamed over `dst` (atomic on one filesystem). This is the
+///   fallback flush, `sync` (see [`write_script_with`] for the per-file one).
 ///
 /// Any failure removes the temporary file and stops with `dst` untouched.
 ///
@@ -96,7 +97,56 @@ fn in_app_data(dst: &str) -> bool {
 /// between the `rm -f` and the `cat`. Then the bytes go there. The plain-file check
 /// stops the file from being used after that, but the bytes are already written. This
 /// needs a process running as the game's uid with exact timing (see [`no_symlinks`]).
+#[cfg(test)]
 fn write_script(staged: &Path, dst: &Path) -> String {
+    write_script_with(staged, dst, Some(Flush::Global))
+}
+
+/// How a write makes its temporary file durable before the rename.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    /// The per-file flush [`flush_cmd`] `i`: only that file is written out.
+    File(usize),
+    /// `sync -- FILE`, else a plain `sync`. Android's `sync` (toybox) takes no file: it
+    /// writes out every dirty page of the device (an f2fs checkpoint), 30 ms to seconds.
+    Global,
+}
+
+/// How many per-file flushes [`flush_cmd`] knows.
+const FLUSHES: usize = 5;
+
+/// Per-file flush `i` of `file` (shell-quoted): toybox's or busybox's `fsync` on the
+/// `PATH`, the root managers' busybox (KernelSU, Magisk, APatch), or `dd` rewriting the
+/// file in place with `conv=fsync`. Each calls `fsync(2)` on that file only.
+fn flush_cmd(i: usize, file: &str) -> Option<String> {
+    Some(match i {
+        0 => format!("fsync -- {file}"),
+        1 => format!("/data/adb/ksu/bin/busybox fsync -- {file}"),
+        2 => format!("/data/adb/magisk/busybox fsync -- {file}"),
+        3 => format!("/data/adb/ap/bin/busybox fsync -- {file}"),
+        4 => format!("dd if={file} of={file} conv=notrunc,fsync bs=65536"),
+        _ => return None,
+    })
+}
+
+/// What a write that probed the flush (see [`write_script_with`]) found: the line
+/// `OSRS_FSYNC=<i>` or `OSRS_FSYNC=none` on its stdout.
+fn parse_flush(stdout: &[u8]) -> Flush {
+    let out = String::from_utf8_lossy(stdout);
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("OSRS_FSYNC="))
+        .and_then(|i| i.parse::<usize>().ok())
+        .filter(|i| *i < FLUSHES)
+        .map_or(Flush::Global, Flush::File)
+}
+
+/// `write_script` with the flush `flush`. A per-file flush that fails falls back to
+/// `sync`. `None` (not known yet for this shell): each per-file flush is tried on the
+/// temporary file in turn, and the first that succeeds on it and fails on a path that
+/// can't exist (`$t/x`, under a plain file: a command that ignores its file, as toybox's
+/// `sync` does, succeeds there) has flushed it and is said on stdout
+/// (`OSRS_FSYNC=<i>`, see [`parse_flush`]); if none does, `sync` (`OSRS_FSYNC=none`).
+fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String {
     let d = path_str(dst);
     let dir = d.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     let mut s = no_symlinks(&d);
@@ -115,7 +165,27 @@ fn write_script(staged: &Path, dst: &Path) -> String {
             dir = sh_quote(dir)
         );
     }
-    s += "sync -- \"$t\" 2>/dev/null || sync; mv -f -- \"$t\" \"$d\" || f";
+    let global = "sync -- \"$t\" 2>/dev/null || sync";
+    match flush {
+        Some(Flush::Global) => s += &format!("{global}; "),
+        Some(Flush::File(i)) => match flush_cmd(i, "\"$t\"") {
+            Some(cmd) => s += &format!("{cmd} >/dev/null 2>&1 || sync; "),
+            None => s += &format!("{global}; "),
+        },
+        None => {
+            for i in 0..FLUSHES {
+                s += &format!("__osrs_m{i}() {{ {}; }}; ", flush_cmd(i, "\"$1\"").unwrap_or_default());
+            }
+            let all: Vec<String> = (0..FLUSHES).map(|i| i.to_string()).collect();
+            s += &format!(
+                "__osrs_ok=; for __osrs_i in {}; do \"__osrs_m$__osrs_i\" \"$t\" >/dev/null 2>&1 && ! \"__osrs_m$__osrs_i\" \"$t/x\" >/dev/null 2>&1 \
+                 && {{ echo OSRS_FSYNC=$__osrs_i; __osrs_ok=1; break; }}; done; \
+                 [ -n \"$__osrs_ok\" ] || {{ {global}; echo OSRS_FSYNC=none; }}; ",
+                all.join(" ")
+            );
+        }
+    }
+    s += "mv -f -- \"$t\" \"$d\" || f";
     s
 }
 
@@ -405,7 +475,7 @@ fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool> {
 /// [`FIRST_ANSWER_WAIT`] to start; the timeout counts from when the command is sent.
 ///
 /// Killing the `su` client may leave the root daemon's shell running the script. If it
-/// finishes late, a write is still atomic (see [`write_script`]), and its backup was taken
+/// finishes late, a write is still atomic (see [`write_script_with`]), and its backup was taken
 /// before the write was started.
 pub const SU_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -630,6 +700,9 @@ struct Shell {
     /// Where the shell keeps command output (the app's scratch folder, which only the
     /// app and root can write).
     shell_tmp: String,
+    /// How writes flush their file, once the first write of this job's shell found out
+    /// (see [`write_script_with`]).
+    flush: Option<Flush>,
 }
 
 impl Shell {
@@ -811,7 +884,7 @@ impl RootFs {
     /// what it learns in `state`; command output kept under `shell_tmp`.
     fn with(tmp_dir: PathBuf, launch: Launcher, state: &'static RootState, timeout: Duration, shell_tmp: &str) -> RootFs {
         let first_wait = timeout.min(FIRST_ANSWER_WAIT);
-        RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string() }) }
+        RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string(), flush: None }) }
     }
 
     fn shell(&self) -> std::sync::MutexGuard<'_, Shell> {
@@ -842,7 +915,15 @@ impl Fs for RootFs {
         std::fs::create_dir_all(&self.tmp_dir)?;
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.tmp_dir.join(format!("osrs-{}-{n}.tmp", std::process::id()));
-        let result = std::fs::write(&tmp, data).and_then(|_| self.run_ok(&write_script(&tmp, p)).map(|_| ()));
+        let result = std::fs::write(&tmp, data).and_then(|_| {
+            let mut shell = self.shell();
+            let flush = shell.flush;
+            let out = shell.run_ok(&write_script_with(&tmp, p, flush))?;
+            if flush.is_none() {
+                shell.flush = Some(parse_flush(&out.stdout));
+            }
+            Ok(())
+        });
         let _ = std::fs::remove_file(&tmp);
         result
     }
@@ -1086,6 +1167,60 @@ mod tests {
         assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"));
     }
 
+    /// A write flushes only its own file when a per-file flush is known: that command
+    /// (a global `sync` only if it fails) right before the rename. With none known yet, the
+    /// write tries each per-file flush on its own temporary file, keeps the first that
+    /// works on it and fails on a path that can't exist (so a command that ignores its
+    /// file, as toybox's `sync` does, is never taken), says which (`OSRS_FSYNC=`), and
+    /// falls back to today's `sync`. Either way the bytes are flushed before the rename.
+    #[test]
+    fn rootfs_write_flushes_only_its_file() {
+        let at = |s: &str, part: &str| s.find(part).unwrap_or_else(|| panic!("{part:?} not in {s}"));
+        let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), Some(Flush::File(0)));
+        let flush = "fsync -- \"$t\" >/dev/null 2>&1 || sync; ";
+        assert!(at(&s, "chown -h") < at(&s, flush) && at(&s, flush) < at(&s, "mv -f --"), "{s}");
+        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"), "{s}");
+        assert!(!s.contains("sync -- \"$t\" 2>/dev/null || sync"), "no global sync first: {s}");
+        let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), Some(Flush::File(4)));
+        assert!(s.contains("dd if=\"$t\" of=\"$t\" conv=notrunc,fsync bs=65536 >/dev/null 2>&1 || sync; mv -f"), "{s}");
+        // The fallback is the old flush, word for word.
+        assert_eq!(write_script_with("/c/o.tmp".as_ref(), GAME_FILE.as_ref(), Some(Flush::Global)), write_script("/c/o.tmp".as_ref(), GAME_FILE.as_ref()));
+        // Not known yet: probed on the file itself, then the rename.
+        let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), None);
+        let probe = at(&s, "for __osrs_i in 0 1 2 3 4; do");
+        assert!(at(&s, "chown -h") < probe && probe < at(&s, "mv -f --"), "{s}");
+        assert!(s.contains("\"__osrs_m$__osrs_i\" \"$t\" >/dev/null 2>&1 && ! \"__osrs_m$__osrs_i\" \"$t/x\" >/dev/null 2>&1"), "{s}");
+        assert!(s.contains("echo OSRS_FSYNC=$__osrs_i"), "{s}");
+        assert!(s.contains("|| { sync -- \"$t\" 2>/dev/null || sync; echo OSRS_FSYNC=none; }; mv -f"), "{s}");
+        assert_eq!(parse_flush(b"OSRS_FSYNC=2\n"), Flush::File(2));
+        assert_eq!(parse_flush(b"OSRS_FSYNC=none\n"), Flush::Global);
+        assert_eq!(parse_flush(b""), Flush::Global);
+        assert_eq!(parse_flush(b"OSRS_FSYNC=9\n"), Flush::Global, "no such command");
+    }
+
+    /// The first write of a job's shell probes the flush; the next writes use what it found.
+    #[test]
+    fn the_flush_is_probed_once_per_shell() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let scripts = Arc::new(Mutex::new(Vec::new()));
+        let seen = scripts.clone();
+        let (launch, counts) = fakes(move |_, s| {
+            seen.lock().unwrap().push(s.to_string());
+            if s.contains("for __osrs_i in") { ok("OSRS_FSYNC=1\n") } else { ok("") }
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        for _ in 0..3 {
+            fs.write(Path::new(GAME_FILE), b"x").unwrap();
+        }
+        let scripts = scripts.lock().unwrap();
+        assert_eq!(scripts.len(), 3, "no extra command");
+        assert!(scripts[0].contains("for __osrs_i in"));
+        for s in &scripts[1..] {
+            assert!(!s.contains("for __osrs_i in") && s.contains(&format!("{} >/dev/null 2>&1 || sync; mv", flush_cmd(1, "\"$t\"").unwrap())) && s.contains("/data/adb/ksu/bin/busybox fsync -- \"$t\""), "{s}");
+        }
+        assert_eq!(started(&counts), (1, 0));
+    }
+
     /// Runs the scripts in a real POSIX `sh` (`/tmp` must exist; on Windows, Git Bash).
     /// Ignored by default: it needs a shell. `cargo test -p osrs-sync -- --ignored sh_`.
     #[test]
@@ -1166,6 +1301,35 @@ mod tests {
             let (ok, _, err) = sh(&format!("set -n; {s}"));
             assert!(ok, "{err}: {s}");
         }
+    }
+
+    /// The flush probe in a real `sh`: a per-file flush that also "works" on a path that
+    /// can't exist (as toybox's `sync`, which ignores its file) is passed over; the next
+    /// one that really opens the file (on Git Bash, `dd conv=fsync`) is taken, the write
+    /// goes through, and the next write uses it. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_write_flush_probe() {
+        let sh = |script: &str| {
+            let out = std::process::Command::new("sh").arg("-c").arg(script).output().expect("sh");
+            (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let root = format!("/tmp/osrs-sync-flush-{}", std::process::id());
+        let (staged, file) = (format!("{root}/staged"), format!("{root}/f.dat"));
+        assert!(sh(&format!("mkdir -p {} && printf hello > {}", sh_quote(&root), sh_quote(&staged))).0);
+        // A `fsync` that ignores its file, as toybox's `sync` would.
+        let fake_fsync = "fsync() { return 0; }; ";
+        let (ok, out, err) = sh(&format!("{fake_fsync}{}", write_script_with(Path::new(&staged), Path::new(&file), None)));
+        assert!(ok, "{err}");
+        let found = parse_flush(&out);
+        assert!(matches!(found, Flush::File(i) if i > 0), "{found:?}: {}", String::from_utf8_lossy(&out));
+        assert_eq!(sh(&format!("cat {}", sh_quote(&file))).1, b"hello");
+        assert!(sh(&format!("printf again > {}", sh_quote(&staged))).0);
+        let (ok, out, err) = sh(&write_script_with(Path::new(&staged), Path::new(&file), Some(found)));
+        assert!(ok && out.is_empty(), "{err}");
+        assert_eq!(sh(&format!("cat {}", sh_quote(&file))).1, b"again");
+        assert_eq!(sh(&format!("ls -A {}", sh_quote(&root))).1, b"f.dat\nstaged\n", "no temporary file left");
+        assert!(sh(&format!("rm -rf -- {}", sh_quote(&root))).0);
     }
 
     use crate::rootshell::fake::{self, Answer};
