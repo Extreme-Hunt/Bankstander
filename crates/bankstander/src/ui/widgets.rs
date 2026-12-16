@@ -465,11 +465,13 @@ pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
     (layout(&job, f32::INFINITY), true)
 }
 
-/// One swap option in edit mode, as a full-width framed row: a drag handle, the name,
-/// a deprioritise toggle and a remove "x", all inside the row so it is clear which
-/// option they act on. `kind` styles it as a chip would be; `target`: a dragged row
-/// would drop here; `lifted`: this row is the one being dragged. At least
-/// [`min_touch`] tall, each control a touch target.
+/// One swap option in edit mode, as a full-width framed row: a drag handle (≡), the
+/// name, a deprioritise toggle (↓) and a remove (✕), plain glyphs inside the row so it
+/// is clear which option they act on. `kind` styles it as a chip would be; `target`: a
+/// dragged row would drop here; `lifted`: this row is the one being dragged. Painted
+/// [`theme::CONTROL_L`] tall on the phone (as tall as its text needs on the desktop) in
+/// a slot [`min_touch`] tall; each glyph's hit is [`min_touch`] square within the slot.
+/// `rect` is the slot; the row's Label node is the painted box.
 pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
     let t = min_touch();
     let format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
@@ -477,11 +479,14 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     // Capped on a wide screen, so the controls stay close to the name.
     let w = ui.available_width().min(560.0);
     let (g, _) = one_row(ui, job, (w - 3.0 * t - theme::SPACE_M).max(1.0));
-    let (rect, row) = ui.allocate_exact_size(vec2(w, t.max(g.size().y + theme::SPACE_M)), Sense::hover());
+    let painted_h = (g.size().y + theme::SPACE_M).max(theme::CONTROL_L.min(t));
+    let (_, slot) = ui.allocate_space(vec2(w, painted_h.max(t)));
+    let rect = Rect::from_center_size(slot.center(), vec2(w, painted_h));
+    let row = ui.interact(rect, id.with("row"), Sense::hover());
     row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    let handle_r = Rect::from_min_size(rect.min, vec2(t, rect.height()));
-    let remove_r = Rect::from_min_max(pos2(rect.right() - t, rect.top()), rect.max);
-    let dash_r = remove_r.translate(vec2(-t, 0.0));
+    // A column of the painted row, `t` wide from `x`, grown to a touch target.
+    let cell = |x: f32| touch_rect(Rect::from_x_y_ranges(x..=x + t, rect.y_range()), slot);
+    let (handle_r, dash_r, remove_r) = (cell(slot.left()), cell(slot.right() - 2.0 * t), cell(slot.right() - t));
     let handle = ui.interact(handle_r, id.with("handle"), drag_sense(ui, Sense::drag()));
     let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
@@ -490,8 +495,8 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let dash_label = if restore { format!("Restore {text}") } else { format!("Move to bottom {text}") };
     dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, restore, &dash_label));
     remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove {text}")));
-    if !ui.is_rect_visible(rect) {
-        return OptionRow { rect, handle, dash, remove };
+    if !ui.is_rect_visible(slot) {
+        return OptionRow { rect: slot, handle, dash, remove };
     }
     use theme::*;
     let (fill, border) = match kind {
@@ -505,34 +510,26 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     if kind == ChipKind::LeftClick && !lifted {
         p.rect_filled(Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(3.0, rect.height() - 2.0)), 0.0, GOLD);
     }
-    for r in [&dash, &remove] {
-        if r.hovered() {
-            p.rect_filled(r.rect.shrink(1.0), 0.0, HOVER_FILL);
-        }
-    }
-    let inner = rect.y_range().shrink(6.0);
-    p.vline(dash_r.left(), inner, edge(BORDER));
-    p.vline(remove_r.left(), inner, edge(BORDER));
-    // Handle: three bars.
+    // ≡: three bars.
     let c = handle_r.center();
     let ink = if handle.hovered() || handle.dragged() { LABEL } else { MUTED };
     for dy in [-5.0, 0.0, 5.0] {
         p.hline((c.x - 7.0)..=(c.x + 7.0), c.y + dy, Stroke::new(2.0, ink));
     }
-    // Deprioritise: an arrow down to a bar, gold while the option is deprioritised.
+    // ↓: a plain arrow; gold ink in a selected box while the option is deprioritised.
     let c = dash_r.center();
     let ink = if restore { GOLD_INK } else { MUTED };
     if restore {
-        p.rect(dash_r.shrink(5.0), RADIUS, SELECTED_FILL, edge(GOLD), StrokeKind::Inside);
+        let side = CONTROL_M.min(rect.height() - 2.0 * SPACE_XS);
+        p.rect(Rect::from_center_size(c, egui::Vec2::splat(side)), RADIUS, SELECTED_FILL, edge(GOLD), StrokeKind::Inside);
     }
     let s = Stroke::new(2.0, ink);
-    p.line_segment([c + vec2(0.0, -7.0), c + vec2(0.0, 4.0)], s);
-    p.line_segment([c + vec2(-4.5, -0.5), c + vec2(0.0, 4.0)], s);
-    p.line_segment([c + vec2(4.5, -0.5), c + vec2(0.0, 4.0)], s);
-    p.hline((c.x - 6.0)..=(c.x + 6.0), c.y + 7.5, s);
-    // Remove: an x.
+    p.line_segment([c + vec2(0.0, -6.0), c + vec2(0.0, 6.0)], s);
+    p.line_segment([c + vec2(-4.5, 1.5), c + vec2(0.0, 6.0)], s);
+    p.line_segment([c + vec2(4.5, 1.5), c + vec2(0.0, 6.0)], s);
+    // ✕.
     let c = remove_r.center();
-    let s = Stroke::new(2.0, DANGER);
+    let s = Stroke::new(2.0, if remove.hovered() { DANGER } else { MUTED });
     p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
     let ink = match kind {
@@ -543,7 +540,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
         ChipKind::Normal => TEXT,
     };
     p.galley(pos2(handle_r.right() + theme::SPACE_XS, rect.center().y - g.size().y / 2.0), g, ink);
-    OptionRow { rect, handle, dash, remove }
+    OptionRow { rect: slot, handle, dash, remove }
 }
 
 /// The painted size of a text button showing `g`.

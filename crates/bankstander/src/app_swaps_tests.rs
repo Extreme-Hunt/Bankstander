@@ -67,6 +67,7 @@ fn cloak4_menus() -> osrs_menus::MenuIndex {
 
 #[test]
 fn edit_row_remove_removes_that_option() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = swaps_harness("swaps-edit-remove", vec2(412.0, 915.0), None);
     let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
     search(&mut h, "Battlestaff");
@@ -81,8 +82,11 @@ fn edit_row_remove_removes_that_option() {
             .map(|n| points(&h, n.rect()))
             .find(|r| r.contains(x.center()));
         let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
-        assert!(row.height() >= widgets::min_touch(), "{o}: {row:?}");
-        assert!(has_button(&h, &format!("Move {o}")) && has_button(&h, &format!("Move to bottom {o}")));
+        assert!(row.height() >= theme::CONTROL_L - 0.5, "{o}: painted {row:?}");
+        for cell in [format!("Move {o}"), format!("Move to bottom {o}"), format!("Remove {o}")] {
+            let r = button(&h, &cell);
+            assert!(r.width() >= 47.5 && r.height() >= 47.5, "{cell}: {r:?}");
+        }
     }
     let at = button(&h, &format!("Remove {}", before[2])).center();
     tap(&mut h, at, PointerButton::Primary);
@@ -106,7 +110,7 @@ fn available_options_append() {
     assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport"]);
     search(&mut h, "Ardougne cloak 4");
     edit_line(&mut h, i);
-    assert!(h.query_by_label("Available options").is_some());
+    assert!(h.query_by_label("Available").is_some());
     // The inventory menu (with the client's Use) and Examine; the worn menu is another line.
     for o in ["Wear", "Monastery Teleport", "Use", "Drop", "Examine"] {
         assert!(has_button(&h, o), "{o} is offered");
@@ -348,7 +352,7 @@ fn sub_ops_are_offered_in_both_item_menus() {
     assert!(offered(&h, "Draynor Village"), "worn: offered too");
 }
 
-/// Each line's Edit and Delete line buttons carry the line's name.
+/// Each line's Edit and its editor's ⋯ buttons carry the line's name.
 #[test]
 fn repeated_buttons_are_named_swaps() {
     let mut h = swaps_harness("swaps-named-buttons", vec2(412.0, 915.0), None);
@@ -356,7 +360,7 @@ fn repeated_buttons_are_named_swaps() {
     assert!(has_button(&h, &format!("Edit {name}")), "Edit {name}");
     assert!(!has_button(&h, "Edit"), "no bare Edit");
     edit_line(&mut h, 0);
-    assert!(has_button(&h, &format!("Delete line {name}")), "Delete line {name}");
+    assert!(has_button(&h, &format!("More for {name}")), "More for {name}");
 }
 
 /// A name that already has lines says so before a second line is added.
@@ -731,7 +735,7 @@ fn chip_tap_opens_editor() {
     let at = line_rects(&h, BANKER).1[1].center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Done") && has_button(&h, &format!("Delete line {name}")), "the editor is open");
+    assert!(has_button(&h, "Done") && has_button(&h, &format!("More for {name}")), "the editor is open");
     assert!(has_button(&h, &format!("Remove {}", before.lines[BANKER].options[1])));
     assert!(swaps(&h) == before, "nothing moved");
     assert!(dirty(&h).is_empty());
@@ -1008,4 +1012,132 @@ fn long_name_card_keeps_context_and_pencil_on_screen() {
     assert!(card.right() <= 360.0, "the card is on screen: {card:?}");
     let out = super::layout_tests::overflows(&h, "long name card");
     assert!(out.is_empty(), "{out:#?}");
+}
+
+// ---- The line editor ------------------------------------------------------------------
+
+/// The phone's page for the 7-option Battlestaff deposit line, its line number.
+fn battlestaff_page(tag: &str) -> (AppHarness, usize) {
+    let mut h = swaps_harness(tag, vec2(412.0, 915.0), None);
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    search(&mut h, "Battlestaff");
+    edit_line(&mut h, i);
+    assert!(has_button(&h, "Back to swaps"), "the editor's page is open");
+    (h, i)
+}
+
+/// The painted row (its Label node) of option `o` holding `at`.
+fn option_row_rect(h: &AppHarness, o: &str, at: egui::Pos2) -> Rect {
+    h.get_all_by_label(o)
+        .filter(|n| n.accesskit_node().role() == Role::Label)
+        .map(|n| points(h, n.rect()))
+        .find(|r| r.contains(at))
+        .unwrap_or_else(|| panic!("no row of {o:?} at {at:?}"))
+}
+
+#[test]
+fn option_rows_are_compact() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (h, i) = battlestaff_page("swaps-compact-rows");
+    let options = swaps(&h).lines[i].options.clone();
+    let mut slots: Vec<Rect> = Vec::new();
+    for text in &options {
+        let o = text.strip_prefix('-').unwrap_or(text);
+        let dash = if text.starts_with('-') { format!("Restore {o}") } else { format!("Move to bottom {o}") };
+        let cells = [button(&h, &format!("Move {o}")), button(&h, &dash), button(&h, &format!("Remove {o}"))];
+        let row = option_row_rect(&h, o, cells[0].center());
+        assert!((row.height() - theme::CONTROL_L).abs() <= 0.5, "{o}: the row is painted {row:?}");
+        let slot = Rect::from_center_size(row.center(), vec2(row.width(), 48.0));
+        for c in cells {
+            assert!((c.width() - 48.0).abs() <= 0.5 && (c.height() - 48.0).abs() <= 0.5, "{o}: a 48 x 48 cell {c:?}");
+            assert!(slot.expand(0.5).contains_rect(c), "{o}: the cell {c:?} is inside the row's slot {slot:?}");
+        }
+        slots.push(slot);
+    }
+    for w in slots.windows(2) {
+        let d = w[1].center().y - w[0].center().y;
+        assert!((d - 48.0).abs() <= 0.5, "the slots are 48 apart: {d}");
+    }
+    let rules: Vec<_> = super::bank_tests::flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points: [a, b], .. } if (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() >= theme::CONTROL_L / 2.0 => Some((a, b)),
+            _ => None,
+        })
+        .filter(|(a, b)| slots.iter().any(|s| s.contains(*a) && s.contains(*b)))
+        .collect();
+    assert!(rules.is_empty(), "no dividers in a row: {rules:?}");
+}
+
+/// Presses "More for {name}" and its "Delete line {name}": the line goes, with the
+/// Undo snack. Before that no "Delete line {name}" shows.
+fn delete_through_more(h: &mut AppHarness, name: &str, at: &str) {
+    let before = swaps(h).lines.len();
+    assert!(h.query_by_label(&format!("Delete line {name}")).is_none(), "{at}: no Delete line before the ⋯ is pressed");
+    tap_on(h, &format!("More for {name}"), PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "{at}: the ⋯ opened its menu");
+    tap_on(h, &format!("Delete line {name}"), PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(swaps(h).lines.len(), before - 1, "{at}: the line is gone");
+    assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "{at}: the snack");
+    assert!(h.query_by_role_and_label(Role::Button, &format!("Undo Removed \"{name}\"")).is_some(), "{at}: its Undo");
+}
+
+#[test]
+fn delete_line_is_in_the_more_menu() {
+    // The phone's page.
+    let (mut h, i) = battlestaff_page("swaps-more-page");
+    let name = swaps(&h).lines[i].name.clone();
+    delete_through_more(&mut h, &name, "page");
+    // The pane beside the list.
+    let mut h = swaps_harness("swaps-more-pane", vec2(1000.0, 800.0), None);
+    edit_line(&mut h, 0);
+    let name = swaps(&h).lines[0].name.clone();
+    assert!(has_button(&h, "Done"), "the pane is open");
+    delete_through_more(&mut h, &name, "pane");
+    // The bank panel.
+    let mut h = super::bank_tests::secateurs_panel_at("swaps-more-bank", vec2(420.0, 900.0), &["Magic secateurs,Withdraw-1"]);
+    tap_on(&mut h, "Edit Magic secateurs", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Done"), "the bank panel's editor is open");
+    delete_through_more(&mut h, "Magic secateurs", "bank panel");
+}
+
+#[test]
+fn editor_notes_and_available_chips() {
+    let mut h = swaps_harness("swaps-editor-notes", vec2(412.0, 915.0), Some(cloak4_menus()));
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
+    search(&mut h, "Ardougne cloak 4");
+    edit_line(&mut h, i);
+    let note = points(&h, h.get_by_label("The first is the left-click.").rect());
+    let first = button(&h, "Move Farm Teleport");
+    assert!(note.bottom() <= first.top() + 0.5, "the note {note:?} is above the first row {first:?}");
+    assert!(h.query_by_label("Available").is_some(), "the Available label");
+    assert!(h.query_by_label("Available options").is_none(), "the old label is gone");
+    let custom = button(&h, "+ custom");
+    let dashes = super::bank_tests::flat_shapes(&h)
+        .into_iter()
+        .filter(|s| matches!(s, egui::Shape::LineSegment { points: [a, b], .. } if custom.contains(*a) && custom.contains(*b)))
+        .count();
+    assert!(dashes >= 8, "+ custom has a dashed edge: {dashes} dashes");
+}
+
+#[test]
+fn page_header_names_line_and_context() {
+    let (h, i) = battlestaff_page("swaps-page-header");
+    let name = swaps(&h).lines[i].name.clone();
+    let back = button(&h, "Back to swaps");
+    let title = h
+        .get_all_by_label(&name)
+        .filter(|n| n.accesskit_node().role() == Role::Label)
+        .map(|n| points(&h, n.rect()))
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the name");
+    let context = points(&h, h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the context").rect());
+    let more = button(&h, &format!("More for {name}"));
+    for (what, r) in [("name", title), ("context", context), ("⋯", more)] {
+        assert!((r.center().y - back.center().y).abs() <= 1.0, "the {what} {r:?} is on the ← row {back:?}");
+    }
+    assert!(more.right() > context.right(), "the ⋯ is at the right");
 }

@@ -498,8 +498,8 @@ fn expanded_has_list_and_editor_panes() {
     tap_first(&mut h, &format!("Edit {name}"));
     assert_eq!(editing(&h), Some(2));
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2));
-    let delete = points(&h, h.get_by_label(&format!("Delete line {name}")).rect());
-    assert!(delete.left() >= pane.right(), "the editor {delete:?} is right of the list {pane:?}");
+    let more = points(&h, h.get_by_label(&format!("More for {name}")).rect());
+    assert!(more.left() >= pane.right(), "the editor {more:?} is right of the list {pane:?}");
     assert!(h.query_by_label("Pick a line, or + New swap").is_none());
     let out = overflows(&h, "expanded swaps");
     assert!(out.is_empty(), "{}", out.join("\n"));
@@ -761,7 +761,7 @@ fn expanded_arrows_move_the_open_line_with_the_selection() {
     key(&mut h, egui::Key::ArrowDown);
     assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(3), Some(3)), "↓ moved both");
     let next = swaps(&h).lines[3].name.clone();
-    assert!(h.query_by_label(&format!("Delete line {next}")).is_some(), "the editor shows {next:?}");
+    assert!(h.query_by_label(&format!("More for {next}")).is_some(), "the editor shows {next:?}");
     key(&mut h, egui::Key::ArrowUp);
     key(&mut h, egui::Key::ArrowUp);
     assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(1), Some(1)), "↑ moved both");

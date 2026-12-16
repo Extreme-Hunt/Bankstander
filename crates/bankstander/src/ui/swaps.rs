@@ -509,14 +509,27 @@ impl SwapsView {
                 if widgets::back_button(ui, "Back to swaps").clicked() {
                     self.lines.edit(None);
                 }
-                let name = RichText::new(&f.lines[i].name).text_style(egui::TextStyle::Body).color(theme::HEADING);
+                let l = &f.lines[i];
+                let context = RichText::new(st::context_label(l.category(), Some(OptionsKind::of_line(l, menus)))).small().color(theme::MUTED);
+                let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
+                let gap = ui.spacing().item_spacing.x;
+                let room = (ui.available_width() - context_w - widgets::min_touch().max(theme::CONTROL_M) - 2.0 * gap).max(widgets::min_touch());
+                let name = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING);
+                let whole = egui::WidgetText::from(name.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
                 // Truncated, the whole name is in its tooltip.
-                ui.add(egui::Label::new(name).truncate());
+                let centred = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(vec2(whole.min(room), widgets::min_touch()), centred, |ui| ui.add(egui::Label::new(name).truncate()));
+                ui.label(context);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(e) = self.lines.more(ui, l, i) {
+                        edit = Some(e);
+                    }
+                });
             });
             ui.separator();
             let _shown = egui::ScrollArea::vertical().id_salt("swaps-page").auto_shrink([false, false]).show(ui, |ui| {
-                if self.lines.editing().is_some() {
-                    edit = self.lines.editor_with(ui, f, i, menus, Some(&mut *sprites), Head::Page);
+                if let Some(e) = self.lines.editing().and_then(|_| self.lines.editor_with(ui, f, i, menus, Some(&mut *sprites), Head::Page)) {
+                    edit = Some(e);
                 }
                 // Room to scroll an option field up above the phone's keyboard while typing.
                 ui.add_space(text_input::keyboard_room(ui.ctx()));
@@ -1004,8 +1017,8 @@ struct ListDrag {
 }
 
 /// An option list in edit mode: one framed row per option (drag handle, name,
-/// deprioritise toggle, remove), then "Available options" (tap to append) and
-/// "+ custom" for free text.
+/// deprioritise toggle, remove), then "Available" (tap to append) and "+ custom" for
+/// free text.
 #[derive(Default)]
 pub struct OptionList {
     drag: Option<ListDrag>,
@@ -1049,7 +1062,9 @@ impl OptionList {
         let mut edit = None;
         let (mut rows, mut shown) = (Vec::new(), Vec::new());
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+            // On the phone the rows' touch slots abut, what they paint leaving the gaps; on
+            // the desktop a row is painted as big as its slot, so SPACE_XS parts them.
+            ui.spacing_mut().item_spacing.y = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
             for (o, text) in options.iter().enumerate() {
                 let lifted = self.drag.is_some_and(|d| d.opt == o);
                 let bare = text.strip_prefix('-').unwrap_or(text);
@@ -1081,7 +1096,7 @@ impl OptionList {
         self.rows = rows;
         self.shown = shown;
         ui.add_space(theme::SPACE_S);
-        widgets::muted(ui, "Available options");
+        widgets::muted(ui, "Available");
         ui.horizontal_wrapped(|ui| {
             for s in available {
                 if widgets::chip(ui, s, ChipKind::Normal, false).clicked() {
@@ -1151,10 +1166,10 @@ fn drag_label(ui: &egui::Ui, text: &str, p: Pos2) {
 enum Head {
     /// In the list (the bank panel): the name row as the line's own, with its sprite.
     Inline,
-    /// In a pane: the name row with "Delete line" and "Done".
+    /// In a pane: the name row with the ⋯ (Delete line) and "Done".
     Pane,
-    /// On the phone's page, whose top row has the name and action bar "Done": the
-    /// context and "Delete line" only.
+    /// On the phone's page, whose top row has the name, the context and the ⋯, and whose
+    /// action bar has "Done": no head row.
     Page,
 }
 
@@ -1451,8 +1466,15 @@ impl LineEditor {
         edit
     }
 
-    /// Line `i`'s editor: its name row (name, context, "Delete line", "Done") and its
-    /// option rows with the options it can add.
+    /// The editor's ⋯ for line `i`, read out as "More for {name}": its menu holds
+    /// "Delete line", which deletes the line.
+    pub(crate) fn more(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize) -> Option<Edit> {
+        let b = widgets::more_button(ui, &format!("More for {}", l.name));
+        widgets::more_menu(&b, || vec![MenuEntry { danger: true, ..MenuEntry::new("Delete line", Some(&l.name)) }]).map(|_| Edit::Delete(i))
+    }
+
+    /// Line `i`'s editor: its name row (name, context, ⋯, "Done") and its option rows
+    /// with the options it can add.
     pub fn editor(&mut self, ui: &mut egui::Ui, f: &SwapFile, i: usize, menus: Option<&MenuIndex>) -> Option<Edit> {
         self.editor_with(ui, f, i, menus, None, Head::Pane)
     }
@@ -1462,24 +1484,29 @@ impl LineEditor {
     fn editor_with(&mut self, ui: &mut egui::Ui, f: &SwapFile, i: usize, menus: Option<&MenuIndex>, sprites: Option<&mut widgets::RowIcons>, head: Head) -> Option<Edit> {
         let l = f.lines.get(i)?;
         let mut edit = None;
-        ui.horizontal_wrapped(|ui| {
+        if head != Head::Page {
+            // One touch-high band: the sprite, the name and context, then the ⋯ and Done.
+            let band_h = widgets::min_touch().max(if sprites.is_some() { widgets::ROW_ICON } else { 0.0 });
+            let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), band_h), Sense::hover());
+            let mut row = ui.new_child(egui::UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
             if let Some(s) = sprites {
-                s.slot(ui, &l.name, st::names_item(l, menus));
+                s.slot(&mut row, &l.name, st::names_item(l, menus));
             }
-            if head == Head::Page {
-                // The page's top row names the line, and its action bar has Done.
-                let kind = OptionsKind::of_line(l, menus);
-                ui.label(RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED));
-            } else if let Some(e) = self.name_row(ui, l, i, self.head_name_id(i, head), menus, 0.0) {
+            let gap = row.spacing().item_spacing.x;
+            let after = widgets::min_touch().max(theme::CONTROL_M) + widgets::button_width(&row, "Done") + 2.0 * gap;
+            if let Some(e) = self.name_row(&mut row, l, i, self.head_name_id(i, head), menus, after) {
                 edit = Some(e);
             }
-            if widgets::button_named(ui, "Delete line", &format!("Delete line {}", l.name)).clicked() {
-                edit = Some(Edit::Delete(i));
-            }
-            if head != Head::Page && widgets::button(ui, "Done").clicked() {
-                self.edit(None);
-            }
-        });
+            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::button(ui, "Done").clicked() {
+                    self.edit(None);
+                }
+                if let Some(e) = self.more(ui, l, i) {
+                    edit = Some(e);
+                }
+            });
+        }
+        widgets::muted(ui, "The first is the left-click.");
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
         let available = unused(menu, &l.options);
         // Typed text may not make this line a second withdraw or deposit line.
