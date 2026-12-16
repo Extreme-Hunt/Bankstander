@@ -19,7 +19,7 @@ use crate::session::{Area, Parsed, Session};
 use crate::text_input;
 use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::picker::{first_matches, ItemSearch};
-use crate::ui::theme;
+use crate::ui::{session_bar, theme};
 use crate::ui::widgets::{self, MenuEntry};
 
 const NO_SESSION: &str = "No account open";
@@ -87,21 +87,32 @@ impl GroundView {
 
     pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
-        let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
+        // No action bar: the job strip on its own.
+        let problem = |ui: &mut Ui, text: RichText| {
+            session_bar::job_strip(ui, room);
+            widgets::note(ui, text)
+        };
+        let Some(session) = session else { return problem(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let name = FileKind::Preferences2.file_name();
         let prefs = match session.prefs() {
             Parsed::Ok(p) => p,
             Parsed::Locked(r) => {
                 let text = format!("{name} is not understood, so its hidden ground items can't be shown ({r}). Copy settings still copies it as it is.");
-                return widgets::note(ui, RichText::new(text).color(theme::DANGER));
+                return problem(ui, RichText::new(text).color(theme::DANGER));
             }
-            Parsed::Missing => return widgets::note(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),
+            Parsed::Missing => return problem(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),
         };
         let mut op = None;
         let hidden = prefs.hidden_ground_items();
-        widgets::action_bar(ui, "ground-actions", |ui| {
+        // In the top bar's slot there is no room for why an add was refused: it goes
+        // under the search field.
+        let on_top = room.top_slot.is_some();
+        widgets::action_bar(ui, room, "ground-actions", |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
+                if !on_top {
+                    self.add_error(ui);
+                }
                 self.add_bar(ui);
             });
         });
@@ -113,6 +124,9 @@ impl GroundView {
             let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
+            }
+            if on_top {
+                self.add_error(ui);
             }
             let needle = self.filter.trim().to_lowercase();
             let shown: Vec<usize> =
@@ -157,11 +171,15 @@ impl GroundView {
         }
     }
 
-    /// Why the last add was refused, and "+ Hide items".
-    fn add_bar(&mut self, ui: &mut Ui) {
+    /// Why the last add was refused, if it was.
+    fn add_error(&self, ui: &mut Ui) {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).small().color(theme::DANGER));
         }
+    }
+
+    /// "+ Hide items".
+    fn add_bar(&mut self, ui: &mut Ui) {
         if widgets::action_button(ui, "+ Hide items").clicked() {
             self.add.open("ground-add", ADD_TITLE, ADD_HINT);
             self.error = None;

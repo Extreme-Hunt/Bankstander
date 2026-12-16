@@ -18,7 +18,7 @@ use crate::text_input;
 use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
-use crate::ui::layout::Room;
+use crate::ui::layout::{Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
 use crate::ui::swaps::SwapsView;
@@ -57,9 +57,6 @@ fn write_last_account(file: &Path, a: &osrs_sync::AccountId) -> std::io::Result<
     std::fs::write(file, a.key())
 }
 
-/// The width from which the session bar goes beside the screen tabs.
-const INLINE_BAR: f32 = 760.0;
-
 /// What this frame's Back press does (see [`App::begin_back`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Back {
@@ -86,9 +83,23 @@ pub enum Screen {
 }
 
 impl Screen {
-    /// The screen tabs.
+    /// The screen tabs (Medium and Expanded; the gear is beside them).
     const ALL: [(Screen, &'static str); 4] =
         [(Screen::Accounts, "Accounts"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
+
+    /// The phone's bottom navigation (Compact): what each cell shows, and its name.
+    const NAV: [(Screen, &'static str, &'static str); 5] = [
+        (Screen::Accounts, "Accounts", "Accounts"),
+        (Screen::Swaps, "Swaps", "Swaps"),
+        (Screen::Bank, "Bank", "Bank"),
+        (Screen::Ground, "Ground", "Ground items"),
+        (Screen::Settings, "⚙", "Settings"),
+    ];
+
+    /// Swaps, Bank and Ground items: the open account's, each with an action.
+    fn edits(self) -> bool {
+        matches!(self, Screen::Swaps | Screen::Bank | Screen::Ground)
+    }
 }
 
 /// "16 265 items": thousands grouped, joined by no-break spaces so it never wraps.
@@ -549,37 +560,48 @@ impl App {
         }
     }
 
-    /// The screen tabs, and the session bar: beside them when there is room (landscape,
-    /// desktop), else under them.
-    fn screen_bar(&mut self, ui: &mut egui::Ui) {
-        let tabs = |app: &mut App, ui: &mut egui::Ui| {
-            let mut screen = app.screen;
-            if widgets::segmented(ui, &mut screen, &Screen::ALL) {
-                app.screen = screen;
-            }
-            if widgets::button_named(ui, "⚙", "Settings").clicked() {
-                app.screen = Screen::Settings;
-            }
-            #[cfg(not(target_os = "android"))]
-            if let (true, Some(label)) = (app.close_when_idle, app.accounts.job_label_any()) {
-                widgets::muted(ui, format!("Will close when this finishes: {label}"));
-            }
-        };
-        // Settings is the app's, not the open account's: no session bar there.
-        let bar = self.screen != Screen::Settings;
-        if ui.available_width() >= INLINE_BAR {
-            ui.horizontal(|ui| {
-                tabs(self, ui);
-                if bar {
-                    self.session_bar(ui);
-                }
-            });
-        } else {
-            ui.horizontal_wrapped(|ui| tabs(self, ui));
-            if bar {
+    /// The top bar. Medium and Expanded: the screen tabs, the gear, the action's slot (when
+    /// short, on a screen with an action; see `Size::action_on_top`) and the session bar, in
+    /// one row. Compact (the screens are in the bottom navigation): the session bar.
+    /// `session`: the session bar shows (not on Settings).
+    fn top_bar(&mut self, ui: &mut egui::Ui, session: bool) {
+        if self.room.size.compact() {
+            self.close_note(ui);
+            if session {
                 self.session_bar(ui);
             }
+            return;
         }
+        ui.horizontal(|ui| {
+            let mut screen = self.screen;
+            if widgets::segmented(ui, &mut screen, &Screen::ALL) {
+                self.screen = screen;
+            }
+            if widgets::button_named(ui, "⚙", "Settings").clicked() {
+                self.screen = Screen::Settings;
+            }
+            self.close_note(ui);
+            // For this frame's screen: the one just picked.
+            let action = self.room.size.action_on_top() && self.screen.edits() && self.ws.is_some();
+            // The bank's action is in its inspector at Expanded.
+            if action && !(self.screen == Screen::Bank && self.room.size.expanded()) {
+                let (slot, _) = ui.allocate_exact_size(egui::vec2(TOP_SLOT_W, widgets::button_height(ui)), egui::Sense::hover());
+                self.room.top_slot = Some(slot);
+            }
+            if session {
+                self.session_bar(ui);
+            }
+        });
+    }
+
+    /// Desktop, while a close waits for a job: what it waits for.
+    fn close_note(&self, ui: &mut egui::Ui) {
+        #[cfg(not(target_os = "android"))]
+        if let (true, Some(label)) = (self.close_when_idle, self.accounts.job_label_any()) {
+            widgets::muted(ui, format!("Will close when this finishes: {label}"));
+        }
+        #[cfg(target_os = "android")]
+        let _ = ui;
     }
 
     /// The open account, Undo, its change count and Save (on every screen).
@@ -874,19 +896,39 @@ impl App {
         self.room.clone()
     }
 
-    /// `ui`: the safe area (insets removed), which the size class is measured on.
+    /// `ui`: the safe area (insets removed), which the size class is measured on. On Compact
+    /// the bottom navigation (outermost), then the top bar (none on Settings), then the
+    /// screen; on Medium and Expanded the top bar, then the screen. The job strip is the
+    /// screen's: above its action bar, or at its bottom on a screen without one.
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
         self.room = Room::of(ui.max_rect().size());
-        let room = self.room.clone();
+        self.room.job = self.accounts.job_label_any().map(str::to_owned);
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
-        egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
-        if let Some(label) = self.accounts.job_label_any() {
-            session_bar::job_strip(ui, label);
+        if self.room.size.compact() {
+            // Its height known from the first frame (else that frame lays it out too low).
+            let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).exact_size(widgets::bottom_nav_height());
+            let nav = nav.show(ui, |ui| {
+                let mut screen = self.screen;
+                if widgets::bottom_nav(ui, &mut screen, &Screen::NAV) {
+                    self.screen = screen;
+                }
+            });
+            widgets::claim_bottom(ui.ctx(), nav.response.rect.top());
         }
-        let editor = matches!(self.screen, Screen::Swaps | Screen::Bank | Screen::Ground);
-        if editor && self.ws.is_none() {
+        // Settings is the app's, not the open account's: no session bar there (and on
+        // Compact no top bar, unless a close waits).
+        let session = self.screen != Screen::Settings;
+        #[cfg(not(target_os = "android"))]
+        let waiting = self.close_when_idle && self.accounts.busy();
+        #[cfg(target_os = "android")]
+        let waiting = false;
+        if session || waiting || !self.room.size.compact() {
+            egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, session));
+        }
+        if self.screen.edits() && self.ws.is_none() {
+            session_bar::job_strip(ui, &self.room);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                 if session_bar::no_account(ui) {
                     self.screen = Screen::Accounts;
@@ -896,37 +938,40 @@ impl App {
         }
         match self.screen {
             Screen::Accounts => {
-                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    let out = self.accounts.ui(ui, &room, &mut self.ws);
-                    self.apply(ui.ctx(), out);
-                });
+                session_bar::job_strip(ui, &self.room);
+                let out = egui::CentralPanel::default().frame(frame).show(ui, |ui| self.accounts.ui(ui, &self.room, &mut self.ws)).inner;
+                self.apply(ui.ctx(), out);
             }
             Screen::Settings => {
-                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    let items = ItemsInfo {
-                        count: self.db.len(),
-                        busy: self.items_busy(),
-                        error: self.db_error.as_deref(),
-                        fonts: self.fonts.count(),
-                        labels: self.labels,
-                        menus: MenusInfo {
-                            busy: if self.menus_load.is_some() {
-                                Some("Reading the game menus…")
-                            } else {
-                                self.menus_rx.is_some().then_some(if self.menus_forced {
-                                    "Building the game menus…"
+                session_bar::job_strip(ui, &self.room);
+                let out = egui::CentralPanel::default()
+                    .frame(frame)
+                    .show(ui, |ui| {
+                        let items = ItemsInfo {
+                            count: self.db.len(),
+                            busy: self.items_busy(),
+                            error: self.db_error.as_deref(),
+                            fonts: self.fonts.count(),
+                            labels: self.labels,
+                            menus: MenusInfo {
+                                busy: if self.menus_load.is_some() {
+                                    Some("Reading the game menus…")
                                 } else {
-                                    "Checking for newer game menus…"
-                                })
+                                    self.menus_rx.is_some().then_some(if self.menus_forced {
+                                        "Building the game menus…"
+                                    } else {
+                                        "Checking for newer game menus…"
+                                    })
+                                },
+                                status: menus::status(self.menus.as_deref()),
+                                unchecked: self.menus_unchecked,
+                                available: self.menus_available,
                             },
-                            status: menus::status(self.menus.as_deref()),
-                            unchecked: self.menus_unchecked,
-                            available: self.menus_available,
-                        },
-                    };
-                    let out = self.settings.ui(ui, &room, &mut self.accounts, &self.ws, items);
-                    self.apply(ui.ctx(), out);
-                });
+                        };
+                        self.settings.ui(ui, &self.room, &mut self.accounts, &self.ws, items)
+                    })
+                    .inner;
+                self.apply(ui.ctx(), out);
             }
             Screen::Bank => {
                 let items_busy = self.items_busy();
@@ -939,21 +984,21 @@ impl App {
                             error: self.db_error.as_deref(),
                             menus: self.menus.as_deref(),
                         };
-                    self.bank.ui(ui, &room, self.ws.as_mut().map(|w| &mut w.session), &mut items);
+                    self.bank.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &mut items);
                 });
             }
             Screen::Swaps => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &mut self.ws {
-                        self.swaps_view.ui(ui, &room, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
+                        self.swaps_view.ui(ui, &self.room, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
                     }
                 });
             }
             Screen::Ground => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    self.ground.ui(ui, &room, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
+                    self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
                 });
             }
         }

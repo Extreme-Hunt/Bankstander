@@ -121,19 +121,73 @@ fn game_running_toast_stays_with_retry() {
     assert!(h.query_by_label("Not saved: the game is running").is_none(), "the toast went");
 }
 
+/// The strip shows on every screen and in every mode of one, on the phone, in landscape
+/// (the action in the top bar) and on the desktop (the bank's inspector, no action bar).
 #[test]
 fn job_strip_on_every_screen() {
     let mut h = harness("bar-job-strip", vec2(412.0, 915.0));
     wait_idle(&mut h);
     let held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
-    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts] {
-        h.state_mut().as_mut().unwrap().screen = screen;
+    for size in [(412.0, 915.0), (915.0, 412.0), (1280.0, 800.0)] {
+        h.set_size(vec2(size.0, size.1));
+        for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts, Screen::Settings] {
+            h.state_mut().as_mut().unwrap().screen = screen;
+            h.run_steps(2);
+            assert!(h.query_by_label("Holding…").is_some(), "{size:?} {screen:?}: the strip");
+        }
+        // Swaps with the New swap form open: its action bar is gone.
+        h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
+        h.state_mut().as_mut().unwrap().swaps_view.open_new_swap_for_test();
         h.run_steps(2);
-        assert!(h.query_by_label("Holding…").is_some(), "{screen:?}: the strip");
+        assert!(h.query_by_label("+ New swap").is_none(), "{size:?}: the form is open");
+        assert!(h.query_by_label("Holding…").is_some(), "{size:?} Swaps, New swap open: the strip");
+        h.state_mut().as_mut().unwrap().swaps_view.reset();
     }
     drop(held);
     wait_idle(&mut h);
     assert!(h.query_by_label("Holding…").is_none(), "gone when the job ends");
+}
+
+/// The rect of the button named `label` (points).
+fn button_rect(h: &AppHarness, label: &str) -> Rect {
+    points(h, h.get_by_role_and_label(Role::Button, label).rect())
+}
+
+/// The strip sits directly above the action bar, or above the navigation on a screen
+/// without one.
+#[test]
+fn job_strip_sits_above_the_action_bar() {
+    let mut h = harness("bar-job-strip-place", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    let _held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    h.state_mut().as_mut().unwrap().screen = Screen::Bank;
+    h.run_steps(2);
+    let strip = points(&h, h.get_by_label("Holding…").rect());
+    let add = button_rect(&h, "+ Add items");
+    assert!(strip.bottom() <= add.top(), "on Bank the strip {strip:?} is above the action bar's {add:?}");
+    assert!(add.top() - strip.bottom() < 3.0 * crate::ui::theme::SPACE_S, "directly above: {strip:?} {add:?}");
+    h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
+    h.run_steps(2);
+    let strip = points(&h, h.get_by_label("Holding…").rect());
+    let nav = button_rect(&h, "Accounts");
+    assert!(strip.bottom() <= nav.top(), "on Accounts the strip {strip:?} is above the navigation {nav:?}");
+    assert!(nav.top() - strip.bottom() < 3.0 * crate::ui::theme::SPACE_S, "directly above: {strip:?} {nav:?}");
+}
+
+/// A toast sits a small gap above the action bar (and so above the navigation).
+#[test]
+fn toasts_sit_above_the_bottom_chrome() {
+    let mut h = harness("bar-toast-place", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.screen = Screen::Bank;
+    a.toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+    h.run_steps(2);
+    let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+    let add = button_rect(&h, "+ Add items");
+    let gap = crate::ui::theme::SPACE_S;
+    assert!(toast.bottom() <= add.top() - gap, "the toast {toast:?} clear of the action bar's {add:?}");
+    assert!(toast.bottom() >= add.top() - 4.0 * gap, "and just above it: {toast:?} {add:?}");
 }
 
 #[test]

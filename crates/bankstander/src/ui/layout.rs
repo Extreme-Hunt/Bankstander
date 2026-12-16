@@ -75,22 +75,29 @@ impl Size {
     }
 
     /// The screen's action goes into the top bar, keeping the height for the content.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the top-bar action slot comes with the app chrome, later in UX step 5"))]
     pub fn action_on_top(self) -> bool {
         self.short && !self.compact()
     }
 }
 
+/// The width of the action's slot in the top bar (see [`Size::action_on_top`]).
+pub const TOP_SLOT_W: f32 = 160.0;
+
 /// What a screen gets to lay itself out by.
 #[derive(Clone, Debug)]
 pub struct Room {
     pub size: Size,
+    /// Where the screen's action goes in the top bar, when it goes there (see
+    /// [`Size::action_on_top`]); `None`: in an action bar at the bottom.
+    pub top_slot: Option<Rect>,
+    /// What the running job does: the job strip's label.
+    pub job: Option<String>,
 }
 
 impl Room {
-    /// The room of a safe rect of size `safe`.
+    /// The room of a safe rect of size `safe`, with no top-bar slot and no job.
     pub fn of(safe: Vec2) -> Room {
-        Room { size: Size::of(safe) }
+        Room { size: Size::of(safe), top_slot: None, job: None }
     }
 }
 

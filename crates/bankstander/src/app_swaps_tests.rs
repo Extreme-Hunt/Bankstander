@@ -806,7 +806,9 @@ fn hold_then_drag_chip_reorders() {
 /// (The phone's page of the 7-option Battlestaff line, low enough to scroll.)
 #[test]
 fn flick_on_handle_scrolls() {
-    let mut h = swaps_harness("swaps-handle-flick", vec2(412.0, 480.0), None);
+    // Low enough that the editor's page scrolls well past the flick (the one-row top bar
+    // and the navigation leave it more room than 480 could use).
+    let mut h = swaps_harness("swaps-handle-flick", vec2(412.0, 440.0), None);
     let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff").unwrap();
     search(&mut h, "Battlestaff");
     edit_line(&mut h, i);

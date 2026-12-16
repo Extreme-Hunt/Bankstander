@@ -69,8 +69,8 @@ fn bank_side_panel_beside_the_grid_only_with_room() {
     }
 }
 
-/// The desktop window never gets narrower than the smallest phone, nor short and
-/// Compact at once.
+/// The desktop window never gets narrower than the smallest phone (360) nor lower than
+/// the `short` edge (480).
 #[cfg(not(target_os = "android"))]
 #[test]
 fn window_has_a_minimum_size() {
@@ -779,4 +779,125 @@ fn action_buttons_are_capped() {
     let b = points(&h, h.get_by_role_and_label(Role::Button, "+ Hide items").rect());
     assert!(b.width() <= ACTION_MAX_W, "{b:?}");
     assert!((b.center().x - WIDE.0 / 2.0).abs() <= 2.0, "centred in its bar: {b:?}");
+}
+
+// ---- The app chrome: bottom navigation, top bar, action slot, insets ------------------
+
+const PHONE: (f32, f32) = (412.0, 915.0);
+const LANDSCAPE: (f32, f32) = (915.0, 412.0);
+
+/// The button named `label` (the navigation's cells are buttons; a tab is not).
+fn button_rect(h: &AppHarness, label: &str) -> Rect {
+    points(h, h.get_by_role_and_label(Role::Button, label).rect())
+}
+
+/// The last frame's rect of panel `id` (points).
+fn panel_rect(h: &AppHarness, id: &str) -> Rect {
+    egui::PanelState::load(&h.ctx, egui::Id::new(id)).unwrap_or_else(|| panic!("no panel {id:?}")).outer_rect
+}
+
+#[test]
+fn compact_has_bottom_nav_below_the_action_bar() {
+    let h = bank_at("adaptive-nav-bank", PHONE);
+    let nav = h.get_by_role_and_label(Role::Button, "Bank");
+    assert!(toggled(&nav), "the shown screen's cell is selected");
+    let nav = points(&h, nav.rect());
+    let add = button_rect(&h, "+ Add items");
+    assert!(nav.top() > add.bottom(), "the navigation {nav:?} below the action bar's {add:?}");
+    assert!(nav.bottom() <= PHONE.1 + 0.5, "on screen: {nav:?}");
+    let min = crate::ui::widgets::min_touch() + theme::SPACE_S;
+    assert!(nav.height() >= min - 0.5, "{nav:?} is at least {min} tall");
+    let high: Vec<Rect> = h.query_all_by_label("Bank").map(|n| points(&h, n.rect())).filter(|r| r.top() < 120.0).collect();
+    assert!(high.is_empty(), "no Bank control in the top bar: {high:?}");
+    // Five cells of one width in one row.
+    let cells: Vec<Rect> = ["Accounts", "Swaps", "Bank", "Ground items", "Settings"].iter().map(|l| button_rect(&h, l)).collect();
+    for c in &cells {
+        assert!((c.width() - cells[0].width()).abs() < 0.5 && (c.top() - cells[0].top()).abs() < 0.5, "equal cells in a row: {cells:?}");
+    }
+}
+
+#[test]
+fn nav_switches_screens_and_shows_ground_short() {
+    let mut h = harness("adaptive-nav-ground", vec2(PHONE.0, PHONE.1));
+    bank_tests::wait_sync_idle(&mut h);
+    let cell = button_rect(&h, "Ground items");
+    let shown = painted_rects(&h, "Ground");
+    assert!(shown.iter().any(|r| cell.contains_rect(*r)), "\"Ground\" is shown in the cell {cell:?}: {shown:?}");
+    assert!(painted_rects(&h, "Ground items").is_empty(), "the long name is not shown");
+    press_button(&mut h, "Ground items");
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Ground);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Settings);
+    assert!(h.query_by_role_and_label(Role::Button, "Save").is_none(), "no session bar on Settings");
+    let top = h
+        .query_all_by(|n| n.label().is_some() && !matches!(n.role(), Role::Window | Role::GenericContainer | Role::ScrollView))
+        .map(|n| points(&h, n.rect()).top())
+        .fold(f32::INFINITY, f32::min);
+    assert!(top < 2.0 * theme::SPACE_M, "no top bar: Settings starts at {top}");
+}
+
+#[test]
+fn medium_and_expanded_keep_top_tabs() {
+    for size in [(1000.0, 720.0), DESKTOP] {
+        let mut h = harness(&format!("adaptive-top-tabs-{}", size.0), vec2(size.0, size.1));
+        bank_tests::wait_sync_idle(&mut h);
+        let tab = points(&h, h.get_by_label("Swaps").rect());
+        assert!(tab.top() < 60.0, "{size:?}: the Swaps tab on top: {tab:?}");
+        let save = button_rect(&h, "Save");
+        assert!(save.center().y > tab.top() && save.center().y < tab.bottom(), "{size:?}: the session bar in the tabs' row: {save:?} {tab:?}");
+        assert!(egui::PanelState::load(&h.ctx, egui::Id::new("nav")).is_none(), "{size:?}: no navigation");
+    }
+}
+
+#[test]
+fn short_medium_moves_the_action_into_the_top_bar() {
+    let mut h = phone_harness("adaptive-short-action", LANDSCAPE);
+    to_swaps(&mut h);
+    let new = button_rect(&h, "+ New swap");
+    assert!(new.top() < 60.0, "the action in the top bar: {new:?}");
+    let list = app(&h).swaps_view.list_rect_for_test();
+    assert!(list.bottom() >= LANDSCAPE.1 - 2.0, "nothing drawn at the bottom: the list ends at {}", list.bottom());
+    let out = overflows(&h, "short swaps");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+    assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_none());
+    press_button(&mut h, "+ New swap");
+    h.run_steps(2);
+    assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_some(), "+ New swap works from the top bar: its dialog is open");
+}
+
+/// Whether `inner` lies within `outer` (half a point of rounding allowed).
+fn inside(outer: Rect, inner: Rect) -> bool {
+    outer.expand(0.5).contains_rect(inner)
+}
+
+/// A cutout at the left in landscape and the system bars in portrait: no navigation
+/// cell, action and toast is drawn under an inset.
+#[test]
+fn chrome_stays_inside_the_insets() {
+    for (size, area, screen) in [(LANDSCAPE, [40.0, 24.0, 0.0, 30.0], Screen::Swaps), (PHONE, [0.0, 32.0, 0.0, 48.0], Screen::Bank)] {
+        let mut h = bank_tests::bank_harness(&format!("adaptive-insets-{}", size.0), vec2(size.0, size.1));
+        bank_tests::wait_sync_idle(&mut h);
+        let a = h.state_mut().as_mut().unwrap();
+        a.safe_area = area;
+        a.screen = screen;
+        a.toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+        h.run_steps(3);
+        let safe = crate::ui::insets::shrink(h.ctx.content_rect(), area);
+        let action = if screen == Screen::Swaps { "+ New swap" } else { "+ Add items" };
+        let mut rects = vec![(action.to_string(), button_rect(&h, action))];
+        if size == PHONE {
+            rects.push(("nav".into(), panel_rect(&h, "nav")));
+            rects.push(("action bar".into(), panel_rect(&h, "bank-actions")));
+            for l in ["Accounts", "Settings"] {
+                rects.push((l.into(), button_rect(&h, l)));
+            }
+        }
+        let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+        rects.push(("toast".into(), toast));
+        for (what, r) in rects {
+            assert!(inside(safe, r), "{size:?}: {what} {r:?} outside the safe area {safe:?}");
+        }
+    }
 }

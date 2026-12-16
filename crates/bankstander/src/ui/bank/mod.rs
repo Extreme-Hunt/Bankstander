@@ -18,7 +18,7 @@ use crate::session::{Area, Parsed, Session};
 use crate::ui::layout::Room;
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
-use crate::ui::theme;
+use crate::ui::{session_bar, theme};
 use crate::ui::widgets::{self, MenuEntry};
 
 mod grid;
@@ -351,11 +351,16 @@ impl BankView {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, items: &mut Items) {
-        let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
+        // No action bar: the job strip on its own.
+        let problem = |ui: &mut Ui, text: RichText| {
+            session_bar::job_strip(ui, room);
+            widgets::note(ui, text)
+        };
+        let Some(session) = session else { return problem(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let st = match std::mem::replace(&mut self.state, Err(String::new())) {
             Ok(s) => s,
             Err(e) => {
-                widgets::note(ui, RichText::new(&e).color(theme::DANGER));
+                problem(ui, RichText::new(&e).color(theme::DANGER));
                 self.state = Err(e);
                 return;
             }
@@ -463,12 +468,14 @@ impl BankView {
         }
         let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
         if room.size.expanded() {
-            // The inspector, always there; its Add items tab adds (no add bar).
+            // The inspector, always there; its Add items tab adds (no add bar, so the job
+            // strip on its own).
+            session_bar::job_strip(ui, room);
             egui::Panel::right("bank-inspector").exact_size(inspector_width(room.size.width)).frame(frame).resizable(false).show(ui, |ui| {
                 op = self.inspector_ui(ui, session, items, st);
             });
         } else {
-            self.add_bar(ui, items, st);
+            self.add_bar(ui, room, items, st);
             if self.side != Side::None {
                 // Beside the grid when it leaves the grid touch-sized cells, else below it.
                 let panel = if room.size.bank_side_beside() {
@@ -500,6 +507,10 @@ impl BankView {
                 }
             });
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(theme::SPACE_S as i8))).show(ui, |ui| {
+            // "+ Add items" in the top bar: its note goes over the grid.
+            if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
+                ui.add_space(theme::SPACE_XS);
+            }
             if let Some(o) = self.grid(ui, items, st) {
                 op = Some(o);
             }
@@ -516,11 +527,12 @@ impl BankView {
 
     /// The action bar below Expanded: "+ Add items" opens the add dialog (the native one
     /// on Android).
-    fn add_bar(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) {
-        widgets::action_bar(ui, "bank-actions", |ui| {
+    fn add_bar(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState) {
+        let on_top = room.top_slot.is_some();
+        widgets::action_bar(ui, room, "bank-actions", |ui| {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
-                if self.items_note && items_missing(ui, items) {
+                if !on_top && self.items_note && items_missing(ui, items) {
                     ui.add_space(theme::SPACE_XS);
                 }
                 if ui.add_enabled(st.open_tag().is_some(), |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items")).clicked() {

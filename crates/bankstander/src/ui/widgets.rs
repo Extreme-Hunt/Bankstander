@@ -11,7 +11,8 @@ use eframe::egui::{
 };
 
 use crate::icons::Icons;
-use crate::ui::layout::ACTION_MAX_W;
+use crate::ui::layout::{Room, ACTION_MAX_W};
+use crate::ui::session_bar;
 use crate::ui::theme::{self, game_style, label_style};
 use osrs_items::ItemDb;
 
@@ -93,9 +94,29 @@ fn safe_rect_id() -> Id {
 }
 
 /// Sets this frame's safe area: the screen less the status bar, display cutout and
-/// navigation bar. Dialogs, menus and tooltips stay within it.
+/// navigation bar. Dialogs, menus and tooltips stay within it. The bottom chrome's edge
+/// starts again at its bottom (see [`bottom_chrome`]).
 pub fn set_safe_rect(ctx: &egui::Context, rect: Rect) {
-    ctx.data_mut(|d| d.insert_temp(safe_rect_id(), rect));
+    ctx.data_mut(|d| {
+        d.insert_temp(safe_rect_id(), rect);
+        d.insert_temp(bottom_chrome_id(), rect.bottom());
+    });
+}
+
+fn bottom_chrome_id() -> Id {
+    Id::new("widgets-bottom-chrome")
+}
+
+/// The navigation, an action bar or the job strip drawn this frame reaches up to `top`.
+pub fn claim_bottom(ctx: &egui::Context, top: f32) {
+    let edge = bottom_chrome(ctx).min(top);
+    ctx.data_mut(|d| d.insert_temp(bottom_chrome_id(), edge));
+}
+
+/// The top of the bottom chrome drawn so far this frame (see [`claim_bottom`]): what
+/// floats over the screen (the toasts) stays above it. The safe area's bottom if none.
+pub fn bottom_chrome(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(bottom_chrome_id())).unwrap_or_else(|| safe_rect(ctx).bottom())
 }
 
 /// The safe area (see [`set_safe_rect`]); the whole screen if none was set.
@@ -932,14 +953,82 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
     resp
 }
 
-/// A bottom bar in BAR colour (inside `ui`, so it respects the safe area).
-pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
-    egui::Panel::bottom(Id::new(id))
-        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
-        .resizable(false)
-        .show(ui, |ui| {
-            ui.horizontal(add);
-        });
+/// The screen's action: in the top bar's slot when `room` has one (`add` gets a `Ui` of
+/// that rect), else in a bottom bar in BAR colour (inside `ui`, so it respects the safe
+/// area). Then the job strip, if a job runs: directly above the bar.
+pub fn action_bar(ui: &mut Ui, room: &Room, id: &str, add: impl FnOnce(&mut Ui)) {
+    if let Some(slot) = room.top_slot {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        // Room for the focus ring; never over the screen below.
+        child.set_clip_rect(slot.expand(2.0));
+        add(&mut child);
+    } else {
+        let r = egui::Panel::bottom(Id::new(id))
+            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.horizontal(add);
+            });
+        claim_bottom(ui.ctx(), r.response.rect.top());
+    }
+    session_bar::job_strip(ui, room);
+}
+
+/// The height of [`bottom_nav`].
+pub fn bottom_nav_height() -> f32 {
+    min_touch() + theme::SPACE_S
+}
+
+/// The phone's bottom navigation: equal cells, `min_touch() + SPACE_S` tall, each showing
+/// its short text in the pixel face and read out by its name. The shown one has gold ink
+/// and a 2 pt gold line on top. Returns true if the value changed.
+pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
+    let base = ui.next_auto_id();
+    let h = bottom_nav_height();
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let w = rect.width() / items.len().max(1) as f32;
+    // One size for every cell: the label face's, or smaller where the widest text would
+    // not fit its cell (a 360 pt phone).
+    let mut f = font(ui, label_style());
+    let widest = items.iter().map(|(_, shown, _)| galley(ui, shown, f.clone(), 0.0).size().x).fold(0.0, f32::max);
+    let room = w - 2.0 * theme::SPACE_XS;
+    if widest > room {
+        f.size *= room / widest;
+    }
+    let mut changed = false;
+    let mut rings = Vec::with_capacity(items.len());
+    for (i, (v, shown, name)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, h));
+        let resp = ui.interact(r, segment_id(base, i), Sense::click());
+        let selected = *value == *v;
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, *name));
+        if resp.clicked() && !selected {
+            *value = *v;
+            changed = true;
+        }
+        let ink = if selected {
+            theme::GOLD_INK
+        } else if resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::LABEL
+        };
+        let p = ui.painter();
+        if resp.hovered() && !selected {
+            p.rect_filled(r, 0.0, theme::HOVER_FILL);
+        }
+        if selected {
+            p.rect_filled(Rect::from_min_size(r.min, vec2(w, 2.0)), 0.0, theme::GOLD);
+        }
+        let g = galley(ui, shown, f.clone(), 0.0);
+        p.galley(centred(r, &g), g, ink);
+        rings.push(resp);
+    }
+    // After every cell: a later cell's hover fill would cover an earlier cell's ring.
+    for resp in &rings {
+        focus_ring(ui, resp);
+    }
+    changed
 }
 
 /// Space kept clear around a dialog, and its inner margin.

@@ -556,12 +556,19 @@ fn wait_menus(h: &mut AppHarness) {
 }
 
 /// Scrolls the screen (mouse wheel over its middle) until the first node labelled
-/// `label` is wholly on screen and below the top bar (which would take the click);
-/// its rect in points.
+/// `label` is wholly on screen, below the top bar and above the bottom navigation (which
+/// would take the click); its rect in points.
 fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
     let mut screen = h.ctx.content_rect();
-    if let Some(bar) = egui::PanelState::load(&h.ctx, egui::Id::new("top")) {
-        screen.min.y = screen.min.y.max(bar.outer_rect.bottom());
+    let panel = |id: &str| egui::PanelState::load(&h.ctx, egui::Id::new(id)).map(|p| p.outer_rect);
+    // Only the panels drawn now (a panel's state outlives it): on Compact the navigation,
+    // and the top bar unless on Settings.
+    let compact = app(h).room_for_test().size.compact();
+    if let Some(bar) = panel("top").filter(|_| !(compact && app(h).screen == Screen::Settings)) {
+        screen.min.y = screen.min.y.max(bar.bottom());
+    }
+    if let Some(nav) = panel("nav").filter(|_| compact) {
+        screen.max.y = screen.max.y.min(nav.top());
     }
     let mut last = None;
     for _ in 0..20 {

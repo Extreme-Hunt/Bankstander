@@ -22,7 +22,7 @@ use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
-use crate::ui::layout::{Room, Size};
+use crate::ui::layout::Room;
 use crate::ui::picker::{first_matches, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
@@ -345,15 +345,15 @@ impl SwapsView {
             Parsed::Locked(reason) => {
                 let name = kind.file_name();
                 let text = format!("{name}: not understood ({reason}). It is left exactly as it is.");
-                self.problem(ui, RichText::new(text).color(theme::DANGER));
+                self.problem(ui, room, RichText::new(text).color(theme::DANGER));
                 return;
             }
             Parsed::Missing => {
-                self.problem(ui, RichText::new(format!("{} is missing.", kind.file_name())).color(theme::MUTED));
+                self.problem(ui, room, RichText::new(format!("{} is missing.", kind.file_name())).color(theme::MUTED));
                 return;
             }
         };
-        let Some(e) = self.view(ui, room.size, file, menus, db, icons) else { return };
+        let Some(e) = self.view(ui, room, file, menus, db, icons) else { return };
         let shifted = apply_edit(session, self.alt, &e);
         if shifted {
             self.lines.reset();
@@ -420,7 +420,8 @@ impl SwapsView {
     }
 
     /// The tabs and a message in place of the editor.
-    fn problem(&mut self, ui: &mut egui::Ui, text: RichText) {
+    fn problem(&mut self, ui: &mut egui::Ui, room: &Room, text: RichText) {
+        crate::ui::session_bar::job_strip(ui, room);
         egui::Frame::new().inner_margin(Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 }).show(ui, |ui| self.tabs(ui));
         widgets::note(ui, text);
     }
@@ -436,7 +437,8 @@ impl SwapsView {
         }
     }
 
-    fn view(&mut self, ui: &mut egui::Ui, size: Size, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
+    fn view(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
+        let size = room.size;
         let mut visible = self.state.visible(f, menus);
         self.settle(f, &visible);
         let was = self.lines.editing();
@@ -454,9 +456,9 @@ impl SwapsView {
         }
         let mut sprites = widgets::RowIcons { db, icons: &mut *icons };
         let edit = match mode {
-            Mode::Page => self.page(ui, f, menus, &mut sprites),
-            Mode::Chips => self.chips(ui, size, f, menus, &mut sprites, &mut visible),
-            Mode::Dense => self.dense(ui, size, f, menus, &mut sprites, &mut visible),
+            Mode::Page => self.page(ui, room, f, menus, &mut sprites),
+            Mode::Chips => self.chips(ui, room, f, menus, &mut sprites, &mut visible),
+            Mode::Dense => self.dense(ui, room, f, menus, &mut sprites, &mut visible),
         };
         // A line opened from its menu, its chips or a row becomes the selected one.
         if let Some(i) = self.lines.editing().filter(|&i| was != Some(i) && i < f.lines.len()) {
@@ -475,12 +477,13 @@ impl SwapsView {
     }
 
     /// "+ New swap" in an action bar, hidden while the form is open (it has its own
-    /// controls, and a second way in is clutter).
-    fn new_swap_bar(&mut self, ui: &mut egui::Ui) {
+    /// controls, and a second way in is clutter): then only the job strip, if a job runs.
+    fn new_swap_bar(&mut self, ui: &mut egui::Ui, room: &Room) {
         if self.new_swap.open {
+            crate::ui::session_bar::job_strip(ui, room);
             return;
         }
-        widgets::action_bar(ui, "swaps-actions", |ui| {
+        widgets::action_bar(ui, room, "swaps-actions", |ui| {
             if widgets::action_button(ui, "+ New swap").clicked() {
                 self.new_swap.begin(self.state.category);
             }
@@ -493,9 +496,9 @@ impl SwapsView {
 
     /// The phone's page for the open line: ← and its name on top, the editor scrolling
     /// below (with room to scroll a field above the keyboard), "Done" in the action bar.
-    fn page(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons) -> Option<Edit> {
+    fn page(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons) -> Option<Edit> {
         let i = self.lines.editing()?;
-        widgets::action_bar(ui, "swaps-actions", |ui| {
+        widgets::action_bar(ui, room, "swaps-actions", |ui| {
             if widgets::action_button(ui, "Done").clicked() {
                 self.lines.edit(None);
             }
@@ -528,10 +531,11 @@ impl SwapsView {
 
     /// The chip list (Compact and Medium); from 840 the open line's editor or the New
     /// swap form is a pane at its right, else New swap is inline at the list's top.
-    fn chips(&mut self, ui: &mut egui::Ui, size: Size, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons, visible: &mut Vec<usize>) -> Option<Edit> {
+    fn chips(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons, visible: &mut Vec<usize>) -> Option<Edit> {
+        let size = room.size;
         let mut edit = None;
         // First, so the list and the pane are laid out above it, never under it.
-        self.new_swap_bar(ui);
+        self.new_swap_bar(ui, room);
         let pane = size.swaps_pane() && (self.lines.editing().is_some() || self.new_swap.open);
         if pane {
             let w = (ui.available_width() * 0.5).min(PANE_W);
@@ -597,7 +601,8 @@ impl SwapsView {
 
     /// Expanded: the dense list in a resizable pane at the left (with its own "+ New
     /// swap" bar), the open line's editor or the New swap form beside it.
-    fn dense(&mut self, ui: &mut egui::Ui, size: Size, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons, visible: &mut Vec<usize>) -> Option<Edit> {
+    fn dense(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons, visible: &mut Vec<usize>) -> Option<Edit> {
+        let size = room.size;
         let mut edit = None;
         let w = ui.available_width();
         let _list = egui::Panel::left("swaps-list")
@@ -606,7 +611,7 @@ impl SwapsView {
             .size_range(LIST_MIN..=(w * LIST_MAX).max(LIST_MIN))
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
-                self.new_swap_bar(ui);
+                self.new_swap_bar(ui, room);
                 egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| {
                     if !size.short {
                         self.header(ui, true, true, f, menus, visible);
@@ -796,6 +801,12 @@ impl SwapsView {
     #[cfg(test)]
     pub(crate) fn filter_for_test(&self) -> &str {
         &self.state.filter
+    }
+
+    /// Opens the New swap form (as a name picked in its dialog does).
+    #[cfg(test)]
+    pub(crate) fn open_new_swap_for_test(&mut self) {
+        self.new_swap.open = true;
     }
 }
 

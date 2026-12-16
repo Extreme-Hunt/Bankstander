@@ -435,8 +435,8 @@ fn open_tag_items(h: &AppHarness) -> Vec<String> {
     st.tags.get(st.open).map_or_else(Vec::new, |t| t.items.iter().map(|i| a.db.get(i.id).map_or_else(|| format!("Item {}", i.id), |d| d.name.clone())).collect())
 }
 
-/// Every tappable thing on the Accounts screen and in the Copy dialog is at least
-/// `min_touch()` tall.
+/// Every tappable thing on the screen (the bottom navigation's cells too) and in its
+/// dialog is at least `min_touch()` tall.
 fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let min = crate::ui::widgets::min_touch() - 0.5;
     let grid_items = open_tag_items(h);
@@ -770,9 +770,10 @@ fn wheel(h: &mut AppHarness, at: egui::Pos2, dy: f32) {
 /// has at least half the screen's height; the same once scrolled to the end.
 fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     let ht = h.ctx.content_rect().height();
-    // With the New swap panel open the bar is gone, and the list runs to the screen's end.
-    let bar_top = h.query_by_label("+ New swap").map_or(ht, |bar| points(h, bar.rect()).top());
     let list = app(h).swaps_view.list_rect_for_test();
+    // With the New swap panel open the bar is gone, and in landscape its action is in the
+    // top bar: either way the list runs to the screen's end.
+    let bar_top = h.query_by_label("+ New swap").map(|bar| points(h, bar.rect()).top()).filter(|&t| t > list.top()).unwrap_or(ht);
     // The editor's (or New swap's) pane beside the list, on Medium from 840.
     let pane = app(h).swaps_view.pane_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
@@ -828,9 +829,30 @@ fn session_bar_fits_the_phone() {
     phone_setup(&mut h);
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account, by name");
-    assert!(buttons_on_screen(&h, "session bar", &["Test Main · Personal", "• 1 change", "Save"]).is_empty());
+    let bar = ["Test Main · Personal", "• 1 change", "Save"];
+    assert!(buttons_on_screen(&h, "session bar", &bar).is_empty());
+    // One row on top, the screens in the navigation at the bottom.
+    let rows: Vec<Rect> = bar.iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    for r in &rows {
+        assert!(r.top() < 80.0 && (r.center().y - rows[0].center().y).abs() < 1.0, "one row on top: {rows:?}");
+    }
+    let nav = points(&h, h.get_by_role_and_label(Role::Button, "Swaps").rect());
+    assert!(nav.top() > 915.0 / 2.0, "the navigation at the bottom: {nav:?}");
     let out = overflows(&h, "session bar");
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// At 600 (the narrowest Medium) the tabs, the gear and the session bar share one row:
+/// nothing reaches past the edges and Save is on screen.
+#[test]
+fn session_bar_fits_at_600() {
+    let h = phone_harness("fit-session-bar-600", (600.0, 800.0));
+    let out = overflows(&h, "session bar at 600");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+    assert!(buttons_on_screen(&h, "session bar at 600", &["Save", "Settings"]).is_empty());
+    let save = points(&h, h.get_by_role_and_label(Role::Button, "Save").rect());
+    let tab = points(&h, h.get_by_label("Swaps").rect());
+    assert!(save.center().y > tab.top() && save.center().y < tab.bottom(), "one row: {save:?} {tab:?}");
 }
 
 /// What a handled configuration change looks like to the app: a new window size

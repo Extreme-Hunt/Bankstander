@@ -4,6 +4,7 @@
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Id, Margin, RichText, Stroke};
 use osrs_sync::AccountId;
 
+use crate::ui::layout::Room;
 use crate::ui::{theme, widgets};
 
 /// What a tap on the session bar asks for.
@@ -121,10 +122,13 @@ pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Optio
     })
 }
 
-/// The job strip: a spinner and what the running job does, on one line (Android adds
-/// that a root prompt may need granting).
-pub(crate) fn job_strip(ui: &mut egui::Ui, label: &str) {
-    egui::Panel::bottom(Id::new("job-strip"))
+/// The job strip while a job runs (`room.job`): a spinner and what the job does, on one
+/// line (Android adds that a root prompt may need granting), at the bottom of `ui`: above
+/// what is already at its bottom. The action bar draws it ([`widgets::action_bar`]); a
+/// screen without one draws it itself, first.
+pub(crate) fn job_strip(ui: &mut egui::Ui, room: &Room) {
+    let Some(label) = &room.job else { return };
+    let r = egui::Panel::bottom(Id::new("job-strip"))
         .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
@@ -136,6 +140,7 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, label: &str) {
                 }
             });
         });
+    widgets::claim_bottom(ui.ctx(), r.response.rect.top());
 }
 
 /// What a toast's button does.
@@ -203,8 +208,6 @@ const UNDO_FOR: f32 = 5.0;
 const FADE: f64 = 0.5;
 /// Toasts kept at once (the oldest Ok one goes first, a Failed one only if all are).
 const MOST: usize = 3;
-/// Room left under the toasts for a screen's action bar.
-const LIFT: f32 = 72.0;
 
 struct Shown {
     toast: Toast,
@@ -274,10 +277,14 @@ impl Toasts {
         egui::Area::new(Id::new("toasts"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(pos2(safe.center().x, safe.bottom() - LIFT))
+            // A gap above the navigation, action bar or job strip, whichever is highest.
+            .fixed_pos(pos2(safe.center().x, widgets::bottom_chrome(ctx) - theme::SPACE_S))
             .show(ctx, |ui| {
                 ui.set_width(width);
                 for (i, s) in self.shown.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(theme::SPACE_S);
+                    }
                     let t = &s.toast;
                     let opacity = match t.kind {
                         ToastKind::Ok => ((lasts(s) - age(s)) / FADE).clamp(0.0, 1.0) as f32,
@@ -315,7 +322,6 @@ impl Toasts {
                                 });
                             });
                     });
-                    ui.add_space(theme::SPACE_S);
                 }
             });
         let (i, action) = pressed?;
