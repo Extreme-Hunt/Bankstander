@@ -31,6 +31,17 @@ pub fn load(dir: &Path) -> RsFonts {
     to_rs_fonts(osrs_fonts::load_fonts(dir))
 }
 
+/// Whether any face in use was saved by an older build of `osrs_fonts` (none built: no).
+pub fn outdated(rs: &RsFonts) -> bool {
+    [&rs.plain11, &rs.plain12, &rs.bold12, &rs.quill8].into_iter().flatten().any(|b| !osrs_fonts::is_current(b))
+}
+
+/// The faces a refresh built, or why it failed.
+pub type Built = Result<Vec<(Face, Vec<u8>)>, RefreshError>;
+
+/// Downloads and builds the faces (OpenRS2; tests swap in their own).
+pub type Fetch = fn() -> Result<Vec<(Face, Vec<u8>)>, FontError>;
+
 /// A failed refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RefreshError {

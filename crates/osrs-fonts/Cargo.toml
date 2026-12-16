@@ -11,3 +11,7 @@ description = "Builds the RuneScape fonts as TTFs from OpenRS2 cache groups, at 
 osrs-js5 = { path = "../osrs-js5" }
 # Saved fonts are parsed before use: egui panics on a font its parser (skrifa) rejects.
 skrifa = "0.42"
+
+[features]
+# The synthetic-font encoders in `testutil`, for other crates' tests.
+testing = []

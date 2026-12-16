@@ -31,6 +31,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 
 [dev-dependencies]
 osrs-sync = { path = "../osrs-sync", features = ["testing"] }
+osrs-fonts = { path = "../osrs-fonts", features = ["testing"] }
 # Headless UI tests and wgpu-rendered screenshots (desktop only).
 egui_kittest = { version = "0.35", features = ["wgpu"] }
 

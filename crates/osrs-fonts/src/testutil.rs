@@ -56,3 +56,14 @@ pub fn sample_ttf() -> Vec<u8> {
     let (g, m) = sample_glyphs();
     build_ttf(Face::Plain12, &g, &m).unwrap()
 }
+
+/// [`sample_ttf`] as build 1 wrote it: its `head` fontRevision 1.0 (a face saved before
+/// [`crate::BUILD_VERSION`] was raised).
+pub fn old_ttf() -> Vec<u8> {
+    let mut ttf = sample_ttf();
+    let n = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+    let head = (0..n).map(|i| 12 + i * 16).find(|&rec| &ttf[rec..rec + 4] == b"head").unwrap();
+    let off = u32::from_be_bytes(ttf[head + 8..head + 12].try_into().unwrap()) as usize;
+    ttf[off + 4..off + 8].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    ttf
+}

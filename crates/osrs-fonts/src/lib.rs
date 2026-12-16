@@ -82,6 +82,24 @@ pub fn font_parses(bytes: &[u8]) -> bool {
     ttf::looks_valid(bytes) && skrifa::FontRef::from_index(bytes, 0).is_ok()
 }
 
+/// The build of the fonts this crate writes, kept in each face's `head` fontRevision
+/// (and its version string). Raise it when a change to [`build_ttf`] should reach fonts
+/// already saved: the app rebuilds older ones by itself (see [`is_current`]).
+/// 1: the first build. 2: no glyph at U+2026 (the cache's 0x85 is not an ellipsis).
+pub const BUILD_VERSION: u16 = 2;
+
+/// The build `bytes` were written by (the integer part of `head` fontRevision).
+pub fn build_version(bytes: &[u8]) -> Option<u16> {
+    use skrifa::raw::TableProvider;
+    let head = skrifa::FontRef::new(bytes).ok()?.head().ok()?;
+    u16::try_from(head.font_revision().to_bits() >> 16).ok()
+}
+
+/// Whether `bytes` are a face of the current build ([`BUILD_VERSION`]).
+pub fn is_current(bytes: &[u8]) -> bool {
+    build_version(bytes) == Some(BUILD_VERSION)
+}
+
 /// The saved faces; any that is missing or does not parse is left out.
 pub fn load_fonts(dir: &Path) -> Vec<(Face, Vec<u8>)> {
     Face::ALL
@@ -93,8 +111,8 @@ pub fn load_fonts(dir: &Path) -> Vec<(Face, Vec<u8>)> {
         .collect()
 }
 
-#[cfg(test)]
-pub(crate) mod testutil;
+#[cfg(any(test, feature = "testing"))]
+pub mod testutil;
 
 #[cfg(test)]
 mod tests {
@@ -129,4 +147,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A face of an older build still loads (it is used until rebuilt), but is not current.
+    #[test]
+    fn old_build_loads_but_is_not_current() {
+        let old = testutil::old_ttf();
+        assert!(font_parses(&old));
+        assert_eq!(build_version(&old), Some(1));
+        assert!(!is_current(&old));
+        assert!(!is_current(b"not a font"));
+    }
 }

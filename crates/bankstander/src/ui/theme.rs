@@ -408,6 +408,26 @@ mod tests {
         }
     }
 
+    /// A RuneScape face has no "…" (the cache's glyph there is something else): in game
+    /// text, egui's own cut included, it comes from the next font in the family.
+    #[test]
+    fn game_text_ellipsis_falls_back_from_the_rs_face() {
+        let ctx = egui::Context::default();
+        let rs = RsFonts { plain12: Some(osrs_fonts::testutil::sample_ttf()), ..Default::default() };
+        install_fonts(&ctx, &rs);
+        let _ = families(&ctx);
+        let font = game_style().resolve(&ctx.global_style());
+        let galley = ctx.fonts_mut(|f| f.layout_no_wrap("Backups\u{2026}".into(), font, Color32::WHITE));
+        let glyphs = &galley.rows[0].glyphs;
+        let (b, mark) = (&glyphs[0], glyphs.last().unwrap());
+        assert_eq!(mark.chr, '\u{2026}');
+        assert_ne!(
+            (mark.font_face_ascent, mark.font_face_height),
+            (b.font_face_ascent, b.font_face_height),
+            "the \"…\" is not the RuneScape face's"
+        );
+    }
+
     /// The spacing steps are the 4-pt scale, and the style is built from them; rows are
     /// not raised to touch height here (each control keeps its own minimum).
     #[test]

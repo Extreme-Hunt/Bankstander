@@ -76,6 +76,8 @@ pub struct ItemsInfo<'a> {
     pub error: Option<&'a str>,
     /// RuneScape faces in use (of 4).
     pub fonts: usize,
+    /// The start's rebuild of fonts saved by an older build runs (see `App::rebuild_old_fonts`).
+    pub fonts_rebuilding: bool,
     pub menus: MenusInfo,
     /// The herb label settings in use.
     pub labels: LabelSettings,
@@ -285,6 +287,7 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
                 ui.label(RichText::new(format!("Item list: {e}")).color(theme::DANGER));
             }
             let fonts = match items.fonts {
+                _ if items.fonts_rebuilding => "Updating the RuneScape fonts…".to_string(),
                 4 => "RuneScape fonts in use".to_string(),
                 0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, fallback fonts are used)".to_string(),
                 n => format!("{n} of 4 RuneScape fonts in use"),
@@ -314,7 +317,7 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
                 if button_if(ui, !items.busy, "Refresh item list") {
                     out.refresh_items = true;
                 }
-                if button_if(ui, idle, "Refresh fonts") {
+                if button_if(ui, idle && !items.fonts_rebuilding, "Refresh fonts") {
                     ctl.refresh_fonts();
                 }
                 if button_if(ui, items.menus.busy.is_none(), "Refresh menus") {

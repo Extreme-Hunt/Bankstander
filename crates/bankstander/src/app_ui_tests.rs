@@ -569,6 +569,85 @@ fn wait_menus(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
+/// An app over a cache folder whose saved fonts are `ttf` (all four faces).
+fn app_with_saved_fonts(ctx: &egui::Context, tag: &str, ttf: &[u8]) -> App {
+    let cache = scratch_current(tag).parent().unwrap().join("cache");
+    let dir = crate::fonts::fonts_dir(&cache);
+    std::fs::create_dir_all(&dir).unwrap();
+    for face in osrs_fonts::Face::ALL {
+        std::fs::write(osrs_fonts::font_path(&dir, face), ttf).unwrap();
+    }
+    App::styled(ctx, cache, None, None, crate::icons::offline)
+}
+
+/// Runs the app's polling until the start-up font rebuild is done.
+fn wait_fonts(ctx: &egui::Context, a: &mut App) {
+    crate::test_support::wait_until("font rebuild still running", || {
+        a.poll_fonts(ctx);
+        a.fonts_rx.is_none()
+    });
+}
+
+fn current_fonts() -> Result<Vec<(osrs_fonts::Face, Vec<u8>)>, osrs_fonts::FontError> {
+    Ok(osrs_fonts::Face::ALL.iter().map(|&f| (f, osrs_fonts::testutil::sample_ttf())).collect())
+}
+
+static OLD_FONT_FETCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Fonts saved by an older build are used, and rebuilt once in the background; the new
+/// ones are saved and installed, and nothing is said about it.
+#[test]
+fn old_saved_fonts_rebuild_themselves_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let ctx = egui::Context::default();
+    let mut a = app_with_saved_fonts(&ctx, "fonts-old", &osrs_fonts::testutil::old_ttf());
+    assert_eq!(a.fonts.count(), 4, "the old fonts are used meanwhile");
+    a.fonts_fetch = || {
+        OLD_FONT_FETCHES.fetch_add(1, SeqCst);
+        current_fonts()
+    };
+    a.rebuild_old_fonts(&ctx);
+    assert!(a.fonts_rx.is_some(), "the rebuild runs in the background");
+    a.rebuild_old_fonts(&ctx);
+    wait_fonts(&ctx, &mut a);
+    assert_eq!(OLD_FONT_FETCHES.load(SeqCst), 1, "built once");
+    assert!(a.fonts.plain12.as_deref().is_some_and(osrs_fonts::is_current), "the new fonts installed");
+    let saved = crate::fonts::load(&crate::fonts::fonts_dir(&a.cache_dir));
+    assert!(saved.plain12.as_deref().is_some_and(osrs_fonts::is_current), "and saved");
+    assert!(a.ctl.results().is_empty(), "quiet: nothing in Results");
+    a.rebuild_old_fonts(&ctx);
+    assert!(a.fonts_rx.is_none(), "current now: not again");
+    assert_eq!(OLD_FONT_FETCHES.load(SeqCst), 1);
+}
+
+/// Current saved fonts, or none, start no rebuild.
+#[test]
+fn current_or_missing_fonts_start_no_rebuild() {
+    let ctx = egui::Context::default();
+    let mut a = app_with_saved_fonts(&ctx, "fonts-current", &osrs_fonts::testutil::sample_ttf());
+    a.fonts_fetch = || unreachable!("no rebuild");
+    a.rebuild_old_fonts(&ctx);
+    assert!(a.fonts_rx.is_none());
+    let mut b = open(&ctx, "fonts-none");
+    assert_eq!(b.fonts.count(), 0);
+    b.fonts_fetch = || unreachable!("no rebuild");
+    b.rebuild_old_fonts(&ctx);
+    assert!(b.fonts_rx.is_none(), "never built: Refresh fonts builds them");
+}
+
+/// A rebuild that fails (offline) keeps the old fonts and only logs it.
+#[test]
+fn failed_font_rebuild_keeps_the_old_fonts_quietly() {
+    let ctx = egui::Context::default();
+    let old = osrs_fonts::testutil::old_ttf();
+    let mut a = app_with_saved_fonts(&ctx, "fonts-offline", &old);
+    a.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: timed out".into()));
+    a.rebuild_old_fonts(&ctx);
+    wait_fonts(&ctx, &mut a);
+    assert_eq!(a.fonts.plain12.as_deref(), Some(&old[..]), "the old fonts stay in use");
+    assert!(a.ctl.results().is_empty(), "nothing in Results");
+}
+
 /// Scrolls the screen (mouse wheel over its middle) until the first node labelled
 /// `label` is wholly on screen, below the top bar and above the bottom navigation (which
 /// would take the click); its rect in points.
@@ -896,7 +975,7 @@ fn screenshots() {
 /// repo), building them there first if it has none.
 fn with_rs_fonts(h: &mut AppHarness) {
     let dir = PathBuf::from(std::env::var_os("BANKSTANDER_FONTS").expect("set BANKSTANDER_FONTS to a scratch dir"));
-    if crate::fonts::load(&dir).count() < 4 {
+    if crate::fonts::load(&dir).count() < 4 || crate::fonts::outdated(&crate::fonts::load(&dir)) {
         crate::fonts::refresh(&dir, osrs_fonts::fetch_fonts).expect("building the fonts");
     }
     let rs = crate::fonts::load(&dir);

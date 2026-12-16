@@ -170,6 +170,10 @@ pub struct App {
     fonts: theme::RsFonts,
     /// The `pixels_per_point` the text sizes were picked for (see `theme::crisp_size`).
     fonts_ppp: f32,
+    /// The start's rebuild of fonts saved by an older build, while it runs.
+    fonts_rx: Option<Receiver<crate::fonts::Built>>,
+    /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
+    fonts_fetch: crate::fonts::Fetch,
     /// The herb labels on item slots (saved beside the fonts).
     labels: LabelSettings,
     /// The game's item and NPC menus, if built (swap editing falls back without them).
@@ -219,6 +223,7 @@ impl App {
         let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, last, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
+        app.rebuild_old_fonts(&cc.egui_ctx);
         // The Android lifecycle hook and the restart path write this app's draft.
         drafts::install(app.drafts.clone());
         app.begin(start_dir);
@@ -270,6 +275,8 @@ impl App {
             close_when_idle: false,
             fonts,
             fonts_ppp: ctx.pixels_per_point(),
+            fonts_rx: None,
+            fonts_fetch: osrs_fonts::fetch_fonts,
             labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
             cache_dir,
         }
@@ -309,6 +316,44 @@ impl App {
             },
             move |m| MenusJob { forced, result: Err(menus::Failed::other(format!("Stopped with an error: {m}"))) },
         ));
+    }
+
+    /// Fonts saved by an older build of `osrs_fonts` stay in use, and are rebuilt once in
+    /// the background ("Refresh fonts" without its busy line, Results run or error): the
+    /// new ones are installed when saved; a failure (offline) is only logged, and the next
+    /// start tries again. Fonts never built are left to "Refresh fonts".
+    fn rebuild_old_fonts(&mut self, ctx: &egui::Context) {
+        if self.fonts_rx.is_some() || !crate::fonts::outdated(&self.fonts) {
+            return;
+        }
+        let dir = crate::fonts::fonts_dir(&self.cache_dir);
+        let fetch = self.fonts_fetch;
+        self.fonts_rx = Some(spawn(&Repaint::of(ctx), move || crate::fonts::refresh(&dir, fetch), |m| {
+            Err(crate::fonts::RefreshError { message: format!("Stopped with an error: {m}"), kept: true })
+        }));
+    }
+
+    /// Takes in the start's font rebuild, once it is done.
+    fn poll_fonts(&mut self, ctx: &egui::Context) {
+        let r = match self.fonts_rx.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(r)) => r,
+            Some(Err(TryRecvError::Disconnected)) => {
+                Err(crate::fonts::RefreshError { message: "Stopped without a result.".into(), kept: true })
+            }
+            _ => return,
+        };
+        self.fonts_rx = None;
+        match r {
+            Ok(built) => self.install_fonts(ctx, crate::fonts::to_rs_fonts(built)),
+            Err(e) => log::warn!("rebuilding the fonts of an older build failed (kept: {}): {}", e.kept, e.message),
+        }
+    }
+
+    /// Installs `rs` and sizes the text for the current scale.
+    fn install_fonts(&mut self, ctx: &egui::Context, rs: theme::RsFonts) {
+        theme::install_fonts(ctx, &rs);
+        self.fonts = rs;
+        self.fonts_ppp = ctx.pixels_per_point();
     }
 
     /// Is a menus read, check or build running?
@@ -435,6 +480,7 @@ impl App {
     /// Takes in what finished in the background: every frame, whichever screen is shown.
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_menus(ctx);
+        self.poll_fonts(ctx);
         let out = self.ctl.poll(&mut self.ws);
         self.apply(ctx, out);
         self.undo_when_idle();
@@ -455,9 +501,7 @@ impl App {
     /// Acts on what Accounts or Settings report changed (by a finished job or a button).
     fn apply(&mut self, ctx: &egui::Context, out: Outcome) {
         if let Some(rs) = out.fonts {
-            theme::install_fonts(ctx, &rs);
-            self.fonts = rs;
-            self.fonts_ppp = ctx.pixels_per_point();
+            self.install_fonts(ctx, rs);
         }
         if let Some(s) = out.labels {
             self.labels = s;
@@ -956,6 +1000,7 @@ impl App {
                             busy: self.items_busy(),
                             error: self.db_error.as_deref(),
                             fonts: self.fonts.count(),
+                            fonts_rebuilding: self.fonts_rx.is_some(),
                             labels: self.labels,
                             menus: MenusInfo {
                                 busy: if self.menus_load.is_some() {

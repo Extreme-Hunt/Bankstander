@@ -47,9 +47,10 @@ const COPYRIGHT: &str =
     "Glyphs from the Old School RuneScape game cache, (c) Jagex Ltd. Generated locally by bankstander.";
 
 /// CP-1252 bytes 0x80-0x9f; every other byte is the Latin-1 code point of the same value.
-/// 0 marks a byte with no character.
+/// 0 marks a byte with no character, or none the face maps: the cache's glyph at 0x85 is
+/// not an ellipsis, so U+2026 is left out and text falls back to a font that has one.
 const CP1252_HIGH: [u32; 32] = [
-    0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d,
+    0x20ac, 0, 0x201a, 0x0192, 0x201e, 0, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d,
     0, 0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0,
     0x017e, 0x0178,
 ];
@@ -330,7 +331,7 @@ fn write_bitmap_font(info: &FontInfo, mut glyphs: Vec<Bitmap>) -> Vec<u8> {
 
     let mut head = Writer::default();
     head.u32(0x0001_0000)
-        .u32(0x0001_0000)
+        .u32((crate::BUILD_VERSION as u32) << 16) // fontRevision: the build
         .u32(0) // checkSumAdjustment, patched below
         .u32(0x5f0f_3cf5)
         .u16(0x000b) // baseline at y=0, lsb at x=0, integer ppem
@@ -450,13 +451,14 @@ fn write_bitmap_font(info: &FontInfo, mut glyphs: Vec<Bitmap>) -> Vec<u8> {
     let mut cmap = Writer::default();
     cmap.u16(0).u16(2).u16(0).u16(3).u32(20).u16(3).u16(1).u32(20).bytes(&format4.done());
 
+    let version = format!("Version {}.0", crate::BUILD_VERSION);
     let names: [(u16, &str); 7] = [
         (0, info.copyright),
         (1, info.family),
         (2, "Regular"),
         (3, info.post_script_name),
         (4, info.family),
-        (5, "Version 1.0"),
+        (5, &version),
         (6, info.post_script_name),
     ];
     let encoded: Vec<(u16, Vec<u8>)> = names.iter().map(|&(id, text)| (id, utf16be(text))).collect();
@@ -574,6 +576,27 @@ mod tests {
         let name = f.localized_strings(skrifa::string::StringId::FAMILY_NAME).english_or_first().unwrap();
         assert_eq!(name.chars().collect::<String>(), "RuneScape Bold 12");
         assert!(build_ttf(Face::Bold12, &glyphs[..255], &m).is_err(), "255 glyphs");
+    }
+
+    /// The cache's glyph at CP-1252 0x85 is not an ellipsis: the face leaves U+2026 out,
+    /// so text falls back to a font that has one.
+    #[test]
+    fn build_ttf_has_no_ellipsis() {
+        let (glyphs, m) = sample_glyphs();
+        for face in Face::ALL {
+            let ttf = build_ttf(face, &glyphs, &m).unwrap();
+            let f = skrifa::FontRef::new(&ttf).unwrap();
+            assert!(f.charmap().map('\u{2026}').is_none(), "{face:?}");
+            assert!(f.charmap().map('\u{2020}').is_some(), "{face:?}: its neighbour 0x86 stays");
+        }
+    }
+
+    /// A built face says it is of the current build (see [`crate::is_current`]).
+    #[test]
+    fn build_ttf_is_current() {
+        let ttf = crate::testutil::sample_ttf();
+        assert_eq!(crate::build_version(&ttf), Some(crate::BUILD_VERSION));
+        assert!(crate::is_current(&ttf));
     }
 
     #[test]
