@@ -1888,6 +1888,46 @@ fn choosing_current_as_the_sync_folder_uses_its_parent() {
     assert!(!shown(&h, &note), "the note goes when a job starts");
 }
 
+// ---- Opening another account with unsaved edits (UX step 2 review) -------------------
+
+/// Edits the open account A, then taps B's card: "Save first" saves A (its game file
+/// written, its old one backed up) and then opens B; "Discard and open" opens the other
+/// without writing anything.
+#[test]
+fn open_another_offers_save_first() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let mut h = phone_on("open-save-first", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    edit_open(&mut h);
+    let main_prefs = game_file(&l, &main, FileKind::Preferences2);
+    let before = fs.get(&main_prefs).unwrap();
+    press_label(&mut h, "Open Test Alt · Work");
+    h.run_steps(3);
+    assert!(shown(&h, "Test Main · Personal has unsaved edits"));
+    assert!(shown(&h, "Opening Test Alt · Work discards them unless you save first."));
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_some());
+    press_last(&mut h, "Save first");
+    wait_idle(&mut h);
+    assert!(hides_unsaved(&fs.get(&main_prefs).unwrap()), "A saved to the game");
+    assert!(backup_files(&fs, &l, &main).iter().any(|p| p.contains("/preferences2_") && fs.get(p).unwrap() == before), "its old file backed up");
+    assert_eq!(source(&h), SaveTarget::Game(alt.clone()), "then B opened");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    assert!(session_clean(&h));
+    // Discard and open: B's edit is dropped, nothing written.
+    show(&mut h, Screen::Accounts);
+    edit_open(&mut h);
+    let files = snapshot(&fs);
+    press_label(&mut h, "Open Test Main · Personal");
+    h.run_steps(3);
+    press_last(&mut h, "Discard and open");
+    wait_idle(&mut h);
+    assert_eq!(snapshot(&fs), files, "nothing written");
+    assert_eq!(source(&h), SaveTarget::Game(main));
+    assert!(session_clean(&h));
+}
+
 // ---- Copy settings to accounts (UX step 2: replaces Pull and Push) --------------------
 
 /// Hides "Unsaved test" in the open session, counted as the Ground screen counts it.

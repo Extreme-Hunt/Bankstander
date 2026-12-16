@@ -67,6 +67,30 @@ fn cards_open_live() {
     assert!(shown(&h, "editing"));
 }
 
+/// Tapping the open account's own card, with an edit pending, only shows its swaps: no
+/// "Discard and open", nothing read again, the edit kept.
+#[test]
+fn open_card_tap_keeps_edits() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-open-card", fs, l);
+    press_label(&mut h, "Open Test Main · Personal");
+    wait_idle(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    let revision = s.revision();
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    press_label(&mut h, "Open Test Main · Personal");
+    h.run_steps(3);
+    assert!(h.query_by_label("Discard and open").is_none(), "nothing asked");
+    assert!(!app(&h).sync.busy_for_test(), "nothing read again");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert_eq!(s.revision(), revision, "the same session");
+    assert_eq!(s.dirty(), [FileKind::Preferences2], "the edit is kept");
+}
+
 #[test]
 fn more_menu_has_the_four_actions() {
     let (fs, l) = accounts_fs();

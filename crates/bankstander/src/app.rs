@@ -682,7 +682,10 @@ impl App {
         }
         match self.screen {
             Screen::Accounts => {
-                egui::CentralPanel::default().frame(frame).show(ui, |ui| self.sync.ui(ui, &mut self.ws));
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                    let out = self.sync.ui(ui, &mut self.ws);
+                    self.apply(ui.ctx(), out);
+                });
             }
             Screen::Settings => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {

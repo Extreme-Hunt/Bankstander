@@ -143,6 +143,8 @@ enum Action {
     Restore { account: AccountId, set: BackupSet },
     /// Save the open session, then (only if every write succeeded) the same restore.
     SaveThenRestore { account: AccountId, set: BackupSet },
+    /// Save the open session, then (only if every write succeeded) open that.
+    SaveThenOpen(SaveTarget, Layout),
     /// Remove the account from the app (`removed-accounts.txt`); nothing is deleted.
     Remove(AccountId),
 }
@@ -430,6 +432,8 @@ enum Then {
     Restore(AccountId, BackupSet),
     /// The copy's change check and confirm.
     CheckCopy(CopyDialog),
+    /// Opening that.
+    Open(SaveTarget, Layout),
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -1074,26 +1078,28 @@ impl AccountsScreen {
         self.show_result |= scroll;
     }
 
-    /// Opens `target`, asking first if `ws` has unsaved changes.
+    /// Opens `target`. If `ws` has unsaved changes, asks first: "Save first" (then open),
+    /// "Discard and open" (red) or Cancel.
     pub fn request_open(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, target: SaveTarget, layout: Layout) {
         let dirty = ws.as_ref().map(|w| w.session.dirty()).unwrap_or_default();
         if dirty.is_empty() {
             self.run(ctx, ws, Action::Open(target, layout));
         } else {
             let w = ws.as_ref().unwrap();
-            let mut lines = vec![format!("Unsaved changes in {}:", self.describe(&w.session.source, &w.layout, true))];
+            let shown = self.describe(&w.session.source, &w.layout, true);
+            let mut lines = vec![format!("Unsaved changes in {shown}:")];
             lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
-            lines.push(format!("Opening {} discards them.", self.describe(&target, &layout, true)));
+            lines.push(format!("Opening {} discards them unless you save first.", self.describe(&target, &layout, true)));
             self.confirm = Some(Confirm {
-                title: "Discard unsaved changes?".into(),
+                title: format!("{shown} has unsaved edits"),
                 lines,
                 folded: Vec::new(),
-                button: "Discard and open",
-                action: Action::Open(target, layout),
-                alt: None,
+                button: "Save first",
+                action: Action::SaveThenOpen(target.clone(), layout.clone()),
+                alt: Some(("Discard and open", Action::Open(target, layout))),
                 can_confirm: true,
-                danger: true,
-                red_alt: false,
+                danger: false,
+                red_alt: true,
             });
         }
     }
@@ -1110,6 +1116,7 @@ impl AccountsScreen {
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
             Action::SaveThenRestore { account, set } => self.start_save(ctx, ws, Some(Then::Restore(account, set))),
             Action::SaveThenCheckCopy(d) => self.start_save(ctx, ws, Some(Then::CheckCopy(d))),
+            Action::SaveThenOpen(target, layout) => self.start_save(ctx, ws, Some(Then::Open(target, layout))),
             // `confirm_dialog` drops the edits (it has the workspace); then the check.
             Action::DiscardThenCheckCopy(d) => self.check_copy(ctx, d),
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
@@ -1225,6 +1232,12 @@ impl AccountsScreen {
             SaveTarget::Game(g) => g == a,
             SaveTarget::Folder { dir, .. } => a.base(&w.layout).as_deref() == Some(dir.as_path()),
         }
+    }
+
+    /// Whether `a`'s game folder is open (live). An old copy of it in `current/` is not:
+    /// its card opens the game folder.
+    fn live_for(ws: &Option<Workspace>, a: &AccountId) -> bool {
+        ws.as_ref().is_some_and(|w| Self::is_game_of(w, a))
     }
 
     /// Checks which game files the copy would replace although they changed since the
@@ -1661,6 +1674,7 @@ impl AccountsScreen {
                     match next {
                         Then::Restore(a, set) => self.start_restore(ctx, ws, a, set),
                         Then::CheckCopy(d) => self.check_copy(ctx, d),
+                        Then::Open(target, layout) => self.run(ctx, ws, Action::Open(target, layout)),
                     }
                 }
             }
@@ -1864,10 +1878,12 @@ impl AccountsScreen {
     }
 
     /// The Accounts home: the no-root note, a card per account, Refresh, and the removed
-    /// accounts, folded.
-    pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>) {
+    /// accounts, folded. `edit` when the open account's own card was tapped (the app then
+    /// shows its swaps; nothing is opened again).
+    pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>) -> Outcome {
         let ctx = ui.ctx().clone();
         let idle = self.idle();
+        let mut out = Outcome::default();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             self.error_line(ui);
             // Only the phone needs root; the desktop never says it is missing.
@@ -1881,13 +1897,14 @@ impl AccountsScreen {
             for problem in &self.accounts.problems {
                 ui.label(RichText::new(problem).color(FAIL));
             }
-            self.cards(ui, ws, idle);
+            out.edit = self.cards(ui, ws, idle);
             ui.add_space(GAP);
             if button_if(ui, idle, "Refresh") {
                 self.refresh_accounts(&ctx);
             }
             self.removed_section(ui, ws, idle);
         });
+        out
     }
 
     /// The dialogs of Accounts and Settings: the app draws them on every screen.
@@ -1899,14 +1916,15 @@ impl AccountsScreen {
 
     /// One card per listed account (by place, so the phone's two profiles each together),
     /// or why there are none. A tapped card opens its account live (the app then shows
-    /// its swaps); its ⋯ holds the rarer actions.
-    fn cards(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool) {
+    /// its swaps); its ⋯ holds the rarer actions. True when the open account's own card
+    /// was tapped: it is already open, so only the screen changes.
+    fn cards(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool) -> bool {
         let ctx = ui.ctx().clone();
         let all = self.accounts.listed();
         if all.is_empty() {
             // The no-root note above already says why none are found.
             if self.phone && self.no_root {
-                return;
+                return false;
             }
             let text = if !self.accounts.read {
                 "Reading accounts…"
@@ -1917,7 +1935,7 @@ impl AccountsScreen {
                 "No accounts found yet: log in to the game once, then Refresh."
             };
             widgets::muted(ui, text);
-            return;
+            return false;
         }
         let mut tap = None;
         for (i, a) in all.into_iter().enumerate() {
@@ -1929,6 +1947,8 @@ impl AccountsScreen {
             }
         }
         match tap {
+            // Already open live (edited or not): nothing to read again, nothing to ask.
+            Some((a, CardTap::Open)) if Self::live_for(ws, &a) => return true,
             Some((a, CardTap::Open)) => {
                 if let Some(l) = self.sync_layout() {
                     self.request_open(&ctx, ws, SaveTarget::Game(a), l);
@@ -1940,6 +1960,7 @@ impl AccountsScreen {
             Some((a, CardTap::More(More::Delete))) => self.ask_delete(&ctx, ws, a),
             None => {}
         }
+        false
     }
 
     /// `a`'s card: its name, where it is, "editing" (and a gold edge) when it is open, and
@@ -1947,7 +1968,7 @@ impl AccountsScreen {
     /// folder here can be tapped (opened).
     fn card(&self, ui: &mut egui::Ui, ws: &Option<Workspace>, a: &AccountId, idle: bool) -> Option<CardTap> {
         let label = self.accounts.label(a);
-        let open = Self::open_for(ws, a).is_some();
+        let open = Self::live_for(ws, a);
         let found = self.accounts.found.contains(a);
         let status = self.card_status(a, open, found);
         let more = self.more_entries(a, found);

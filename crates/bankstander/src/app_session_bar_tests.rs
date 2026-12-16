@@ -325,7 +325,7 @@ fn toast_actions_do_nothing_under_a_dialog() {
         a.sync.request_open(&ctx, &ws, source, layout);
     }
     wait_idle(&mut h);
-    assert!(modal_open(&h) && h.query_by_label_contains("Discard unsaved changes").is_some(), "the dialog is open");
+    assert!(modal_open(&h) && h.query_by_label_contains("has unsaved edits").is_some(), "the dialog is open");
     assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
     press_button(&mut h, "Restore");
     wait_idle(&mut h);
