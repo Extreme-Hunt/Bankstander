@@ -50,7 +50,7 @@ pub fn init(app: &AndroidApp) {
 extern "system" fn flush_draft(_env: JNIEnv, _class: JClass) {
     // A panic must not cross into Java.
     if let Err(p) = std::panic::catch_unwind(crate::drafts::flush_installed) {
-        log::error!("writing the draft stopped with an error: {}", crate::app::panic_message(p.as_ref()));
+        log::error!("writing the draft stopped with an error: {}", crate::background::panic_message(p.as_ref()));
     }
 }
 

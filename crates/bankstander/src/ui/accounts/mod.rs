@@ -19,7 +19,7 @@ use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, Entr
 
 // What a check before a copy found (`drafts::Found` is the start-up draft's).
 use osrs_sync::Found as Checked;
-use crate::app::spawn;
+use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::LabelSettings;
@@ -1405,7 +1405,7 @@ impl AccountsScreen {
             let _running = running;
             f(maker.make().as_ref())
         };
-        spawn(ctx, job, on_panic)
+        spawn(&Repaint::of(ctx), job, on_panic)
     }
 
     /// Finds the accounts again and reads their files; the names stay as last read.

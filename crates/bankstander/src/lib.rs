@@ -4,6 +4,7 @@
 mod android;
 pub(crate) mod add_dialog;
 pub(crate) mod app;
+pub(crate) mod background;
 pub(crate) mod bank_state;
 pub(crate) mod drafts;
 #[cfg(not(target_os = "android"))]

@@ -2,7 +2,7 @@
 //! editor, the hidden ground items editor, and Settings.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
 use eframe::egui;
@@ -10,6 +10,7 @@ use osrs_items::ItemDb;
 use osrs_sync::FileKind;
 use osrs_menus::MenuIndex;
 
+use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels::{self, LabelSettings};
 use crate::icons::Icons;
@@ -137,33 +138,6 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
         log::warn!("saving item cache: {e}");
     }
     Ok(db)
-}
-
-/// The text of a caught panic.
-pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".into())
-}
-
-/// Runs `f` on a new thread; its result arrives on the returned channel and
-/// triggers a repaint. If `f` panics, `on_panic(message)` is sent instead, so the
-/// caller always gets an answer.
-pub(crate) fn spawn<T: Send + 'static>(
-    ctx: &egui::Context,
-    f: impl FnOnce() -> T + Send + 'static,
-    on_panic: impl FnOnce(String) -> T + Send + 'static,
-) -> Receiver<T> {
-    let (tx, rx) = channel();
-    let ctx = ctx.clone();
-    std::thread::spawn(move || {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-            .unwrap_or_else(|p| on_panic(panic_message(p.as_ref())));
-        let _ = tx.send(result);
-        ctx.request_repaint();
-    });
-    rx
 }
 
 pub struct App {
@@ -301,7 +275,7 @@ impl App {
     /// ([`App::refresh_menus`]).
     fn load_menus(&mut self, ctx: &egui::Context) {
         let dir = menus::menus_dir(&self.cache_dir);
-        self.menus_load = Some(spawn(ctx, move || osrs_menus::load_index(&dir), |m| {
+        self.menus_load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&dir), |m| {
             log::warn!("reading the game menus stopped with an error: {m}");
             None
         }));
@@ -320,7 +294,7 @@ impl App {
         let src = self.menus_source;
         self.menus_forced = forced;
         self.menus_rx = Some(spawn(
-            ctx,
+            &Repaint::of(ctx),
             move || {
                 let now = std::time::SystemTime::now();
                 let result = match saved.filter(|_| !forced) {
@@ -381,7 +355,7 @@ impl App {
         self.db_error = None;
         let dir = self.cache_dir.clone();
         self.db_rx = Some(spawn(
-            ctx,
+            &Repaint::of(ctx),
             move || if force { download_item_db(&dir) } else { load_item_db(&dir) },
             |m| Err(format!("loading stopped with an error: {m}")),
         ));
