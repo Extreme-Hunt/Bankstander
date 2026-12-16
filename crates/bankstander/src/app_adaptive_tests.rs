@@ -1800,6 +1800,22 @@ fn default_size_follows_the_monitor_not_the_first_window() {
     assert_eq!(h.ctx.zoom_factor(), 1.0, "a 1920 px monitor");
 }
 
+/// The monitor is measured in points at the system's scale (its pixels over the system
+/// scale, never over the app's own zoom): 2560 px at 100 % is 2560 (125 %), 3840 px at
+/// 200 % is 1920 (100 %), 3840 px at 150 % is 2560 (125 %).
+#[test]
+fn default_size_counts_the_monitor_at_the_system_scale() {
+    for (px, scale, want) in [(2560.0, 1.0, 1.25), (3840.0, 2.0, 1.0), (3840.0, 1.5, 1.25)] {
+        let tag = format!("default-monitor-{px}-{scale}");
+        let b = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_pixels_per_point(scale);
+        let mut h = with_app(b, &tag);
+        // egui-winit gives the monitor in points at the zoom in use (1 at start).
+        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(px / scale, 1080.0));
+        h.run_steps(4);
+        assert_eq!(h.ctx.zoom_factor(), want, "{tag}");
+    }
+}
+
 /// With no monitor size known, the size never picked waits until the window's width has
 /// held for a frame: a window that opens small and is maximized on its second frame (as
 /// a restored maximized window can) gets the wide default, kept from then on.

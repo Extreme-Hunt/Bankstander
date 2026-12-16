@@ -152,14 +152,15 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 
 /// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
 pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
-/// From this monitor width in physical pixels (or, with no monitor size, the window's at
-/// start), the size never picked is 125 % (decided once: resizing never changes it).
+/// From this monitor width in points at the system's scale (or, with no monitor size, the
+/// window's at start), the size never picked is 125 % (decided once: resizing never
+/// changes it).
 pub const WIDE_SCALE_FROM: f32 = 2200.0;
 
-/// The interface size for a screen `width_px` physical pixels wide, until one is picked:
-/// 125 % on a wide desktop (elements read as tiny there at 100 %), else 100 %.
-pub fn auto_scale(width_px: f32) -> u16 {
-    if width_px >= WIDE_SCALE_FROM {
+/// The interface size for a screen `width` points wide at the system's scale, until one
+/// is picked: 125 % on a wide desktop (elements read as tiny there at 100 %), else 100 %.
+pub fn auto_scale(width: f32) -> u16 {
+    if width >= WIDE_SCALE_FROM {
         125
     } else {
         100

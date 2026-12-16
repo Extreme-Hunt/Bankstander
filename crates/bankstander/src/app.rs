@@ -188,7 +188,7 @@ pub struct App {
     #[cfg_attr(target_os = "android", allow(dead_code))]
     auto_scale: Option<u16>,
     /// Desktop, until [`App::auto_scale`] is decided without a monitor size: the pass and
-    /// the window width (physical px) last seen.
+    /// the window width (points at the system's scale) last seen.
     #[cfg_attr(target_os = "android", allow(dead_code))]
     auto_seen: Option<(u64, f32)>,
     /// The start's rebuild of fonts saved by an older build, while it runs.
@@ -834,21 +834,22 @@ impl App {
     /// once at start and kept (never changed by resizing: a zoom changed mid-resize is
     /// drawn by egui over the last frame's rect scaled, its zoom-change pass, so the
     /// window showed a black band past it). The default is `layout::auto_scale` of the
-    /// monitor's width in physical pixels, known from the first frames whatever the
-    /// window's state; with no monitor size, of the window's width (`width` is in points
-    /// at the zoom in use) once it is the same on two frames in a row (a restored
-    /// maximized window can report its restored size first). 100 % until then.
+    /// monitor's width in points at the system's scale (its pixels over the system scale,
+    /// never over the app's own zoom, which would feed back), known from the first frames
+    /// whatever the window's state; with no monitor size, of the window's width in the
+    /// same points (`width` is in points at the zoom in use) once it is the same on two
+    /// frames in a row (a restored maximized window can report its restored size first).
+    /// 100 % until then.
     fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
         if let Some(pct) = self.labels.ui_scale.or(self.auto_scale) {
             return pct;
         }
-        let (monitor, native) = ctx.input(|i| (i.viewport().monitor_size, i.viewport().native_pixels_per_point));
-        // egui-winit gives sizes in points at the zoom in use.
-        let px = |pts: f32| pts * ctx.zoom_factor() * native.unwrap_or(1.0);
-        if let Some(m) = monitor.filter(|m| m.x > 0.0) {
-            return *self.auto_scale.insert(layout::auto_scale(px(m.x)));
+        // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
+        let unzoomed = |pts: f32| pts * ctx.zoom_factor();
+        if let Some(m) = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0) {
+            return *self.auto_scale.insert(layout::auto_scale(unzoomed(m.x)));
         }
-        let (pass, w) = (ctx.cumulative_pass_nr(), px(width));
+        let (pass, w) = (ctx.cumulative_pass_nr(), unzoomed(width));
         match self.auto_seen {
             Some((seen, last)) if seen + 1 == pass && last == w && w > 0.0 => return *self.auto_scale.insert(layout::auto_scale(w)),
             Some((seen, _)) if seen == pass => {}
