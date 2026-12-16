@@ -11,3 +11,8 @@ backup-retention.txt
 
 # Rust build output
 target/
+
+# Keystore and password files stay outside the repo; this stops a stray copy being committed
+*.keystore
+*.jks
+*.password

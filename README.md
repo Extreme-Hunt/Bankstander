@@ -1,12 +1,15 @@
 # Bankstander
 
-The sync folder holds one folder per Jagex account, `current/<place>-<id>/` and
-`osrs_backups/<place>-<id>/` (see `sync-folder.md`).
+An editor for the game's own settings files: menu entry swaps, shift-click swaps, bank
+tags and hidden ground items, for every Jagex account on the phone (Android, with root) and
+on the PC client. It edits the game's files and backs them up before every save. The
+sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
+and a hidden snapshot `current/<place>-<id>/` (see `sync-folder.md`).
 
 Crates:
 
 - `osrs-formats`: readers/writers for `preferences2.dat`, `entryswaps*.dat`.
-- `osrs-sync`: file layout, pull/push/save, backups and restore, remove and delete,
+- `osrs-sync`: file layout, save, copy settings, backups and restore, remove and delete,
   root (`su`) file access on Android.
 - `osrs-items`: OSRS Wiki item list, and item icons from RuneLite.
 - `osrs-js5`: reads the game's JS5 cache from OpenRS2 (containers, reference tables).
@@ -69,8 +72,8 @@ system DLLs (`objdump -p target/release/bankstander.exe | grep "DLL Name"`).
 
 ```sh
 cargo test --workspace     # about a minute warm
-cargo run -p bankstander   # starts on the Sync screen
-cargo run -p bankstander -- current/<place>-<id>   # or open a folder
+cargo run -p bankstander   # starts on the Accounts screen
+cargo run -p bankstander -- <folder>   # or open a folder of game files
 ```
 
 There is no CI (the repo has no remote): `scripts/check.sh` runs clippy (warnings are
@@ -87,85 +90,112 @@ cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
 ```
 
-The app starts on the **Sync** screen: every account's game folder and its copy in
-`current/`, Pull PC / Push PC (asks for the sync folder once and remembers it),
-and "Open folder…" (an account's `current/<place>-<id>/` folder, a game folder, or any
-folder of files with the game's names) for editing. Save lists the files it will
-write and backs each one up first: an account's `current/<place>-<id>/` into
-`osrs_backups/<place>-<id>/`, a game folder `users/<id>/` into `osrs_backups/pc-<id>/`,
-any other folder into `osrs_backups/<folder name>/` of the sync folder.
+## Using the app
 
-### Sync screen actions
+### How editing works
 
-- **Pull** / **Push…** (phone), **Pull PC** / **Push PC…** (desktop): game folders to
-  their copies in `current/<place>-<id>/` and back. Push asks which accounts get which
-  copies, refuses while the game runs (offering **Force close game** on the phone) and
-  refuses an account whose copy is empty, damaged or can't be read.
-- **Changed since the last sync**: each Pull, Push and Save to the game records, per
-  account, a hash of every file it synced in `current/<place>-<id>/synced.txt`. Push's confirm then names
-  the game files changed since (played on), which the push would replace; Pull asks
-  first when a copy changed since (edited and saved, not pushed yet), and otherwise
-  pulls at once. There is no warning before the first sync of a file.
-- **Open folder…** / **Edit**: opens an account's copy or game folder for the editors;
-  **Save** writes it back, **Discard** drops the edits.
-- **Drafts**: unsaved edits are kept as a draft in the app's private storage (every 30 s while
-  there are some, and when the app closes or goes to the background). At the next start
-  the app offers them back on the same source, saying if its files changed since;
+- **Open an account.** The app starts on **Accounts**: one card per account (on the phone
+  the Personal and the Work profile, on the PC the PC client). Tap a card to open that
+  account's game files. The app opens the account you edited last, and the bar at the top
+  of every screen says which account is open and how many changes it has.
+- **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account. **Undo** (the
+  bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit; scrolling never moves
+  anything (hold an item for a moment to drag it).
+- **Save.** Save writes the changed files into the game's own folder. It makes a backup of
+  each file first, in `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore**.
+  It refuses while the game runs (on the phone, **Force close game** is offered), because
+  the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
+  the account's snapshot in `current/<place>-<id>/` in step.
+- **When the game changed the files meanwhile.** On return to the app, files you haven't
+  edited are read again quietly. If you edited a file the game also changed, Save asks:
+  **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
+  line only when both sides changed that very one), **Use the game's** drops your edits to
+  that file. A backup is made first.
+- **Discard** (in the changes sheet, tap "N changes") drops every unsaved edit.
+- **Drafts.** Unsaved edits are kept as a draft in the app's private storage (every 30 s
+  while there are some, and when the app closes or goes to the background). At the next
+  start the app offers them back on the same account, saying if its files changed since;
   Save and Discard remove the draft.
-- **Backups…**: an account's backup sets in `osrs_backups/<place>-<id>/`, newest first;
-  tapping one restores it into the copy (the copy's own files are backed up first).
-  Nothing is written to the game until a push. A backup is skipped when the newest one
-  already holds the same bytes. Backups are named in UTC with a `Z`
-  (`entryswaps_20261025_013000Z.dat`), so the hour that comes twice when clocks go back
-  keeps them in order; older names without the `Z` are read as the device's local time.
-  Times are shown in local time. Update the app on both the phone and the PC: an older
-  build doesn't list `Z` backups (it leaves them alone).
+- **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
+  bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
+  a tablet: the lists and their editors sit side by side). Settings is the gear.
+- **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+F searches,
+  Ctrl+Z undoes, Escape closes the innermost open thing.
+
+### Accounts
+
+A card's menu (the three dots):
+
+- **Copy settings to other accounts…**: copies the account's three files over those of the
+  accounts you tick (none are ticked at first). It refreshes the source's snapshot from its
+  game files first, backs up what it replaces, refuses while the game runs, and warns before
+  replacing a game file that changed since the last copy (each Save and Copy records, per
+  account, a hash of every file in `current/<place>-<id>/synced.txt`). If the open account
+  has unsaved edits, it asks to save or discard them first.
+- **Backups…**: the account's backup sets, newest first. Tapping one restores it into the
+  game (the current game files are backed up first, so a restore can itself be restored),
+  and refuses while the game runs. A backup is skipped when the newest one already holds the
+  same bytes. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
+  hour that comes twice when clocks go back keeps them in order; older names without the `Z`
+  are read as the device's local time. Times are shown in local time. Update the app on both
+  the phone and the PC: an older build doesn't list `Z` backups (it leaves them alone).
+- **Remove from list**: hides the account (listed in the backups folder's
+  `removed-accounts.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
+  deleted. Under "Custom" backups, bringing back an account that has more backups than that
+  number first asks before its oldest backups are deleted.
+- **Delete…**: deletes the account's game folder on this device, its snapshot and its
+  backups, after listing exactly those folders and a tick.
+
+### Settings
+
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
-  number of backups to keep (5 or more, digits only), kept in the sync folder's
+  number of backups to keep (5 or more, digits only), kept in the backups folder's
   `backup-retention.txt` so the phone and the PC share it. The number counts per account
   and per file. Choosing a smaller number lists what it would delete (per account and
   file, from which date) and deletes only that after "Delete old backups". After that,
-  Pull, Push, Save and Restore delete the oldest backups beyond that number of the
-  accounts they backed up; never a backup the run made or
-  restored from, never a removed account's, and none of a file whose fresh backup is
-  named older than the ones kept (a clock set back). A backup that can't be deleted is
-  a failed line in Results, but the run itself still succeeded.
-- **Remove…**: hides an account from the app (listed in the sync folder's
-  `removed-accounts.txt`); Pull and Push skip it. **Bring back** under Removed accounts
-  undoes it. Remove deletes nothing. Under "Custom", bringing back an account
-  that has more backups than that number first asks before its oldest backups are deleted.
-- **Delete…**: deletes the account's game folder on this device, its copy and its
-  backups, after listing exactly those folders and a tick.
-- **Refresh item list** (OSRS Wiki), **Refresh fonts** (the RuneScape fonts) and
-  **Refresh menus** (the game menus, from the newest OpenRS2 cache; **Update menus**
-  appears when a newer cache is out). The menus load at start-up and are checked
-  against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
-- **Licences**: the third-party notices (see below), beside the build label.
+  Save, Copy settings and Restore delete the oldest backups beyond that number of the
+  accounts they backed up; never a backup the run made or restored from, never a removed
+  account's, and none of a file whose fresh backup is named older than the ones kept (a
+  clock set back). A backup that can't be deleted is a failed line in Results, but the run
+  itself still succeeded.
+- **Item list, fonts and menus**: **Refresh item list** (OSRS Wiki), **Refresh fonts** (the
+  RuneScape fonts) and **Refresh menus** (the game menus, from the newest OpenRS2 cache;
+  **Update menus** appears when a newer cache is out). The menus load at start-up and are
+  checked against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
+- **Display**: herb labels on item slots.
+- **Backups folder** and **Open folder…** (desktop): where the backups live, and an
+  advanced way to edit any folder holding files with the game's names (its backups go to
+  `osrs_backups/<folder name>/` of the backups folder).
+- **Results**: the last runs, with every line of what they did.
+- **Licences**: the third-party notices (see below) and where the item data comes from,
+  beside the build label.
 
 UI tests drive the real screens headless with `egui_kittest` (synthetic input in the
 app's own event queue, on the `osrs-formats` test fixtures; no test reads the repo's
 `current/`). Review screenshots are
 rendered with wgpu by an ignored test:
-`cargo test -p bankstander screenshots -- --ignored` (writes
-`.superpowers/sdd/2026-12-02-bankstander/task-10b-*.png`).
+`cargo test -p bankstander screenshots -- --ignored` (writes `*.png` into the
+git-ignored `.superpowers/sdd/2026-12-02-bankstander/`, which must exist; they show game
+art, so they are never committed).
 
 It caches in `%LOCALAPPDATA%\bankstander\cache\` (on the phone, the app's cache dir):
 the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and `<id>.none`
 for an item RuneLite has no icon for, kept a week), and in `fonts/` the built
 RuneScape fonts and the game menus index. Deleting the folder is safe: each is
-fetched or built again.
+fetched or built again. On Linux and macOS the app's folder (cache, drafts, log) is
+`$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) and
+`~/Library/Application Support/bankstander`; Windows is as above.
 
 ## Android
 
 Packaging: **cargo-apk** (NativeActivity, no Gradle). The APK holds one
-`arm64-v8a` library, `libbankstander_android.so`. The Sync screen shows the status and runs
-Pull and Push for every account on both profiles, and
-opens an account's game folder or its `current/<place>-<id>/` copy for editing; all
+`arm64-v8a` library, `libbankstander_android.so`. Accounts lists every account on both
+profiles and opens one for editing; all
 file access goes through `su` (grant the root prompt), one root shell per job, in the
 global mount namespace (`su --mount-master` where the root manager has it). Tested with
 KernelSU Next. A root command that never answers ends the job after the su timeout, even
-when the root manager refuses the app's kill; the stuck shell is left to exit by itself. Saving into a
-game folder also updates that account's copy in `current/`. The item list and icons are cached in the app's
+when the root manager refuses the app's kill; the stuck shell is left to exit by itself. Saving
+into a game folder also updates that account's snapshot in `current/`. The item list and icons are cached in the app's
 cache dir (`/data/user/0/dev.bankstander.app/cache`).
 
 ### One-time toolchain setup (user-level, no admin)
@@ -266,7 +296,7 @@ starts. Closing the window while a job runs waits for the job: the top bar says
   NVDA), which the Windows build supports through AccessKit.
 - The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
-- No cloud backup: the sync folder is plain files, so for an off-device copy point a
+- No cloud backup: the backups folder is plain files, so for an off-device copy point a
   folder-sync app at `Documents/bankstander/` on the phone.
 
 ## Third-party notes
@@ -275,7 +305,7 @@ starts. Closing the window while a job runs waits for the job: the top bar says
 from other projects, the embedded Pixelify Sans font, the MinGW-w64 runtime that the
 GNU toolchain links into the Windows app, and the licences of all the Rust crates it
 is built from. The app embeds it and shows it under **Licences**
-beside the build label at the foot of the Sync screen (on the phone too). After a
+beside the build label at the foot of Settings (on the phone too). After a
 dependency change, regenerate it from the repo root (cargo-about 0.9;
 `about.toml` and the template `about.hbs` hold the settings and the hand-written
 part):
