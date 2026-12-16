@@ -455,6 +455,10 @@ fn open_tag_items(h: &AppHarness) -> Vec<String> {
 fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let min = crate::ui::widgets::min_touch() - 0.5;
     let grid_items = open_tag_items(h);
+    // UX step 6 ruling: chips and filter pills wrap in rows of 40-high bands, their slots
+    // filling the band side by side; they are let off down to 40, no lower, no other target.
+    let row_slots = crate::ui::widgets::row_slots_for_test(&h.ctx);
+    let row_min = crate::ui::theme::TOUCH_ROW - 0.5;
     h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton | Role::TextInput | Role::Tab | Role::ComboBox))
         .filter_map(|n| {
             let r = points(h, n.rect());
@@ -462,7 +466,8 @@ fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
             // The bank's grid cells are square slots whose hit areas touch (as in the game):
             // only the open tag's items are let off, no other small square.
             let grid_cell = app(h).screen == Screen::Bank && n.accesskit_node().role() == Role::Button && grid_items.contains(&label.to_string()) && (r.width() - r.height()).abs() < 1.0;
-            (r.height() < min && !grid_cell).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
+            let row_slot = row_slots.contains(&label.to_string()) && r.height() >= row_min && r.width() >= min;
+            (r.height() < min && !grid_cell && !row_slot).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
         })
         .collect()
 }
@@ -577,9 +582,11 @@ fn painted_sizes_follow_the_compact_spec() {
 }
 
 /// The buttons, ticks and tabs of the last frame whose hit areas overlap. What scrolls
-/// under the bottom chrome (an action bar) is hidden there: cut at its top. The rects are
-/// the unclipped slots accesskit reads (egui hit-tests the clipped ones, which are no
-/// larger), so an overlap that straddles the chrome's top is not seen.
+/// under the bottom chrome (an action bar, the navigation) is hidden there: cut at its
+/// top, and two rects wholly in the chrome are not compared (one may be content scrolled
+/// out of sight; the chrome's own are laid out by panels). The rects are the unclipped
+/// slots accesskit reads (egui hit-tests the clipped ones, which are no larger), so an
+/// overlap that straddles the chrome's top is not seen.
 fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
     let nodes: Vec<(String, Rect)> = h
@@ -595,6 +602,9 @@ fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (i, (a, ra)) in nodes.iter().enumerate() {
         for (b, rb) in &nodes[i + 1..] {
+            if ra.top() >= chrome - 0.5 && rb.top() >= chrome - 0.5 {
+                continue;
+            }
             let o = ra.intersect(*rb);
             if o.width() > 0.5 && o.height() > 0.5 {
                 out.push(format!("{scene}: {a:?} at {ra:?} overlaps {b:?} at {rb:?}"));

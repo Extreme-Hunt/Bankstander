@@ -290,6 +290,9 @@ impl BankView {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let hint = if rows.is_empty() {
                 format!("No bank swaps for {name} yet.")
+            } else if self.lines.editing().is_some() {
+                // The open editor's own note says which option is the left-click.
+                "Tap a swap to edit it; hold to drag.".to_owned()
             } else {
                 "Tap a swap to edit it; hold to drag. The first option is the left-click.".to_owned()
             };

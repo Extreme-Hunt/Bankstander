@@ -132,7 +132,9 @@ impl BankView {
                 ui.label(RichText::new(e).color(theme::DANGER));
             }
         }
-        widgets::muted(ui, "Tap an item for its bank swaps; hold or right-click a tag or item for more.");
+        // On touch there is no right-click: the short line.
+        let hint = if widgets::finger_sized() { "Tap an item for its swaps; hold for more." } else { "Tap an item for its bank swaps; hold or right-click a tag or item for more." };
+        widgets::muted(ui, hint);
         ui.add_space(theme::SPACE_XS);
 
         let cells = placements(&tag.items);

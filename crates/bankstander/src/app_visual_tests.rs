@@ -534,8 +534,9 @@ fn filters_are_pills_without_gold() {
         }
         assert!(rs.iter().all(|r| r.height() == theme::CONTROL_S), "{case}: painted compact on the phone");
         for (_, l) in PILLS {
+            // A wrapped row's band (UX step 6 ruling): 40 on the phone, at least 48 wide.
             let node = h.get_by_label(&format!("Show {l}")).rect();
-            assert!(node.height() >= widgets::min_touch(), "{case}: {l} is hit {} tall", node.height());
+            assert!(node.height() == widgets::row_touch() && node.width() >= widgets::min_touch(), "{case}: {l} is hit {node:?}");
         }
     }
 }
@@ -609,7 +610,7 @@ fn focus_ring_hugs_the_visual() {
     let chip = painted.iter().find(|(n, _)| n == "Talk-to").expect("the chip's painted box").1;
     assert_eq!(chip.height(), theme::CONTROL_S, "painted compact");
     assert_eq!(ring[0].rect, chip, "the ring is round the painted chip");
-    assert!(h.get_by_label("Talk-to").rect().height() >= widgets::min_touch(), "hit touch tall");
+    assert!(h.get_by_label("Talk-to").rect().height() >= widgets::row_touch(), "hit a chip row tall");
     drop(h);
     let mut value = 0;
     let mut h = themed(&RsFonts::default(), move |ui| {

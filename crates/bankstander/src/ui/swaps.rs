@@ -1186,8 +1186,11 @@ fn pane_frame() -> egui::Frame {
 /// desktop, where a control is painted as big as its slot, SPACE_XS does.
 fn line_card(open: bool) -> egui::Frame {
     let (fill, edge) = if open { (theme::SELECTED_FILL, theme::GOLD) } else { (theme::PANEL, theme::BORDER) };
-    let y = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
-    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(theme::RADIUS).inner_margin(Margin::symmetric(theme::SPACE_S as i8, y as i8))
+    // On the phone the rows' slots meet the edges, the name band's ✎ reaching up into
+    // the top margin; on the desktop SPACE_XS above and below.
+    let (top, bottom) = if widgets::finger_sized() { (widgets::min_touch() - widgets::row_touch(), 0.0) } else { (theme::SPACE_XS, theme::SPACE_XS) };
+    let x = theme::SPACE_S as i8;
+    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(theme::RADIUS).inner_margin(Margin { left: x, right: x, top: top as i8, bottom: bottom as i8 })
 }
 
 /// Draws and edits swap lines: option chips (tap opens the line's editor, drag reorders), the
@@ -1219,7 +1222,7 @@ impl Default for LineEditor {
 
 /// The layout lines are drawn in, for [`line_key`]. The height cache lives in memory
 /// only, so this matters only to a hot reload: bump it when the layout changes.
-const LINE_LAYOUT: u32 = 2;
+const LINE_LAYOUT: u32 = 3;
 
 /// What a line's height depends on: its text, the width and scale it is drawn at,
 /// whether it has a sprite slot and whether it is in edit mode (and [`LINE_LAYOUT`]).
@@ -1385,8 +1388,9 @@ impl LineEditor {
         let mut edit = None;
         // The rows' touch slots abut: no gap between them.
         ui.spacing_mut().item_spacing.y = 0.0;
-        // Row 1, one touch-high band: the sprite, the name and context, the ✎ at the end.
-        let band_h = widgets::min_touch().max(widgets::ROW_ICON);
+        // Row 1, one band a chip row high: the sprite, the name and context, the ✎ at the
+        // end (its touch slot grows upwards into the card's top margin).
+        let band_h = widgets::row_touch().max(widgets::ROW_ICON);
         let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), band_h), Sense::hover());
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
         // Item lines show their sprite; other lines keep the empty slot, so names align.
@@ -1397,7 +1401,7 @@ impl LineEditor {
         if let Some(e) = self.name_row(&mut row, l, i, self.name_id(i), menus, pencil_w) {
             edit = Some(e);
         }
-        let pencil = row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::pencil_button(ui, &format!("Edit {}", l.name))).inner;
+        let pencil = widgets::pencil_button(&mut row, band, self.name_id(i).with("pencil"), &format!("Edit {}", l.name));
         if pencil.clicked() {
             self.edit(Some(i));
         }
@@ -1446,6 +1450,8 @@ impl LineEditor {
     /// whole in its tooltip) and its context, keeping `after` of the row for what
     /// follows them. `id`: its hit area's.
     fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32) -> Option<Edit> {
+        // The band the row is: a card's is a chip row high, a head's a touch high.
+        let band = ui.max_rect().height().min(widgets::min_touch());
         // Where the line applies, as the filters and "+ New swap" word it.
         let kind = OptionsKind::of_line(l, menus);
         let context = RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED);
@@ -1458,9 +1464,9 @@ impl LineEditor {
         let whole = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
         let name = egui::Label::new(text).selectable(false).truncate();
         let centred = egui::Layout::left_to_right(egui::Align::Center);
-        let shown = ui.allocate_ui_with_layout(vec2(room, widgets::min_touch()), centred, |ui| ui.add(name)).inner.rect;
-        // The text stays as drawn; only its hit area grows to a touch target.
-        let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));
+        let shown = ui.allocate_ui_with_layout(vec2(room, band), centred, |ui| ui.add(name)).inner.rect;
+        // The text stays as drawn; only its hit area grows to fill the `band` it is in.
+        let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(band)));
         let resp = ui.interact(hit, id, Sense::click());
         let edit = self.menu(&resp, l, i, false);
         // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).

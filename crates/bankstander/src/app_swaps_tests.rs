@@ -883,7 +883,10 @@ fn long_name_keeps_pencil_on_row() {
         .map(|n| points(&h, n.rect()))
         .min_by(|a, b| (a.center().y - name.center().y).abs().total_cmp(&(b.center().y - name.center().y).abs()))
         .expect("where it applies");
-    assert!((pencil.center().y - name.center().y).abs() < 1.0, "the ✎ {pencil:?} is on the name row {name:?}");
+    // The name's centre line runs through the ✎'s slot, which (on the phone) ends with the
+    // 40 name band and reaches up into the card's margin.
+    let mid = name.center().y;
+    assert!(pencil.top() < mid && pencil.bottom() > mid && pencil.bottom() - mid <= widgets_row_half() + 0.5, "the ✎ {pencil:?} is on the name row {name:?}");
     assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
     assert!(pencil.right() <= 360.0, "on screen: {pencil:?}");
     let at = name.center();
@@ -993,6 +996,64 @@ fn pencil_is_unboxed_at_the_row_end() {
     assert!((inner_right - pencil.right()).abs() <= theme::SPACE_S, "the ✎ {pencil:?} ends the row of {card:?}");
 }
 
+/// Half the band a card's name sits in.
+fn widgets_row_half() -> f32 {
+    crate::ui::widgets::row_touch().max(crate::ui::widgets::ROW_ICON) / 2.0
+}
+
+/// The rects (points) of the nodes read out as `names`, in order.
+fn rects_of(h: &AppHarness, names: impl IntoIterator<Item = String>) -> Vec<Rect> {
+    names.into_iter().map(|n| points(h, h.get_all_by_label(&n).next().unwrap_or_else(|| panic!("no {n:?}")).rect())).collect()
+}
+
+/// The distinct centre heights of `rects`, top to bottom.
+fn row_centres(rects: &[Rect]) -> Vec<f32> {
+    let mut ys: Vec<f32> = rects.iter().map(|r| r.center().y).collect();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    ys
+}
+
+/// UX step 6 ruling: on the phone, wrapped chip rows, wrapped filter-pill rows and a
+/// card's name band are 40 apart, their hit slots fill those 40-high bands and never
+/// overlap; the ✎ keeps its 48 x 48, inside the card.
+#[test]
+fn wrapped_rows_are_40_apart() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness("swaps-rows-40", vec2(412.0, 915.0), None);
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
+        f.lines = ["Battlestaff,Deposit-All,Deposit-5,Deposit-10,Deposit-14,Deposit-X,Deposit-1,Wield", "Coal,Withdraw-1"].map(SwapLine::from_csv).into();
+    });
+    h.remove_cursor();
+    h.run_steps(2);
+    let l = swaps(&h).lines[0].clone();
+    let parts = line_parts(&h, &l);
+    let (name, pencil, chips) = (parts[0], parts[1], &parts[2..]);
+    let rows = row_centres(chips);
+    assert!(rows.len() >= 2, "the chips wrap: {chips:?}");
+    assert!((rows[0] - name.center().y - 40.0).abs() <= 0.5, "name → chips 40 apart: name {name:?}, chip rows {rows:?}");
+    assert!((rows[1] - rows[0] - 40.0).abs() <= 0.5, "chip rows 40 apart: {rows:?}");
+    for c in chips {
+        assert!((c.height() - 40.0).abs() <= 0.5 && c.width() >= 48.0 - 0.5, "a chip's slot fills its 40 band, 48 wide at least: {c:?}");
+    }
+    assert!(pencil.width() >= 48.0 - 0.5 && pencil.height() >= 48.0 - 0.5, "the ✎ keeps 48: {pencil:?}");
+    card_of(&h, &parts);
+    let mut slots = chips.to_vec();
+    slots.push(pencil);
+    for (i, a) in slots.iter().enumerate() {
+        for b in &slots[i + 1..] {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} and {b:?} overlap");
+        }
+    }
+    let pills = rects_of(&h, crate::ui::swaps::CATEGORIES.iter().map(|(_, l)| format!("Show {l}")));
+    let rows = row_centres(&pills);
+    assert!(rows.len() >= 2, "the pills wrap: {pills:?}");
+    assert!((rows[1] - rows[0] - 40.0).abs() <= 0.5, "pill rows 40 apart: {rows:?}");
+    for p in &pills {
+        assert!((p.height() - 40.0).abs() <= 0.5 && p.width() >= 48.0 - 0.5, "a pill's slot fills its 40 band: {p:?}");
+    }
+}
+
 /// On the phone the search sits above the filters and spans the list's width, as in the
 /// mockups (on the desktop it stays beside the filters, at most 320 wide).
 #[test]
@@ -1027,7 +1088,10 @@ fn long_name_card_keeps_context_and_pencil_on_screen() {
     let name = points(&h, h.get_all_by_label(&long).next().expect("the name, read out whole").rect());
     let pencil = button(&h, &format!("Edit {long}"));
     let context = points(&h, h.get_all_by_label("Bank \u{b7} Withdraw").next().expect("where it applies").rect());
-    assert!((pencil.center().y - name.center().y).abs() < 1.0, "the ✎ {pencil:?} is on the name row {name:?}");
+    // The name's centre line runs through the ✎'s slot, which (on the phone) ends with the
+    // 40 name band and reaches up into the card's margin.
+    let mid = name.center().y;
+    assert!(pencil.top() < mid && pencil.bottom() > mid && pencil.bottom() - mid <= widgets_row_half() + 0.5, "the ✎ {pencil:?} is on the name row {name:?}");
     assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
     let parts = line_parts(&h, &swaps(&h).lines[0]);
     let card = card_of(&h, &[parts.as_slice(), &[context]].concat());

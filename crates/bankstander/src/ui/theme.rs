@@ -80,6 +80,9 @@ pub const GLOW: Color32 = Color32::from_rgba_premultiplied(48, 32, 14, 60);
 pub const RADIUS: u8 = 2;
 /// Minimum size of anything tappable, in points (applied on Android).
 pub const TOUCH: f32 = 48.0;
+/// The band of a wrapped row of chips or filter pills, and of a swap card's name, on the
+/// phone: their hit slots fill it, side by side, never overlapping (`widgets::row_touch`).
+pub const TOUCH_ROW: f32 = 40.0;
 /// Seconds a touch is held still before it counts as a long-press (menu or tooltip).
 /// Detected by `widgets` itself; egui's click timing is left at its default.
 pub const LONG_PRESS: f64 = 0.5;

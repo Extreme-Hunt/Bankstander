@@ -1419,6 +1419,31 @@ fn new_tag_error_shows_in_the_panel() {
     assert!(at.left() >= panel_left, "the error {at:?} is inside the side panel (field {field:?})");
 }
 
+/// With a line's editor open, the panel says once that the first option is the
+/// left-click: the editor's note says it, the panel's hint no longer does.
+#[test]
+fn bank_panel_says_left_click_once() {
+    let mut h = secateurs_panel("bank-left-click-once", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
+    tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Remove Withdraw-All"), "the editor is open");
+    let says: Vec<String> = h.query_all_by(|_| true).filter_map(|n| { let a = n.accesskit_node(); a.label().or(a.value()).map(|l| l.to_string()) }).filter(|l| l.contains("the left-click")).collect();
+    // (A wrapped label is also read out in runs, so the sentences are matched, not counted.)
+    assert!(says.iter().any(|l| l == "The first is the left-click."), "the editor's note: {says:?}");
+    assert!(says.iter().all(|l| !l.contains("first option")), "not the panel's hint too: {says:?}");
+    assert!(h.query_by_label("Tap a swap to edit it; hold to drag.").is_some(), "the rest of the hint stays");
+}
+
+/// On the phone (touch: no right-click) the grid's hint is the mockup's one short line.
+#[test]
+fn bank_hint_is_one_line_on_the_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = bank_harness("bank-hint-phone", vec2(360.0, 800.0));
+    to_bank(&mut h);
+    let hint = points(&h, h.get_by_label("Tap an item for its swaps; hold for more.").rect());
+    assert!(hint.height() < 1.5 * crate::ui::theme::BODY_SIZE, "one line: {hint:?}");
+}
+
 #[test]
 fn bank_hint_line() {
     let mut h = bank_harness("bank-hint", vec2(1000.0, 720.0));

@@ -60,6 +60,38 @@ impl Drop for PhoneTouch {
     }
 }
 
+/// The height of the hit slots in a wrapped row of chips or filter pills, and of a swap
+/// card's name band: [`theme::TOUCH_ROW`] on the phone, [`min_touch`] on the desktop. The
+/// slots fill the band and never overlap; isolated controls keep [`min_touch`].
+pub fn row_touch() -> f32 {
+    min_touch().min(theme::TOUCH_ROW)
+}
+
+/// Tests: files `name` as a slot [`row_touch`] high (a chip, a filter pill), which the
+/// touch sweep lets be [`theme::TOUCH_ROW`] rather than [`min_touch`]. Does nothing
+/// outside tests.
+#[cfg_attr(not(test), allow(unused_variables))]
+pub(crate) fn note_row_slot(ui: &Ui, name: &str) {
+    #[cfg(test)]
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let (at, names) = d.get_temp_mut_or_default::<(u64, Vec<String>)>(Id::new("widgets-row-slots"));
+            if *at != pass {
+                *at = pass;
+                names.clear();
+            }
+            names.push(name.to_owned());
+        });
+    }
+}
+
+/// Tests: the names [`note_row_slot`] filed in the last pass that filed any.
+#[cfg(test)]
+pub(crate) fn row_slots_for_test(ctx: &egui::Context) -> Vec<String> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(Id::new("widgets-row-slots"))).map(|(_, n)| n).unwrap_or_default()
+}
+
 /// The least height of a list row that is a tap target (a ground or picker row): the
 /// touch size on the phone, 40 on desktop (where `min_touch` is smaller).
 pub fn row_min() -> f32 {
@@ -392,9 +424,12 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let pad = vec2(if finger_sized() { theme::SPACE_S } else { theme::SPACE_M }, theme::SPACE_XS);
     let bar = if kind == ChipKind::LeftClick { theme::SPACE_XS } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, painted_h(theme::CONTROL_S, g.size().y));
-    let (rect, resp) = touch_slot(ui, size, drag_sense(ui, Sense::click_and_drag()));
+    // Chips wrap: their rows are bands [`row_touch`] high.
+    let (slot, resp) = ui.allocate_exact_size(size.max(vec2(min_touch(), row_touch())), drag_sense(ui, Sense::click_and_drag()));
+    let rect = Rect::from_center_size(slot.center(), size);
     let name = chip_name(text, kind);
     note_painted(ui, &name, rect);
+    note_row_slot(ui, &name);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, &name));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -723,11 +758,27 @@ pub fn button_width(ui: &Ui, text: &str) -> f32 {
     button_size(&galley(ui, text, font(ui, label_style()), 0.0), 0.0).x
 }
 
-/// A pencil button (edit), read out as `name`: the pencil alone, with no box, in a
-/// touch-sized slot; on hover or press a fill behind it, [`theme::CONTROL_M`] square. The
-/// pencil is painted: not every font has "\u{270e}".
-pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
-    let (rect, resp) = touch_slot(ui, egui::Vec2::splat(theme::CONTROL_M.min(min_touch())), Sense::click());
+/// The painted size of a [`pencil_button`].
+fn pencil_visual() -> egui::Vec2 {
+    egui::Vec2::splat(theme::CONTROL_M.min(min_touch()))
+}
+
+/// A pencil button (edit) at the right end of `band`, read out as `name`: the pencil
+/// alone, with no box, on the band's centre line; on hover or press a fill behind it,
+/// [`theme::CONTROL_M`] square. Its touch slot is [`min_touch`] square: centred on the
+/// band, or in a band lower than that, ending with it and reaching up (so it stays off
+/// the row below). The pencil is painted: not every font has "\u{270e}".
+pub fn pencil_button(ui: &mut Ui, band: Rect, id: Id, name: &str) -> Response {
+    let w = pencil_width();
+    let top = (band.center().y - w / 2.0).min(band.bottom() - w);
+    let slot = Rect::from_min_size(pos2(band.right() - w, top), egui::Vec2::splat(w));
+    let rect = Rect::from_center_size(pos2(slot.center().x, band.center().y), pencil_visual());
+    let resp = ui.interact(slot, id, Sense::click());
+    paint_pencil(ui, rect, resp, name)
+}
+
+/// Paints the pencil into `rect` (with its hover fill and focus ring) and names `resp`.
+fn paint_pencil(ui: &Ui, rect: Rect, resp: Response, name: &str) -> Response {
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -999,7 +1050,8 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
     let room = ui.available_width();
     // Painted compact, each in a touch-sized hit slot; the slots sit side by side.
     let h = painted_h(theme::CONTROL_S, galleys.iter().map(|g| g.size().y).fold(0.0, f32::max));
-    let slot_h = h.max(min_touch());
+    // Wrapped rows: bands [`row_touch`] high.
+    let slot_h = h.max(row_touch());
     // Rows a slot apart, and at least a gap between the painted pills.
     let pitch = slot_h.max(h + theme::SPACE_S);
     let pad = if finger_sized() { theme::SPACE_M } else { theme::SPACE_L };
@@ -1028,6 +1080,7 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
         let resp = ui.interact(slot, segment_id(base, i), Sense::click());
         let label = name(options[i].1);
         note_painted(ui, &label, r);
+        note_row_slot(ui, &label);
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, &label));
         if resp.clicked() && *value != *v {
             *value = *v;
