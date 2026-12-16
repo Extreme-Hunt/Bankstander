@@ -630,7 +630,7 @@ impl OptionList {
         available: &[String],
         refuse: &dyn Fn(&str) -> Option<String>,
     ) -> Option<OptEdit> {
-        if self.drag.is_some_and(|d| d.opt >= options.len()) {
+        if self.drag.is_some_and(|d| d.opt >= options.len()) || widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
             self.drag = None;
         }
         if let Some(d) = self.drag.as_mut() {
@@ -828,6 +828,9 @@ impl LineEditor {
         menus: Option<&MenuIndex>,
         mut sprites: Option<&mut widgets::RowIcons>,
     ) -> Option<Edit> {
+        if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
+            self.drag = None;
+        }
         if let Some(d) = self.drag.as_mut() {
             if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()) {
                 d.pos = Some(p);

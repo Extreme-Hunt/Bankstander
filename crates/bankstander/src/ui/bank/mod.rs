@@ -258,7 +258,7 @@ impl BankView {
         self.added.clear();
         self.items_note = false;
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
-            self.side = Side::None;
+            self.set_side(Side::None);
         }
     }
 
@@ -291,7 +291,7 @@ impl BankView {
             Side::Picker(PickFor::Icon(i)) => follow(st, i).map(|i| Side::Picker(PickFor::Icon(i))),
             Side::Picker(PickFor::NewTag) | Side::None => Some(self.side),
         };
-        self.side = side.unwrap_or(Side::None);
+        self.set_side(side.unwrap_or(Side::None));
     }
 
     /// An undo or redo changed the swaps file the bank swaps panel edits; see
@@ -326,7 +326,7 @@ impl BankView {
                     self.renaming = None;
                 }
                 if matches!(self.side, Side::Swaps(_)) {
-                    self.side = Side::None;
+                    self.set_side(Side::None);
                 }
             }
         }
@@ -353,13 +353,13 @@ impl BankView {
             // Tag positions move: forget what was kept by position.
             self.renaming = None;
             if matches!(self.side, Side::Picker(PickFor::Icon(_))) {
-                self.side = Side::None;
+                self.set_side(Side::None);
             }
         }
         if matches!(op, Op::DeleteTag(_)) {
             self.selected = None;
             if matches!(self.side, Side::Swaps(_)) {
-                self.side = Side::None;
+                self.set_side(Side::None);
             }
         }
         if let Err(e) = op.apply(&mut next) {
@@ -394,7 +394,7 @@ impl BankView {
         if new_tag {
             self.new_tag_name.clear();
             if self.side == Side::Picker(PickFor::NewTag) {
-                self.side = Side::None;
+                self.set_side(Side::None);
             }
         }
         if let Some(id) = added {
@@ -410,6 +410,9 @@ impl BankView {
     fn draw(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
         let mut op = None;
         let mut open = None;
+        if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
+            self.drag = None;
+        }
         let can_add = st.open_tag().is_some();
         widgets::action_bar(ui, "bank-actions", |ui| {
             ui.vertical(|ui| {
@@ -488,14 +491,25 @@ impl BankView {
             return true;
         }
         if self.side != Side::None {
-            self.side = Side::None;
+            self.set_side(Side::None);
             return true;
         }
         false
     }
 
+    /// Shows `side` in the side panel. Leaving an item's bank swaps panel drops its
+    /// "+ New bank swap" chooser and line editor with it (nothing stale for Back to close).
+    fn set_side(&mut self, side: Side) {
+        if self.side != side && matches!(self.side, Side::Swaps(_)) {
+            self.new_swap = false;
+            self.swap_text.clear();
+            self.lines.reset();
+        }
+        self.side = side;
+    }
+
     fn open_new_tag_picker(&mut self) {
-        self.side = Side::Picker(PickFor::NewTag);
+        self.set_side(Side::Picker(PickFor::NewTag));
         self.new_tag_name.clear();
         self.picker.focus = true;
     }

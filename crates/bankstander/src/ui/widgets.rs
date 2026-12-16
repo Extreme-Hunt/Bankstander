@@ -989,8 +989,8 @@ fn closes<R>(modal: &egui::ModalResponse<R>, backdrop: Backdrop) -> bool {
 /// The modal every dialog is shown in: the panel's frame, placed within the safe area
 /// (clear of the system bars; centred, or `at_top` a gap below its top), with the
 /// whole screen dimmed by [`theme::BACKDROP`] so nothing behind it takes a tap. `add`
-/// gets the safe area. It closes (see `should_close`) on Escape (Back) and on a tap
-/// on the backdrop.
+/// gets the safe area. egui's `should_close` says it closes on Escape (Back) and on a tap
+/// on the backdrop; the dialogs here ask through [`Backdrop`] whether a backdrop tap counts.
 pub(crate) fn modal<R>(ctx: &egui::Context, id: Id, at_top: bool, add: impl FnOnce(&mut Ui, Rect) -> R) -> egui::ModalResponse<R> {
     let frame = Frame::new()
         .fill(theme::PANEL)
@@ -1135,6 +1135,13 @@ enum Hold {
     Dragging,
     /// Moved too soon, or its menu opened: no drag this press.
     Off,
+}
+
+/// Escape (or Back, which becomes one) while one of this caller's drags is in progress
+/// (`dragging`): true, and the key is taken, so that press cancels the drag and nothing
+/// else (no closing of a mode; see `App::back_fallback`). The caller drops its drag.
+pub fn escape_cancels_drag(ctx: &egui::Context, dragging: bool) -> bool {
+    dragging && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
 /// The one drag gesture for everything that can be dragged (sensed with [`drag_sense`]).

@@ -80,7 +80,7 @@ impl BankView {
             });
         });
         if close {
-            self.side = Side::None;
+            self.set_side(Side::None);
         }
         close
     }
@@ -123,7 +123,7 @@ impl BankView {
         let id = self.picker.ui(ui, items)?;
         match f {
             PickFor::Icon(i) => {
-                self.side = Side::None;
+                self.set_side(Side::None);
                 Some(Op::SetIcon(i, id))
             }
             PickFor::NewTag if self.new_tag_name.trim().is_empty() => {

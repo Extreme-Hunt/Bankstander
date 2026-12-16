@@ -814,3 +814,25 @@ fn hold_then_drag_handle_reorders() {
     finger_drag(&mut h, from, to, 3);
     assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"]);
 }
+
+/// Escape during a mouse drag of a chip cancels the drag: nothing moves and another
+/// line's editor (opened first) stays open.
+#[test]
+fn escape_during_a_chip_drag_moves_nothing() {
+    let mut h = swaps_harness("swaps-escape-drag", vec2(1000.0, 720.0), None);
+    edit_line(&mut h, 0);
+    let before = swaps(&h);
+    let chips = line_rects(&h, BANKER).1;
+    let (from, to) = (chips[2].center(), chips[0].center());
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.drop_at(to);
+    h.run_steps(2);
+    assert!(swaps(&h) == before, "nothing moved");
+    assert!(has_button(&h, "Done"), "the editor stays open");
+}

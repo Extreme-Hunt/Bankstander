@@ -1110,8 +1110,14 @@ fn back_closes_bank_rename_then_panel() {
     h.get_by_label(&format!("Rename {open}")).click();
     h.run_steps(2);
     assert!(has_button(&h, "Rename"), "the rename row is open");
+    let field = h.get_all_by_role(Role::TextInput).find(|n| n.value().is_some_and(|v| v.trim_end() == open)).expect("the rename field");
+    let at = points(&h, field.rect()).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.ctx.text_edit_focused(), "typing in the rename field");
     back(&mut h);
     assert!(!has_button(&h, "Rename"), "Back closed the rename row");
+    assert!(!h.ctx.text_edit_focused(), "and its field let go of the keyboard");
     assert!(h.query_by_label(chooser).is_some(), "and only that");
     back(&mut h);
     assert!(h.query_by_label(chooser).is_none(), "then the chooser");
@@ -1125,4 +1131,45 @@ fn back_closes_bank_rename_then_panel() {
     assert!((swaps(&h), tags(&h)) == before, "nothing changed");
     back(&mut h);
     assert_eq!(app(&h).screen, Screen::Accounts);
+}
+
+/// The chooser and line editor of a closed bank swaps panel are gone with it: Back then
+/// goes on to Accounts (nothing stale swallows it).
+#[test]
+fn back_after_closing_the_swaps_panel_leaves() {
+    use super::accounts_tests::back;
+    let mut h = secateurs_panel("bank-back-stale", &["Magic secateurs,Withdraw-1"]);
+    tap_on(&mut h, "Withdraw-1, left-click", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Done") && h.query_by_label("Tap the option that should come first:").is_some());
+    tap_on(&mut h, "Close", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), None, "the panel closed");
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts, "Back goes on to Accounts");
+}
+
+/// Escape during a drag cancels the drag only: the panel stays, nothing moves.
+#[test]
+fn escape_during_a_drag_cancels_only_the_drag() {
+    let mut h = secateurs_panel("bank-escape-drag", &[]);
+    let before = tags(&h);
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS), "the panel stays open");
+    h.drop_at(to);
+    h.run_steps(2);
+    assert!(tags(&h) == before, "nothing moved");
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS));
+    assert_eq!(app(&h).screen, Screen::Bank);
 }

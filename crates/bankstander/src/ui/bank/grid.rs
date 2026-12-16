@@ -49,7 +49,7 @@ impl BankView {
                             self.renaming = Some((i, t.name.clone()));
                         }
                         TagAction::Icon => {
-                            self.side = Side::Picker(PickFor::Icon(i));
+                            self.set_side(Side::Picker(PickFor::Icon(i)));
                             self.picker.focus = true;
                         }
                         TagAction::Delete => op = Some(Op::DeleteTag(i)),
@@ -174,7 +174,7 @@ impl BankView {
                             op = Some(Op::RemoveItem(idx));
                             self.selected = None; // indices after it shift
                             if self.side == Side::Swaps(it.id) {
-                                self.side = Side::None;
+                                self.set_side(Side::None);
                             }
                         }
                     }
@@ -195,7 +195,7 @@ impl BankView {
     pub(super) fn open_swaps(&mut self, idx: usize, id: i32) {
         self.selected = Some(idx);
         if self.side != Side::Swaps(id) {
-            self.side = Side::Swaps(id);
+            self.set_side(Side::Swaps(id));
             self.lines.reset();
             self.new_swap = false;
         }
