@@ -228,7 +228,7 @@ fn copy_confirm_lists_targets() {
             if k == FileKind::Preferences2 {
                 // Each account keeps its own name.
                 assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some(LONG), "{a:?}");
-                assert_eq!(got, osrs_sync::with_name_of(&game(k), Some(&prefs_named(LONG))).unwrap());
+                assert_eq!(got, osrs_sync::with_name_of(&game(k), Some(&prefs_named(LONG)), &osrs_sync::Versions::default()).unwrap());
             } else {
                 assert_eq!(got, game(k), "{a:?} {k:?}");
             }
@@ -588,7 +588,7 @@ fn pushed_prefs(copy: &[u8], a: &AccountId, name: &str) -> Vec<u8> {
     if *a == AccountId::fixture(Place::U0) {
         return copy.to_vec();
     }
-    osrs_sync::with_name_of(copy, Some(&prefs_named(name))).unwrap()
+    osrs_sync::with_name_of(copy, Some(&prefs_named(name)), &osrs_sync::Versions::default()).unwrap()
 }
 
 // ---- Delete a game account folder (Task 12l) ---------------------------------------
@@ -2185,7 +2185,7 @@ fn copy_writes_targets_only_and_backs_up() {
             // Test Alt keeps its own name.
             let got = got.unwrap();
             assert_eq!(osrs_formats::Prefs::read_str(&got, osrs_sync::NAME_KEY).as_deref(), Some("Test Alt"));
-            assert_eq!(got, osrs_sync::with_name_of(want.as_ref().unwrap(), Some(&alt_prefs)).unwrap());
+            assert_eq!(got, osrs_sync::with_name_of(want.as_ref().unwrap(), Some(&alt_prefs), &osrs_sync::Versions::default()).unwrap());
         } else {
             assert_eq!(&got, want, "{k:?}");
         }

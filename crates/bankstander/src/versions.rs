@@ -6,80 +6,48 @@
 use std::io;
 use std::path::Path;
 
-use osrs_formats::{Prefs, SwapFile};
-use osrs_sync::FileKind;
+pub use osrs_sync::{Format, Versions};
 
 /// Where the answers are kept, beside the display settings.
 const FILE: &str = "versions.txt";
 
-/// A file format: the menu swap files (both share one answer) or preferences2.dat.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Format {
-    Swaps,
-    Prefs,
-}
-
-impl Format {
-    pub fn of(kind: FileKind) -> Format {
-        match kind {
-            FileKind::EntrySwaps | FileKind::EntrySwapsAlt => Format::Swaps,
-            FileKind::Preferences2 => Format::Prefs,
-        }
-    }
-
-    /// The version Bankstander knows.
-    pub fn known(self) -> String {
-        match self {
-            Format::Swaps => SwapFile::VERSION.to_string(),
-            Format::Prefs => Prefs::VERSION.to_string(),
-        }
-    }
-
-    /// How the question names a file of it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Format::Swaps => "menu swap file",
-            Format::Prefs => "preferences2.dat",
-        }
-    }
-
-    /// Its key in the answers file.
-    fn key(self) -> &'static str {
-        match self {
-            Format::Swaps => "entryswaps",
-            Format::Prefs => "preferences2",
-        }
-    }
-}
-
-/// The versions the user said to edit anyway, per format.
+/// The versions the user said to edit anyway, per format (see `osrs_sync::Versions`),
+/// as kept in [`FILE`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Accepted(Vec<(Format, String)>);
+pub struct Accepted {
+    versions: Versions,
+    /// Lines this build doesn't read (a later build's formats): kept as they are.
+    other: Vec<String>,
+}
 
 impl Accepted {
     pub fn contains(&self, f: Format, version: &str) -> bool {
-        self.0.iter().any(|(g, v)| *g == f && v == version)
+        self.versions.contains(f, version)
     }
 
     pub fn insert(&mut self, f: Format, version: &str) {
-        if !self.contains(f, version) {
-            self.0.push((f, version.to_string()));
-        }
+        self.versions.insert(f, version);
     }
 
-    /// The saved answers in `dir`; a missing or garbled file is none.
+    /// The answers, as osrs-sync checks a file against them.
+    pub fn versions(&self) -> &Versions {
+        &self.versions
+    }
+
+    /// The saved answers in `dir`; a missing or unreadable file is none. A line this
+    /// build doesn't read is kept for the next save, not used.
     pub fn load(dir: &Path) -> Accepted {
         let Ok(text) = std::fs::read_to_string(dir.join(FILE)) else { return Accepted::default() };
         let mut a = Accepted::default();
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let parsed = line.split_once('=').and_then(|(k, v)| {
-                let f = [Format::Swaps, Format::Prefs].into_iter().find(|f| f.key() == k.trim())?;
+                let f = Format::ALL.into_iter().find(|f| f.key() == k.trim())?;
                 let v = v.trim();
                 (!v.is_empty()).then(|| (f, v.to_string()))
             });
             match parsed {
                 Some((f, v)) => a.insert(f, &v),
-                None => return Accepted::default(),
+                None => a.other.push(line.to_string()),
             }
         }
         a
@@ -87,7 +55,8 @@ impl Accepted {
 
     /// Saves the answers in `dir`, whole (see `osrs_sync::write_atomic`).
     pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let text: String = self.0.iter().map(|(f, v)| format!("{}={v}\n", f.key())).collect();
+        let mut text: String = self.versions.iter().map(|(f, v)| format!("{}={v}\n", f.key())).collect();
+        self.other.iter().for_each(|l| text.push_str(&format!("{l}\n")));
         osrs_sync::write_atomic(&dir.join(FILE), text.as_bytes())
     }
 }
@@ -96,16 +65,8 @@ impl Accepted {
 mod tests {
     use super::*;
 
-    #[test]
-    fn formats_of_the_files() {
-        assert_eq!(Format::of(FileKind::EntrySwaps), Format::Swaps);
-        assert_eq!(Format::of(FileKind::EntrySwapsAlt), Format::Swaps, "both swap files share one answer");
-        assert_eq!(Format::of(FileKind::Preferences2), Format::Prefs);
-        assert_eq!((Format::Swaps.known(), Format::Prefs.known()), ("1".to_string(), "5".to_string()));
-    }
-
     /// "Continue" answers are kept beside the display settings: what is saved reads back;
-    /// a missing or garbled file is none.
+    /// a missing or unreadable file is none.
     #[test]
     fn accepted_round_trips() {
         let dir = std::env::temp_dir().join(format!("bankstander-versions-{}", std::process::id()));
@@ -123,8 +84,14 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=2\npreferences2=6\n");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, [FILE], "no temporary file is left");
-        std::fs::write(dir.join(FILE), "entryswaps=2\nbank=3\n").unwrap();
-        assert_eq!(Accepted::load(&dir), Accepted::default(), "garbled");
+        // A line of a later build's (another format) is not used, and kept when saved.
+        std::fs::write(dir.join(FILE), "entryswaps=02\nbank=3\n").unwrap();
+        let mut later = Accepted::load(&dir);
+        assert!(later.contains(Format::Swaps, "2"), "02 is 2");
+        assert!(!later.contains(Format::Prefs, "3"));
+        later.insert(Format::Prefs, "6");
+        later.save(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=02\npreferences2=6\nbank=3\n");
         std::fs::write(dir.join(FILE), [0xff, 0xfe]).unwrap();
         assert_eq!(Accepted::load(&dir), Accepted::default(), "binary");
         let _ = std::fs::remove_dir_all(&dir);

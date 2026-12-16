@@ -163,7 +163,7 @@ impl Controller {
             return self.refuse(next_title, why);
         }
         let next_accounts = next.accounts();
-        let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
+        let (drafts, clock, ok) = (self.drafts.clone(), self.clock.clone(), self.accepted.versions().clone());
         self.start("Saving, then copying…", move |fs| {
             let (revision, source, at) = (w.session.revision(), w.session.source.clone(), clock.now());
             let SaveRun { mut run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
@@ -171,7 +171,7 @@ impl Controller {
                 run.title.push_str("; nothing copied");
                 return Job::Saved(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written });
             }
-            let result = sync_op(fs, &l, next, clock.now()).map_err(Refusal::from);
+            let result = sync_op(fs, &l, next, clock.now(), &ok).map_err(Refusal::from);
             // The copy may write the saved session's files.
             let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
             let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };

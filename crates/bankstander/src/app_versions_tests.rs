@@ -136,6 +136,46 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     assert!(asked(&h));
 }
 
+/// A copy from an account that isn't open, whose preferences2.dat is in a version not
+/// accepted ("Not now"), writes nothing; once accepted, it still never changes the
+/// target's file version: that file is left as it is, the others are copied.
+#[test]
+fn a_copy_needs_the_version_accepted_whichever_account_is_open() {
+    let (fs, l) = accounts_fs();
+    let alt = AccountId::fixture(Place::U10);
+    let k = FileKind::Preferences2;
+    let mut v6 = super::accounts_tests::prefs_named("Test Main");
+    v6[0] = 6;
+    fs.put(&game_path(&l, &main_account(), k), &v6);
+    let mut h = phone_on("versions-copy", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    open_game(&mut h, "Test Alt · Work");
+    let alt_files = |fs: &MemFs| FileKind::ALL.map(|k| fs.get(&game_path(&l, &alt, k)));
+    let before = alt_files(&fs);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.copy_for_test(&a.ws, main_account(), vec![alt.clone()]);
+    wait_idle(&mut h);
+    let refused = results(&h).into_iter().find(|t| t.contains("nothing copied")).expect("refused");
+    assert!(refused.contains("preferences2.dat is version 6, not accepted yet"), "{refused}");
+    assert_eq!(alt_files(&fs), before, "nothing of Test Alt's written");
+    // Accepted: Test Alt's version 5 file stays; its swaps are copied.
+    open_game(&mut h, "Test Main · Personal");
+    show(&mut h, Screen::Ground);
+    press_button(&mut h, "Edit anyway…");
+    h.run_steps(2);
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.copy_for_test(&a.ws, main_account(), vec![alt.clone()]);
+    wait_idle(&mut h);
+    let line = format!("{}: preferences2.dat not copied: the game's is version 5; the copy is version 6", alt.key());
+    assert!(results(&h).contains(&line), "{:#?}", results(&h));
+    assert_eq!(fs.get(&game_path(&l, &alt, k)), before[2].clone(), "never another version");
+    assert_eq!(fs.get(&game_path(&l, &alt, FileKind::EntrySwaps)), fs.get(&game_path(&l, &main_account(), FileKind::EntrySwaps)));
+}
+
 /// The game's file is now in another version than the one edited: Save asks, offers only
 /// the game's version, and never writes the edits over it.
 #[test]

@@ -1,7 +1,8 @@
 use crate::backup::BackupSet;
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
-use crate::ops::{check_closed, looks_damaged, write_to_game, GameFile};
+use crate::ops::{check_closed, looks_damaged, unusable_text, write_to_game, GameFile};
+use crate::versions::Versions;
 use crate::report::{shown, why, End, Refused, Report};
 use chrono::{DateTime, Utc};
 use std::path::PathBuf;
@@ -38,9 +39,12 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// account with no game folder (`UnknownAccount`: there is nothing to restore into), and
 /// when `set` isn't `a`'s own backups (see `check_set`). Every backup in the set is read,
 /// and checked to look whole (see `ops::looks_damaged`), before anything is written: a failed
-/// read or a damaged backup writes nothing. Backup retention prunes afterwards, keeping
-/// the set it restored from however old.
-pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>) -> Result<Report, Refused> {
+/// read or a damaged backup writes nothing. So does a backup, or a game file it would
+/// write over, in a version `ok` doesn't allow (see `Versions::check`); a backup in
+/// another version than its game file is restored (it is the account's own earlier
+/// file). Backup retention prunes afterwards, keeping the set it restored from however
+/// old.
+pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
     check_closed(fs)?;
     if !crate::accounts::discover(fs, l).accounts.contains(a) {
         return Err(Refused::UnknownAccount(a.key()));
@@ -55,10 +59,30 @@ pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, 
                     rep.fail(format!("{} looks damaged ({how}); nothing restored", shown(src)));
                     return Ok(rep);
                 }
-                None => read.push((*kind, src, d)),
+                None => match ok.check(*kind, &d) {
+                    Err(u) => {
+                        rep.fail(format!("{} {}; nothing restored", shown(src), unusable_text(&u)));
+                        return Ok(rep);
+                    }
+                    Ok(()) => read.push((*kind, src, d)),
+                },
             },
             Err(e) => {
                 rep.fail(format!("Could not read {}: {}; nothing restored", shown(src), why(&e)));
+                return Ok(rep);
+            }
+        }
+    }
+    // A game file in a version it may not be read in is never written over.
+    if let Some(base) = a.base(l) {
+        for (kind, _, _) in &read {
+            let game = base.join(kind.file_name());
+            let Ok(d) = fs.read(&game) else { continue };
+            if looks_damaged(*kind, &d).is_some() {
+                continue;
+            }
+            if let Err(u) = ok.check(*kind, &d) {
+                rep.fail(format!("The game's {} {}; nothing restored", shown(&game), unusable_text(&u)));
                 return Ok(rep);
             }
         }
@@ -112,8 +136,47 @@ pub(crate) mod tests {
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
         let before = snapshot(&fs);
         fs.set_running(true);
-        assert_eq!(restore_to_game(&fs, &l, &a(), &set, now()), Err(Refused::GameRunning));
+        assert_eq!(restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()), Err(Refused::GameRunning));
         assert_eq!(before, snapshot(&fs), "nothing under current/ or the game folder changed");
+    }
+
+    /// A backup, or a game file it would write over, in a version bankstander doesn't
+    /// know: nothing is restored until that version is accepted. A backup of another
+    /// version than the game's file is restored: it is the account's own earlier file.
+    #[test]
+    fn restore_to_game_needs_an_unknown_version_accepted() {
+        let k = FileKind::Preferences2;
+        let six = {
+            let mut v = Versions::default();
+            v.insert(crate::Format::Prefs, "6");
+            v
+        };
+        let v6 = |b: Vec<u8>| [&[6u8][..], &b[1..]].concat();
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let backup = format!("{}preferences2_20261201_120000Z.dat", backups(&a()));
+        fs.put(&backup, &v6(bytes("bk", &a(), k)));
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let before = game(&fs);
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
+        let p = shown(&set.files.iter().find(|f| f.0 == k).unwrap().1);
+        assert_eq!(fail_texts(&rep), [format!("{p} is version 6, not accepted yet (open the account and choose Continue); nothing restored")]);
+        assert_eq!(game(&fs), before, "nothing restored");
+        // Accepted: restored over the game's version 5.
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &six).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), v6(bytes("bk", &a(), k)));
+        // The game's file version 6, the backup version 5: only once 6 is accepted.
+        fs.put(&backup, &bytes("bk", &a(), k));
+        let before = game(&fs);
+        let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::minutes(1), &Versions::default()).unwrap();
+        let g = shown(&a().base(&l).unwrap().join(k.file_name()));
+        assert_eq!(fail_texts(&rep), [format!("The game's {g} is version 6, not accepted yet (open the account and choose Continue); nothing restored")]);
+        assert_eq!(game(&fs), before, "nothing restored");
+        let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::minutes(1), &six).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
     }
 
     #[test]
@@ -122,7 +185,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         put_set(&fs, &a(), "20261201_120000Z", "bk");
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k), "{k:?}");
@@ -155,7 +218,7 @@ pub(crate) mod tests {
         fs.put(&format!("{}{stem}_20261201_120000Z.dat", backups(&a())), &bytes("bk", &a(), FileKind::EntrySwaps));
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
         assert_eq!(set.files.len(), 1);
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         // The game: the set's kind restored, the others as the game had them.
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
@@ -176,9 +239,9 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         put_set(&fs, &a(), "20261201_120000Z", "bk");
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
-        assert_eq!(restore_to_game(&fs, &l, &a(), &set, now()).unwrap().failures, 0);
+        assert_eq!(restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap().failures, 0);
         let before = snapshot(&fs);
-        let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::seconds(5)).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::seconds(5), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for f in ["entryswaps.dat", "preferences2.dat"] {
             assert!(rep.lines.iter().any(|x| x.text == format!("Unchanged: {f}")), "{:#?}", rep.lines);
@@ -193,7 +256,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         put_set(&fs, &a(), "20261203_100000Z", "bk");
         let set = set_at(&fs, &l, &a(), "20261203_100000Z");
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let dir = backups(&a());
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
@@ -222,17 +285,17 @@ pub(crate) mod tests {
         let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000.dat");
         let game_path = PathBuf::from(game_file(&l, &a(), FileKind::EntrySwaps));
         for bad in [other, renamed, wrong_kind, game_path] {
-            assert_eq!(restore_to_game(&fs, &l, &a(), &with(bad.clone()), now()), Err(Refused::BadPath(bad.clone())), "{bad:?}");
+            assert_eq!(restore_to_game(&fs, &l, &a(), &with(bad.clone()), now(), &crate::Versions::default()), Err(Refused::BadPath(bad.clone())), "{bad:?}");
         }
         let mut twice = good.clone();
         twice.files.push(good.files[0].clone());
-        assert!(matches!(restore_to_game(&fs, &l, &a(), &twice, now()), Err(Refused::BadPath(_))));
+        assert!(matches!(restore_to_game(&fs, &l, &a(), &twice, now(), &crate::Versions::default()), Err(Refused::BadPath(_))));
         let mut empty = good.clone();
         empty.files.clear();
-        assert!(matches!(restore_to_game(&fs, &l, &a(), &empty, now()), Err(Refused::BadPath(_))));
+        assert!(matches!(restore_to_game(&fs, &l, &a(), &empty, now(), &crate::Versions::default()), Err(Refused::BadPath(_))));
         // No root: refused.
         fs.set_root(false);
-        assert_eq!(restore_to_game(&fs, &l, &a(), &good, now()), Err(Refused::NoRoot));
+        assert_eq!(restore_to_game(&fs, &l, &a(), &good, now(), &crate::Versions::default()), Err(Refused::NoRoot));
         assert_eq!(before, snapshot(&fs));
     }
 
@@ -248,7 +311,7 @@ pub(crate) mod tests {
         fs.put(&cut, &whole[..whole.len() / 2]);
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
         let before = snapshot(&fs);
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert!(rep.lines[0].text.contains("looks damaged") && rep.lines[0].text.contains("nothing restored"), "{:#?}", rep.lines);
         assert_eq!(before, snapshot(&fs));
@@ -262,7 +325,7 @@ pub(crate) mod tests {
         put_set(&fs, &gone, "20261201_120000Z", "bk");
         let set = set_at(&fs, &l, &gone, "20261201_120000Z");
         let before = snapshot(&fs);
-        assert_eq!(restore_to_game(&fs, &l, &gone, &set, now()), Err(Refused::UnknownAccount(gone.key())));
+        assert_eq!(restore_to_game(&fs, &l, &gone, &set, now(), &crate::Versions::default()), Err(Refused::UnknownAccount(gone.key())));
         assert_eq!(before, snapshot(&fs), "nothing written, not even a copy");
     }
 
@@ -275,7 +338,7 @@ pub(crate) mod tests {
         let set = set_at(&fs, &l, &a(), "20261201_120000Z");
         fs.fail_writes_under(&backups(&a()));
         let before = game(&fs);
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
         assert_eq!(game(&fs), before, "the game is untouched");
     }
@@ -293,7 +356,7 @@ pub(crate) mod tests {
         let older = set_at(&fs, &l, &a(), "20261201_120000Z");
         let prefs = set.files.iter().position(|f| f.0 == FileKind::Preferences2).unwrap();
         set.files[prefs] = older.files.iter().find(|f| f.0 == FileKind::Preferences2).unwrap().clone();
-        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("newer", &a(), FileKind::EntrySwaps));
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("older", &a(), FileKind::Preferences2));

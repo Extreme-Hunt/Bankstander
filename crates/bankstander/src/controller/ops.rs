@@ -56,10 +56,10 @@ impl Controller {
                 // A copy writes the source's copy and the targets' game folders: the open
                 // session's files may be among them.
                 let open = OpenAtStart::of(ws);
-                let clock = self.clock.clone();
+                let (clock, ok) = (self.clock.clone(), self.accepted.versions().clone());
                 self.start(label, move |fs| {
                     let changed = op.accounts();
-                    let result = sync_op(fs, &l, op, clock.now()).map_err(Refusal::from);
+                    let result = sync_op(fs, &l, op, clock.now(), &ok).map_err(Refusal::from);
                     let reread = open.and_then(|o| o.after(fs, &result));
                     let job = Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n };
                     with_status(fs, &l, job, &changed, false)
@@ -102,9 +102,10 @@ impl Controller {
     /// would replace although they changed (see `check_copy`); see `Job::CopyClosed`.
     pub(super) fn check_copy_closed(&mut self, d: CopyDialog) {
         let Some(l) = self.sync_layout() else { return };
+        let ok = self.accepted.versions().clone();
         self.start(CHECKING_CLOSED, move |fs| {
             let closed = osrs_sync::check_closed(fs);
-            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked()));
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &ok));
             Job::CopyClosed { closed, found, dialog: d }
         });
     }
@@ -165,10 +166,10 @@ impl Controller {
     /// last copy, then shows the confirm.
     pub(super) fn check_copy(&mut self, d: CopyDialog) {
         let Some(l) = self.known_layout() else { return };
-        let to = d.ticked();
+        let (to, ok) = (d.ticked(), self.accepted.versions().clone());
         self.start(CHECKING, move |fs| {
             // Against the source's game files: what the copy writes (see `sync_op`).
-            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to);
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &ok);
             Job::CopyChecked { dialog: d, found }
         });
     }
@@ -244,9 +245,9 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         // The name may come from the restored preferences2.dat.
         self.names_next = true;
-        let clock = self.clock.clone();
+        let (clock, ok) = (self.clock.clone(), self.accepted.versions().clone());
         self.start("Restoring…", move |fs| {
-            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, clock.now()).map_err(Refusal::from);
+            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, clock.now(), &ok).map_err(Refusal::from);
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);

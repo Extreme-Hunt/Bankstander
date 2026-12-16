@@ -12,6 +12,7 @@ pub mod retention;
 mod rootfs;
 mod rootshell;
 mod synced;
+mod versions;
 
 pub use accounts::{accounts_with_backups, accounts_with_copies, discover, short_names, read_names, Discovered};
 #[cfg(any(test, feature = "testing"))]
@@ -31,3 +32,4 @@ pub use report::{rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
 pub use restore::restore_to_game;
 pub use rootfs::{RootFs, SU_TIMEOUT};
 pub use synced::{Conflict, Found, Side, Unchecked};
+pub use versions::{is_known, reads_cleanly, same_version, version_of, Format, Unusable, Versions};

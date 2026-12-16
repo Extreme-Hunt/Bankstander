@@ -134,18 +134,29 @@ pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
 /// in `target_prefs`, mirroring the target's name record: copied byte for byte when it
 /// has one, left out when it parses without one, empty when the target has no file.
 /// Fails if `src` or the target can't be parsed, so a half-changed file is never
-/// produced and an unreadable name is never blanked. Either may be in another version
-/// that reads cleanly (see `Prefs::parse_any_version`); the result keeps `src`'s.
-pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, osrs_formats::FormatError> {
+/// produced and an unreadable name is never blanked. Either may be in a version
+/// bankstander doesn't know only when `ok` allows it (see `Versions::check`), and both
+/// must be one version: the result keeps it.
+pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>, ok: &crate::Versions) -> Result<Vec<u8>, osrs_formats::FormatError> {
+    let kind = FileKind::Preferences2;
+    let usable = |b: &[u8]| ok.check(kind, b).map_err(|u| osrs_formats::FormatError::UnknownVersion { found: u.version });
+    usable(src)?;
     let mut p = osrs_formats::Prefs::parse_any_version(src)?;
     match target_prefs {
         None => p.set(NAME_KEY, osrs_formats::Value::Str(String::new())),
-        Some(t) => match osrs_formats::Prefs::parse_any_version(t)?.get(NAME_KEY) {
-            Some(v) => p.set(NAME_KEY, v.clone()),
-            None => {
-                p.remove(NAME_KEY);
+        Some(t) => {
+            usable(t)?;
+            let target = osrs_formats::Prefs::parse_any_version(t)?;
+            if !crate::same_version(&crate::version_of(kind, src), &crate::version_of(kind, t)) {
+                return Err(osrs_formats::FormatError::UnknownVersion { found: crate::version_of(kind, t) });
             }
-        },
+            match target.get(NAME_KEY) {
+                Some(v) => p.set(NAME_KEY, v.clone()),
+                None => {
+                    p.remove(NAME_KEY);
+                }
+            }
+        }
     }
     p.to_bytes()
 }
@@ -214,31 +225,31 @@ pub(crate) mod tests {
     pub const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
     pub const PC_USERS: &str = "/pc/Jagex/Old School Runescape/users";
     pub const B_ID: &str = "1234567890123456789";
-    const PREFS_U0: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
+    pub(crate) const PREFS_U0: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
     const PREFS_U10: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u10.dat");
 
     #[test]
     fn with_name_of_keeps_target_name_bytes() {
-        let out = with_name_of(PREFS_U0, Some(PREFS_U10)).unwrap();
+        let out = with_name_of(PREFS_U0, Some(PREFS_U10), &crate::Versions::default()).unwrap();
         assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some("Test Alt"));
         let (mut a, mut b) = (osrs_formats::Prefs::parse(PREFS_U0).unwrap(), osrs_formats::Prefs::parse(&out).unwrap());
         a.remove(NAME_KEY);
         b.remove(NAME_KEY);
         assert_eq!(a, b);
-        let back = with_name_of(PREFS_U10, Some(PREFS_U0)).unwrap();
+        let back = with_name_of(PREFS_U10, Some(PREFS_U0), &crate::Versions::default()).unwrap();
         assert_eq!(osrs_formats::Prefs::read_str(&back, NAME_KEY).as_deref(), Some("Test\u{a0}Main"));
     }
 
     #[test]
     fn with_name_of_same_is_identity() {
         for x in [PREFS_U0, PREFS_U10] {
-            assert_eq!(with_name_of(x, Some(x)).unwrap(), x.to_vec());
+            assert_eq!(with_name_of(x, Some(x), &crate::Versions::default()).unwrap(), x.to_vec());
         }
     }
 
     #[test]
     fn with_name_of_no_target_is_empty_name() {
-        let out = with_name_of(PREFS_U0, None).unwrap();
+        let out = with_name_of(PREFS_U0, None, &crate::Versions::default()).unwrap();
         assert_eq!(osrs_formats::Prefs::read_str(&out, NAME_KEY).as_deref(), Some(""));
     }
 
@@ -246,7 +257,7 @@ pub(crate) mod tests {
     fn with_name_of_keeps_missing_name_missing() {
         let mut target = osrs_formats::Prefs::parse(PREFS_U10).unwrap();
         target.remove(NAME_KEY);
-        let out = with_name_of(PREFS_U0, Some(&target.to_bytes().unwrap())).unwrap();
+        let out = with_name_of(PREFS_U0, Some(&target.to_bytes().unwrap()), &crate::Versions::default()).unwrap();
         assert!(osrs_formats::Prefs::parse(&out).unwrap().get(NAME_KEY).is_none());
     }
 
@@ -262,19 +273,36 @@ pub(crate) mod tests {
         osrs_formats::Prefs::parse_any_version(b).unwrap().get(NAME_KEY).cloned()
     }
 
-    /// A file in another version that reads cleanly (see `Prefs::parse_any_version`) takes
-    /// the target's name and keeps its own version, on either side; one that doesn't read
-    /// cleanly is refused, on either side.
+    /// Version 6 accepted (Continue).
+    fn six() -> crate::Versions {
+        let mut v = crate::Versions::default();
+        v.insert(crate::Format::Prefs, "6");
+        v
+    }
+
+    /// A file in another version takes the target's name only once that version is
+    /// accepted and both read cleanly, and only into a target of that version: the result
+    /// keeps it. Else nothing is made.
     #[test]
-    fn with_name_of_reads_a_clean_unknown_version() {
-        let out = with_name_of(&v6(PREFS_U0), Some(PREFS_U10)).unwrap();
-        assert_eq!((out[0], name_in(&out)), (6, Some(osrs_formats::Value::Str("Test Alt".into()))));
-        let out = with_name_of(PREFS_U0, Some(&v6(PREFS_U10))).unwrap();
-        assert_eq!((out[0], name_in(&out)), (5, Some(osrs_formats::Value::Str("Test Alt".into()))));
+    fn with_name_of_needs_an_accepted_clean_version_on_both_sides() {
+        let none = crate::Versions::default();
+        let alt = Some(osrs_formats::Value::Str("Test Alt".into()));
+        // Not accepted: refused, from it and into it.
+        assert!(with_name_of(&v6(PREFS_U0), Some(&v6(PREFS_U10)), &none).is_err());
+        assert!(with_name_of(&v6(PREFS_U0), None, &none).is_err());
+        assert!(with_name_of(PREFS_U0, Some(&v6(PREFS_U10)), &none).is_err());
+        // Accepted, one version: the name moves, the version stays.
+        let out = with_name_of(&v6(PREFS_U0), Some(&v6(PREFS_U10)), &six()).unwrap();
+        assert_eq!((out[0], name_in(&out)), (6, alt));
+        assert_eq!(with_name_of(&v6(PREFS_U0), None, &six()).unwrap()[0], 6);
+        // Two versions: never mixed, either way.
+        assert!(with_name_of(&v6(PREFS_U0), Some(PREFS_U10), &six()).is_err());
+        assert!(with_name_of(PREFS_U0, Some(&v6(PREFS_U10)), &six()).is_err());
+        // Accepted but not reading cleanly: refused, on either side.
         let mut bad = v6(PREFS_U10);
         bad.extend_from_slice(&[0, 1]);
-        assert!(with_name_of(PREFS_U0, Some(&bad)).is_err());
-        assert!(with_name_of(&bad, Some(PREFS_U10)).is_err());
+        assert!(with_name_of(&v6(PREFS_U0), Some(&bad), &six()).is_err());
+        assert!(with_name_of(&bad, Some(&v6(PREFS_U10)), &six()).is_err());
     }
 
     /// An account's name is read from a file in another version that reads cleanly; not
@@ -289,8 +317,8 @@ pub(crate) mod tests {
 
     #[test]
     fn with_name_of_refuses_unreadable_target() {
-        assert!(with_name_of(PREFS_U0, Some(b"junk")).is_err());
-        assert!(with_name_of(PREFS_U0, Some(&PREFS_U10[..PREFS_U10.len() - 3])).is_err());
+        assert!(with_name_of(PREFS_U0, Some(b"junk"), &crate::Versions::default()).is_err());
+        assert!(with_name_of(PREFS_U0, Some(&PREFS_U10[..PREFS_U10.len() - 3]), &crate::Versions::default()).is_err());
     }
 
     pub fn now() -> DateTime<Utc> {

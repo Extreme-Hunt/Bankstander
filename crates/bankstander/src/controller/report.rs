@@ -128,7 +128,7 @@ mod tests {
 
     fn push_lines(src: PushSource) -> Vec<String> {
         let (fs, l) = seeded();
-        let rep = osrs_sync::push(&fs, &l, &src, &fixture(), at()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &src, &fixture(), at(), &osrs_sync::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         texts(&rep, &l)
     }
@@ -164,10 +164,10 @@ mod tests {
         let base = alt.base(&l).unwrap().to_string_lossy().replace('\\', "/");
         fs.put(&format!("{base}/preferences2.dat"), PREFS);
         // Its own copy: it has none, so there is nothing to make entryswaps.dat from.
-        let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), at()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), at(), &osrs_sync::Versions::default()).unwrap();
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 6789 · Personal: no entryswaps.dat (skipped)"), "{lines:#?}");
-        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), at()).unwrap();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), at(), &osrs_sync::Versions::default()).unwrap();
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
