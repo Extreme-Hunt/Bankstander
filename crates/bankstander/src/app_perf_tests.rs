@@ -108,10 +108,20 @@ fn copy_cost() {
     let (fs, l) = perf_fs();
     let main = AccountId::fixture(Place::U0);
     fs.inner.put(&game_file(&l, &main, FileKind::EntrySwaps), SWAPS_ALT);
-    let mut h = phone_counted("perf-copy", fs.clone(), l);
+    let mut h = phone_counted("perf-copy", fs.clone(), l.clone());
     let got = cost(&mut h, &fs, |h| copy_to(h, "Test Main · Personal", &["Test Alt · Work"]));
     eprintln!("PERF copy A to 1: {got}");
     assert!(shown(&h, "Copied to 1 account"), "the toast");
+    // What the copy changed is shown as an account read would show it.
+    let alt = AccountId::fixture(Place::U10);
+    let acc = &app(&h).ctl.accounts;
+    let newest = |a: &AccountId| osrs_sync::list_backups(&fs.inner, &l, a).first().map(|s| s.at);
+    for a in [&main, &alt] {
+        assert_eq!(acc.last_backup.get(a).copied(), newest(a), "{a:?}");
+        assert!(acc.backups.contains(a) && acc.copies.contains(a), "{a:?}");
+    }
+    let row = acc.status.iter().find(|r| r.account == alt && r.kind == FileKind::EntrySwaps).unwrap();
+    assert_eq!(row.info.as_ref().unwrap().as_ref().unwrap().size, SWAPS_ALT.len() as u64, "the target's new file");
     assert!(got.jobs <= COPY_JOBS, "{got}");
     assert!(got.cmds <= COPY_CMDS, "{got}");
 }
@@ -119,7 +129,7 @@ fn copy_cost() {
 // The most each may cost. Before the speed-ups (0a3ec8e): refresh 47 commands; save
 // 3 jobs, 86 commands; copy 4 jobs, 175 commands.
 const REFRESH_CMDS: usize = 31;
-const SAVE_JOBS: usize = 3;
-const SAVE_CMDS: usize = 53;
-const COPY_JOBS: usize = 4;
-const COPY_CMDS: usize = 104;
+const SAVE_JOBS: usize = 1;
+const SAVE_CMDS: usize = 28;
+const COPY_JOBS: usize = 2;
+const COPY_CMDS: usize = 81;

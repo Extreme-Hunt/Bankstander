@@ -42,6 +42,10 @@ impl Controller {
             return;
         }
         let quiet = matches!(check, Check::Return);
+        // A save whose check finds nothing changed on disk goes on in the same job (one
+        // root shell, not two): the save `save_then` would start, of the same session.
+        let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+        let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         let read = move |fs: &dyn Fs| {
             let revision = w.session.revision();
             let dirty = w.session.dirty();
@@ -64,6 +68,14 @@ impl Controller {
                         merged.push(kind);
                     }
                     Err(c) => conflicts.push(c),
+                }
+            }
+            if let Check::Save(then) = &check {
+                let unchanged = reloaded.is_empty() && merged.is_empty() && conflicts.is_empty();
+                let saves = w.session.changes() > 0 && (then.is_some() || w.session.save_error().is_none());
+                if unchanged && saves && !matches!(then, Some(Then::Copy(_))) {
+                    let then = then.clone();
+                    return save_job(fs, &w, title, &drafts, clock.now(), then);
                 }
             }
             Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check }
@@ -147,6 +159,7 @@ impl Controller {
         let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (_, next_title, n) = self.op_titles(&next);
+        let next_accounts = next.accounts();
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         self.start("Saving, then copying…", move |fs| {
             let (revision, source, at) = (w.session.revision(), w.session.source.clone(), clock.now());
@@ -160,7 +173,10 @@ impl Controller {
             let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
             let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
             let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-            Job::Saved(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written: Vec::new() })
+            let mut changed = saved_accounts(&w);
+            changed.extend(next_accounts);
+            let job = Job::Saved(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written: Vec::new() });
+            with_status(fs, &l, job, &changed, false)
         });
     }
 
@@ -170,12 +186,7 @@ impl Controller {
         let Some(w) = ws.clone() else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
-        self.start("Saving…", move |fs| {
-            let at = clock.now();
-            let SaveRun { run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
-            let source = w.session.source.clone();
-            Job::Saved(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written })
-        });
+        self.start("Saving…", move |fs| save_job(fs, &w, title, &drafts, clock.now(), then));
     }
 
     /// The change sheet's Discard: asks first (a danger confirm), if there are changes
@@ -184,6 +195,27 @@ impl Controller {
         if let (None, Some(w)) = (&self.jobs.job, ws) {
             let w = w.clone();
             self.discard_confirm(&w);
+        }
+    }
+}
+
+/// Saves `w` at `at` (see `save_run`), with what an account read finds about its account
+/// now (see `with_status`); `then` follows a save that went through.
+fn save_job(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>, then: Option<Then>) -> Job {
+    let SaveRun { run, reloaded, written } = save_run(fs, w, title, drafts, at);
+    let source = w.session.source.clone();
+    let job = Job::Saved(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written });
+    with_status(fs, &w.layout, job, &saved_accounts(w), false)
+}
+
+/// The account whose files a save of `w` writes: its game folder's, or the one whose
+/// copy in `current/` it is. None for another folder (the accounts are then read again).
+fn saved_accounts(w: &Workspace) -> Vec<AccountId> {
+    match &w.session.source {
+        SaveTarget::Game(a) => vec![a.clone()],
+        t @ SaveTarget::Folder { dir, .. } => {
+            let key = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            AccountId::from_key(&key).filter(|a| t.is_current_of(&w.layout, a)).into_iter().collect()
         }
     }
 }

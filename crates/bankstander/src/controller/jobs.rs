@@ -63,7 +63,7 @@ impl FsMaker {
 
     /// One job's files, remembering what the job read (`CachedFs`: on the phone each
     /// file operation is a root command, and a job checks the same files many times).
-    pub(crate) fn make(&self) -> Box<dyn Fs> {
+    pub(crate) fn make(&self) -> Box<dyn Fs + Send> {
         #[cfg(test)]
         self.made.fetch_add(1, Ordering::SeqCst);
         #[cfg(test)]
@@ -190,18 +190,58 @@ pub(crate) enum Job {
     Removed(Run, AccountId, bool),
     /// The draft found at start-up, and its source read afresh.
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
-    /// The Copy dialog's choice, and whether the game is closed (`check_closed`).
-    CopyClosed { dialog: CopyDialog, closed: Result<(), Refused> },
+    /// The Copy dialog's choice, whether the game is closed (`check_closed`), and, unless
+    /// it runs, the change check of `CopyChecked` made in the same job.
+    CopyClosed { dialog: CopyDialog, closed: Result<(), Refused>, found: Option<Result<Checked, Refused>> },
     /// The Copy dialog's choice, and the game files it would replace although they
     /// changed since the last copy, and those that couldn't be checked (or why nothing
     /// could be).
     CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
+    /// A job that changed some accounts' files (`job`), and what an account read finds
+    /// about those accounts now, read in the same job (see [`StatusPatch`]): it is taken
+    /// in instead of reading every account again.
+    WithStatus(Box<Job>, StatusPatch),
     /// The open session (at `revision` when the job began) checked against its files on
     /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`).
     /// Before a save, the changed files with edits are merged with the game's version
     /// where nothing clashed (`merged`); `conflicts` are the others (on a return check,
     /// every changed file with edits). `check` says what follows.
     DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, merged: Vec<FileKind>, conflicts: Vec<Conflict>, check: Check },
+}
+
+/// What an account read finds about some accounts, read at the end of a job that
+/// changed only their files (a save, a copy, a restore): their files, whether they have a
+/// copy and backups, their newest backup, their names (when asked), and whether the game
+/// runs. Taken in by [`Controller::apply_patch`].
+pub(crate) struct StatusPatch {
+    pub(crate) accounts: Vec<AccountId>,
+    pub(crate) rows: Vec<StatusRow>,
+    pub(crate) copies: Vec<AccountId>,
+    pub(crate) backups: Vec<AccountId>,
+    pub(crate) last_backup: Vec<(AccountId, chrono::DateTime<chrono::Utc>)>,
+    pub(crate) names: Option<Vec<(AccountId, Option<String>)>>,
+    pub(crate) running: bool,
+}
+
+/// `job`, with what an account read finds about `accounts` now (see [`StatusPatch`]), read
+/// with the job's own files: most of it is already known to them, so it costs a few root
+/// commands, not a job and a whole read of its own. Without root, or with no accounts,
+/// `job` alone (the accounts are then read again as before). `names`: their names too.
+pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[AccountId], names: bool) -> Job {
+    if accounts.is_empty() || !fs.root_ok() {
+        return job;
+    }
+    let mut accounts: Vec<AccountId> = accounts.to_vec();
+    accounts.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
+    accounts.dedup();
+    let rows = osrs_sync::status_for(fs, l, &accounts);
+    let copies = accounts.iter().filter(|a| FileKind::ALL.iter().any(|k| matches!(fs.info(&l.current_path(a, *k)), Ok(Some(_))))).cloned().collect();
+    let sets: Vec<(AccountId, Vec<BackupSet>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::list_backups(fs, l, a))).collect();
+    let backups = sets.iter().filter(|(_, s)| !s.is_empty()).map(|(a, _)| a.clone()).collect();
+    let last_backup = sets.iter().filter_map(|(a, s)| Some((a.clone(), s.first()?.at))).collect();
+    let names = names.then(|| osrs_sync::read_names(fs, l, &accounts));
+    let running = matches!(fs.game_running(), Ok(true));
+    Job::WithStatus(Box::new(job), StatusPatch { accounts, rows, copies, backups, last_backup, names, running })
 }
 
 /// The open session after a run that wrote some of its files.
@@ -440,7 +480,12 @@ impl Controller {
         let running = Running::start();
         let job = move || {
             let _running = running;
-            f(maker.make().as_ref())
+            let fs = maker.make();
+            let job = f(fs.as_ref());
+            // Ending the root shell (it may take up to half a second) is not the job's:
+            // the result goes first.
+            std::thread::spawn(move || drop(fs));
+            job
         };
         spawn(&self.repaint, job, on_panic)
     }

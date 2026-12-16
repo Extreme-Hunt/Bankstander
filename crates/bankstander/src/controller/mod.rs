@@ -112,6 +112,14 @@ enum SyncOp {
     Copy { from: AccountId, to: Vec<AccountId> },
 }
 
+impl SyncOp {
+    /// The accounts whose files it may change: the source's copy, the targets' game files.
+    fn accounts(&self) -> Vec<AccountId> {
+        let SyncOp::Copy { from, to } = self;
+        std::iter::once(from).chain(to).cloned().collect()
+    }
+}
+
 /// What a confirmed dialog (or a button without one) runs.
 #[derive(Debug, Clone)]
 enum Action {

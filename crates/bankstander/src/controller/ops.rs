@@ -55,9 +55,11 @@ impl Controller {
                 let open = OpenAtStart::of(ws);
                 let clock = self.clock.clone();
                 self.start(label, move |fs| {
+                    let changed = op.accounts();
                     let result = sync_op(fs, &l, op, clock.now()).map_err(Refusal::from);
                     let reread = open.and_then(|o| o.after(fs, &result));
-                    Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n }
+                    let job = Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n };
+                    with_status(fs, &l, job, &changed, false)
                 });
             }
         }
@@ -93,19 +95,38 @@ impl Controller {
     }
 
     /// Next in the Copy dialog: first checks that the game is closed (a running game is a
-    /// toast, and nothing else happens); see `Job::CopyClosed`.
+    /// toast, and nothing else happens), and in the same job which game files the copy
+    /// would replace although they changed (see `check_copy`); see `Job::CopyClosed`.
     pub(super) fn check_copy_closed(&mut self, d: CopyDialog) {
-        if self.sync_layout().is_none() {
-            return;
+        let Some(l) = self.sync_layout() else { return };
+        self.start(CHECKING_CLOSED, move |fs| {
+            let closed = osrs_sync::check_closed(fs);
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked()));
+            Job::CopyClosed { closed, found, dialog: d }
+        });
+    }
+
+    /// The open session, if it is the game folder of a target ticked in `d` and has
+    /// unsaved edits.
+    fn unsaved_target<'w>(ws: &'w Option<Workspace>, d: &CopyDialog) -> Option<&'w Workspace> {
+        ws.as_ref().filter(|w| !w.session.dirty().is_empty() && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
+    }
+
+    /// The game is closed and the change check made (`found`): its confirm, unless a target
+    /// is open with unsaved edits (asked about first, see `ask_copy_target`).
+    pub(super) fn copy_checked_closed(&mut self, ws: &mut Option<Workspace>, d: CopyDialog, found: Option<Result<Checked, Refused>>) {
+        match found {
+            Some(found) if Self::unsaved_target(ws, &d).is_none() => {
+                self.on_copy_checked(ws, d, found);
+            }
+            _ => self.ask_copy_target(ws, d),
         }
-        self.start(CHECKING_CLOSED, move |fs| Job::CopyClosed { closed: osrs_sync::check_closed(fs), dialog: d });
     }
 
     /// The game is closed: if a target is open with unsaved edits, asks to save or discard
     /// them first; else goes on to the change check.
     pub(super) fn ask_copy_target(&mut self, ws: &Option<Workspace>, d: CopyDialog) {
-        let open = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && d.ticked().iter().any(|t| Self::is_game_of(w, t)));
-        let Some(w) = open else {
+        let Some(w) = Self::unsaved_target(ws, &d) else {
             self.check_copy(d);
             return;
         };
@@ -225,7 +246,9 @@ impl Controller {
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
             let reloaded = reload.filter(|_| went_through).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
             let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
-            Job::Restored { run, account: a, at, reloaded, revision }
+            let changed = [a.clone()];
+            // The name may come from the restored preferences2.dat.
+            with_status(fs, &l, Job::Restored { run, account: a, at, reloaded, revision }, &changed, true)
         });
     }
 

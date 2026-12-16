@@ -38,6 +38,14 @@ impl Controller {
             None => return self.poll_quiet(ws, out),
         };
         self.jobs.job = None;
+        // A job that read the status it changed: taken in, and no account read after it.
+        let (job, patch) = match job {
+            Job::WithStatus(job, patch) => (*job, Some(patch)),
+            job => (job, None),
+        };
+        if let Some(p) = patch.as_ref() {
+            self.apply_patch(p);
+        }
         let refresh = match job {
             Job::Status(data) => self.on_status(ws, data),
             Job::Ran(run, reread) => self.on_ran(ws, out, run, reread),
@@ -57,11 +65,11 @@ impl Controller {
                 self.prompts.retention = Some(RetentionAsk { keep, doomed, back });
                 false
             }
-            Job::CopyClosed { dialog, closed } => {
+            Job::CopyClosed { dialog, closed, found } => {
                 match closed {
                     Err(Refused::GameRunning) => out.toasts.push(self.close_game_toast()),
                     // Without root the run itself writes nothing and says so.
-                    _ => self.ask_copy_target(ws, dialog),
+                    _ => self.copy_checked_closed(ws, dialog, found),
                 }
                 false
             }
@@ -77,8 +85,12 @@ impl Controller {
                 false
             }
             Job::DeleteAsk { account, plan } => self.on_delete_ask(account, plan),
+            Job::WithStatus(..) => unreachable!("taken apart above"),
         };
-        if refresh {
+        if refresh && patch.is_some() {
+            // Its names, when asked for, came with it.
+            self.names_next = false;
+        } else if refresh {
             let names = std::mem::take(&mut self.names_next);
             self.read_accounts(names, false);
         }
@@ -135,6 +147,37 @@ impl Controller {
         }
         self.accounts.read = true;
         self.accounts.relabel();
+    }
+
+    /// Takes in what a job read about the accounts it changed (`Job::WithStatus`): their
+    /// files, copies, backups and names; the other accounts stay as last read. A removed
+    /// account stays out of the lists.
+    pub(super) fn apply_patch(&mut self, p: &StatusPatch) {
+        let acc = &mut self.accounts;
+        let mut rows = Vec::with_capacity(acc.status.len());
+        for a in &acc.found {
+            let from = if p.accounts.contains(a) { &p.rows } else { &acc.status };
+            rows.extend(from.iter().filter(|r| r.account == *a).cloned());
+        }
+        acc.status = rows;
+        for a in p.accounts.iter().filter(|a| !acc.removed.contains(a)) {
+            for (list, has) in [(&mut acc.copies, p.copies.contains(a)), (&mut acc.backups, p.backups.contains(a))] {
+                list.retain(|x| x != a);
+                if has {
+                    list.push(a.clone());
+                    list.sort_by(|x, y| x.order_key().cmp(&y.order_key()));
+                }
+            }
+            match p.last_backup.iter().find(|(x, _)| x == a) {
+                Some((_, at)) => acc.last_backup.insert(a.clone(), *at),
+                None => acc.last_backup.remove(a),
+            };
+        }
+        if let Some(names) = &p.names {
+            acc.names.extend(names.iter().cloned());
+        }
+        acc.game_running = p.running;
+        acc.relabel();
     }
 
     /// A run (`Job::Ran`), and the open session read again if it wrote its files.
