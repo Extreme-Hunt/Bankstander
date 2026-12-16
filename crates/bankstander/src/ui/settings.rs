@@ -165,6 +165,7 @@ impl SettingsScreen {
             return;
         }
         let closed = widgets::list_dialog(ctx, "settings-licences", "Licences", |ui| {
+            ui.label(RichText::new(ITEM_DATA_LINE).small().color(theme::TEXT));
             for p in crate::notices::paragraphs() {
                 ui.label(RichText::new(p).small().color(theme::TEXT));
             }
@@ -174,6 +175,9 @@ impl SettingsScreen {
         }
     }
 }
+
+/// Where the item list and the item pictures come from, shown first under "Licences".
+pub(crate) const ITEM_DATA_LINE: &str = "Item data: OSRS Wiki (CC BY-NC-SA 3.0). Item icons and herb labels: RuneLite.";
 
 /// "Results": the last runs, newest first (absent before the first). A finished run
 /// (or a toast's Details) scrolls it into view.

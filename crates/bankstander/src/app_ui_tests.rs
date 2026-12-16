@@ -956,6 +956,10 @@ fn settings_licences_shows_the_notices() {
     bank_tests::tap_on(&mut h, "Licences", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(notice).is_some(), "RuneLite's notice is shown");
+    assert!(
+        h.query_by_label("Item data: OSRS Wiki (CC BY-NC-SA 3.0). Item icons and herb labels: RuneLite.").is_some(),
+        "where the item data comes from"
+    );
     assert!(h.query_by_label_contains("- eframe 0.35.0").is_some(), "and the crates");
     bank_tests::tap_on(&mut h, "Cancel", PointerButton::Primary);
     h.run_steps(2);

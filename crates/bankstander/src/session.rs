@@ -17,12 +17,41 @@ use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, SaveTarget}
 use crate::swaps_state::sort_lines;
 
 /// What kind of edit can't be written, without quoting it (the text may be private):
-/// for the log and the session bar.
+/// for the log.
 pub fn error_kind(e: &FormatError) -> &'static str {
     match e {
         FormatError::Unencodable { .. } => "text that can't be written as Windows-1252",
         FormatError::Malformed { .. } => "a name or option with a comma or line break",
         _ => "a file that can't be written",
+    }
+}
+
+/// The part of the editor `kind`'s edits come from, for a message.
+fn where_label(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::EntrySwaps => Area::Swaps.label(),
+        FileKind::EntrySwapsAlt => Area::ShiftSwaps.label(),
+        FileKind::Preferences2 => "Bank tags or Ground items",
+    }
+}
+
+/// Why `kind`'s edits can't be saved, naming the text and where it is, for the person
+/// who typed it (on screen only; the log uses [`error_kind`]). `ground_item` says the text
+/// is a hidden ground item rather than a bank tag, for the preferences file.
+fn error_text(kind: FileKind, e: &FormatError, ground_item: bool) -> String {
+    let place = match kind {
+        FileKind::EntrySwaps => "swap",
+        FileKind::EntrySwapsAlt => "shift-click swap",
+        FileKind::Preferences2 if ground_item => "hidden ground item",
+        FileKind::Preferences2 => "bank tag",
+    };
+    match e {
+        FormatError::Unencodable { text } => match osrs_formats::first_unencodable(text) {
+            Some(c) => format!("Can't save: the {place} \"{text}\" has a character the game can't store ({c})"),
+            None => format!("Can't save: {text}"),
+        },
+        FormatError::Malformed { what, .. } => format!("Can't save: {what} (in {})", where_label(kind)),
+        _ => format!("Can't save: {}", error_kind(e)),
     }
 }
 
@@ -838,6 +867,19 @@ impl Session {
         })
     }
 
+    /// Why the edits can't be saved, in plain words naming the text and where (`None` when
+    /// they can). Shown to the person who typed the text; never logged.
+    pub fn save_error(&self) -> Option<String> {
+        FileKind::ALL.into_iter().find_map(|kind| {
+            let e = self.encoded(kind)?.err()?;
+            let ground = match (&e, self.prefs.ok()) {
+                (FormatError::Unencodable { text }, Some(p)) => p.tail.iter().any(|t| t.names.contains(text)),
+                _ => false,
+            };
+            Some(error_text(kind, &e, ground))
+        })
+    }
+
     /// The bytes to write: parsed and changed files only.
     pub fn encode(&self) -> Result<Vec<(FileKind, Vec<u8>)>, FormatError> {
         let mut out = Vec::new();
@@ -1307,6 +1349,35 @@ mod tests {
         *s.prefs_mut().unwrap() = tag;
         s.note_edit(Area::BankTags);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)], "the bank tags are as read again");
+    }
+
+    /// The message names the offending text and where it is (a tag, a swap, a ground
+    /// item), and the character the game can't store.
+    #[test]
+    fn save_error_names_the_text_and_where() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        assert_eq!(s.save_error(), None);
+        s.prefs_mut().unwrap().set(osrs_sync::NAME_KEY, osrs_formats::Value::Str("Zz\u{2192}tag".into()));
+        s.note_edit(Area::BankTags);
+        assert_eq!(
+            s.save_error().unwrap(),
+            "Can't save: the bank tag \"Zz\u{2192}tag\" has a character the game can't store (\u{2192})"
+        );
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz\u{1f600}");
+        assert_eq!(
+            s.save_error().unwrap(),
+            "Can't save: the hidden ground item \"Zz\u{1f600}\" has a character the game can't store (\u{1f600})"
+        );
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz\u{2192}swap");
+        assert_eq!(
+            s.save_error().unwrap(),
+            "Can't save: the swap \"Zz\u{2192}swap\" has a character the game can't store (\u{2192})"
+        );
     }
 
     /// A parsed file that can't be written back is unsaved only once it was edited: as

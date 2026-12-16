@@ -467,7 +467,7 @@ impl Controller {
     }
 
     /// Why Save can't run now, if it can't: nothing to save, a job running, or an edit
-    /// that can't be written (said by kind: the text itself may be private). A file not
+    /// that can't be written (named, with its text and where it is: it's the user's own). A file not
     /// understood doesn't stop it: it is simply not written.
     pub(crate) fn save_blocker(&self, ws: &Option<Workspace>) -> Option<String> {
         let Some(w) = ws.as_ref().filter(|w| w.session.changes() > 0) else {
@@ -476,10 +476,7 @@ impl Controller {
         if let Some(job) = self.job_label_any() {
             return Some(format!("Busy: {job}"));
         }
-        match w.session.encode() {
-            Err(e) => Some(format!("Can't save: {}", session::error_kind(&e))),
-            Ok(_) => None,
-        }
+        w.session.save_error()
     }
 
     /// The account opened live last, which the next start opens again.

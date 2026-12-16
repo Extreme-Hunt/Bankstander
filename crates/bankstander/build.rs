@@ -83,7 +83,7 @@ fn windows_icon() {
 }
 
 /// Sets `BANKSTANDER_GIT` to the short commit the app is built from ("unknown" without
-/// git or a repository), for the build label on the Sync screen, with "-dirty" when the
+/// git or a repository), for the build label in Settings, with "-dirty" when the
 /// files it watches (below) differ from that commit (uncommitted or untracked changes).
 /// The status check takes no optional locks, so it never blocks a git command running
 /// beside the build. Runs on the host for every target, Android included. Reruns when HEAD

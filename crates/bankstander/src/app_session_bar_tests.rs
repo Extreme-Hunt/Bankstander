@@ -98,7 +98,11 @@ fn save_disabled_reason() {
     assert!(h.query_by_label("Swaps: 1").is_some(), "the changes per area");
     assert!(h.query_by_label_contains("Can't save: ").is_some(), "the sheet says why");
     let why = app(&h).ctl.save_blocker(&app(&h).ws).unwrap();
-    assert!(!why.contains("a,b"), "the user's text is not quoted: {why}");
+    assert_eq!(
+        why,
+        "Can't save: a name or option has a comma or line break: \"a,b\" (in Swaps)",
+        "names the text and where"
+    );
 }
 
 #[test]

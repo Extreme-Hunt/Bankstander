@@ -95,7 +95,7 @@ pub(crate) struct Draft {
     /// The source as it was named when the draft was written: its account ("Test Main ·
     /// Personal"; older versions wrote "<name>'s game folder" or "<name>'s copy"), or a
     /// folder's path. The start-up question names an account afresh (see
-    /// `AccountsScreen::draft_name`).
+    /// `Controller::draft_name`).
     pub shown: String,
     /// When it was written (local time).
     pub at: NaiveDateTime,

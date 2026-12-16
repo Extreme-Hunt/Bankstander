@@ -149,6 +149,10 @@ fn interpret_is_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Resu
     }
 }
 
+/// Starts every message about a root command that failed, so the person sees it is the
+/// root side (the details follow).
+const ROOT_FAILED: &str = "Root access failed: ";
+
 /// Why a root script failed: a symlink it refused (the marker on stderr, or on stdout for
 /// an `su` that merges the two), or `what` and its stderr.
 pub fn su_failure(what: &str, stdout: &[u8], stderr: &str) -> std::io::Error {
@@ -156,7 +160,7 @@ pub fn su_failure(what: &str, stdout: &[u8], stderr: &str) -> std::io::Error {
     if marked(stderr) || marked(&String::from_utf8_lossy(stdout)) {
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "refusing to follow a symlink in the game or sync folder")
     } else {
-        std::io::Error::other(format!("{what}: {}", stderr.trim()))
+        std::io::Error::other(format!("{ROOT_FAILED}{what}: {}", stderr.trim()))
     }
 }
 
@@ -202,7 +206,7 @@ fn interpret_read(success: bool, stdout: Vec<u8>, stderr: &str) -> std::io::Resu
 fn read_result(run: std::io::Result<(bool, Vec<u8>, String)>) -> std::io::Result<Vec<u8>> {
     match run {
         Ok((success, stdout, stderr)) => interpret_read(success, stdout, &stderr),
-        Err(e) => Err(std::io::Error::other(format!("su read failed: {e}"))),
+        Err(e) => Err(std::io::Error::other(format!("{ROOT_FAILED}su read failed: {e}"))),
     }
 }
 
@@ -391,7 +395,7 @@ fn interpret_pidof(code: Option<i32>, stderr: &str) -> std::io::Result<bool> {
     match code {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
-        other => Err(std::io::Error::other(format!("pidof check failed (exit {other:?}): {}", stderr.trim()))),
+        other => Err(std::io::Error::other(format!("{ROOT_FAILED}pidof check failed (exit {other:?}): {}", stderr.trim()))),
     }
 }
 
@@ -664,7 +668,7 @@ impl Shell {
         if self.session.is_none() {
             self.open()?;
         }
-        let Some(mut s) = self.session.take() else { return Err(std::io::Error::other("no root shell")) };
+        let Some(mut s) = self.session.take() else { return Err(std::io::Error::other(format!("{ROOT_FAILED}no root shell"))) };
         let r = self.send(&mut s, script);
         // A shell that ended or was killed is done: the next command starts a new one.
         if r.is_ok() && !s.ended() {
@@ -691,7 +695,7 @@ impl Shell {
     fn spawn(&self, mode: NsMode, program: Option<&str>) -> std::io::Result<Spawned> {
         (self.launch)(mode, program).map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => std::io::Error::new(std::io::ErrorKind::NotFound, "root access unavailable: `su` binary not found"),
-            _ => std::io::Error::new(e.kind(), format!("failed to run su: {e}")),
+            _ => std::io::Error::new(e.kind(), format!("{ROOT_FAILED}failed to run su: {e}")),
         })
     }
 
@@ -1018,6 +1022,11 @@ mod tests {
         assert!(e.to_string().contains("symlink"), "{e}");
         assert!(interpret_info(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
         assert!(su_failure("su command failed", b"", "OSRS_SYMLINK\n").to_string().contains("symlink"));
+        assert_eq!(
+            su_failure("su read failed", b"", "cat: Permission denied\n").to_string(),
+            "Root access failed: su read failed: cat: Permission denied",
+            "prefixed, with the detail kept"
+        );
         // An su that merges stderr into stdout.
         assert!(su_failure("su command failed", b"OSRS_SYMLINK\n", "").to_string().contains("symlink"));
         assert!(interpret_read(false, b"OSRS_SYMLINK\n".to_vec(), "").unwrap_err().to_string().contains("symlink"));

@@ -40,12 +40,29 @@ pub const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " · ", en
 
 /// Logs every panic, with where it happened, before the usual report (which it keeps).
 /// On Android stderr goes nowhere, so this line in logcat is the only trace of a crash.
+/// The panic message may hold text the user typed, so release builds log the location
+/// only; debug builds add the message.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log::error!("panic: {info}");
+        log::error!("{}", panic_line(info));
         previous(info);
     }));
+}
+
+/// The log line for a panic: its location, and in debug builds its message too.
+fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let at = info.location().map_or_else(|| "unknown location".to_string(), |l| l.to_string());
+    panic_text(&at, &info.to_string(), cfg!(debug_assertions))
+}
+
+/// `panic at <at>`, then the message only when `with_message`.
+fn panic_text(at: &str, message: &str, with_message: bool) -> String {
+    if with_message {
+        format!("panic at {at}: {message}")
+    } else {
+        format!("panic at {at}")
+    }
 }
 
 /// Desktop entry point. An optional first argument opens that folder.
@@ -249,6 +266,20 @@ mod tests {
         let _ = std::thread::spawn(|| panic!("test panic 4711")).join();
         let lines = crate::test_log::lines();
         let line = lines.iter().find(|l| l.contains("test panic 4711")).expect("logged");
-        assert!(line.starts_with("panic: ") && line.contains("lib.rs"), "{line}");
+        assert!(line.starts_with("panic at ") && line.contains("lib.rs"), "{line}");
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn the_window_icon_decodes() {
+        let icon = super::window_icon();
+        assert_eq!((icon.width, icon.height, icon.rgba.len()), (256, 256, 256 * 256 * 4));
+    }
+
+    /// The message (which may hold the user's text) is left out unless asked for.
+    #[test]
+    fn panic_line_leaves_out_the_message_in_release() {
+        assert_eq!(super::panic_text("src/x.rs:1:2", "secret", false), "panic at src/x.rs:1:2");
+        assert_eq!(super::panic_text("src/x.rs:1:2", "secret", true), "panic at src/x.rs:1:2: secret");
     }
 }
