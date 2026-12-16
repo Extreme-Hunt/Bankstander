@@ -20,7 +20,7 @@ use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
-use crate::ui::picker::LIMIT;
+use crate::ui::picker::{first_matches, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
 
@@ -382,7 +382,7 @@ impl SwapsView {
         let visible = self.state.visible(f, menus);
         ui.label(
             RichText::new(format!(
-                "{} of {} lines. Tap a line to edit it; hold or right-click for more.",
+                "{} of {} lines. Tap a swap to edit its line; hold or right-click for more.",
                 visible.len(),
                 f.lines.len()
             ))
@@ -548,7 +548,7 @@ impl NewSwap {
         let typed = self.add.query().trim().to_owned();
         let key = (typed.clone(), db.len(), f.lines.len());
         if self.suggested_for.as_ref() != Some(&key) {
-            let names = st::name_suggestions(f, db, &typed, LIMIT);
+            let names = st::name_suggestions(f, db, &typed, LIMIT + 1);
             self.suggested = names
                 .into_iter()
                 .map(|n| {
@@ -564,13 +564,14 @@ impl NewSwap {
             rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false });
             names.push(typed.clone());
         }
-        for (n, id) in self.suggested.iter().take(LIMIT - rows.len()) {
+        let (found, cut) = first_matches(&self.suggested);
+        for (n, id) in found {
             let icon = id.and_then(|id| icons.file(ctx, db, id));
             rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false });
             names.push(n.clone());
         }
         let mut picked = None;
-        for e in self.add.show(ctx, &rows) {
+        for e in self.add.show(ctx, &rows, cut) {
             if let AddEvent::Tapped(i) = e {
                 picked = names.get(i).cloned();
             }
@@ -899,17 +900,33 @@ impl LineEditor {
             if let Some(s) = sprites {
                 s.slot(ui, &l.name, st::names_item(l, menus));
             }
-            let name = egui::Label::new(RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING)).selectable(false);
-            let shown = ui.add(name).rect;
+            // Where the line applies, as the filters and "+ New swap" word it.
+            let kind = OptionsKind::of_line(l, menus);
+            let context = RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED);
+            // A long name ends in "…" (the whole name in its tooltip), keeping room on its
+            // row for the context and the ✎.
+            let gap = ui.spacing().item_spacing.x;
+            let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
+            let pencil_w = if editing { 0.0 } else { widgets::pencil_width(ui) + gap };
+            // What is left of this row (a wrapping layout's available width is a new row's).
+            let left = ui.max_rect().right() - ui.cursor().left();
+            let room = (left - context_w - gap - pencil_w).max(widgets::min_touch());
+            let text = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING);
+            let whole = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+            let name = egui::Label::new(text).selectable(false).truncate();
+            let centred = egui::Layout::left_to_right(egui::Align::Center);
+            let shown = ui.allocate_ui_with_layout(vec2(room, widgets::min_touch()), centred, |ui| ui.add(name)).inner.rect;
             // The text stays as drawn; only its hit area grows to a touch target.
             let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));
             let resp = ui.interact(hit, self.name_id(i), Sense::click());
             if let Some(e) = self.menu(&resp, l, i) {
                 edit = Some(e);
             }
-            // Where the line applies, as the filters and "+ New swap" word it.
-            let kind = OptionsKind::of_line(l, menus);
-            widgets::muted(ui, st::context_label(l.category(), Some(kind)));
+            // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
+            if whole > room {
+                widgets::item_tooltip(resp, &l.name, "");
+            }
+            ui.label(context);
             if !editing && widgets::pencil_button(ui, &format!("Edit {}", l.name)).clicked() {
                 self.set_editing(Some(i));
             }

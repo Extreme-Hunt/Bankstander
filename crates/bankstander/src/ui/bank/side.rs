@@ -11,7 +11,7 @@ use crate::bank_state::BankState;
 use crate::session::{Parsed, Session};
 use crate::swaps_state as st;
 use crate::text_input;
-use crate::ui::picker::Items;
+use crate::ui::picker::{first_matches, Items};
 use crate::ui::swaps::{apply_edit, Edit};
 use crate::ui::theme::{self, label_style};
 use crate::ui::widgets::{self, ChipKind};
@@ -142,13 +142,13 @@ impl BankView {
         if !self.add.is_open() {
             return None;
         }
-        let ids = self.add_search.ids(items.db, self.add.query()).to_vec();
+        let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
         let rows: Vec<AddRow> = ids
-            .into_iter()
-            .map(|id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: self.added.contains(&id) })
+            .iter()
+            .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: self.added.contains(&id) })
             .collect();
         let mut op = None;
-        for e in self.add.show(ctx, &rows) {
+        for e in self.add.show(ctx, &rows, cut) {
             if let AddEvent::Tapped(i) = e {
                 if let Some(AddRow { id: Some(id), ticked: false, .. }) = rows.get(i) {
                     op = Some(Op::AddItem(*id));

@@ -407,7 +407,7 @@ fn controls_use_edge_control() {
 fn bar_harness<'a>(rs: &RsFonts, changes: usize, enabled: bool) -> Harness<'a> {
     themed(rs, move |ui| {
         ui.add_enabled_ui(enabled, |ui| {
-            crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: "Test Main", changes, blocker: None, undo: false });
+            crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: "Test Main", changes, blocker: None, undo: false, busy: false });
         });
     })
 }

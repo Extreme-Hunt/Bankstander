@@ -276,6 +276,70 @@ fn accounts_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     a.session_changed();
     delete_scene(h, out);
     removed_scene(h, out);
+    card_lines_scene(h, out);
+}
+
+/// Every line a card can have (long names): files unreadable, missing, backups only, not found
+/// on this device, game running and last saved on the open card; then Remove refused for
+/// that card's unsaved edits, and the delete of the backups-only account through to its
+/// result. The session the scenes before had is kept.
+fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
+    use super::accounts_tests::{accounts_fs, alt_u0, backup_file, prefs_named, LONG};
+    let kept = h.state_mut().as_mut().unwrap().ws.take();
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    fs.fail_reads_under(&alt_u0().base(&l).unwrap().join("entryswaps.dat").to_string_lossy());
+    fs.put(&backup_file(&l, &main, "entryswaps_20261207_120000.dat"), b"x");
+    let only_backups = AccountId::new(Place::U10, "14444444444444444444");
+    fs.put(&backup_file(&l, &only_backups, "preferences2_20261205_100000.dat"), &prefs_named("Wwwwwwwwwwww Backups Only"));
+    let not_here = AccountId::new(Place::U10, "13333333333333333333");
+    fs.put(&l.current_path(&not_here, FileKind::Preferences2).to_string_lossy(), &prefs_named("Wwwwwwwwwwww Not Here"));
+    fs.put(&l.current_path(&not_here, FileKind::EntrySwaps).to_string_lossy(), b"1\n");
+    fs.set_running(true);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.accounts.use_fs_for_test(fs.clone(), l.clone());
+    a.accounts.open_for_test(&ctx, &a.ws, SaveTarget::Game(main.clone()), l.clone());
+    wait_idle(h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.screen = Screen::Accounts;
+    a.accounts.refresh_accounts(&ctx);
+    wait_idle(h);
+    h.run_steps(3);
+    for line in ["Files unreadable", "Missing shift-click swaps file", "Backups only", "Not found in the game on this device", "Game running: close it to save", "Last saved 7 Dec · backed up"] {
+        bring_into_view(h, line);
+        out.extend(overflows(h, &format!("card line {line:?}")));
+    }
+    assert!(h.query_all_by_label_contains(LONG).next().is_some(), "long names");
+    // Remove, refused: the open card has unsaved edits.
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    h.run_steps(2);
+    super::accounts_tests::more(h, "Test Main · Personal", "Remove from list");
+    wait_idle(h);
+    h.run_steps(2);
+    assert!(h.query_by_label("Save or discard Test Main · Personal's changes first.").is_some(), "refused");
+    out.extend(overflows(h, "remove refused"));
+    // Delete the backups-only account, to its result.
+    super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete…");
+    wait_idle(h);
+    h.run_steps(3);
+    let tick = h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm");
+    press_at(h, tick.rect(), PointerButton::Primary);
+    h.run_steps(2);
+    out.extend(overflows(h, "delete confirm (backups only)"));
+    out.extend(buttons_on_screen(h, "delete confirm (backups only)", &["Delete for good", "Cancel"]));
+    press_at(h, h.query_all_by_role_and_label(Role::Button, "Delete for good").last().unwrap().rect(), PointerButton::Primary);
+    wait_idle(h);
+    h.run_steps(3);
+    assert!(h.query_by_label("More for Wwwwwwwwwwww Backups Only · Work").is_none(), "deleted");
+    out.extend(overflows(h, "deleted (backups only)"));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = kept;
+    a.session_changed();
+    a.screen = Screen::Accounts;
+    h.run_steps(2);
 }
 
 /// The copy confirm naming game files changed since the last copy (long account names),

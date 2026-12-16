@@ -274,7 +274,7 @@ fn string_array<'l>(
 const NO_ID: i32 = i32::MIN;
 
 /// Replaces the rows of add dialog `id`.
-pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
+pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
     with_bridge("setAddRows", |env, _, class| {
         let n = rows.len() as i32;
         let labels = string_array(env, rows, |r| Some(r.label.clone()))?;
@@ -284,7 +284,7 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow]) {
         let ids = env.new_int_array(n)?;
         let id_vals: Vec<i32> = rows.iter().map(|r| r.id.unwrap_or(NO_ID)).collect();
         env.set_int_array_region(&ids, 0, &id_vals)?;
-        let note = env.new_string(crate::add_dialog::limit_note(rows.len()).unwrap_or(""))?;
+        let note = env.new_string(crate::add_dialog::limit_note(cut).unwrap_or(""))?;
         let ticked = env.new_boolean_array(n)?;
         let tick_vals: Vec<u8> = rows.iter().map(|r| r.ticked as u8).collect();
         env.set_boolean_array_region(&ticked, 0, &tick_vals)?;

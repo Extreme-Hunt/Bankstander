@@ -336,10 +336,11 @@ fn restore_refused_while_running() {
     assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
 }
 
-/// A toast's button does nothing while a dialog is open. The toast here arrives after the
-/// dialog (a save finishing under it), so it is above the dialog and gets the tap.
+/// While a dialog is open the toasts are hidden (so none takes a tap meant for it); they
+/// come back when it closes. The toast here arrives after the dialog (a save finishing
+/// under it).
 #[test]
-fn toast_actions_do_nothing_under_a_dialog() {
+fn toasts_hidden_under_a_dialog() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bar-toast-modal", fs, l);
     open_main_game(&mut h);
@@ -355,12 +356,13 @@ fn toast_actions_do_nothing_under_a_dialog() {
     }
     wait_idle(&mut h);
     assert!(modal_open(&h) && h.query_by_label_contains("has unsaved edits").is_some(), "the dialog is open");
-    assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
-    press_button(&mut h, "Restore");
-    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Saved to the game").is_none(), "the save's toast is hidden");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "with its button");
+    h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no restore confirm");
-    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "the toast stays");
+    assert!(!modal_open(&h), "closed");
+    assert!(h.query_by_label_contains("Saved to the game").is_some(), "the toast is back");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "with its button");
 }
 
 fn wait_a_second() {
@@ -1143,4 +1145,69 @@ fn snack_undo_after_a_later_edit_does_nothing() {
     press_toast_undo(&mut h, &format!("Removed \"{name}\""));
     assert_eq!(swaps(&h), edited, "nothing undone");
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_none(), "the toast went");
+}
+
+// ---- Final review fixes (UX step 3) ---------------------------------------------------
+
+/// While a job runs (a save, a read) nothing is undone, as nothing is saved: the bar's
+/// Undo is disabled, Ctrl+Z and Ctrl+Shift+Z do nothing, and a snack's Undo waits until
+/// the job is done.
+#[test]
+fn undo_waits_while_a_job_runs() {
+    let mut h = harness("undo-busy", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    let name = delete_first_line(&mut h);
+    let edited = swaps(&h);
+    let hold = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    h.run_steps(2);
+    assert!(!button_enabled(&h, "Undo"), "the bar's Undo is disabled");
+    ctrl(&mut h, egui::Key::Z);
+    assert!(swaps(&h) == edited, "Ctrl+Z does nothing");
+    press_toast_undo(&mut h, &format!("Removed \"{name}\""));
+    h.run_steps(2);
+    assert!(swaps(&h) == edited, "the snack's Undo waits");
+    drop(hold);
+    wait_idle(&mut h);
+    assert!(swaps(&h) == before, "and is done once the job is");
+    assert!(undo_buttons(&h).is_empty(), "nothing left to undo");
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(3);
+    assert!(swaps(&h) == edited, "Ctrl+Shift+Z works again");
+}
+
+/// Ctrl+Z is not taken while a Choose Option menu or a ⋯ menu is open.
+#[test]
+fn ctrl_z_ignored_while_a_menu_is_open() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("undo-ctrl-z-menu", fs, l);
+    open_main_game(&mut h);
+    show(&mut h, Screen::Swaps);
+    let before = swaps(&h);
+    delete_first_line(&mut h);
+    let edited = swaps(&h);
+    // A line's Choose Option menu.
+    let line = edited.lines[0].name.clone();
+    let at = points(&h, h.get_all_by_label(&line).next().unwrap().rect()).center();
+    click(&h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the menu is open");
+    ctrl(&mut h, egui::Key::Z);
+    assert!(swaps(&h) == edited, "not under the Choose Option menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!egui::Popup::is_any_open(&h.ctx), "closed");
+    // A card's ⋯ menu.
+    show(&mut h, Screen::Accounts);
+    dismiss_toasts(&mut h);
+    press_label(&mut h, "More for Test Main · Personal");
+    h.run_steps(2);
+    assert!(egui::Popup::is_any_open(&h.ctx), "the ⋯ menu is open");
+    ctrl(&mut h, egui::Key::Z);
+    assert!(swaps(&h) == edited, "not under the ⋯ menu");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    ctrl(&mut h, egui::Key::Z);
+    assert!(swaps(&h) == before, "undone once it closed");
 }

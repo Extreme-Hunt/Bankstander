@@ -499,12 +499,17 @@ impl BankView {
     }
 
     /// Shows `side` in the side panel. Leaving an item's bank swaps panel drops its
-    /// "+ New bank swap" chooser and line editor with it (nothing stale for Back to close).
+    /// "+ New bank swap" chooser and line editor with it (nothing stale for Back to close);
+    /// opening or closing the New tag panel drops the error (each shows its own).
     fn set_side(&mut self, side: Side) {
         if self.side != side && matches!(self.side, Side::Swaps(_)) {
             self.new_swap = false;
             self.swap_text.clear();
             self.lines.reset();
+        }
+        let new_tag = Side::Picker(PickFor::NewTag);
+        if self.side != side && (self.side == new_tag || side == new_tag) {
+            self.error = None;
         }
         self.side = side;
     }
@@ -613,6 +618,21 @@ mod tests {
         assert!(v.error.is_some());
         v.commit(&mut s, Op::AddTag("y".into(), 257), &label);
         assert_eq!((v.side, v.new_tag_name.as_str()), (Side::None, ""));
+    }
+
+    /// An error belongs to where it was made: opening or closing the New tag panel drops
+    /// it, so "Type a name…" doesn't come back with the grid or the next panel.
+    #[test]
+    fn new_tag_panel_clears_error() {
+        let s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.error = Some("Not changed: grid".into());
+        v.open_new_tag_picker();
+        assert_eq!(v.error, None, "opening");
+        v.error = Some("Type a name for the new tag first.".into());
+        v.set_side(Side::None);
+        assert_eq!(v.error, None, "closing");
     }
 
     #[test]

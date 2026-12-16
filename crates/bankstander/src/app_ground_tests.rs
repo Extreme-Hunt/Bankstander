@@ -332,3 +332,31 @@ fn ground_hint_drops_more() {
     assert!(h.query_by_label_contains("Hold or right-click a name to remove it.").is_some());
     assert!(h.query_by_label_contains("for more").is_none());
 }
+
+/// A row icon without a sprite (its first letters) shows the item's id on a finger's hold
+/// too, without becoming a button or a focus stop.
+#[test]
+fn row_icon_letters_tooltip_on_touch() {
+    let mut h = sprite_harness("ground-letters-touch", false);
+    h.run_steps(2);
+    fn letters(s: &egui::Shape, out: &mut Vec<egui::Pos2>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == "Bu" => out.push(t.visual_bounding_rect().center()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| letters(s, out)),
+            _ => {}
+        }
+    }
+    let mut at = Vec::new();
+    for cs in &h.output().shapes {
+        letters(&cs.shape, &mut at);
+    }
+    let at = *at.first().expect("Bucket's letters");
+    let buttons = h.query_all_by_role(Role::Button).count();
+    finger(&h, TouchPhase::Start, at);
+    // Past the long press, and a frame for the tooltip to size itself.
+    h.run_steps(9);
+    assert!(!super::bank_tests::painted(&h, "Item 1925").is_empty(), "the id while held");
+    finger(&h, TouchPhase::End, at);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_role(Role::Button).count(), buttons, "no new button");
+}

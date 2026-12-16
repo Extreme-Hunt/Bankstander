@@ -19,7 +19,7 @@ pub(crate) const ICON_INSET: f32 = 2.0;
 
 /// Most results a search shows (the add dialog's limit too).
 pub const LIMIT: usize = 50;
-/// Shown under a result list that has [`LIMIT`] rows, so a cut-short list isn't taken for all matches.
+/// Shown under a result list whose matches were cut at [`LIMIT`], so it isn't taken for all of them.
 pub const LIMIT_NOTE: &str = "Showing the first 50 matches. Type more to narrow them down.";
 
 /// The item list and icons, as far as they have loaded.
@@ -57,7 +57,8 @@ impl Items<'_> {
             None => paint_letters(ctx, painter, rect, &fallback_letters(self.name(id).unwrap_or(""))),
         }
         if let Some(name) = self.name(id) {
-            herb_labels::paint(ctx, painter, rect, name);
+            // 1 pt in: its 1 px shadow stays inside, and the ink clears a box's edge.
+            herb_labels::paint(ctx, painter, rect.shrink(1.0), name);
         }
     }
 }
@@ -101,16 +102,23 @@ pub struct ItemSearch {
 }
 
 impl ItemSearch {
-    /// The ids of the items matching `query` (trimmed, any case), at most [`LIMIT`];
-    /// none for a blank query.
+    /// The ids of the items matching `query` (trimmed, any case), at most [`LIMIT`] + 1
+    /// (so [`first_matches`] can tell a cut list from one of exactly [`LIMIT`]); none
+    /// for a blank query.
     pub fn ids(&mut self, db: &ItemDb, query: &str) -> &[i32] {
         let key = (query.trim().to_lowercase(), db.len());
         if self.found_for.as_ref() != Some(&key) {
-            self.ids = if key.0.is_empty() { Vec::new() } else { db.search(&key.0, LIMIT).iter().map(|i| i.id).collect() };
+            self.ids = if key.0.is_empty() { Vec::new() } else { db.search(&key.0, LIMIT + 1).iter().map(|i| i.id).collect() };
             self.found_for = Some(key);
         }
         &self.ids
     }
+}
+
+/// The first [`LIMIT`] of `found` (searched for [`LIMIT`] + 1), and whether some were
+/// cut (then [`LIMIT_NOTE`] goes under them).
+pub fn first_matches<T>(found: &[T]) -> (&[T], bool) {
+    (&found[..found.len().min(LIMIT)], found.len() > LIMIT)
 }
 
 /// When the item list isn't there (loading, failed or empty), says so and returns true.
@@ -151,7 +159,8 @@ impl Picker {
             widgets::muted(ui, "Type a name, then tap a result.");
             return None;
         }
-        let results = self.search.ids(items.db, &self.query).to_vec();
+        let (results, cut) = first_matches(self.search.ids(items.db, &self.query));
+        let results = results.to_vec();
         widgets::muted(ui, format!("{} results", results.len()));
         // The rows scroll with the panel around them (see `BankView::picker_ui`).
         let mut out = None;
@@ -159,6 +168,9 @@ impl Picker {
             if row(ui, items, id) {
                 out = Some(id);
             }
+        }
+        if cut {
+            widgets::muted(ui, LIMIT_NOTE);
         }
         out
     }

@@ -173,3 +173,19 @@ fn add_dialog_clear_search_and_limit_note() {
     type_text(&mut h, " item 7");
     assert!(h.query_by_label(LIMIT_NOTE).is_none(), "a narrow query has no note");
 }
+
+/// The note says matches were cut, not that the list is full: 49 matches under the
+/// "Hide “zed”" row and exactly 50 matches have no note, 51 matches have one.
+#[test]
+fn limit_note_only_when_cut() {
+    use crate::ui::picker::{LIMIT, LIMIT_NOTE};
+    let mut h = open_ground_add("add-limit-cut", vec2(412.0, 915.0));
+    for (n, note) in [(LIMIT - 1, false), (LIMIT, false), (LIMIT + 1, true)] {
+        let items: Vec<_> = (0..n as i32).map(|i| osrs_items::Item { id: 10_000 + i, name: format!("Zed item {i}"), variant: false }).collect();
+        h.state_mut().as_mut().unwrap().db = ItemDb::from_items(items);
+        dialog_type(&mut h, ADD_TITLE, "zed");
+        assert_eq!(h.query_by_label(LIMIT_NOTE).is_some(), note, "{n} matches");
+        assert_eq!(h.query_all_by_label_contains("Zed item ").count(), n.min(LIMIT), "{n} matches: rows listed");
+        assert!(h.query_by_label("Hide “zed”").is_some(), "and the row that isn't a match");
+    }
+}

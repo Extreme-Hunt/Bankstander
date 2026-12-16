@@ -241,7 +241,7 @@ fn copy_confirm_lists_targets() {
     assert_eq!(fs.get(&game_file(&l, &u10, FileKind::Preferences2)).unwrap(), prefs_named("Test Alt"), "unticked: untouched");
     assert_eq!(fs.get(&game_file(&l, &u10, FileKind::EntrySwapsAlt)), None);
     // A file the target lacked was created from the copy, and says so.
-    assert!(in_results(&mut h, &format!("Test Main · Personal copy -> {LONG} 6543 · Work: entryswapsalt.dat (new file)")));
+    assert!(in_results(&mut h, &format!("Test Main · Personal's settings -> {LONG} 6543 · Work: entryswapsalt.dat (new file)")));
     assert!(shown(&h, "Copied to 2 accounts"));
 }
 
@@ -324,7 +324,7 @@ fn results_use_display_names() {
     for line in [
         "Test Main · Personal: entryswaps.dat -> current/u0-5555555555555555555/".to_string(),
         "Test Main · Personal: entryswapsalt.dat -> current/u0-5555555555555555555/".to_string(),
-        format!("Test Main · Personal copy -> {LONG} 6543 · Work: entryswapsalt.dat (new file)"),
+        format!("Test Main · Personal's settings -> {LONG} 6543 · Work: entryswapsalt.dat (new file)"),
     ] {
         assert!(in_results(&mut h, &line), "{line}");
     }
@@ -1160,7 +1160,7 @@ fn other_side_copy_only_says_game_folder_untouched() {
 // ---- Restore an account's copy from the app's backups (Task 12s) --------------------
 
 /// `name` in `a`'s backup folder, `osrs_backups/<key>/`.
-fn backup_file(l: &Layout, a: &AccountId, name: &str) -> String {
+pub(super) fn backup_file(l: &Layout, a: &AccountId, name: &str) -> String {
     format!("{}/{name}", norm(&l.backup_dir_for(a)))
 }
 
@@ -1552,6 +1552,36 @@ fn remove_from_list_has_no_confirm_and_can_be_put_back() {
     assert_eq!(removed_file(&fs, &l).unwrap(), "", "put back");
     assert!(h.query_by_label("Open Test Alt · Work").is_some(), "its card is back");
     assert!(!shown(&h, "Removed Test Alt · Work from the list"), "the toast went");
+}
+
+/// Removing the open account closes its session; the toast's Undo puts the account back
+/// and opens it again, as it was before the remove.
+#[test]
+fn undo_remove_reopens_the_session_it_closed() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-remove-undo-reopen", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    more(&mut h, "Test Main · Personal", "Remove from list");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_none(), "closed with the remove");
+    press_last(&mut h, "Undo Removed Test Main · Personal from the list");
+    for _ in 0..3 {
+        wait_idle(&mut h);
+    }
+    show(&mut h, Screen::Accounts);
+    assert!(h.query_by_label("Open Test Main · Personal").is_some(), "its card is back");
+    let ws = app(&h).ws.as_ref().expect("opened again");
+    assert!(ws.session.source == SaveTarget::Game(AccountId::fixture(Place::U0)), "the same account");
+    // Putting back an account that wasn't open opens nothing.
+    h.state_mut().as_mut().unwrap().ws = None;
+    more(&mut h, "Test Alt · Work", "Remove from list");
+    wait_idle(&mut h);
+    press_last(&mut h, "Undo Removed Test Alt · Work from the list");
+    for _ in 0..3 {
+        wait_idle(&mut h);
+    }
+    assert!(h.query_by_label("Open Test Alt · Work").is_some(), "its card is back");
+    assert!(app(&h).ws.is_none(), "nothing opened");
 }
 
 #[test]
@@ -2201,4 +2231,101 @@ fn no_pull_or_push_left() {
     assert!(said(&h).is_empty(), "desktop: {:#?}", said(&h));
     show(&mut h, Screen::Settings);
     assert!(said(&h).is_empty(), "desktop, Settings: {:#?}", said(&h));
+}
+
+// ---- Card lines (UX step 4) ------------------------------------------------------------
+
+/// Reads the accounts' files again (not their names) and waits.
+fn reread(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().accounts.refresh_status(&ctx);
+    wait_idle(h);
+    h.run_steps(2);
+}
+
+/// The "Last saved …" lines shown.
+fn last_saved_lines(h: &AppHarness) -> Vec<String> {
+    h.query_all_by_label_contains("Last saved ").map(|n| n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default().to_string()).collect()
+}
+
+/// A card says when its account was last saved: the newest backup set's time (a save
+/// always backs up), as a day when it isn't today; none without backups. After a save the
+/// time is today's.
+#[test]
+fn card_shows_last_saved() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    // Not the game file's bytes, so the save below backs it up (a file whose newest
+    // backup holds its bytes is not backed up again).
+    fs.put(&backup_file(&l, &main, "entryswaps_20261205_100000.dat"), SWAPS_ALT);
+    fs.put(&backup_file(&l, &main, "preferences2_20261207_120000.dat"), &prefs_named("Test Main"));
+    let mut h = phone_on("acct-last-saved", fs.clone(), l.clone());
+    assert_eq!(last_saved_lines(&h), ["Last saved 7 Dec · backed up"], "only the account with backups");
+    open_game(&mut h, "Test Main · Personal");
+    assert_eq!(last_saved_lines(&h), ["Last saved 7 Dec · backed up"], "the open card too");
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.swaps_mut().unwrap().lines.remove(0);
+    s.note_edit(crate::session::Area::Swaps);
+    show(&mut h, Screen::Swaps);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+    show(&mut h, Screen::Accounts);
+    let lines = last_saved_lines(&h);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let hhmm = lines[0].strip_prefix("Last saved ").and_then(|t| t.strip_suffix(" · backed up")).unwrap();
+    assert!(hhmm.len() == 5 && hhmm.as_bytes()[2] == b':', "today's: a time, {lines:?}");
+}
+
+/// "Backups…" is in a card's ⋯ only when its account has backups.
+#[test]
+fn backups_entry_hidden_without_backups() {
+    let (fs, l) = accounts_fs();
+    fs.put(&backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), SWAPS);
+    let mut h = phone_on("acct-backups-entry", fs, l);
+    for (label, has) in [("Test Main · Personal", true), ("Test Alt · Work", false)] {
+        show(&mut h, Screen::Accounts);
+        press_label(&mut h, &format!("More for {label}"));
+        h.run_steps(2);
+        assert!(shown(&h, "Remove from list"), "{label}: the menu is open");
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Backups…").is_some(), has, "{label}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    }
+}
+
+/// The open account's card while the game runs: saving would be refused.
+#[test]
+fn card_status_game_running() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-card-running", fs.clone(), l);
+    open_game(&mut h, "Test Main · Personal");
+    assert!(!shown(&h, "Game running: close it to save"));
+    fs.set_running(true);
+    reread(&mut h);
+    assert_eq!(h.query_all_by_label("Game running: close it to save").count(), 1, "on the open card only");
+}
+
+/// A file that can't be checked.
+#[test]
+fn card_status_files_unreadable() {
+    let (fs, l) = accounts_fs();
+    fs.fail_reads_under(&game_file(&l, &alt_u10(), FileKind::EntrySwaps));
+    let h = phone_on("acct-card-unreadable", fs, l);
+    assert_eq!(h.query_all_by_label("Files unreadable").count(), 1);
+}
+
+/// An account with a copy but no game folder on this device.
+#[test]
+fn card_status_not_found() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-card-not-found", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    for k in FileKind::ALL {
+        fs.remove(&game_file(&l, &alt_u10(), k));
+    }
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().accounts.refresh_accounts(&ctx);
+    wait_idle(&mut h);
+    assert_eq!(h.query_all_by_label("Not found in the game on this device").count(), 1);
 }

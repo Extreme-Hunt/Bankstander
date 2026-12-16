@@ -253,8 +253,12 @@ impl RowIcons<'_> {
             return;
         }
         let Some(id) = self.db.id_for_name_folded(name) else { return };
-        let resp = ui.interact(rect, Id::new(("row-icon", name, rect.min.y.to_bits())), Sense::hover());
-        match self.icons.texture(ui.ctx(), self.db, id) {
+        let tex = self.icons.texture(ui.ctx(), self.db, id);
+        // The letters' tooltip (the id) shows on a hold on touch, which needs a click
+        // sense; without FOCUSABLE, so the slot is no button and no focus stop.
+        let sense = if tex.is_some() { Sense::hover() } else { Sense::CLICK };
+        let resp = ui.interact(rect, Id::new(("row-icon", name, rect.min.y.to_bits())), sense);
+        match tex {
             Some(tex) => {
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Image, true, format!("{} sprite", name.trim())));
                 let r = crate::ui::picker::sprite_rect(rect, tex.size_vec2(), ui.ctx().pixels_per_point());
@@ -559,9 +563,17 @@ pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
     any_button(ui, text, name, Look::Plain, 0.0)
 }
 
+/// The pencil button's text: room for the painted pencil.
+const PENCIL_TEXT: &str = "    ";
+
+/// How wide [`pencil_button`] is, so a row can keep room for it.
+pub fn pencil_width(ui: &Ui) -> f32 {
+    button_size(&galley(ui, PENCIL_TEXT, font(ui, label_style()), 0.0), 0.0).x
+}
+
 /// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".
 pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
-    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let resp = any_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0);
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
     let c = resp.rect.center();
     let p = paint_as_is(ui);
@@ -1167,7 +1179,19 @@ pub(crate) fn modal<R>(ctx: &egui::Context, id: Id, at_top: bool, add: impl FnOn
     }
     // The modal's own backdrop is clipped to that area: dim the whole screen instead.
     ctx.layer_painter(area.layer()).rect_filled(ctx.content_rect(), 0.0, theme::BACKDROP);
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(modal_pass_id(), pass));
     egui::Modal::new(id).area(area).backdrop_color(Color32::TRANSPARENT).frame(frame).show(ctx, |ui| add(ui, screen))
+}
+
+fn modal_pass_id() -> Id {
+    Id::new("widgets-modal-pass")
+}
+
+/// Whether a [`modal`] was shown so far this frame (egui's `top_modal_layer` is last
+/// frame's, so it lags a frame behind a dialog opening or closing).
+pub(crate) fn modal_this_frame(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(modal_pass_id())) == Some(ctx.cumulative_pass_nr())
 }
 
 /// A dialog's title, wrapped to `width`, in the heading colour; returns its height.

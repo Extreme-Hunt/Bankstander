@@ -17,7 +17,7 @@ use crate::app::count_label;
 use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::text_input;
-use crate::ui::picker::{ItemSearch, LIMIT};
+use crate::ui::picker::{first_matches, ItemSearch};
 use crate::ui::theme;
 use crate::ui::widgets::{self, MenuEntry};
 
@@ -167,13 +167,14 @@ impl GroundView {
             rows.push(AddRow { label: format!("Hide “{typed}”"), id: None, icon: None, ticked: is_hidden(&typed) });
             names.push(typed.clone());
         }
-        for &id in self.add_search.ids(db, &typed).iter().take(LIMIT - rows.len()) {
+        let (found, cut) = first_matches(self.add_search.ids(db, &typed));
+        for &id in found {
             let Some(item) = db.get(id) else { continue };
             rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name) });
             names.push(item.name.clone());
         }
         let mut op = None;
-        for e in self.add.show(ctx, &rows) {
+        for e in self.add.show(ctx, &rows, cut) {
             if let AddEvent::Tapped(i) = e {
                 if rows.get(i).is_some_and(|r| !r.ticked) {
                     op = Some(Op::Add(names[i].clone()));

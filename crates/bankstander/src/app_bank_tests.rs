@@ -253,6 +253,33 @@ fn bank_grid_shows_herb_label() {
     assert!(shapes.iter().all(|c| *c == theme::GRIMY || *c == black), "no white ink on grimy: {shapes:?}");
 }
 
+/// A herb label (and its shadow) sits 1 pt inside its cell: the shadow isn't cut off at
+/// the cell's edge, and the ink clears the hover and selected box's edge.
+#[test]
+fn herb_label_inside_its_cell() {
+    let mut h = bank_harness("bank-herb-inset", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    let it = tags(&h)[0].items[0].clone();
+    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![Item { id: it.id, name: "Ranarr seed".into(), variant: false }]);
+    h.run_steps(3);
+    let cell = bank(&h).cell_rect_for_test(it.col, it.row);
+    let labels: Vec<(egui::Rect, egui::Color32)> = flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == "R" => Some((egui::Rect::from_min_size(t.pos, t.galley.size()), t.galley.job.sections[0].format.color)),
+            _ => None,
+        })
+        .filter(|(r, _)| r.intersects(cell))
+        .collect();
+    assert_eq!(labels.len(), 2, "ink and shadow: {labels:?}");
+    for (r, c) in &labels {
+        assert!(cell.contains_rect(*r), "{c:?} at {r:?} within the cell {cell:?}");
+    }
+    let ink = labels.iter().find(|(_, c)| *c == egui::Color32::WHITE).unwrap().0;
+    assert!(ink.left() >= cell.left() + 1.0 && ink.bottom() <= cell.bottom() - 1.0, "the ink clears the box edge: {ink:?} in {cell:?}");
+}
+
 /// The last frame's shapes, nested ones flattened.
 fn flat_shapes(h: &AppHarness) -> Vec<egui::Shape> {
     fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
@@ -307,6 +334,31 @@ fn empty_cells_are_dots() {
     assert_eq!(boxes_on(&h, c, r), [(theme::HOVER_FILL, theme::HOVER_EDGE)], "the drop target");
     h.drop_at(over);
     h.run_steps(2);
+    let moved = tags(&h)[0].items.iter().find(|x| x.id == it.id).map(|x| (x.col, x.row));
+    assert_eq!(moved, Some((c, r)), "dropped there");
+}
+
+/// An item dragged over another item's cell shows that cell as the drop target: a box.
+#[test]
+fn filled_cell_is_a_drop_target_box() {
+    let mut h = bank_harness("bank-filled-drop", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    let items = tags(&h)[0].items.clone();
+    let (a, b) = (items[0].clone(), items[1].clone());
+    assert_eq!(boxes_on(&h, b.col, b.row), [], "no box before");
+    let from = bank(&h).cell_center_for_test(a.col, a.row);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    let over = bank(&h).cell_center_for_test(b.col, b.row) + vec2(5.0, 5.0);
+    h.hover_at(over);
+    h.run_steps(2);
+    assert_eq!(boxes_on(&h, b.col, b.row), [(theme::HOVER_FILL, theme::HOVER_EDGE)], "the drop target");
+    h.drop_at(over);
+    h.run_steps(2);
 }
 
 /// The strip's "+" slot is drawn with a dashed control edge, apart from the tags (the
@@ -336,10 +388,23 @@ fn wide_window_cells_fit_double_sprites() {
     let mut h = bank_harness("bank-wide-cells", vec2(1600.0, 720.0));
     wait_sync_idle(&mut h);
     to_bank(&mut h);
-    let cell = bank(&h).cell_rect_for_test(0, 0);
+    let it = tags(&h)[0].items[0].clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().icons.insert_sized_for_test(&ctx, it.id, [36, 32]);
+    h.run_steps(2);
+    let cell = bank(&h).cell_rect_for_test(it.col, it.row);
     assert_eq!(cell.width(), 77.0, "the 80 pt step less the gap");
-    let sprite = crate::ui::picker::sprite_rect(cell, vec2(36.0, 32.0), h.ctx.pixels_per_point());
-    assert_eq!(sprite.size(), vec2(72.0, 64.0));
+    // The sprite as painted: a textured mesh in the cell, at twice its size.
+    let images: Vec<egui::Rect> = flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+            _ => None,
+        })
+        .filter(|r| cell.contains_rect(*r))
+        .collect();
+    assert_eq!(images.len(), 1, "{images:?}");
+    assert_eq!(images[0].size(), vec2(72.0, 64.0));
 }
 
 /// An item sits bare in its cell; a box only while hovered, and the selected one keeps

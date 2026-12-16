@@ -283,7 +283,13 @@ impl Icons {
     /// Puts a ready icon in the cache, so a test needs no network.
     #[cfg(test)]
     pub fn insert_for_test(&mut self, ctx: &egui::Context, id: i32) {
-        let img = egui::ColorImage::filled([32, 32], egui::Color32::from_rgb(200, 60, 60));
+        self.insert_sized_for_test(ctx, id, [32, 32]);
+    }
+
+    /// [`Self::insert_for_test`] with a sprite of `size` texels (the game's are 36 x 32).
+    #[cfg(test)]
+    pub fn insert_sized_for_test(&mut self, ctx: &egui::Context, id: i32, size: [usize; 2]) {
+        let img = egui::ColorImage::filled(size, egui::Color32::from_rgb(200, 60, 60));
         self.textures.insert(id, ctx.load_texture(format!("item-{id}"), img, egui::TextureOptions::NEAREST));
     }
 

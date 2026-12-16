@@ -203,6 +203,9 @@ pub struct App {
     drafts: Arc<Keeper>,
     /// What finished, shown over every screen (a save's result).
     toasts: Toasts,
+    /// A snack's Undo pressed while a job ran: done (if its edit is still the last) once
+    /// none runs.
+    undo_due: Option<u64>,
     /// The change sheet (the session bar's count was tapped) is open.
     sheet: bool,
     /// Whether the window had the focus last frame (`None` before the first frame): it
@@ -264,6 +267,7 @@ impl App {
             backgrounded: 0,
             typing: false,
             toasts: Toasts::default(),
+            undo_due: None,
             sheet: false,
             focused: None,
             #[cfg(target_os = "android")]
@@ -412,7 +416,11 @@ impl App {
 
     /// Undoes (with `redo`: makes again) the open session's last edit; the views of that
     /// file read it again, keeping the screen and what is open where it still makes sense.
+    /// Nothing while a job runs (a save or read works on the session as it was), as Save.
     fn undo(&mut self, redo: bool) {
+        if self.accounts.busy() {
+            return;
+        }
         let Some(w) = self.ws.as_mut() else { return };
         // Only the file undone changes, so a change in these is its lines moving.
         let lines = |s: &crate::session::Session| (s.swaps().ok().map(|f| f.lines.len()), s.swaps_alt().ok().map(|f| f.lines.len()));
@@ -435,6 +443,7 @@ impl App {
         self.poll_menus(ctx);
         let out = self.accounts.poll(ctx, &mut self.ws);
         self.apply(ctx, out);
+        self.undo_when_idle();
         let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
             Some(Err(TryRecvError::Disconnected)) => Some(Err("loading stopped without a result".to_string())),
@@ -484,14 +493,25 @@ impl App {
         }
     }
 
+    /// The snack's Undo kept by [`Self::toast_action`], once no job runs.
+    fn undo_when_idle(&mut self) {
+        if self.accounts.busy() {
+            return;
+        }
+        if let Some(revision) = self.undo_due.take() {
+            if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
+                self.undo(false);
+            }
+        }
+    }
+
     /// Does what a toast's button asks.
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
         // The snack's own edit only: if the open session moved on since (another edit, an
         // undo, a save, another account), the Undo does nothing.
         if let ToastAction::Undo(revision) = action {
-            if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
-                self.undo(false);
-            }
+            self.undo_due = Some(revision);
+            self.undo_when_idle();
             return;
         }
         if action == ToastAction::ShowResults {
@@ -561,7 +581,7 @@ impl App {
         let blocker = self.accounts.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let undo = self.ws.as_ref().is_some_and(|w| w.session.can_undo());
-        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo };
+        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo, busy: self.accounts.busy() };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
@@ -695,8 +715,8 @@ impl App {
     /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
     /// pick a screen, Ctrl+F focuses the search field of Swaps or Ground items, Ctrl+Z
     /// undoes and Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
-    /// focused and nothing undone while a dialog is open; in a text field Ctrl+Z and
-    /// Ctrl+Shift+Z are the field's own.
+    /// focused and nothing undone while a dialog is open; nothing undone while a menu is
+    /// open or a job runs; in a text field Ctrl+Z and Ctrl+Shift+Z are the field's own.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
         let typing = ctx.text_edit_focused();
@@ -718,7 +738,8 @@ impl App {
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
         }
-        if let Some(redo) = undo {
+        // Not under a Choose Option or ⋯ menu either: what it offers is for the state shown.
+        if let Some(redo) = undo.filter(|_| !egui::Popup::is_any_open(ctx)) {
             self.undo(redo);
         }
         if save {

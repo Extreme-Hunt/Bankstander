@@ -135,14 +135,14 @@ mod tests {
     #[test]
     fn push_each_line_names_source_then_target() {
         let lines = push_lines(PushSource::Each);
-        assert!(lines.iter().any(|x| x == "… 2222 · Work copy -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
-        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 5555 · Personal: entryswaps.dat"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 2222 · Work's settings -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 5555 · Personal: entryswaps.dat"), "{lines:#?}");
     }
 
     #[test]
     fn push_from_u0_line_names_u0_copy_going_to_u10() {
         let lines = push_lines(PushSource::From(AccountId::fixture(Place::U0)));
-        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
         assert!(!lines.iter().any(|x| x.starts_with("… 2222 · Work copy")), "{lines:#?}");
     }
 
@@ -168,7 +168,7 @@ mod tests {
         assert!(lines.iter().any(|x| x == "… 6789 · Personal: no entryswaps.dat (skipped)"), "{lines:#?}");
         let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), at()).unwrap();
         let lines = texts(&rep, &l);
-        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
         assert_eq!(refused_text(&ghost.into(), &nameless), "… 42 · Work is not in the game on this device; log in with it once first");
     }

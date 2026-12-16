@@ -700,7 +700,7 @@ fn filters_and_new_swap_share_words() {
 #[test]
 fn move_to_bottom_wording() {
     let mut h = swaps_harness("swaps-move-bottom", vec2(412.0, 915.0), None);
-    assert!(h.query_by_label_contains("Tap a line to edit it; hold or right-click for more.").is_some());
+    assert!(h.query_by_label_contains("Tap a swap to edit its line; hold or right-click for more.").is_some());
     assert!(h.query_by_label_contains("to move it to the bottom").is_none());
     assert!(h.query_by_label_contains("deprioritise").is_none());
     let name = swaps(&h).lines[0].name.clone();
@@ -837,4 +837,28 @@ fn escape_during_a_chip_drag_moves_nothing() {
     h.run_steps(2);
     assert!(swaps(&h) == before, "nothing moved");
     assert!(has_button(&h, "Done"), "the editor stays open");
+}
+
+/// A long name ends in "…" so where the line applies and its ✎ stay on the name's row
+/// (the full name in its tooltip), at the narrowest phone width.
+#[test]
+fn long_name_keeps_pencil_on_row() {
+    let long = "Zamorakian hasta of the very long name that never fits on a phone";
+    let mut h = swaps_harness("swaps-long-name", vec2(360.0, 800.0), None);
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap().lines = vec![SwapLine::from_csv(&format!("{long},Use"))];
+    h.run_steps(2);
+    let name = points(&h, h.get_all_by_label(long).next().expect("the name, read out whole").rect());
+    let pencil = button(&h, &format!("Edit {long}"));
+    let context = h
+        .get_all_by_label("Item")
+        .map(|n| points(&h, n.rect()))
+        .min_by(|a, b| (a.center().y - name.center().y).abs().total_cmp(&(b.center().y - name.center().y).abs()))
+        .expect("where it applies");
+    assert!((pencil.center().y - name.center().y).abs() < 1.0, "the ✎ {pencil:?} is on the name row {name:?}");
+    assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
+    assert!(pencil.right() <= 360.0, "on screen: {pencil:?}");
+    let at = name.center();
+    h.hover_at(at);
+    h.run_steps(30);
+    assert!(h.query_all_by_label(long).count() >= 2, "the full name in a tooltip");
 }

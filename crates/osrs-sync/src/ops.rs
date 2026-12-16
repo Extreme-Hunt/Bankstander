@@ -1629,7 +1629,7 @@ pub(crate) mod tests {
         assert_eq!(count_under(&fs, &backups(&a())), 2);
         assert_eq!(count_under(&fs, &backups(&c())), 2);
         assert_eq!(count_under(&fs, &backups(&b())), 0);
-        assert!(rep.lines.iter().any(|x| x.text == format!("{} copy -> u10-12222222222222222222: entryswaps.dat", b().key())));
+        assert!(rep.lines.iter().any(|x| x.text == format!("{}'s settings -> u10-12222222222222222222: entryswaps.dat", b().key())));
     }
 
     /// Counts reads and stats of paths under `prefix`.
@@ -2034,7 +2034,7 @@ pub(crate) mod tests {
         let rep = push(&fs, &l, &PushSource::From(a()), &[b()], now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &b(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
-        let created = rep.lines.iter().find(|x| x.text == format!("{} copy -> {}: entryswaps.dat (new file)", a().key(), b().key())).expect("a created line");
+        let created = rep.lines.iter().find(|x| x.text == format!("{}'s settings -> {}: entryswaps.dat (new file)", a().key(), b().key())).expect("a created line");
         let from = End::Copy { account: a(), path: l.current_path(&a(), FileKind::EntrySwaps) };
         let to = End::Game { account: b(), name: "entryswaps.dat".into() };
         assert_eq!(created.subject, Some(Subject::Created { from, to }));

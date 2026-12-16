@@ -87,7 +87,8 @@ trait Native {
     /// Opens it; false if it could not be opened.
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
     /// Replaces its rows.
-    fn set_rows(&mut self, key: u64, rows: &[AddRow]);
+    /// Replaces its rows; `cut`: matches were cut at the limit (see [`limit_note`]).
+    fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool);
     /// Closes it without reporting back (its owner is gone). Only Android has one to
     /// close.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -102,18 +103,19 @@ impl Native for Android {
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
         crate::android::show_add_dialog(key, title, hint, query, crate::native_bus::look().as_ref())
     }
-    fn set_rows(&mut self, key: u64, rows: &[AddRow]) {
-        crate::android::set_add_rows(key, rows);
+    fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool) {
+        crate::android::set_add_rows(key, rows, cut);
     }
     fn close(&mut self, key: u64) {
         crate::android::close_add_dialog(key);
     }
 }
 
-/// What to say under a result list of `n` rows: that it stops at the limit, when it does
-/// (the egui modal and the native dialog both use this).
-pub(crate) fn limit_note(n: usize) -> Option<&'static str> {
-    (n >= picker::LIMIT).then_some(picker::LIMIT_NOTE)
+/// What to say under a result list: that its matches stop at the limit, when some were
+/// `cut` (see `picker::first_matches`; a row that isn't a match, such as "Hide “x”",
+/// doesn't count). The egui modal and the native dialog both use this.
+pub(crate) fn limit_note(cut: bool) -> Option<&'static str> {
+    cut.then_some(picker::LIMIT_NOTE)
 }
 
 impl AddDialog {
@@ -147,17 +149,18 @@ impl AddDialog {
         self.open.as_ref().map_or("", |o| o.query.as_str())
     }
 
-    /// Shows the dialog with `rows` (the results for [`Self::query`]); call every frame
+    /// Shows the dialog with `rows` (the results for [`Self::query`]; `cut`: their
+    /// matches were cut at the limit, see `picker::first_matches`); call every frame
     /// while it is open, after `text_input::poll`. Returns this frame's events; after
     /// [`AddEvent::Closed`] it is closed.
-    pub fn show(&mut self, ctx: &egui::Context, rows: &[AddRow]) -> Vec<AddEvent> {
+    pub fn show(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool) -> Vec<AddEvent> {
         #[cfg(target_os = "android")]
         {
             let _ = ctx;
-            self.show_native(&mut Android, rows)
+            self.show_native(&mut Android, rows, cut)
         }
         #[cfg(not(target_os = "android"))]
-        self.show_modal(ctx, rows)
+        self.show_modal(ctx, rows, cut)
     }
 
     /// Forgets an open dialog that is going away without its close: its request and
@@ -175,7 +178,7 @@ impl AddDialog {
     /// The native dialog: opens it on the first frame, turns its queued events into
     /// [`AddEvent`]s and sends the rows when they changed.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    fn show_native(&mut self, native: &mut dyn Native, rows: &[AddRow]) -> Vec<AddEvent> {
+    fn show_native(&mut self, native: &mut dyn Native, rows: &[AddRow], cut: bool) -> Vec<AddEvent> {
         let Some(o) = self.open.as_mut() else { return Vec::new() };
         let key = o.key;
         let mut events = Vec::new();
@@ -203,9 +206,9 @@ impl AddDialog {
             return events;
         }
         drop(reqs);
-        let hash = rows_hash(rows);
+        let hash = rows_hash(rows, cut);
         if o.pushed != Some(hash) {
-            native.set_rows(key, rows);
+            native.set_rows(key, rows, cut);
             o.pushed = Some(hash);
         }
         events
@@ -214,7 +217,7 @@ impl AddDialog {
     /// The egui modal, at the top of the safe area and as tall as it, so the list fills
     /// the room down to the buttons and nothing moves as the results change.
     #[cfg_attr(target_os = "android", allow(dead_code))]
-    fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow]) -> Vec<AddEvent> {
+    fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool) -> Vec<AddEvent> {
         let Some(o) = self.open.as_mut() else { return Vec::new() };
         let mut events = Vec::new();
         let id = egui::Id::new(("add-dialog", o.salt.as_str()));
@@ -252,7 +255,7 @@ impl AddDialog {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
-                    if let Some(note) = limit_note(rows.len()) {
+                    if let Some(note) = limit_note(cut) {
                         widgets::muted(ui, note);
                     }
                 });
@@ -288,9 +291,10 @@ impl Drop for AddDialog {
     }
 }
 
-fn rows_hash(rows: &[AddRow]) -> u64 {
+fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     rows.hash(&mut h);
+    cut.hash(&mut h);
     h.finish()
 }
 
@@ -345,6 +349,7 @@ mod tests {
     struct Fake {
         shown: Vec<(u64, String, String, String)>,
         pushes: Vec<Vec<AddRow>>,
+        cuts: Vec<bool>,
         opens: bool,
     }
 
@@ -353,8 +358,9 @@ mod tests {
             self.shown.push((key, title.into(), hint.into(), query.into()));
             self.opens
         }
-        fn set_rows(&mut self, _key: u64, rows: &[AddRow]) {
+        fn set_rows(&mut self, _key: u64, rows: &[AddRow], cut: bool) {
             self.pushes.push(rows.to_vec());
+            self.cuts.push(cut);
         }
         fn close(&mut self, _key: u64) {}
     }
@@ -369,29 +375,31 @@ mod tests {
         let mut d = AddDialog::default();
         d.open("native-route-test", "Add to farming", "Type a name.");
         let first = rows(&[("Ranarr seed", Some(5295)), ("Ranarr weed", Some(257))]);
-        assert_eq!(d.show_native(&mut native, &first), vec![]);
+        assert_eq!(d.show_native(&mut native, &first, false), vec![]);
         let key = native.shown[0].0;
         assert_eq!(native.shown, vec![(key, "Add to farming".into(), "Type a name.".into(), String::new())]);
         let wire = |s: &str| assert!(crate::native_bus::requests().deliver(&format!("{}:{s}", key as i64)));
         assert_eq!(native.pushes, vec![first.clone()]);
         // The same rows again are not sent again; changed ones are.
-        d.show_native(&mut native, &first);
+        d.show_native(&mut native, &first, false);
         assert_eq!(native.pushes.len(), 1);
         let mut ticked = first.clone();
         ticked[1].ticked = true;
-        d.show_native(&mut native, &ticked);
+        d.show_native(&mut native, &ticked, false);
         assert_eq!(native.pushes.len(), 2, "a ✓ is a change");
+        d.show_native(&mut native, &ticked, true);
+        assert_eq!(native.cuts, [false, false, true], "so is a cut list");
         // Typing, and taps that name their row: one still listed (now at another
         // position) and one no longer listed.
         wire("2ran");
         wire("3257:Ranarr weed");
         wire("399:Gone");
         let now = rows(&[("Hide “ran”", None), ("Ranarr weed", Some(257))]);
-        assert_eq!(d.show_native(&mut native, &now), vec![AddEvent::Tapped(1), AddEvent::Query("ran".into())]);
+        assert_eq!(d.show_native(&mut native, &now, false), vec![AddEvent::Tapped(1), AddEvent::Query("ran".into())]);
         assert_eq!(d.query(), "ran");
         wire("3:Hide “ran”");
         wire("4");
-        assert_eq!(d.show_native(&mut native, &now), vec![AddEvent::Tapped(0), AddEvent::Closed]);
+        assert_eq!(d.show_native(&mut native, &now, false), vec![AddEvent::Tapped(0), AddEvent::Closed]);
         assert!(!d.is_open());
         assert!(!crate::native_bus::requests().is_pending(key));
         assert_eq!(native.shown.len(), 1, "opened once");
@@ -402,7 +410,7 @@ mod tests {
         let mut native = Fake { opens: true, ..Default::default() };
         let mut d = AddDialog::default();
         d.open("native-drop-test", "Add", "Hint");
-        d.show_native(&mut native, &[]);
+        d.show_native(&mut native, &[], false);
         let old = native.shown[0].0;
         assert!(crate::native_bus::requests().is_pending(old));
         // Typing and a tap that were queued but never shown.
@@ -417,26 +425,28 @@ mod tests {
         wire(old, "4");
         let mut d = AddDialog::default();
         d.open("native-drop-test", "Add", "Hint");
-        assert_eq!(d.show_native(&mut native, &[]), vec![], "no Closed at once");
+        assert_eq!(d.show_native(&mut native, &[], false), vec![], "no Closed at once");
         assert_eq!(native.shown.len(), 2, "a new dialog shows");
         let new = native.shown[1].0;
         assert_ne!(new, old, "each opening has its own key");
         wire(old, "4");
         wire(old, "2late");
-        assert_eq!(d.show_native(&mut native, &[]), vec![], "the old dialog's events reach nothing");
+        assert_eq!(d.show_native(&mut native, &[], false), vec![], "the old dialog's events reach nothing");
         assert!(d.is_open());
         wire(new, "4");
-        assert_eq!(d.show_native(&mut native, &[]), vec![AddEvent::Closed]);
+        assert_eq!(d.show_native(&mut native, &[], false), vec![AddEvent::Closed]);
         // A closed dialog dropped has nothing to forget.
         drop(d);
         assert!(!crate::native_bus::requests().is_pending(new));
     }
 
     #[test]
-    fn limit_note_only_for_a_full_list() {
-        assert_eq!(limit_note(picker::LIMIT), Some(picker::LIMIT_NOTE));
-        assert_eq!(limit_note(picker::LIMIT - 1), None);
-        assert_eq!(limit_note(0), None);
+    fn limit_note_only_for_cut_matches() {
+        assert_eq!(limit_note(true), Some(picker::LIMIT_NOTE));
+        assert_eq!(limit_note(false), None);
+        let found: Vec<i32> = (0..=picker::LIMIT as i32).collect();
+        assert_eq!(picker::first_matches(&found), (&found[..picker::LIMIT], true));
+        assert_eq!(picker::first_matches(&found[..picker::LIMIT]), (&found[..picker::LIMIT], false));
     }
 
     #[test]
@@ -444,7 +454,7 @@ mod tests {
         let mut native = Fake::default();
         let mut d = AddDialog::default();
         d.open("native-fail-test", "Add", "Hint");
-        assert_eq!(d.show_native(&mut native, &[]), vec![AddEvent::Closed]);
+        assert_eq!(d.show_native(&mut native, &[], false), vec![AddEvent::Closed]);
         assert!(!d.is_open());
     }
 }

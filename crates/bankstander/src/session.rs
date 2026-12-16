@@ -130,6 +130,15 @@ struct Step {
     counts: HashMap<Area, usize>,
 }
 
+/// What is unsaved, worked out once per revision.
+#[derive(Debug, Clone, Default)]
+struct Dirty {
+    /// See [`Session::dirty`].
+    files: Vec<FileKind>,
+    /// The preferences2 areas that differ from the file as read (see `prefs_areas`).
+    prefs_areas: Vec<Area>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub source: SaveTarget,
@@ -142,9 +151,9 @@ pub struct Session {
     /// lines and a missing final newline, so this (not `original`) is what "unchanged"
     /// means: an unedited file is never dirty and never written.
     baseline: HashMap<FileKind, Vec<u8>>,
-    /// [`Session::dirty`] as of this revision; emptied whenever the revision or a
-    /// baseline changes.
-    dirty: OnceLock<Vec<FileKind>>,
+    /// [`Session::dirty`] as of this revision; emptied whenever the revision, a
+    /// baseline or the counts change.
+    dirty: OnceLock<Dirty>,
     /// See [`Session::revision`].
     revision: u64,
     /// Files whose read failed (not "missing": su refused, say).
@@ -324,6 +333,8 @@ impl Session {
     /// Counts one edit in `area`; call it right after the change was made.
     pub fn note_edit(&mut self, area: Area) {
         *self.counts.entry(area).or_insert(0) += 1;
+        // An unencodable file is unsaved only once edited (see `dirty`).
+        self.dirty = OnceLock::new();
     }
 
     /// Edits not yet saved, over all areas; see `changes_by_area`.
@@ -332,14 +343,16 @@ impl Session {
     }
 
     /// Edits not yet saved, per area (non-zero areas only, in `Area::ALL` order). An area
-    /// whose file encodes to its loaded bytes counts 0: edited back is not an edit.
+    /// whose file encodes to its loaded bytes counts 0: edited back is not an edit. So does
+    /// a preferences2 area that is as read while the other one differs.
     pub fn changes_by_area(&self) -> Vec<(Area, usize)> {
-        let dirty = self.dirty();
+        let dirty = self.unsaved();
         Area::ALL
             .into_iter()
             .filter_map(|a| {
                 let n = self.counts.get(&a).copied().unwrap_or(0);
-                (n > 0 && dirty.contains(&a.file())).then_some((a, n))
+                let differs = dirty.files.contains(&a.file()) && (a.file() != FileKind::Preferences2 || dirty.prefs_areas.contains(&a));
+                (n > 0 && differs).then_some((a, n))
             })
             .collect()
     }
@@ -401,7 +414,7 @@ impl Session {
     /// mutates a model must go through `swaps_mut` / `swaps_alt_mut` / `prefs_mut`
     /// (which call this) or call this itself, since `dirty()` is worked out once per
     /// revision (it runs every frame).
-    pub fn mark_changed(&mut self, _kind: FileKind) {
+    pub fn mark_changed(&mut self) {
         self.bump();
     }
 
@@ -438,7 +451,7 @@ impl Session {
     }
 
     /// Applies a draft's edited bytes as unsaved edits (see `drafts`), counting one per
-    /// file (preferences2 as bank tags): each file's model
+    /// file (preferences2: one per area it differs in): each file's model
     /// becomes what its bytes parse to, marked changed, over the file read now. A locked
     /// file is never made an edit (it is never written), and bytes that don't parse are
     /// left out; their kinds are returned. The caller decides whether a missing file may
@@ -458,8 +471,15 @@ impl Session {
                 FileKind::Preferences2 => Prefs::parse(b).map(|p| self.prefs = Parsed::Ok(p)).is_ok(),
             };
             if ok {
-                self.mark_changed(kind);
-                self.note_edit(Area::of_file(kind));
+                self.mark_changed();
+                let as_read = || self.baseline.get(&kind).and_then(|b| Prefs::parse(b).ok());
+                let areas = match (kind, self.prefs.ok()) {
+                    (FileKind::Preferences2, Some(mine)) => as_read().map_or_else(|| vec![Area::of_file(kind)], |theirs| prefs_areas(mine, &theirs)),
+                    _ => vec![Area::of_file(kind)],
+                };
+                for a in areas {
+                    self.note_edit(a);
+                }
             } else {
                 bad.push(kind);
             }
@@ -568,19 +588,19 @@ impl Session {
 
     /// The entryswaps model for editing; marks it changed.
     pub fn swaps_mut(&mut self) -> Option<&mut SwapFile> {
-        self.mark_changed(FileKind::EntrySwaps);
+        self.mark_changed();
         self.swaps.ok_mut()
     }
 
     /// The entryswapsalt model for editing; marks it changed. Call only when editing.
     pub fn swaps_alt_mut(&mut self) -> Option<&mut SwapFile> {
-        self.mark_changed(FileKind::EntrySwapsAlt);
+        self.mark_changed();
         self.swaps_alt.ok_mut()
     }
 
     /// The preferences2 model for editing; marks it changed. Call only when editing.
     pub fn prefs_mut(&mut self) -> Option<&mut Prefs> {
-        self.mark_changed(FileKind::Preferences2);
+        self.mark_changed();
         self.prefs.ok_mut()
     }
 
@@ -603,21 +623,37 @@ impl Session {
     }
 
     /// The files with unsaved edits: parsed files that encode differently from the
-    /// baseline (or can't be encoded). Edited back to how it was opened, by hand or by
-    /// undo, a file is not unsaved. Worked out once per revision, so safe every frame.
+    /// baseline, or can't be encoded once edited (as read, such a file holds nothing of
+    /// the user's). Edited back to how it was opened, by hand or by undo, a file is not
+    /// unsaved. Worked out once per revision, so safe every frame.
     pub fn dirty(&self) -> Vec<FileKind> {
-        self.dirty
-            .get_or_init(|| {
-                FileKind::ALL
-                    .into_iter()
-                    .filter(|&k| match self.encoded(k) {
-                        Some(Ok(b)) => self.baseline.get(&k) != Some(&b),
-                        Some(Err(_)) => true,
-                        None => false,
-                    })
-                    .collect()
-            })
-            .clone()
+        self.unsaved().files.clone()
+    }
+
+    /// [`Self::dirty`] and the preferences2 areas that differ, as of this revision.
+    fn unsaved(&self) -> &Dirty {
+        self.dirty.get_or_init(|| {
+            let edited = |k: FileKind| self.counts.iter().any(|(a, n)| a.file() == k && *n > 0);
+            let files: Vec<FileKind> = FileKind::ALL
+                .into_iter()
+                .filter(|&k| match self.encoded(k) {
+                    Some(Ok(b)) => self.baseline.get(&k) != Some(&b),
+                    Some(Err(_)) => edited(k),
+                    None => false,
+                })
+                .collect();
+            let prefs_areas = if files.contains(&FileKind::Preferences2) {
+                let as_read = self.baseline.get(&FileKind::Preferences2).and_then(|b| Prefs::parse(b).ok());
+                match (self.prefs.ok(), as_read) {
+                    (Some(mine), Some(theirs)) => prefs_areas(mine, &theirs),
+                    // Unencodable or without a baseline: both may differ.
+                    _ => vec![Area::BankTags, Area::GroundItems],
+                }
+            } else {
+                Vec::new()
+            };
+            Dirty { files, prefs_areas }
+        })
     }
 
     /// The bytes to write: parsed and changed files only.
@@ -1003,7 +1039,7 @@ mod tests {
     fn marked_but_unchanged_file_is_not_written() {
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
-        s.mark_changed(FileKind::Preferences2);
+        s.mark_changed();
         assert!(s.dirty().is_empty(), "taken for editing but not changed: nothing unsaved");
         assert!(s.encode().unwrap().is_empty());
     }
@@ -1075,6 +1111,35 @@ mod tests {
         assert_eq!(Area::ShiftSwaps.label(), "Shift-click swaps");
     }
 
+    /// preferences2 holds two areas: one counts only while it differs from the file as
+    /// read, so a bank edit taken back by hand isn't "1 change" next to the ground item.
+    #[test]
+    fn prefs_area_counts_only_when_it_differs() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz ground");
+        let tag = s.prefs().ok().unwrap().clone();
+        s.prefs_mut().unwrap().set(osrs_sync::NAME_KEY, osrs_formats::Value::Str("Zz renamed".into()));
+        s.note_edit(Area::BankTags);
+        assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1), (Area::GroundItems, 1)]);
+        *s.prefs_mut().unwrap() = tag;
+        s.note_edit(Area::BankTags);
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)], "the bank tags are as read again");
+    }
+
+    /// A parsed file that can't be written back is unsaved only once it was edited: as
+    /// read (or only taken for editing) it holds nothing of the user's.
+    #[test]
+    fn unencodable_file_is_dirty_only_when_edited() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        s.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
+        assert!(s.encode().is_err(), "can't be written");
+        assert!(s.dirty().is_empty(), "not edited");
+        s.note_edit(Area::Swaps);
+        assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "edited");
+    }
+
     #[test]
     fn edit_back_to_baseline_counts_zero() {
         let (fs, l) = seeded(PREFS);
@@ -1100,6 +1165,7 @@ mod tests {
         assert_eq!(fresh.changes(), 0);
     }
 
+    /// One per file; preferences2 one per area it differs in.
     #[test]
     fn apply_edits_counts_one_per_file() {
         let (fs, l) = seeded(PREFS);
@@ -1109,7 +1175,7 @@ mod tests {
         let files = e.encode().unwrap();
         let mut s = Session::load(&fs, &l, game());
         s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice())));
-        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::BankTags, 1)]);
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::GroundItems, 1)]);
     }
 
     #[test]

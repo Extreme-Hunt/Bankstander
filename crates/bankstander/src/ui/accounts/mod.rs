@@ -107,6 +107,17 @@ impl FsMaker {
     }
 }
 
+/// A card's "Last saved 21:40 · backed up" for a save (its newest backup set) `at`, in
+/// zone `tz`: the time when it was today (as of `now`), else the day ("12 Dec").
+fn last_saved<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = at.with_timezone(tz);
+    let when = if at.date_naive() == now.with_timezone(tz).date_naive() { at.format("%H:%M") } else { at.format("%-d %b") };
+    format!("Last saved {when} · backed up")
+}
+
 /// The instant an operation runs at: backups are named in UTC, to the second, so the
 /// instant is too (a save's `at` finds its own backups again, see `restore_save`).
 fn now() -> chrono::DateTime<chrono::Utc> {
@@ -171,6 +182,9 @@ struct Accounts {
     copies: Vec<AccountId>,
     /// Accounts with backups the app can restore, in `osrs_backups/<key>/`.
     backups: Vec<AccountId>,
+    /// The time of each of their newest backup set: when it was last saved (every save
+    /// backs up first).
+    last_backup: HashMap<AccountId, chrono::DateTime<chrono::Utc>>,
     /// Accounts removed from the app (`removed-accounts.txt`), by place and then id. They
     /// are in none of the lists above.
     removed: Vec<AccountId>,
@@ -384,6 +398,8 @@ enum Job {
         copies: Vec<AccountId>,
         /// The accounts with backups to restore.
         backups: Vec<AccountId>,
+        /// The time of each one's newest backup set.
+        last_backup: Vec<(AccountId, chrono::DateTime<chrono::Utc>)>,
         /// The accounts removed from the app (left out of the lists above).
         removed: Vec<AccountId>,
         /// The removed accounts with a game folder on this side.
@@ -652,6 +668,13 @@ pub struct AccountsScreen {
     last_account: Option<AccountId>,
     /// The start's account read is still to come: it opens `last_account`.
     reopen_due: bool,
+    /// What the last "Remove from list" closed (the account and its open session's
+    /// files): its toast's Undo opens it again.
+    closed_by_remove: Option<(AccountId, SaveTarget, Layout)>,
+    /// That session while its Undo puts the account back.
+    reopen_when_back: Option<(AccountId, SaveTarget, Layout)>,
+    /// That session, its account back: opened once the accounts are read again.
+    open_after_read: Option<(AccountId, SaveTarget, Layout)>,
     /// Why the start opened nothing ("… is no longer here"), until something is opened.
     reopen_note: Option<String>,
     /// The app came back to the foreground while a job ran or a dialog was open: the disk
@@ -857,6 +880,9 @@ impl AccountsScreen {
             start_dir: None,
             last_account,
             reopen_due: false,
+            closed_by_remove: None,
+            reopen_when_back: None,
+            open_after_read: None,
             reopen_note: None,
             disk_check_due: false,
             toast_due: None,
@@ -1117,7 +1143,11 @@ impl AccountsScreen {
             ToastAction::ForceClose => self.force_close = true,
             ToastAction::RetrySave => self.save_now(ctx, ws),
             ToastAction::ShowResults => self.show_results(),
-            ToastAction::PutBack(a) => self.start_removal(ctx, ws, a, false, None),
+            ToastAction::PutBack(a) => {
+                // Undo: the session the remove closed opens again (Bring back doesn't).
+                self.reopen_when_back = self.closed_by_remove.take().filter(|(x, ..)| *x == a);
+                self.start_removal(ctx, ws, a, false, None)
+            }
             // The open session's: the app does it.
             ToastAction::Undo(_) => {}
         }
@@ -1286,6 +1316,7 @@ impl AccountsScreen {
                     rows: Vec::new(),
                     copies: Vec::new(),
                     backups: Vec::new(),
+                    last_backup: Vec::new(),
                     removed: Vec::new(),
                     removed_found: Vec::new(),
                     names: None,
@@ -1316,6 +1347,7 @@ impl AccountsScreen {
             let rows = osrs_sync::status_for(fs, &l, &found);
             let copies = if has_sync_dir { kept(osrs_sync::accounts_with_copies(fs, &l)) } else { Vec::new() };
             let backups = if has_sync_dir { kept(osrs_sync::accounts_with_backups(fs, &l)) } else { Vec::new() };
+            let last_backup = backups.iter().filter_map(|a| Some((a.clone(), osrs_sync::list_backups(fs, &l, a).first()?.at))).collect();
             let mut removed: Vec<AccountId> = removed_set.iter().cloned().collect();
             removed.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
             let names = names.then(|| {
@@ -1330,7 +1362,7 @@ impl AccountsScreen {
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
             let running = matches!(fs.game_running(), Ok(true));
             let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep, problems, running, pc_client }
+            Job::Status { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client }
         });
     }
 
@@ -1839,7 +1871,7 @@ impl AccountsScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep, problems, running, pc_client } => {
+            Job::Status { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client } => {
                 self.no_root = !root;
                 self.game_running = running;
                 self.pc_client = pc_client;
@@ -1848,6 +1880,7 @@ impl AccountsScreen {
                 self.accounts.found = found;
                 self.accounts.copies = copies;
                 self.accounts.backups = backups;
+                self.accounts.last_backup = last_backup.into_iter().collect();
                 self.accounts.removed = removed;
                 self.accounts.removed_found = removed_found;
                 self.accounts.problems = problems;
@@ -1859,6 +1892,11 @@ impl AccountsScreen {
                 refresh = false;
                 if std::mem::take(&mut self.reopen_due) {
                     self.reopen_last(ctx, ws, root);
+                }
+                if let Some((a, target, l)) = self.open_after_read.take() {
+                    if ws.is_none() && self.accounts.all().contains(&a) {
+                        self.run(ctx, ws, Action::Open(target, l));
+                    }
                 }
             }
             Job::Ran(mut run, reread) => {
@@ -2051,8 +2089,15 @@ impl AccountsScreen {
                 // A clean open session on a removed account is closed; one edited
                 // meanwhile keeps its edits.
                 if removed && Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
-                    *ws = None;
+                    let w = ws.take().expect("open");
+                    self.closed_by_remove = Some((a.clone(), w.session.source, w.layout));
                     out.opened = true;
+                }
+                // Put back by the toast's Undo: the session the remove closed opens again
+                // once the read below lists the account.
+                let back = self.reopen_when_back.take().filter(|(x, ..)| *x == a);
+                if !removed && run.result.as_ref().is_ok_and(|r| r.op_failures() == 0) {
+                    self.open_after_read = back;
                 }
                 // Removed without asking: it can be put back at once.
                 if removed {
@@ -2348,7 +2393,8 @@ impl AccountsScreen {
         let open = Self::live_for(ws, a);
         let found = self.accounts.found.contains(a);
         let status = self.card_status(a, open, found);
-        let more = self.more_entries(found);
+        let saved = self.accounts.last_backup.get(a).map(|&at| last_saved(at, chrono::Utc::now(), &chrono::Local));
+        let more = self.more_entries(found, self.accounts.backups.contains(a));
         let mut picked = None;
         let builder = egui::UiBuilder::new().id_salt(("account-card", a.key())).sense(if found { egui::Sense::click() } else { egui::Sense::hover() });
         let card = ui.scope_builder(builder, |ui| {
@@ -2385,6 +2431,9 @@ impl AccountsScreen {
                     if let Some((line, color)) = status {
                         ui.add(egui::Label::new(RichText::new(line).color(color)).selectable(false).wrap());
                     }
+                    if let Some(line) = saved {
+                        ui.add(egui::Label::new(RichText::new(line).small().color(theme::MUTED)).selectable(false).wrap());
+                    }
                 });
         });
         let card = card.response;
@@ -2398,13 +2447,15 @@ impl AccountsScreen {
     }
 
     /// The ⋯ entries of `a`'s card, with what each does: Copy settings only from an
-    /// account with its game folder here; Delete last, in red.
-    fn more_entries(&self, found: bool) -> Vec<(More, widgets::MenuEntry)> {
+    /// account with its game folder here; Backups only when it has some; Delete last, in red.
+    fn more_entries(&self, found: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
         if found {
             v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts…", None)));
         }
-        v.push((More::Backups, widgets::MenuEntry::new("Backups…", None)));
+        if has_backups {
+            v.push((More::Backups, widgets::MenuEntry::new("Backups…", None)));
+        }
         v.push((More::Remove, widgets::MenuEntry::new("Remove from list", None)));
         v.push((More::Delete, widgets::MenuEntry::danger("Delete…")));
         v
@@ -2793,5 +2844,23 @@ impl AccountsScreen {
     /// Scrolls the results into view on the next frame, as a finished run does.
     pub(crate) fn scroll_to_results_for_test(&mut self) {
         self.show_result = true;
+    }
+}
+
+#[cfg(test)]
+mod last_saved_tests {
+    use super::last_saved;
+    use chrono::{FixedOffset, TimeZone, Utc};
+
+    /// Today's save by its local time, another day's by the day.
+    #[test]
+    fn last_saved_says_the_time_today_and_the_day_before() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 16, 22, 30, 0).unwrap();
+        assert_eq!(last_saved(Utc.with_ymd_and_hms(2026, 12, 16, 20, 40, 0).unwrap(), now, &cet), "Last saved 21:40 · backed up");
+        assert_eq!(last_saved(Utc.with_ymd_and_hms(2026, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last saved 12 Dec · backed up");
+        // Today in the zone, not in UTC: 23:30 local on the 16th is the 17th's 00:30 there.
+        let late = Utc.with_ymd_and_hms(2026, 12, 16, 23, 30, 0).unwrap();
+        assert_eq!(last_saved(Utc.with_ymd_and_hms(2026, 12, 16, 22, 50, 0).unwrap(), late, &cet), "Last saved 16 Dec · backed up");
     }
 }

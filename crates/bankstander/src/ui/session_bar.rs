@@ -27,6 +27,8 @@ pub(crate) struct Bar<'a> {
     pub blocker: Option<&'a str>,
     /// There is an edit to undo: Undo shows.
     pub undo: bool,
+    /// A job runs: Undo is disabled, as Save is.
+    pub busy: bool,
 }
 
 /// "● 1 change", "● 3 changes".
@@ -74,7 +76,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         if b.changes > 0 && ui.add(unsaved_pill(ui.is_enabled(), b.changes, h)).clicked() {
             tap = Some(BarTap::Changes);
         }
-        if b.undo && widgets::undo_button(ui, "Undo").clicked() {
+        if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
             tap = Some(BarTap::Undo);
         }
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
@@ -217,6 +219,8 @@ struct Shown {
 #[derive(Default)]
 pub(crate) struct Toasts {
     shown: Vec<Shown>,
+    /// The time of the last frame [`Toasts::ui`] ran in.
+    last: Option<f64>,
 }
 
 impl Toasts {
@@ -236,9 +240,18 @@ impl Toasts {
     }
 
     /// Shows the toasts; the action whose button was pressed (that toast goes). While a
-    /// dialog is open a toast's action button does nothing (the toast stays).
+    /// dialog is open (call this after the dialogs) they are not drawn and their time
+    /// stands still: they come back as they were when it closes.
     pub(crate) fn ui(&mut self, ctx: &egui::Context) -> Option<ToastAction> {
         let now = ctx.input(|i| i.time);
+        let since_last = now - self.last.replace(now).unwrap_or(now);
+        if widgets::modal_this_frame(ctx) {
+            // A toast not shown yet starts its time when it first is.
+            for since in self.shown.iter_mut().filter_map(|s| s.since.as_mut()) {
+                *since += since_last;
+            }
+            return None;
+        }
         for s in &mut self.shown {
             s.since.get_or_insert(now);
         }
@@ -309,9 +322,6 @@ impl Toasts {
                 }
             });
         let (i, action) = pressed?;
-        if action.is_some() && ctx.memory(|m| m.top_modal_layer().is_some()) {
-            return None;
-        }
         self.shown.remove(i);
         action
     }
@@ -343,6 +353,41 @@ mod tests {
         t.push(toast("failed 3", ToastKind::Failed));
         t.push(toast("failed 4", ToastKind::Failed));
         assert_eq!(texts(&t), ["failed 2", "failed 3", "failed 4"], "all Failed: the oldest goes");
+    }
+
+    /// While a dialog is open the toasts are not drawn and their time stands still: a
+    /// 4 s toast shown for 1 s, then under a dialog for 10 s, is back for 3 s more.
+    #[test]
+    fn toasts_hidden_under_modal() {
+        let ctx = egui::Context::default();
+        let mut t = Toasts::default();
+        let frame = |t: &mut Toasts, time: f64, modal: bool| {
+            let raw = egui::RawInput { time: Some(time), ..Default::default() };
+            let _ = ctx.run_ui(raw, |ui| {
+                if modal {
+                    widgets::modal(ui.ctx(), Id::new("toasts-hidden-test"), false, |ui, _| ui.label("A dialog"));
+                }
+                t.ui(ui.ctx());
+            });
+            // Drawn this frame (the frame just ended is now the "last").
+            ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, Id::new("toasts"))))
+        };
+        t.push(toast("Saved", ToastKind::Ok));
+        assert!(frame(&mut t, 0.0, false), "shown");
+        frame(&mut t, 1.0, false);
+        for s in 2..=11 {
+            assert!(!frame(&mut t, s as f64, true), "hidden under the dialog at {s} s");
+        }
+        t.push(toast("Pushed under it", ToastKind::Ok));
+        frame(&mut t, 12.0, true);
+        assert!(frame(&mut t, 13.0, false), "back once it closed");
+        assert_eq!(texts(&t), ["Saved", "Pushed under it"], "neither ran out under the dialog");
+        frame(&mut t, 15.5, false);
+        assert_eq!(texts(&t), ["Pushed under it"], "the first ran out 3 s after it came back");
+        frame(&mut t, 16.9, false);
+        assert_eq!(texts(&t), ["Pushed under it"], "the second's 4 s began when it was first drawn");
+        frame(&mut t, 17.1, false);
+        assert!(texts(&t).is_empty());
     }
 
     /// A new snack replaces an older one; other toasts stay.

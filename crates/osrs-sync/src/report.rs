@@ -68,7 +68,7 @@ impl Subject {
     /// `label` (the editor: `Test Main · u0`; logs and tests: the account key), paths
     /// relative to `base` (the sync folder, see [`rel_to`]):
     /// - a pull: `Test Main · u0: entryswaps.dat -> current/<key>/` (the folder of its copy);
-    /// - a push: `Test Main · u0 copy -> Test Alt · u10: entryswaps.dat`, with
+    /// - a push: `Test Main · u0's settings -> Test Alt · u10: entryswaps.dat`, with
     ///   ` (new file)` when the game folder didn't have it;
     /// - a skip: `Test Alt · u10: no entryswapsalt.dat (skipped)`;
     /// - any other copy `<source> -> <target>`.
@@ -78,7 +78,7 @@ impl Subject {
                 let dir = path.parent().map(|d| format!("{}/", rel_to(base, d))).unwrap_or_default();
                 format!("{}: {name} -> {dir}", label(account))
             }
-            (End::Copy { account, .. }, to @ End::Game { .. }) => format!("{} copy -> {}", label(account), end_text(to, base, label)),
+            (End::Copy { account, .. }, to @ End::Game { .. }) => format!("{}'s settings -> {}", label(account), end_text(to, base, label)),
             _ => format!("{} -> {}", end_text(from, base, label), end_text(to, base, label)),
         };
         match self {
