@@ -58,6 +58,9 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
     a.session_changed();
     a.db = bank_db();
     a.ctl.set_phone_for_test();
+    // The phone keeps the system's density (no Interface size): its desktop stand-in, a
+    // window up to 2400 physical px wide in landscape, stays at 100 %.
+    a.labels.ui_scale = Some(100);
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_251_505);
     // Four accounts, two per profile, with long names.
     let four = super::accounts_tests::four();

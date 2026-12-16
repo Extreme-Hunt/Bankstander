@@ -182,40 +182,41 @@ pub const NOTO_CAP_EM: f32 = 0.714;
 /// are 8 pixels tall, Plain 12's and Bold 12's 10.
 pub const RS_CAP_PLAIN11: f32 = 8.0;
 pub const RS_CAP_12: f32 = 10.0;
-/// How far a RuneScape face's capitals may stand under its role's Noto Sans capitals:
-/// at the desktop's 1 px per point the next whole pixel scale up would double the text.
-pub const RS_CAP_SLACK: f32 = 0.85;
+/// How far a RuneScape face's capitals may stand from its role's Noto Sans capitals,
+/// either way (a share of Noto's).
+pub const RS_CAP_TOLERANCE: f32 = 0.15;
 
-/// The pixel scale (physical pixels per font pixel, whole: 1, 2, 3...) of a RuneScape
-/// face whose capitals are `cap` font pixels tall, for a role of `target_pt` (its Noto
-/// Sans size) on a screen of `native_ppp`: the smallest whose capitals stand at least
-/// [`RS_CAP_SLACK`] of Noto Sans's at that size. A pixel face at Noto's point size looks
-/// far smaller (Plain 11's capitals are half its em, Noto's 0.71 of its), so the faces
-/// are sized by their capitals, not their em.
-fn rs_scale(target_pt: f32, cap: f32, native_ppp: f32) -> f32 {
-    let want = RS_CAP_SLACK * target_pt * native_ppp * NOTO_CAP_EM;
-    (want / cap - 1e-3).ceil().max(1.0)
-}
-
-/// The point size of a RuneScape face at pixel scale `k`: its 16-unit em (one unit = one
-/// bitmap pixel) is `16 * k` physical pixels, so every edge lands on a pixel.
-fn rs_em_pt(k: f32, native_ppp: f32) -> f32 {
-    RS_EM_UNITS * k / native_ppp
+/// The capital height (physical px) a RuneScape face whose capitals are `cap` font
+/// pixels tall takes for a role whose Noto Sans capitals are `noto` px, kept within
+/// `lo..=hi` (the roles around it): the whole pixel scale (crisp: every edge on a
+/// pixel) whose capitals are nearest Noto's, among those within [`RS_CAP_TOLERANCE`] of
+/// them and within `lo..=hi`; when there is none (a pixel scale is too coarse at some
+/// screen scales, like 1.25 px per point), exactly Noto's capitals (kept within
+/// `lo..=hi`), a little soft. A pixel face at Noto's point size looks far smaller
+/// (Plain 11's capitals are half its em, Noto's 0.71 of its), so the faces are sized by
+/// their capitals, not their em.
+fn rs_cap_px(noto: f32, cap: f32, lo: f32, hi: f32) -> f32 {
+    let (min, max) = ((noto * (1.0 - RS_CAP_TOLERANCE)).max(lo), (noto * (1.0 + RS_CAP_TOLERANCE)).min(hi));
+    let k_max = (max / cap + 1e-4).floor() as u32;
+    let crisp = (1..=k_max).map(|k| k as f32 * cap).filter(|&c| c >= min - 1e-4 && c <= max + 1e-4);
+    crisp.min_by(|a, b| (a / noto).ln().abs().total_cmp(&(b / noto).ln().abs())).unwrap_or_else(|| noto.clamp(lo, hi))
 }
 
 /// The RuneScape faces' point size for each role, on a screen of `native_ppp` physical
-/// pixels per point before Interface size: each role's capitals match its Noto Sans
-/// capitals ([`rs_scale`]), then the order of the roles is kept: labels and buttons at
-/// least body, titles above labels, meta text and overlays never above body.
+/// pixels per point before Interface size: each role's capitals within 15 % of its Noto
+/// Sans capitals, crisp where a whole pixel scale is within that ([`rs_cap_px`]), and in
+/// the roles' order: labels at least body, titles above labels (their 15 % bands never
+/// meet), meta text, monospace and overlays never above body, overlays never above meta
+/// text.
 ///
-/// On the desktop (1 px per point) titles are 32 pt and every other role 16 pt; on the
-/// phone (x2.625) titles 24.4 pt and every other role 18.3 pt (Plain 11's capitals 24 px,
-/// Plain 12's and Bold 12's 30 px, titles 40 px; Noto Sans's are 22 to 41 px).
+/// On the desktop (1 px per point) every role is 16 pt but titles, 25.1 pt (no crisp size
+/// is within 15 % of Noto's 22 pt capitals there); on the phone (x2.625) titles 24.4 pt,
+/// monospace 14.8 pt (not crisp) and every other role 18.3 pt.
 ///
 /// Interface size is not in `native_ppp`: it scales these sizes by exactly its factor
-/// (egui's zoom), so the text stays crisp at 100 % and 200 % and is a little soft at
-/// 125 % and 150 %. The sizes change with `native_ppp`, so they are recomputed when it
-/// changes.
+/// (egui's zoom), so the crisp ones stay crisp at 100 % and 200 % and are a little soft
+/// at 125 % and 150 %. The sizes change with `native_ppp`, so they are recomputed when
+/// it changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RsSizes {
     pub title: f32,
@@ -227,16 +228,30 @@ pub struct RsSizes {
 }
 
 pub fn rs_sizes(native_ppp: f32) -> RsSizes {
-    let k = |target, cap| rs_scale(target, cap, native_ppp);
-    let body = k(BODY_SIZE, RS_CAP_12);
-    let label = k(LABEL_SIZE, RS_CAP_12).max(body);
-    let title = k(TITLE_SIZE, RS_CAP_12).max(label + 1.0);
-    // Plain 11 at most as tall as body's Plain 12.
-    let small = k(SMALL_SIZE, RS_CAP_PLAIN11).min((body * RS_CAP_12 / RS_CAP_PLAIN11).floor());
-    let overlay = k(OVERLAY_SIZE, RS_CAP_PLAIN11).min(small);
-    let mono = k(SMALL_SIZE, RS_CAP_12).min(body);
-    let pt = |k| rs_em_pt(k, native_ppp);
-    RsSizes { title: pt(title), label: pt(label), body: pt(body), mono: pt(mono), small: pt(small), overlay: pt(overlay) }
+    let noto = |pt: f32| pt * native_ppp * NOTO_CAP_EM;
+    let inf = f32::INFINITY;
+    let body = rs_cap_px(noto(BODY_SIZE), RS_CAP_12, 0.0, inf);
+    let label = rs_cap_px(noto(LABEL_SIZE), RS_CAP_12, body, inf);
+    let title = rs_cap_px(noto(TITLE_SIZE), RS_CAP_12, label, inf);
+    let mono = rs_cap_px(noto(SMALL_SIZE), RS_CAP_12, 0.0, body);
+    let small = rs_cap_px(noto(SMALL_SIZE), RS_CAP_PLAIN11, 0.0, body);
+    let overlay = rs_cap_px(noto(OVERLAY_SIZE), RS_CAP_PLAIN11, 0.0, small);
+    // Capitals of `cap_px` physical px in a face whose capitals are `cap` of its 16 units.
+    let pt = |cap_px: f32, cap: f32| cap_px * RS_EM_UNITS / (cap * native_ppp);
+    RsSizes {
+        title: pt(title, RS_CAP_12),
+        label: pt(label, RS_CAP_12),
+        body: pt(body, RS_CAP_12),
+        mono: pt(mono, RS_CAP_12),
+        small: pt(small, RS_CAP_PLAIN11),
+        overlay: pt(overlay, RS_CAP_PLAIN11),
+    }
+}
+
+/// The point size of a RuneScape face at pixel scale `k`: its 16-unit em (one unit = one
+/// bitmap pixel) is `16 * k` physical pixels, so every edge lands on a pixel.
+fn rs_em_pt(k: f32, native_ppp: f32) -> f32 {
+    RS_EM_UNITS * k / native_ppp
 }
 
 /// Item-slot labels (herb labels), as RuneLite's Item Identification draws them: the
@@ -631,19 +646,6 @@ mod tests {
         }
     }
 
-    /// The RuneScape faces' sizes, pinned: on the desktop (1 px per point), at 2 px per
-    /// point and on the phone (x2.625), in physical pixels per em.
-    #[test]
-    fn rs_sizes_are_pinned() {
-        let px = |ppp: f32| {
-            let s = rs_sizes(ppp);
-            [s.title, s.label, s.body, s.mono, s.small, s.overlay].map(|pt| (pt * ppp).round())
-        };
-        assert_eq!(px(1.0), [32.0, 16.0, 16.0, 16.0, 16.0, 16.0]);
-        assert_eq!(px(2.0), [48.0, 32.0, 32.0, 32.0, 32.0, 32.0]);
-        assert_eq!(px(2.625), [64.0, 48.0, 48.0, 48.0, 48.0, 48.0]);
-    }
-
     /// The cap heights the sizes are picked by are the fonts' own: Noto Sans's always
     /// (bundled), the RuneScape faces' when `BANKSTANDER_FONTS` has them built (the test
     /// face stands in elsewhere, sized by these numbers).
@@ -686,29 +688,57 @@ mod tests {
     /// Bug: on the phone the meta text, the navigation and the overlays were Plain 11
     /// at 12.2 pt, capitals 16 px tall against Noto Sans's 24: far smaller in RuneScape
     /// than in Noto Sans. Every role's capitals in its RuneScape face now stand within
-    /// 15 % of (or above) its Noto Sans capitals, at every scale the app meets, while
-    /// staying crisp and keeping the roles' order (title > label >= body >= small >=
-    /// overlay).
+    /// 15 % of its Noto Sans capitals, either way, at every scale (whole and fractional
+    /// pixels per point); crisp (a whole pixel scale) wherever a crisp size is within
+    /// that, else exactly Noto's capitals; and the roles keep their order (title > label
+    /// >= body >= small >= overlay).
     #[test]
     fn rs_capitals_match_noto_sans_per_role() {
-        for ppp in [1.0, 1.25, 1.5, 2.0, 2.625, 2.75, 3.0, 3.5] {
+        let named = [1.0, 1.04, 1.1, 1.25, 1.5, 2.0, 2.625, 2.75, 3.0, 3.5];
+        let sweep = (100..=350).map(|p| p as f32 / 100.0);
+        for ppp in named.into_iter().chain(sweep) {
             let rs = text_styles(&built(), FontChoice::RuneScape, ppp);
             let noto = text_styles(&built(), FontChoice::NotoSans, ppp);
             let cap = |style: &TextStyle| {
                 let (_, _, face_cap) = roles().into_iter().find(|(s, _, _)| s == style).unwrap();
                 rs[style].size * ppp * face_cap / RS_EM_UNITS
             };
-            for (style, pt, _) in roles() {
+            for (style, pt, face_cap) in roles() {
                 assert_eq!(noto[&style].size, pt, "{style:?}: Noto Sans as it is");
-                let (rs_cap, noto_cap) = (cap(&style), pt * ppp * NOTO_CAP_EM);
-                assert!(rs_cap >= 0.85 * noto_cap, "{style:?} at {ppp}: RuneScape capitals {rs_cap} px, Noto Sans {noto_cap} px");
+                let noto_cap = pt * ppp * NOTO_CAP_EM;
+                let ratio = cap(&style) / noto_cap;
+                assert!((0.85 - 1e-4..=1.15 + 1e-4).contains(&ratio), "{style:?} at {ppp}: RuneScape capitals {} px, Noto Sans {noto_cap} px", cap(&style));
+                // The roles' order bounds it by its neighbours' capitals.
+                let (lo, hi) = match &style {
+                    TextStyle::Heading => (cap(&label_style()), f32::INFINITY),
+                    TextStyle::Small | TextStyle::Monospace => (0.0, cap(&TextStyle::Body)),
+                    s if *s == label_style() => (cap(&TextStyle::Body), f32::INFINITY),
+                    s if *s == overlay_style() => (0.0, cap(&TextStyle::Small)),
+                    _ => (0.0, f32::INFINITY),
+                };
+                let crisp_fits = (1..=8).map(|k| k as f32 * face_cap).any(|c| (0.85..=1.15).contains(&(c / noto_cap)) && c >= lo - 1e-3 && c <= hi + 1e-3);
                 let em_px = rs[&style].size * ppp / RS_EM_UNITS;
-                assert!((em_px - em_px.round()).abs() < 1e-4 && em_px >= 1.0, "{style:?} at {ppp}: crisp, {em_px} px per font pixel");
+                let crisp = (em_px - em_px.round()).abs() < 1e-3;
+                if crisp_fits {
+                    assert!(crisp, "{style:?} at {ppp}: a crisp size is within 15 %, {em_px} px per font pixel");
+                }
             }
             let (title, label, body, button, small, overlay) =
                 (cap(&TextStyle::Heading), cap(&label_style()), cap(&TextStyle::Body), cap(&TextStyle::Button), cap(&TextStyle::Small), cap(&overlay_style()));
-            assert!(title > label && label >= body && label >= button && body >= small && small >= overlay, "{ppp}: {title} {label} {body} {small} {overlay}");
+            // At or above, to float rounding (an equal cap round-trips through points).
+            let ge = |a: f32, b: f32| a >= b - 1e-3;
+            assert!(title > label && ge(label, body) && ge(label, button) && ge(body, small) && ge(small, overlay), "{ppp}: {title} {label} {body} {small} {overlay}");
+            assert!(ge(body, cap(&TextStyle::Monospace)), "{ppp}: monospace never above body");
         }
+        // The phone and the desktop: every role crisp but monospace (phone) and the
+        // title (desktop), which have no crisp size within 15 %.
+        let em = |ppp: f32| {
+            let s = rs_sizes(ppp);
+            [s.title, s.label, s.body, s.mono, s.small, s.overlay].map(|pt| (pt * ppp * 100.0).round() / 100.0)
+        };
+        assert_eq!(em(2.625), [64.0, 48.0, 48.0, 38.98, 48.0, 48.0]);
+        assert_eq!(em(1.0), [25.13, 16.0, 16.0, 16.0, 16.0, 16.0]);
+        assert_eq!(em(2.0), [48.0, 32.0, 32.0, 32.0, 32.0, 32.0]);
     }
 
     #[test]

@@ -1690,7 +1690,12 @@ fn interface_size_scales_text_by_its_factor() {
                 // egui snaps each line's ascent and height to whole pixels: up to 1.5 px.
                 assert!((now - base[i] * z).abs() <= 1.5, "{choice:?} {r:?} at {z}: {now} px, {} at 100 %", base[i]);
                 assert_eq!(r.resolve(&h.ctx.global_style()).size, sizes[i], "{choice:?} {r:?}: the same points at {z}");
-                if choice == theme::FontChoice::RuneScape && z == 2.0 {
+                // A role crisp at 100 % (a whole pixel scale) is crisp at 200 % too.
+                let crisp_at_100 = {
+                    let px = sizes[i] / theme::RS_EM_UNITS;
+                    (px - px.round()).abs() < 1e-3
+                };
+                if choice == theme::FontChoice::RuneScape && z == 2.0 && crisp_at_100 {
                     let px = sizes[i] * h.ctx.pixels_per_point() / theme::RS_EM_UNITS;
                     assert!((px - px.round()).abs() < 1e-3, "{r:?}: crisp at 200 %");
                 }
@@ -1702,14 +1707,15 @@ fn interface_size_scales_text_by_its_factor() {
 /// The text sizes at Interface size 100 % (and on the phone) are pinned: each role's
 /// point size in each font, on the desktop (1 px per point) and on the phone (x2.625).
 /// The RuneScape faces' capitals match Noto Sans's per role (`theme::rs_sizes`): on the
-/// desktop titles are 32 pt, the rest 16 pt; on the phone titles 24.4 pt, the rest
-/// 18.3 pt (Plain 11 there was 12.2 pt, far smaller than Noto Sans).
+/// desktop titles are 25.1 pt (Noto's capitals exactly: no crisp size is within 15 %),
+/// the rest 16 pt; on the phone titles 24.4 pt, the rest 18.3 pt (Plain 11 there was
+/// 12.2 pt, far smaller than Noto Sans).
 #[test]
 fn base_text_sizes_are_pinned() {
     let roles = [egui::TextStyle::Heading, theme::label_style(), theme::game_style(), egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small, theme::overlay_style()];
     let phone_rs = 48.0 / 2.625;
     let cases = [
-        (theme::FontChoice::RuneScape, 1.0, [32.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0]),
+        (theme::FontChoice::RuneScape, 1.0, [22.0 * theme::NOTO_CAP_EM * 16.0 / 10.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0]),
         (theme::FontChoice::RuneScape, 2.625, [64.0 / 2.625, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs]),
         (theme::FontChoice::NotoSans, 1.0, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
         (theme::FontChoice::NotoSans, 2.625, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
@@ -1771,6 +1777,45 @@ fn resizing_across_the_wide_threshold_keeps_the_zoom() {
             steps += 1;
             assert!(steps < 10, "{tag}: still repainting after {steps} frames: {:?}", h.ctx.repaint_causes());
         }
+    }
+}
+
+/// The size never picked comes from the monitor when it is known: a 2560 px monitor
+/// gives 125 % from the first frames, though the window opens small (restored, or the
+/// first frame before it is maximized), and it stays when the window grows.
+#[test]
+fn default_size_follows_the_monitor_not_the_first_window() {
+    let mut h = bank_tests::bank_harness("default-from-monitor", vec2(1000.0, 720.0));
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(2560.0, 1080.0));
+    h.run_steps(4);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "a 2560 px monitor");
+    let z = h.ctx.zoom_factor();
+    h.set_size(vec2(2560.0 / z, 1080.0 / z));
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "kept");
+    // A 1920 px monitor: 100 %, also with a wide window.
+    let mut h = bank_tests::bank_harness("default-from-small-monitor", vec2(2400.0, 1000.0));
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(1920.0, 1080.0));
+    h.run_steps(4);
+    assert_eq!(h.ctx.zoom_factor(), 1.0, "a 1920 px monitor");
+}
+
+/// With no monitor size known, the size never picked waits until the window's width has
+/// held for a frame: a window that opens small and is maximized on its second frame (as
+/// a restored maximized window can) gets the wide default, kept from then on.
+#[test]
+fn default_size_without_a_monitor_waits_for_a_stable_width() {
+    let mut h = bank_tests::bank_harness("default-stable-width", vec2(1000.0, 720.0));
+    assert!(h.input().viewports.get(&egui::ViewportId::ROOT).is_none_or(|v| v.monitor_size.is_none()));
+    h.step(); // the first frame, at the restored size
+    h.set_size(vec2(2560.0, 1080.0));
+    h.run_steps(4);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "decided on the settled width");
+    for w in [2000.0, 1500.0, 2560.0] {
+        let z = h.ctx.zoom_factor();
+        h.set_size(vec2(w / z, 1080.0 / z));
+        h.run_steps(2);
+        assert_eq!(h.ctx.zoom_factor(), 1.25, "never changed by resizing: {w}");
     }
 }
 
@@ -1969,8 +2014,10 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
 }
 
 /// Review PNGs for the font fixes (`.superpowers/sdd/2026-12-16-followups/`, git-ignored):
-/// Settings and the bank (herb labels at their medium length) on the phone, in each font
-/// ("-rs" needs `BANKSTANDER_FONTS`), named `<screen>-412x915-<font><OSRS_SHOT_SUFFIX>.png`.
+/// the bank (herb labels at their medium length), Settings and Swaps on the phone
+/// (412x915 at x2.625) and on a 1920x1080 desktop at 1.25 px per point (Windows 125 %,
+/// where no crisp size is within 15 % for some roles), in each font ("-rs" needs
+/// `BANKSTANDER_FONTS`), named `<screen>-<size><font><OSRS_SHOT_SUFFIX>.png`.
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn fontfix_screenshots() {
@@ -1981,8 +2028,9 @@ fn fontfix_screenshots() {
     if std::env::var_os("BANKSTANDER_FONTS").is_some() {
         fonts.insert(0, (theme::FontChoice::RuneScape, "-rs"));
     }
-    for (choice, font) in fonts {
-        let mut h = shot_at(&format!("fontfix{font}"), PHONE, 2.625);
+    let screens = [(PHONE, 2.625, "412x915"), ((1536.0, 864.0), 1.25, "1920x1080-ppp125")];
+    for ((choice, font), (size, ppp, name)) in fonts.into_iter().flat_map(|f| screens.map(move |s| (f, s))) {
+        let mut h = shot_at(&format!("fontfix-{name}{font}"), size, ppp);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
         a.labels.font = choice;
@@ -1993,7 +2041,7 @@ fn fontfix_screenshots() {
         let shot = |h: &mut AppHarness, what: &str| {
             h.remove_cursor();
             h.run_steps(3);
-            let path = dir.join(format!("{what}-412x915{font}{suffix}.png"));
+            let path = dir.join(format!("{what}-{name}{font}{suffix}.png"));
             h.render().expect("wgpu render").save(&path).unwrap();
             eprintln!("wrote {}", path.display());
         };
@@ -2002,6 +2050,8 @@ fn fontfix_screenshots() {
         shot(&mut h, "bank");
         screen_tab(&mut h, "Settings", Screen::Settings);
         shot(&mut h, "settings");
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        shot(&mut h, "swaps");
     }
 }
 

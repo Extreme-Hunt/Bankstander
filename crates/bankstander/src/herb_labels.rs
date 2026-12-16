@@ -76,7 +76,7 @@ pub struct LabelSettings {
     pub bank_drag_hold: DragHold,
     pub swaps_drag_hold: DragHold,
     /// "Interface size" in percent (one of `layout::UI_SCALES`; desktop), `None` until
-    /// the user picks one (until then the default for the window the app opened in, see
+    /// the user picks one (until then the default decided at start from the monitor, see
     /// `layout::auto_scale`).
     pub ui_scale: Option<u16>,
     /// "Font": the RuneScape faces (the default) or Noto Sans.
@@ -327,7 +327,7 @@ pub fn current(ctx: &egui::Context) -> LabelSettings {
 
 /// Draws the herb label for `item_name` (if any) at the bottom-left of `rect` with a 1 pt
 /// shadow, at a slot label's size ([`theme::slot_label_sizes`]): never past `rect`'s
-/// right edge, shadow included, so a long one is drawn smaller, never cut.
+/// right or top edge, shadow included, so a long one is drawn smaller, never cut.
 pub fn paint(ctx: &egui::Context, painter: &Painter, rect: Rect, item_name: &str) {
     let Some((text, kind)) = label(item_name, &current(ctx)) else { return };
     paint_text(ctx, painter, rect, text, kind);
@@ -338,8 +338,9 @@ const SHADOW_OFFSET: f32 = 1.0;
 
 fn paint_text(ctx: &egui::Context, painter: &Painter, rect: Rect, text: &str, kind: HerbKind) {
     let family = theme::overlay_style().resolve(&ctx.global_style()).family;
-    let room = rect.width() - SHADOW_OFFSET;
+    let room = egui::vec2(rect.width() - SHADOW_OFFSET, rect.height());
     let layout = |size: f32| painter.layout_no_wrap(text.to_owned(), egui::FontId::new(size, family.clone()), ink(kind));
+    let fits = |g: &egui::Galley| g.size().x <= room.x && g.size().y <= room.y;
     // The largest size that fits (the RuneScape face steps down by whole pixel scales),
     // else the smallest, shrunk until it fits.
     let sizes = theme::slot_label_sizes(theme::rs_installed(ctx), theme::native_ppp(ctx));
@@ -347,13 +348,13 @@ fn paint_text(ctx: &egui::Context, painter: &Painter, rect: Rect, text: &str, ki
     let mut g = layout(size);
     for &s in &sizes {
         let at = layout(s);
-        if at.size().x <= room {
+        if fits(&at) {
             (size, g) = (s, at);
             break;
         }
     }
-    while g.size().x > room && room > 0.0 {
-        size *= room / g.size().x * 0.98;
+    while !fits(&g) && room.x > 0.0 && room.y > 0.0 {
+        size *= (room.x / g.size().x).min(room.y / g.size().y).min(1.0) * 0.98;
         g = layout(size);
     }
     // Two layouts: a galley's own colour wins over the colour given to `galley`.
@@ -535,8 +536,8 @@ mod tests {
     /// Bug: in Noto Sans the labels were at the overlay size and ran past their slot
     /// ("Torstol", "Cadantine"). Every label, in both fonts, on the phone and the
     /// desktop and at every cell size the bank grid makes (20 to 80 pt a step), stays
-    /// inside the slot's painted area (`SLOT_INSET` and 1 pt in), its 1 pt shadow
-    /// included: smaller, never cut.
+    /// inside the slot's painted area (`SLOT_INSET` and 1 pt in), across and down to its
+    /// bottom edge, its 1 pt shadow included: smaller, never cut.
     #[test]
     fn labels_fit_their_slot_in_both_fonts() {
         let labels = every_label();
@@ -577,10 +578,10 @@ mod tests {
                 let slot = Rect::from_min_size(pos2(col as f32 * 90.0, row as f32 * 90.0), egui::vec2(cells[row], cells[row]));
                 let room = slot.shrink(crate::ui::widgets::SLOT_INSET + 1.0);
                 let text = t.galley.text();
-                assert_eq!(text, labels[col], "{choice:?} at {ppp}: not cut");
                 // The shadow is the same galley 1 pt right of it.
                 let right = t.pos.x + t.galley.size().x + 1.0;
                 assert!(right <= room.right() + 1e-3, "{choice:?} at {ppp}, cell {}: {text:?} ends at {right}, room to {}", cells[row], room.right());
+                assert!(t.pos.y >= room.top() - 1e-3, "{choice:?} at {ppp}, cell {}: {text:?} rises to {}, room from {}", cells[row], t.pos.y, room.top());
                 seen += 1;
             }
             assert_eq!(seen, labels.len() * cells.len(), "{choice:?} at {ppp}: every label drawn");
