@@ -2032,8 +2032,15 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
         return resp;
     }
     let key = resp.id.with("held-tooltip");
+    // Once the finger has left the slop the tooltip is off for the rest of the press,
+    // though it comes back to where it began.
+    let left = resp.id.with("tooltip-left");
+    let down = ctx.input(|i| i.pointer.any_down());
+    if !down {
+        ctx.data_mut(|d| d.remove::<bool>(left));
+    }
     let menu_open = Popup::is_id_open(&ctx, Popup::default_response_id(&resp));
-    if held_still(&resp) && !menu_open {
+    if held_still(&resp) && !menu_open && !ctx.data(|d| d.get_temp::<bool>(left)).unwrap_or(false) {
         ctx.data_mut(|d| d.insert_temp(key, true));
     }
     if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
@@ -2043,10 +2050,15 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
             (Some(a), Some(b)) => a.distance(b) <= slop,
             _ => true,
         });
-        if ctx.input(|i| i.pointer.any_down()) && still {
+        if down && still {
             show(egui::Tooltip::for_widget(&resp));
         } else {
-            ctx.data_mut(|d| d.remove::<bool>(key));
+            ctx.data_mut(|d| {
+                d.remove::<bool>(key);
+                if down {
+                    d.insert_temp(left, true);
+                }
+            });
         }
     }
     resp
@@ -2548,6 +2560,12 @@ mod tests {
             h.run(vec![touch_at(p, TouchPhase::Move), Event::PointerMoved(p)], 0.05, frame);
         }
         assert!(!shown(&h), "gone while it drags");
+        // Back at where it began, still down: it stays gone for the press.
+        h.run(vec![touch_at(pos, TouchPhase::Move), Event::PointerMoved(pos)], 0.05, frame);
+        for _ in 0..4 {
+            h.run(vec![], 0.05, frame);
+        }
+        assert!(!shown(&h), "gone for the rest of the press");
     }
 
     #[test]

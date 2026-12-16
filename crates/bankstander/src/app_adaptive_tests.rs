@@ -712,6 +712,18 @@ fn tab_to(h: &mut AppHarness, want: impl Fn(&str) -> bool) -> Rect {
     panic!("Tab never reached the widget");
 }
 
+/// [`tab_to`], returning the focused widget's label.
+fn tab_to_label(h: &mut AppHarness, want: impl Fn(&str) -> bool) -> String {
+    for _ in 0..80 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        if let Some(l) = h.query_all_by(|n| n.is_focused() && n.label().is_some_and(|l| want(&l))).next().and_then(|n| n.accesskit_node().label()) {
+            return l.to_string();
+        }
+    }
+    panic!("Tab never reached the widget");
+}
+
 /// A 2 pt gold ring painted around `r` (as `widgets::focus_ring` draws one).
 fn ring_around(h: &AppHarness, r: Rect) -> bool {
     fn walk(s: &egui::Shape, r: Rect, found: &mut bool) {
@@ -1487,4 +1499,42 @@ fn landscape_phone_top_bar_is_one_row_when_it_fits() {
     let (one_row, _) = top_bar_rows(&h, "915x412 with an edit", true);
     let need_all = need(&h, "Undo");
     assert_eq!(one_row, need_all <= row + 0.5, "one row when it fits: needs {need_all:.0} of {row:.0}");
+}
+
+/// The pane editor's header is read left to right as it is painted: the name, ⋯, then
+/// "Done" (egui's Tab order is the order the widgets are added in).
+#[test]
+fn pane_editor_header_tabs_in_screen_order() {
+    let mut h = swaps_at("adaptive-pane-tab-order", (900.0, 800.0));
+    tap_first(&mut h, "Edit Battlestaff");
+    assert!(bank_tests::has_button(&h, "Done"), "the pane editor is open");
+    // Whichever of the two Tab reaches first is the one painted first.
+    let first = tab_to_label(&mut h, |l| l == "More for Battlestaff" || l == "Done");
+    assert_eq!(first, "More for Battlestaff", "Tab reaches ⋯ before Done");
+}
+
+/// A line whose editor is open in the pane keeps its card in the list, filled and edged
+/// in gold (SELECTED_FILL, GOLD), and no other card is.
+#[test]
+fn the_open_line_card_is_gold_edged() {
+    let mut h = swaps_at("adaptive-open-card", (1000.0, 720.0));
+    tap_first(&mut h, "Edit Battlestaff");
+    h.remove_cursor();
+    h.run_steps(2);
+    let edit = points(&h, h.get_by_label("Edit Battlestaff").rect()).center();
+    let open: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.fill == theme::SELECTED_FILL && r.stroke.color == theme::GOLD && r.stroke.width == 1.0).collect();
+    assert_eq!(open.len(), 1, "one open card: {open:?}");
+    assert!(open[0].rect.contains(edit), "it is the Battlestaff card: {:?} around {edit:?}", open[0].rect);
+}
+
+/// On the desktop an option row in the editor is as before: its game-font text + 12 tall, at least
+/// 28.
+#[test]
+fn desktop_option_row_height_is_unchanged() {
+    let mut h = swaps_at("adaptive-option-row-desktop", DESKTOP);
+    tap_first(&mut h, "Edit Battlestaff");
+    let row = points(&h, h.get_by_label("Remove Deposit-All").rect());
+    let font = theme::game_style().resolve(&h.ctx.global_style());
+    let text = h.ctx.fonts_mut(|f| f.row_height(&font));
+    assert!((row.height() - (text + 12.0).max(28.0)).abs() < 0.5, "{} for a {text} text", row.height());
 }

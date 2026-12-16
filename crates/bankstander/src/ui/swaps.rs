@@ -1194,6 +1194,8 @@ fn line_card(open: bool) -> egui::Frame {
     // On the phone the rows' slots meet the edges, the name band's ✎ reaching up into
     // the top margin (so it stays in the card); on the desktop SPACE_XS above and below.
     let (top, bottom) = if widgets::finger_sized() { (widgets::pencil_reach(card_band()), 0.0) } else { (theme::SPACE_XS, theme::SPACE_XS) };
+    // The ✎'s slot reaches this far above the name band, and must stay inside the card.
+    debug_assert!(top >= widgets::pencil_reach(card_band()), "the card's top margin {top} holds the ✎'s reach");
     let x = theme::SPACE_S as i8;
     egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(theme::RADIUS).inner_margin(Margin { left: x, right: x, top: top as i8, bottom: bottom as i8 })
 }
@@ -1513,14 +1515,16 @@ impl LineEditor {
             if let Some(e) = self.name_row(&mut row, l, i, self.head_name_id(i, head), menus, after) {
                 edit = Some(e);
             }
-            row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::button(ui, "Done").clicked() {
-                    self.edit(None);
-                }
-                if let Some(e) = self.more(ui, l, i) {
-                    edit = Some(e);
-                }
-            });
+            // ⋯ then Done, left to right as painted, so Tab goes the same way (a
+            // right-to-left layout would add Done first): a slot as wide as the two.
+            let end = Rect::from_min_max(egui::pos2(band.right() - after + gap, band.top()), band.right_bottom());
+            let mut end = row.new_child(egui::UiBuilder::new().max_rect(end).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            if let Some(e) = self.more(&mut end, l, i) {
+                edit = Some(e);
+            }
+            if widgets::button(&mut end, "Done").clicked() {
+                self.edit(None);
+            }
         }
         widgets::muted(ui, "The first is the left-click.");
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));

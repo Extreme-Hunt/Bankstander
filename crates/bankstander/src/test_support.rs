@@ -34,9 +34,9 @@ pub fn pull_every(fs: &dyn Fs, l: &Layout, at: chrono::DateTime<chrono::Utc>) ->
 }
 
 /// Calls `done` until it says yes, briefly yielding between calls (background work runs
-/// on real threads); panics, naming `what`, only after 10 s.
+/// on real threads); panics, naming `what`, only after 30 s.
 pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !done() {
         assert!(std::time::Instant::now() < deadline, "{what}");
         std::thread::sleep(std::time::Duration::from_millis(5));

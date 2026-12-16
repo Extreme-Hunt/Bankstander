@@ -1664,3 +1664,19 @@ fn account_chip_focus_ring_hugs_its_text() {
     assert_eq!(ring.len(), 1, "one gold ring inside the chip's slot");
     assert!(ring[0].rect.height() < chip.height() - 8.0, "it hugs the painted box: {:?} in {chip:?}", ring[0].rect);
 }
+
+/// The chip is read out with the state of the ui it is in, as Save is (a disabled bar is
+/// disabled for assistive tech too).
+#[test]
+fn account_chip_reports_the_bars_enabled_state() {
+    use crate::ui::session_bar::{bar, Bar};
+    let chip_disabled = |enabled: bool| {
+        let mut h = egui_kittest::Harness::new_ui(move |ui| {
+            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: "Test Main", changes: 0, blocker: None, undo: false, busy: false }));
+        });
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Test Main").accesskit_node().is_disabled()
+    };
+    assert!(!chip_disabled(true), "enabled with its bar");
+    assert!(chip_disabled(false), "disabled with its bar");
+}

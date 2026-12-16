@@ -1460,6 +1460,13 @@ fn remove(h: &mut AppHarness, label: &str) {
     wait_idle(h);
 }
 
+/// [`remove`] with the app's clock held still (see [`wait_idle_still`]), for a test that
+/// keeps the remove's Undo toast across the wait (a loaded machine would age it out).
+fn remove_still(h: &mut AppHarness, label: &str) {
+    more(h, label, "Remove from list");
+    wait_idle_still(h);
+}
+
 /// Unfolds "Removed accounts (n)".
 fn unfold_removed(h: &mut AppHarness, n: usize) {
     press_label(h, &format!("Removed accounts ({n})"));
@@ -1624,7 +1631,7 @@ fn bring_back_of_another_account_keeps_the_undo() {
     remove(&mut h, "Test Alt · Work");
     dismiss_toasts(&mut h);
     open_game(&mut h, "Test Main · Personal");
-    remove(&mut h, "Test Main · Personal");
+    remove_still(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_none(), "closed with the remove");
     unfold_removed(&mut h, 2);
     press_label(&mut h, "Bring back Test Alt · Work");
@@ -1646,9 +1653,9 @@ fn two_removes_each_undo_puts_back_its_own() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-remove-undo-two", fs.clone(), l.clone());
     open_game(&mut h, "Test Main · Personal");
-    remove(&mut h, "Test Main · Personal");
+    remove_still(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_none(), "closed with the remove");
-    remove(&mut h, "Test Alt · Work");
+    remove_still(&mut h, "Test Alt · Work");
     let (main, alt) = ("Removed Test Main · Personal from the list", "Removed Test Alt · Work from the list");
     assert!(shown(&h, main) && shown(&h, alt), "both toasts stay");
     press_last(&mut h, &format!("Undo {main}"));

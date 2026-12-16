@@ -113,7 +113,7 @@ fn account_chip(ui: &mut egui::Ui, account: &str, ink: egui::Color32) -> egui::R
     let visual = vec2(g.size().x + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, g.size().y));
     let (rect, resp) = widgets::touch_slot(ui, visual, egui::Sense::click());
     // Read by its account, not its arrow.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, account));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), account));
     if ui.is_rect_visible(rect) {
         if resp.hovered() && ui.is_enabled() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);

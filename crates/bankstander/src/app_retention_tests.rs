@@ -309,7 +309,7 @@ fn cancelled_undo_of_a_remove_does_not_reopen_later() {
     let mut h = super::accounts_tests::phone_on("keep-undo-remove-cancel", fs.clone(), l.clone());
     super::accounts_tests::open_game(&mut h, "Test Main · Personal");
     super::accounts_tests::more(&mut h, "Test Main · Personal", "Remove from list");
-    wait_idle(&mut h);
+    wait_idle_still(&mut h);
     assert!(app(&h).ws.is_none(), "closed with the remove");
     press_last(&mut h, "Undo Removed Test Main · Personal from the list");
     wait_idle(&mut h);
