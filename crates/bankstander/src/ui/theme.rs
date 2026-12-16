@@ -182,20 +182,16 @@ pub fn rs_in_use(rs: &RsFonts, choice: FontChoice) -> bool {
 /// The faces are outlines of pixel bitmaps on a 16-unit em (one unit = one bitmap
 /// pixel), so every edge lands on a physical pixel only when the em is a whole multiple
 /// of 16 physical pixels: `size_pt * native_ppp = 16 * k`, k = 1, 2, 3... We take the
-/// smallest such size not below the target, so the text is never smaller than in Noto
-/// Sans, unless that is more than a quarter above it: then the one below (at least 1).
-/// On the desktop (1 px per point) every role is 16 pt (titles too: 32 would be 45 %
-/// over their 22); on the phone (x2.625) body, buttons, game words and labels are
-/// 18.3 pt, titles 24.4 pt, meta text and overlays 12.2 pt.
+/// k nearest the target (at least 1). On the desktop (1 px per point) every role is
+/// 16 pt; on the phone (x2.625) labels are 18.3 pt, titles 24.4 pt, and body, buttons,
+/// game words, meta text and overlays 12.2 pt.
 ///
 /// Interface size is not in `native_ppp`: it scales these sizes by exactly its factor
 /// (egui's zoom), so the text stays crisp at 100 % and 200 % and is a little soft at
 /// 125 % and 150 %. The sizes change with `native_ppp`, so they are recomputed when it
 /// changes.
 pub fn crisp_size(target_pt: f32, native_ppp: f32) -> f32 {
-    let target_px = target_pt * native_ppp;
-    let up = (target_px / RS_EM_UNITS).ceil().max(1.0);
-    let k = if RS_EM_UNITS * up <= 1.25 * target_px { up } else { (up - 1.0).max(1.0) };
+    let k = (target_pt * native_ppp / RS_EM_UNITS).round().max(1.0);
     RS_EM_UNITS * k / native_ppp
 }
 
@@ -582,13 +578,13 @@ mod tests {
             }
         }
         assert_eq!(crisp_size(BODY_SIZE, 1.0), 16.0);
-        assert_eq!(crisp_size(TITLE_SIZE, 1.0), 16.0, "32 is too far over 22");
+        assert_eq!(crisp_size(TITLE_SIZE, 1.0), 16.0);
         assert_eq!(crisp_size(BODY_SIZE, 2.0), 16.0);
         assert_eq!(crisp_size(TITLE_SIZE, 2.0), 24.0);
         assert_eq!(crisp_size(BODY_SIZE, 3.0), 16.0);
-        // The phone: never below the sans body (48 px, not 32), meta text not 41 % over.
+        // The phone, as before Interface size: the nearest crisp size for each role.
         let phone = |t: f32| (crisp_size(t, 2.625) * 2.625).round();
-        assert_eq!([phone(BODY_SIZE), phone(LABEL_SIZE), phone(TITLE_SIZE), phone(SMALL_SIZE), phone(OVERLAY_SIZE)], [48.0, 48.0, 64.0, 32.0, 32.0]);
+        assert_eq!([phone(BODY_SIZE), phone(LABEL_SIZE), phone(TITLE_SIZE), phone(SMALL_SIZE), phone(OVERLAY_SIZE)], [32.0, 48.0, 64.0, 32.0, 32.0]);
     }
 
     #[test]

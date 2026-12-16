@@ -1699,20 +1699,24 @@ fn interface_size_scales_text_by_its_factor() {
     }
 }
 
-/// The RuneScape faces at 100 % on the desktop and on the phone keep the roles' order and
-/// are never smaller than the body text was in the sans: body, buttons and game words at
-/// least the body size, labels at least the body text.
+/// The text sizes at Interface size 100 % (and on the phone) are pinned: each role's
+/// point size in each font, on the desktop (1 px per point) and on the phone (x2.625),
+/// as they were before Interface size scaled the text.
 #[test]
-fn rs_text_is_not_smaller_than_the_sans_body() {
-    for ppp in [1.0, 2.0, 2.625, 3.0] {
-        let st = theme::text_styles(&sweep_rs_fonts(), theme::FontChoice::RuneScape, ppp);
-        let size = |s: &egui::TextStyle| st[s].size;
-        for s in [egui::TextStyle::Body, egui::TextStyle::Button, theme::game_style(), theme::label_style()] {
-            assert!(size(&s) >= theme::BODY_SIZE, "{s:?} at {ppp}: {}", size(&s));
+fn base_text_sizes_are_pinned() {
+    let roles = [egui::TextStyle::Heading, theme::label_style(), theme::game_style(), egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small, theme::overlay_style()];
+    let phone_rs = 32.0 / 2.625;
+    let cases = [
+        (theme::FontChoice::RuneScape, 1.0, [16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0]),
+        (theme::FontChoice::RuneScape, 2.625, [64.0 / 2.625, 48.0 / 2.625, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs]),
+        (theme::FontChoice::NotoSans, 1.0, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
+        (theme::FontChoice::NotoSans, 2.625, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
+    ];
+    for (choice, ppp, want) in cases {
+        let st = theme::text_styles(&sweep_rs_fonts(), choice, ppp);
+        for (r, w) in roles.iter().zip(want) {
+            assert!((st[r].size - w).abs() < 1e-4, "{choice:?} {r:?} at {ppp}: {} pt, want {w}", st[r].size);
         }
-        assert!(size(&egui::TextStyle::Heading) >= size(&theme::label_style()), "at {ppp}");
-        assert!(size(&theme::label_style()) >= size(&egui::TextStyle::Body), "at {ppp}");
-        assert!(size(&egui::TextStyle::Body) >= size(&egui::TextStyle::Small), "at {ppp}");
     }
 }
 
