@@ -60,6 +60,8 @@ pub fn muted_on(hot: bool) -> Color32 {
 }
 /// Grimy herb labels (a leafy green that reads on the dark slots; RuneLite has none).
 pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
+/// Watered tree seedling labels (a water blue; RuneLite has none).
+pub const WATERED: Color32 = Color32::from_rgb(0x6f, 0xb8, 0xe8);
 /// Warnings, and the unsaved-changes pill's ink.
 pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x4a);
 /// The unsaved-changes pill's fill (WARNING on it reads at AA).

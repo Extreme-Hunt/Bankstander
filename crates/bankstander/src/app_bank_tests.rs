@@ -253,6 +253,27 @@ fn bank_grid_shows_herb_label() {
     assert!(shapes.iter().all(|c| *c == theme::GRIMY || *c == black), "no white ink on grimy: {shapes:?}");
 }
 
+#[test]
+fn bank_grid_shows_plant_labels() {
+    let mut h = bank_harness("bank-plant-label", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    let ids: Vec<i32> = tags(&h)[0].items.iter().take(3).map(|i| i.id).collect();
+    assert_eq!(ids.len(), 3, "the tag has three items");
+    let item = |id: i32, name: &str| Item { id, name: name.into(), variant: false };
+    h.state_mut().as_mut().unwrap().db =
+        ItemDb::from_items(vec![item(ids[0], "Oak seedling"), item(ids[1], "Oak seedling (w)"), item(ids[2], "Magic sapling")]);
+    h.run_steps(3);
+    let oak = painted(&h, "OAK");
+    assert!(oak.contains(&theme::WATERED), "the (w) one is blue");
+    assert!(oak.contains(&egui::Color32::WHITE), "the other is white");
+    assert!(oak.iter().all(|c| [theme::WATERED, egui::Color32::WHITE, egui::Color32::BLACK].contains(c)), "{oak:?}");
+    assert!(painted(&h, "MAG").contains(&egui::Color32::WHITE), "sapling label");
+    h.state_mut().as_mut().unwrap().labels.plants = false;
+    h.run_steps(3);
+    assert!(painted(&h, "OAK").is_empty() && painted(&h, "MAG").is_empty(), "none with the switch off");
+}
+
 /// A herb label (and its shadow) sits 1 pt inside its cell: the shadow isn't cut off at
 /// the cell's edge, and the ink clears the hover and selected box's edge.
 #[test]

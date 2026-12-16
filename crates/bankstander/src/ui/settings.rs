@@ -331,10 +331,11 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) 
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
             let mut s = labels;
-            widgets::muted(ui, "Herb labels on item slots, like RuneLite's Item Identification.");
+            widgets::muted(ui, "Labels on item slots for herbs, herb seeds and potted trees, like RuneLite's Item Identification.");
             widgets::checkbox(ui, &mut s.seeds, "Herb seeds");
             widgets::checkbox(ui, &mut s.herbs, "Herbs");
             widgets::checkbox(ui, &mut s.grimy, "Grimy herbs");
+            widgets::checkbox(ui, &mut s.plants, "Tree seedlings and saplings");
             widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
             if s != labels {
                 out.labels = Some(s);

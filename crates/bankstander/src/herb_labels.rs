@@ -28,8 +28,12 @@
 //! ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
 //! DAMAGE.
 //!
-//! Matching is by item name (from the item list), never by item id. Grimy herbs get a
-//! green tint, which RuneLite does not do.
+//! The potted trees come from its SAPLING entries (medName, shortName) the same way.
+//!
+//! Matching is by item name (from the item list), never by item id: the plant names are
+//! "{tree} seedling", "{tree} seedling (w)" and "{tree} sapling". Grimy herbs get a
+//! green tint and watered seedlings a blue one; the tints are the app's own, RuneLite
+//! has neither.
 
 use std::io;
 use std::path::Path;
@@ -43,6 +47,14 @@ pub enum HerbKind {
     Seed,
     Clean,
     Grimy,
+    Plant(PlantStage),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlantStage {
+    Seedling,
+    Watered,
+    Sapling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +68,13 @@ pub struct LabelSettings {
     pub seeds: bool,
     pub herbs: bool,
     pub grimy: bool,
+    pub plants: bool,
     pub length: LabelLength,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        LabelSettings { seeds: true, herbs: true, grimy: true, length: LabelLength::Short }
+        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short }
     }
 }
 
@@ -103,9 +116,62 @@ const HERBS: &[Herb] = &[
     herb("volencia moss", None, "Volenc", "V"),
 ];
 
-/// What `item_name` is, and its index in the herb table. Case-insensitive.
+/// One potted tree: its lower-case name and RuneLite's medium and short labels.
+struct Tree {
+    name: &'static str,
+    medium: &'static str,
+    short: &'static str,
+}
+
+const fn tree(name: &'static str, medium: &'static str, short: &'static str) -> Tree {
+    Tree { name, medium, short }
+}
+
+/// RuneLite's SAPLING entries (medName, shortName), by tree name.
+const TREES: &[Tree] = &[
+    tree("oak", "Oak", "OAK"),
+    tree("willow", "Willow", "WIL"),
+    tree("maple", "Maple", "MAP"),
+    tree("yew", "Yew", "YEW"),
+    tree("magic", "Magic", "MAG"),
+    tree("redwood", "Red", "RED"),
+    tree("teak", "Teak", "TEAK"),
+    tree("mahogany", "Mahog", "MAHOG"),
+    tree("camphor", "Camphor", "CAM"),
+    tree("ironwood", "Iron", "IRON"),
+    tree("rosewood", "Rose", "ROSE"),
+    tree("apple", "Apple", "APP"),
+    tree("banana", "Banana", "BAN"),
+    tree("orange", "Orange", "ORA"),
+    tree("curry", "Curry", "CUR"),
+    tree("pineapple", "Pine", "PINE"),
+    tree("papaya", "Papaya", "PAP"),
+    tree("palm", "Palm", "PALM"),
+    tree("dragonfruit", "Dragon", "DRAG"),
+    tree("calquat", "Calquat", "CALQ"),
+    tree("celastrus", "Celas", "CEL"),
+    tree("spirit", "Spirit", "SPI"),
+    tree("crystal", "Crystal", "CRY"),
+];
+
+/// What `item_name` is, and its index in the herb table (the tree table for a plant).
+/// Case-insensitive.
 pub fn classify(item_name: &str) -> Option<(HerbKind, usize)> {
     let name = item_name.trim().to_lowercase();
+    let plant = |tree: &str, stage| {
+        let rest = name.strip_prefix(tree)?.strip_prefix(' ')?;
+        let hit = match stage {
+            PlantStage::Seedling => rest == "seedling",
+            PlantStage::Watered => rest == "seedling (w)",
+            PlantStage::Sapling => rest == "sapling",
+        };
+        hit.then_some(HerbKind::Plant(stage))
+    };
+    if let Some(found) = TREES.iter().enumerate().find_map(|(i, t)| {
+        [PlantStage::Seedling, PlantStage::Watered, PlantStage::Sapling].into_iter().find_map(|st| plant(t.name, st)).map(|k| (k, i))
+    }) {
+        return Some(found);
+    }
     let grimy = name.strip_prefix("grimy ");
     HERBS.iter().enumerate().find_map(|(i, h)| {
         if name == h.clean {
@@ -127,16 +193,20 @@ pub fn label(item_name: &str, s: &LabelSettings) -> Option<(&'static str, HerbKi
         HerbKind::Seed => s.seeds,
         HerbKind::Clean => s.herbs,
         HerbKind::Grimy => s.grimy,
+        HerbKind::Plant(_) => s.plants,
     };
-    let h = &HERBS[i];
-    on.then_some((if s.length == LabelLength::Short { h.short } else { h.medium }, kind))
+    let (short, medium) = match kind {
+        HerbKind::Plant(_) => (TREES[i].short, TREES[i].medium),
+        _ => (HERBS[i].short, HERBS[i].medium),
+    };
+    on.then_some((if s.length == LabelLength::Short { short } else { medium }, kind))
 }
 
 pub fn ink(kind: HerbKind) -> Color32 {
-    if kind == HerbKind::Grimy {
-        theme::GRIMY
-    } else {
-        Color32::WHITE
+    match kind {
+        HerbKind::Grimy => theme::GRIMY,
+        HerbKind::Plant(PlantStage::Watered) => theme::WATERED,
+        _ => Color32::WHITE,
     }
 }
 
@@ -156,7 +226,7 @@ pub fn save(dir: &Path, s: &LabelSettings) -> io::Result<()> {
 
 fn render(s: &LabelSettings) -> String {
     let length = if s.length == LabelLength::Short { "short" } else { "medium" };
-    format!("seeds={}\nherbs={}\ngrimy={}\nlength={length}\n", s.seeds, s.herbs, s.grimy)
+    format!("seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\n", s.seeds, s.herbs, s.grimy, s.plants)
 }
 
 fn parse(text: &str) -> Option<LabelSettings> {
@@ -169,6 +239,7 @@ fn parse(text: &str) -> Option<LabelSettings> {
             "seeds" => s.seeds = flag()?,
             "herbs" => s.herbs = flag()?,
             "grimy" => s.grimy = flag()?,
+            "plants" => s.plants = flag()?,
             "length" => {
                 s.length = match v.trim() {
                     "short" => LabelLength::Short,
@@ -178,7 +249,9 @@ fn parse(text: &str) -> Option<LabelSettings> {
             }
             _ => return None,
         }
-        seen += 1;
+        if k.trim() != "plants" {
+            seen += 1;
+        }
     }
     (seen == 4).then_some(s)
 }
@@ -260,7 +333,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bankstander-herb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load(&dir), LabelSettings::default(), "missing");
-        let s = LabelSettings { seeds: false, herbs: true, grimy: false, length: LabelLength::Medium };
+        let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium };
         save(&dir, &s).unwrap();
         assert_eq!(load(&dir), s);
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -270,5 +343,51 @@ mod tests {
         std::fs::write(dir.join("display.txt"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(load(&dir), LabelSettings::default(), "binary");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_potted_trees() {
+        assert_eq!(kind("Oak seedling"), Some(HerbKind::Plant(PlantStage::Seedling)));
+        assert_eq!(kind("Oak seedling (w)"), Some(HerbKind::Plant(PlantStage::Watered)));
+        assert_eq!(kind("Oak sapling"), Some(HerbKind::Plant(PlantStage::Sapling)));
+        assert_eq!(kind("MAHOGANY SAPLING"), Some(HerbKind::Plant(PlantStage::Sapling)));
+        assert_eq!(kind("Dragonfruit seedling (w)"), Some(HerbKind::Plant(PlantStage::Watered)));
+        assert_eq!(kind("Crystal sapling"), Some(HerbKind::Plant(PlantStage::Sapling)));
+        let i = |n| classify(n).map(|(_, i)| i);
+        assert!(i("Oak seedling").is_some());
+        assert_eq!(i("Oak seedling"), i("Oak seedling (w)"));
+        assert_eq!(i("Oak seedling"), i("Oak sapling"));
+        assert_ne!(i("Oak sapling"), i("Yew sapling"));
+    }
+
+    #[test]
+    fn classify_ignores_quest_saplings_and_seeds() {
+        for n in ["Auguste's sapling", "White tree sapling", "Acorn", "Oak seed", "Seedling"] {
+            assert_eq!(classify(n), None, "{n}");
+        }
+    }
+
+    #[test]
+    fn plant_labels_respect_the_switch_and_length() {
+        let mut s = LabelSettings::default();
+        let stage = |st| HerbKind::Plant(st);
+        assert_eq!(label("Oak sapling", &s), Some(("OAK", stage(PlantStage::Sapling))));
+        s.length = LabelLength::Medium;
+        assert_eq!(label("Oak seedling (w)", &s), Some(("Oak", stage(PlantStage::Watered))));
+        s.plants = false;
+        assert_eq!(label("Oak sapling", &s), None);
+        assert_eq!(label("Ranarr weed", &s), Some(("Ranarr", HerbKind::Clean)));
+        assert_eq!(ink(stage(PlantStage::Watered)), theme::WATERED);
+        assert_eq!(ink(stage(PlantStage::Seedling)), Color32::WHITE);
+        assert_eq!(ink(stage(PlantStage::Sapling)), Color32::WHITE);
+    }
+
+    #[test]
+    fn old_display_file_keeps_choices() {
+        let s = parse("seeds=false\nherbs=true\ngrimy=false\nlength=medium\n").unwrap();
+        assert!(!s.seeds && s.herbs && !s.grimy && s.plants);
+        assert_eq!(s.length, LabelLength::Medium);
+        assert!(!render(&LabelSettings { plants: false, ..s }).is_empty());
+        assert!(!parse(&render(&LabelSettings { plants: false, ..s })).unwrap().plants);
     }
 }
