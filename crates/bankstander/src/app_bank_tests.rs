@@ -794,7 +794,7 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     h.run_steps(2);
     assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All"]);
     assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag.").is_some(), "the hint still explains the lines");
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first option is the left-click.").is_some(), "the hint still explains the lines");
 }
 
 /// "Other option" adds only a bank option of a kind the item doesn't have yet.
@@ -853,7 +853,7 @@ fn two_withdraw_lines_are_kept_and_shown() {
 fn bank_panel_chip_tap_opens_editor() {
     let mut h = secateurs_panel("bank-chip-tap", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
     let (before, edited) = (swaps(&h), dirty(&h));
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag.").is_some());
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first option is the left-click.").is_some());
     assert!(!has_button(&h, "Remove Withdraw-All"));
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);

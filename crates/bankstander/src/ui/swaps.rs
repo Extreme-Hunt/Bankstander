@@ -2,7 +2,7 @@
 //! out while drawing, tried on a copy, and only applied through the session's `_mut`
 //! accessor (which marks the file changed) when it really changes something.
 //!
-//! A line shows its options as chips (tap deprioritises, drag reorders, hold for the
+//! A line shows its options as chips (tap opens the line's editor, drag reorders, hold for the
 //! line's menu). In edit mode it becomes a list with one framed row per option (drag
 //! handle, name, deprioritise toggle, remove) and the menu's unused options below it
 //! ([`OptionList`], also used by "+ New swap" and the bank swaps panel).
@@ -726,7 +726,7 @@ fn drag_label(ui: &egui::Ui, text: &str, p: Pos2) {
     painter.text(p, Align2::CENTER_CENTER, text, font, theme::GOLD_INK);
 }
 
-/// Draws and edits swap lines: option chips (tap deprioritises, drag reorders), the
+/// Draws and edits swap lines: option chips (tap opens the line's editor, drag reorders), the
 /// line's Choose Option menu, and one line at a time in edit mode ([`OptionList`]).
 /// Shared by the swaps view and the bank swaps panel, which edit the same `SwapFile`.
 pub struct LineEditor {

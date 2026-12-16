@@ -712,8 +712,7 @@ fn move_to_bottom_wording() {
     assert!(h.query_all_by_label_contains("Deprioritise").next().is_none());
 }
 
-/// Tapping a chip opens that line's editor and changes nothing; a second tap on a chip of
-/// the open line leaves it open.
+/// Tapping a chip opens that line's editor and changes nothing.
 #[test]
 fn chip_tap_opens_editor() {
     let mut h = scrolling_swaps("swaps-chip-tap");
@@ -728,6 +727,22 @@ fn chip_tap_opens_editor() {
     assert!(swaps(&h) == before, "nothing moved");
     assert!(dirty(&h).is_empty());
     assert!(h.query_by_label("Choose Option").is_none());
+}
+
+/// Tapping a chip whose menu is open closes the menu and does not open the editor.
+#[test]
+fn tap_on_chip_with_open_menu_only_closes_it() {
+    let mut h = scrolling_swaps("swaps-chip-menu-tap");
+    let before = swaps(&h);
+    let at = line_rects(&h, BANKER).1[1].center();
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("Choose Option").is_none(), "menu closed");
+    assert!(!has_button(&h, "Done"), "the editor did not open");
+    assert!(swaps(&h) == before);
 }
 
 /// Moving an option to the bottom stays in the Choose Option menu.
