@@ -25,10 +25,6 @@ use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, Widg
 use crate::text_input;
 use crate::ui::{picker, theme, widgets};
 
-/// Between a row's icon slot and its sprite: 2 pt, off the scale so a 36 pt sprite still
-/// shows whole in a 40 pt row.
-const ICON_INSET: f32 = 2.0;
-
 /// One result row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AddRow {
@@ -304,7 +300,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
     if hovered {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
-    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(ICON_INSET);
+    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(picker::ICON_INSET);
     if r.id.is_some() {
         let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));
         widgets::paint_item_slot(ui, slot, hovered, None, false, |p, s| {

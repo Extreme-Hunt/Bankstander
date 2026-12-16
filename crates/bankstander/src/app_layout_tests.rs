@@ -364,16 +364,25 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
 }
 
+/// The labels of the open bank tag's items: the grid's tap targets.
+fn open_tag_items(h: &AppHarness) -> Vec<String> {
+    let a = app(h);
+    let Ok(st) = a.bank.state() else { return Vec::new() };
+    st.tags.get(st.open).map_or_else(Vec::new, |t| t.items.iter().map(|i| a.db.get(i.id).map_or_else(|| format!("Item {}", i.id), |d| d.name.clone())).collect())
+}
+
 /// Every tappable thing on the Accounts screen and in the Copy dialog is at least
 /// `min_touch()` tall.
 fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let min = crate::ui::widgets::min_touch() - 0.5;
+    let grid_items = open_tag_items(h);
     h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton | Role::TextInput | Role::Tab | Role::ComboBox))
         .filter_map(|n| {
             let r = points(h, n.rect());
             let label = n.accesskit_node().label().unwrap_or_default();
-            // The bank's grid cells are square slots whose hit areas touch (as in the game).
-            let grid_cell = app(h).screen == Screen::Bank && (r.width() - r.height()).abs() < 1.0;
+            // The bank's grid cells are square slots whose hit areas touch (as in the game):
+            // only the open tag's items are let off, no other small square.
+            let grid_cell = app(h).screen == Screen::Bank && n.accesskit_node().role() == Role::Button && grid_items.contains(&label.to_string()) && (r.width() - r.height()).abs() < 1.0;
             (r.height() < min && !grid_cell).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
         })
         .collect()
@@ -383,7 +392,7 @@ fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
 /// button, tick, tab, text field and tappable row in all of them is at least that tall.
 #[test]
 fn every_tap_target_is_touch_sized_on_the_phone() {
-    crate::ui::widgets::phone_touch_for_test();
+    let _phone = crate::ui::widgets::phone_touch_for_test();
     assert_eq!(crate::ui::widgets::min_touch(), 48.0);
     SWEEP.with(|s| *s.borrow_mut() = Some(Vec::new()));
     let mut ignored = Vec::new();

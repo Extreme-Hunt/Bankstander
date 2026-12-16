@@ -39,10 +39,23 @@ fn phone_touch() -> bool {
     false
 }
 
-/// Tests: from now on this thread's [`min_touch`] is the phone's 48, as on Android.
+/// Tests: until the guard drops, this thread's [`min_touch`] is the phone's 48, as on
+/// Android; dropping it restores what it was.
 #[cfg(test)]
-pub fn phone_touch_for_test() {
-    PHONE_TOUCH.with(|p| p.set(true));
+#[must_use = "the phone's touch size lasts only while the guard is held"]
+pub fn phone_touch_for_test() -> PhoneTouch {
+    PhoneTouch(PHONE_TOUCH.with(|p| p.replace(true)))
+}
+
+/// See [`phone_touch_for_test`].
+#[cfg(test)]
+pub struct PhoneTouch(bool);
+
+#[cfg(test)]
+impl Drop for PhoneTouch {
+    fn drop(&mut self) {
+        PHONE_TOUCH.with(|p| p.set(self.0));
+    }
 }
 
 /// The least height of a list row that is a tap target (a ground or picker row): the
@@ -588,7 +601,7 @@ pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) ->
 /// A 16 px inset mark and a label that wraps to the
 /// room left; the whole row is the tap target. Paints the mark's state with `mark`.
 fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
-    let gap = 8.0;
+    let gap = theme::SPACE_S;
     let g = wrapped_galley(ui, text, font(ui, TextStyle::Body), ui.available_width() - 16.0 - gap);
     let size = vec2(16.0 + gap + g.size().x, g.size().y.max(min_touch()));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
@@ -652,7 +665,7 @@ fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
     rows
 }
 
-/// A row of joined segments; the active one has a gold border, gold ink and the
+/// A row of joined segments in the pixel face (screens, and choices); the active one has a gold border, gold ink and the
 /// selected fill. Returns true if the value changed. On a narrow screen the padding
 /// shrinks first; if they still don't fit they wrap onto more rows, each stretched to
 /// the same width.
@@ -664,7 +677,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 /// another row repeats.
 pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
-    let f = font(ui, TextStyle::Button);
+    let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
     let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
     let n = options.len().max(1) as f32;
@@ -691,6 +704,7 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
         }
     }
     let mut changed = false;
+    let mut rings = Vec::with_capacity(cells.len());
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
@@ -698,7 +712,6 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
             *value = *v;
             changed = true;
         }
-        focus_ring(ui, &resp);
         let (fill, border, ink) = if *value == *v {
             (theme::SELECTED_FILL, Some(theme::GOLD), theme::GOLD_INK)
         } else if resp.hovered() {
@@ -712,6 +725,11 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
             p.rect_stroke(r, 0.0, edge(b), StrokeKind::Inside);
         }
         p.galley(centred(r, &g), g, ink);
+        rings.push(resp);
+    }
+    // After every cell: a later cell's fill would cover an earlier cell's outside ring.
+    for resp in &rings {
+        focus_ring(ui, resp);
     }
     changed
 }
@@ -750,6 +768,59 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
             p.rect_filled(line, 0.0, theme::GOLD);
         }
         p.galley(centred(r, &g), g, ink);
+        focus_ring(ui, &resp);
+    }
+    changed
+}
+
+/// Filters (the lightest tab level): separate small pills in the sans, wrapping onto more
+/// rows when they don't fit. The selected one is filled; no pill has a gold edge. Read out
+/// as `name(label)`. Returns true if the value changed.
+pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
+    let base = ui.next_auto_id();
+    let f = font(ui, TextStyle::Body);
+    let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
+    let room = ui.available_width();
+    let h = min_touch().max(galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + theme::SPACE_S);
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + theme::SPACE_L * 2.0).collect();
+    // Place each pill after the last, on a new row when it would pass `room`.
+    let (mut x, mut y, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
+    let mut places = Vec::with_capacity(widths.len());
+    for &w in &widths {
+        if x > 0.0 && x + w > room {
+            (x, y) = (0.0, y + h + theme::SPACE_S);
+        }
+        places.push(vec2(x, y));
+        x += w + theme::SPACE_S;
+        right = right.max(x - theme::SPACE_S);
+    }
+    let (area, _) = ui.allocate_exact_size(vec2(right, y + h), Sense::hover());
+    let radius = (h / 2.0) as u8;
+    let mut changed = false;
+    let mut rings = Vec::new();
+    for (i, (((v, _), g), (at, w))) in options.iter().zip(galleys).zip(places.into_iter().zip(widths)).enumerate() {
+        let r = Rect::from_min_size(area.min + at, vec2(w, h));
+        let resp = ui.interact(r, segment_id(base, i), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        if resp.clicked() && *value != *v {
+            *value = *v;
+            changed = true;
+        }
+        let (fill, line, ink) = if *value == *v {
+            (theme::SELECTED_FILL, theme::EDGE_CONTROL, theme::HEADING)
+        } else if resp.hovered() {
+            (Color32::TRANSPARENT, theme::LABEL, theme::TEXT)
+        } else {
+            (Color32::TRANSPARENT, theme::EDGE_CONTROL, theme::LABEL)
+        };
+        let p = ui.painter();
+        p.rect(r, radius, fill, edge(line), StrokeKind::Inside);
+        p.galley(centred(r, &g), g, ink);
+        rings.push(resp);
+    }
+    // After every pill, so none paints over another's ring.
+    for resp in &rings {
+        focus_ring(ui, resp);
     }
     changed
 }

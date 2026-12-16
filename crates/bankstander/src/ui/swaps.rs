@@ -372,12 +372,12 @@ impl SwapsView {
         if ui.available_width() >= WIDE_HEADER {
             ui.horizontal(|ui| {
                 search(ui, &mut self.state.filter, &mut self.focus_search);
-                widgets::segmented_named(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
+                widgets::filter_pills(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
             });
         } else {
             search(ui, &mut self.state.filter, &mut self.focus_search);
             ui.add_space(theme::SPACE_XS);
-            widgets::segmented_named(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
+            widgets::filter_pills(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
         }
         let visible = self.state.visible(f, menus);
         ui.label(
@@ -474,7 +474,7 @@ impl NewSwap {
                 self.kind = NewKind::Item;
             }
             let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != NewKind::Worn || worn).collect();
-            widgets::segmented_named(ui, &mut self.kind, &kinds, |l| format!("New swap: {l}"));
+            widgets::filter_pills(ui, &mut self.kind, &kinds, |l| format!("New swap: {l}"));
             if name.is_empty() {
                 return;
             }

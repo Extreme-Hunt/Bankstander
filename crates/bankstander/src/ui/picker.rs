@@ -15,7 +15,7 @@ use crate::ui::widgets;
 
 /// Between a row's icon slot and its sprite: 2 pt, off the scale so a 36 pt sprite still
 /// shows whole in a 40 pt row.
-const ICON_INSET: f32 = 2.0;
+pub(crate) const ICON_INSET: f32 = 2.0;
 
 /// Most results a search shows (the add dialog's limit too).
 pub const LIMIT: usize = 50;

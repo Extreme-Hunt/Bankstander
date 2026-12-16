@@ -394,7 +394,6 @@ mod tests {
         }
     }
 
-    /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.
     /// The spacing steps are the 4-pt scale, and the style is built from them; rows are
     /// not raised to touch height here (each control keeps its own minimum).
     #[test]
@@ -414,6 +413,7 @@ mod tests {
         assert!(sp.interact_size.y < crate::ui::widgets::min_touch(), "static rows are not padded to touch height");
     }
 
+    /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.
     #[test]
     fn step4_tokens() {
         assert_eq!(PRIMARY_FILL, Color32::from_rgb(0x5a, 0x3d, 0x1c));

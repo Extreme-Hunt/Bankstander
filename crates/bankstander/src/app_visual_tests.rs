@@ -444,7 +444,7 @@ fn card_shows_unsaved_pill() {
 /// A muted hint row is as tall as its text on the phone, not padded to touch height.
 #[test]
 fn static_text_rows_are_not_touch_height() {
-    widgets::phone_touch_for_test();
+    let _phone = widgets::phone_touch_for_test();
     for (case, rs) in both() {
         let row = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
         let seen = row.clone();
@@ -453,5 +453,108 @@ fn static_text_rows_are_not_touch_height() {
         });
         assert!(row.get().height() < widgets::min_touch() / 2.0, "{case}: a hint row is {} high", row.get().height());
         drop(h);
+    }
+}
+
+/// The tab level that is not a filter: screens are boxed segments in the pixel chrome face.
+#[test]
+fn screen_tabs_use_pixel_face() {
+    for (case, rs) in both() {
+        let h = themed(&rs, |ui| {
+            widgets::segmented(ui, &mut 0, &[(0, "Accounts"), (1, "Swaps")]);
+        });
+        for text in ["Accounts", "Swaps"] {
+            assert_pixel(&h, text, "label", "rs_bold12", &rs, case);
+        }
+    }
+}
+
+const PILLS: [(u8, &str); 3] = [(0, "All"), (1, "Entry"), (2, "Alt")];
+
+/// Filters: separate small pills in the sans, the selected one filled, no gold anywhere.
+#[test]
+fn filters_are_pills_without_gold() {
+    let _phone = widgets::phone_touch_for_test();
+    for (case, rs) in both() {
+        let h = themed(&rs, |ui| {
+            widgets::filter_pills(ui, &mut 1, &PILLS, |l| format!("Show {l}"));
+        });
+        let pills: Vec<_> = rects(&h).into_iter().filter(|r| r.stroke.width > 0.0).collect();
+        assert_eq!(pills.len(), 3, "{case}: one edged pill each");
+        assert!(pills.iter().all(|r| r.stroke.color == theme::EDGE_CONTROL), "{case}: control edges, no gold");
+        let fills: Vec<Color32> = pills.iter().map(|r| r.fill).collect();
+        assert_eq!(fills, [Color32::TRANSPARENT, theme::SELECTED_FILL, Color32::TRANSPARENT], "{case}");
+        for t in PILLS.map(|(_, l)| l) {
+            assert_sans(&h, t, case);
+        }
+        assert_eq!(ink_of(&h, "Entry").0, theme::HEADING, "{case}: selected ink");
+        assert_eq!(ink_of(&h, "All").0, theme::LABEL, "{case}: idle ink");
+        assert!(contrast(theme::HEADING, theme::SELECTED_FILL) >= 4.5);
+        let rs: Vec<_> = pills.iter().map(|r| r.rect).collect();
+        for w in rs.windows(2) {
+            assert_eq!(w[1].left() - w[0].right(), theme::SPACE_S, "{case}: a gap between pills");
+        }
+        assert!(rs.iter().all(|r| r.height() >= widgets::min_touch()), "{case}: touch tall on the phone");
+    }
+}
+
+#[test]
+fn filter_pills_keep_their_names_and_change_the_value() {
+    let mut value = 0;
+    let mut h = themed(&RsFonts::default(), move |ui| {
+        widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
+        ui.label(format!("value {value}"));
+    });
+    for l in ["Show All", "Show Entry", "Show Alt"] {
+        assert!(h.query_by_label(l).is_some(), "{l}");
+    }
+    h.get_by_label("Show Alt").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("value 2").is_some());
+}
+
+#[test]
+fn filter_pills_wrap_on_a_narrow_width() {
+    let _phone = widgets::phone_touch_for_test();
+    let mut h = Harness::builder().with_size(vec2(160.0, 400.0)).build_ui(|ui| {
+        if ui.style().text_styles.contains_key(&theme::game_style()) {
+            widgets::filter_pills(ui, &mut 0, &PILLS, |l| format!("Show {l}"));
+        }
+    });
+    theme::apply(&h.ctx);
+    theme::install_fonts(&h.ctx, &RsFonts::default());
+    h.run_steps(3);
+    let tops: std::collections::BTreeSet<i32> = PILLS.iter().map(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().top() as i32).collect();
+    assert!(tops.len() > 1, "pills wrap onto more rows: {tops:?}");
+    assert!(PILLS.iter().all(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().right() <= 160.5));
+}
+
+/// A focused sub-tab gets the same gold ring as every other control.
+#[test]
+fn underline_tab_has_focus_ring() {
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            widgets::underline_tabs_named(ui, &mut 0, &[(0, "Entry swaps"), (1, "Alt swaps")], |l| l.to_string());
+        });
+        let ring = |h: &Harness<'_>| rects(h).iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).count();
+        assert_eq!(ring(&h), 0, "{case}: no ring unfocused");
+        h.get_by_label("Alt swaps").focus();
+        h.run_steps(2);
+        assert_eq!(ring(&h), 1, "{case}: ring when focused");
+    }
+}
+
+/// The ring of a focused segment is painted after every cell, so no later cell covers it.
+#[test]
+fn segmented_ring_not_overpainted() {
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            widgets::segmented(ui, &mut 1, &[(0, "One"), (1, "Two"), (2, "Three")]);
+        });
+        h.get_by_label("One").focus();
+        h.run_steps(2);
+        let all = rects(&h);
+        let ring = all.iter().rposition(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD).expect("a ring");
+        assert_eq!(ring, all.len() - 1, "{case}: the ring is painted last, over the cells");
     }
 }

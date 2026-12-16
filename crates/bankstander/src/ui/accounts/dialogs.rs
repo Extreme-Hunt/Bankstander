@@ -261,7 +261,7 @@ impl AccountsScreen {
         let mut chosen = None;
         // An account with no game folder can't be restored into: its list is only shown.
         let read_only = self.accounts.read && !self.accounts.found.contains(&d.account);
-        let gap = 4.0;
+        let gap = theme::SPACE_XS;
         // Every row is as tall as one with all the kinds of file: the list is laid out by
         // row number, only the rows in view.
         let height = move |ui: &egui::Ui| {
