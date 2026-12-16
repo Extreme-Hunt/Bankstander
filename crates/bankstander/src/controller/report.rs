@@ -25,7 +25,11 @@ pub(super) fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) ->
         Refusal::EditedMeanwhile(name) => {
             format!("{name} was edited meanwhile; its edits are kept. Save or Discard them, then try again")
         }
-        Refusal::ReadOnly { name, file, version } => format!("{name} is open read only: {file} is version {version}. Choose Edit anyway first")
+        Refusal::ReadOnly { name, file, version } => {
+            // Where its "Edit anyway…" is: the screens that show the file.
+            let screens = if *file == osrs_sync::FileKind::Preferences2.file_name() { "Bank or Ground items" } else { "Swaps" };
+            format!("{name} is open read only: {file} is version {version}. Choose Edit anyway… on {screens} first")
+        }
     }
 }
 

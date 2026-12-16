@@ -128,7 +128,7 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.restore_for_test(&a.ws, main_account(), set);
     wait_idle(&mut h);
-    let refused = "Refused: Test Main · Personal is open read only: entryswaps.dat is version 2. Choose Edit anyway first";
+    let refused = "Refused: Test Main · Personal is open read only: entryswaps.dat is version 2. Choose Edit anyway… on Swaps first";
     assert_eq!(results(&h).iter().filter(|t| *t == refused).count(), 3, "{:#?}", results(&h));
     assert_eq!(snapshot(&fs), before, "nothing written");
     // "Edit anyway…" asks again.
