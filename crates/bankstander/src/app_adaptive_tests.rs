@@ -1218,33 +1218,115 @@ fn adaptive_screenshots() {
     }
 }
 
-/// At each one-row edge (760; 940 with the action's slot), in the fonts in use (the
-/// RuneScape ones with `BANKSTANDER_FONTS`): the tabs, the gear, the slot and the whole
-/// session bar (Undo, the change count, Save) share one row, and the account chip keeps
-/// room to be read; one point narrower they are two rows.
-#[test]
-fn top_bar_one_row_edges_hold() {
-    use crate::ui::layout::{ONE_ROW_BAR_MIN, ONE_ROW_BAR_SLOT_MIN};
-    for (w, h, slot) in [(ONE_ROW_BAR_MIN, 800.0, false), (ONE_ROW_BAR_SLOT_MIN, 400.0, true)] {
-        for (w, one_row) in [(w, true), (w - 1.0, false)] {
-            let mut hn = phone_harness(&format!("adaptive-one-row-{w}x{h}"), (w, h));
-            let s = &mut hn.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-            s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
-            s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
-            s.note_edit(crate::session::Area::GroundItems);
-            to_swaps(&mut hn);
-            let tab = button_rect(&hn, "Ground items");
-            let chip = button_rect(&hn, "Test Main · Personal");
-            let save = button_rect(&hn, "Save");
-            let new = button_rect(&hn, "+ New swap");
-            assert_eq!(new.bottom() < h / 2.0, slot, "{w}x{h}: the action in the top bar");
-            let same_row = |r: Rect| r.center().y > tab.top() && r.center().y < tab.bottom();
-            assert_eq!(same_row(save) && same_row(chip), one_row, "{w}x{h}: one row? tabs {tab:?}, chip {chip:?}, Save {save:?}");
-            if one_row {
-                assert!(chip.width() >= 80.0, "{w}x{h}: the account chip is {:.0} wide", chip.width());
-            }
-            let out = overflows(&hn, "one-row top bar");
-            assert!(out.is_empty(), "{w}x{h}: {}", out.join("\n"));
+/// The top bar's rows in `h` (on Swaps, with an edit made): whether the tabs, the gear,
+/// the action (`slot`: in the top bar) and the whole session bar (Undo, the change count,
+/// Save) share one row, checking that nothing overflows or overlaps, and that in one row
+/// the account chip is whole or keeps 80 pt; and the room the chip had.
+fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
+    let tab = button_rect(h, "Ground items");
+    let chip = button_rect(h, "Test Main · Personal");
+    let save = button_rect(h, "Save");
+    let new = button_rect(h, "+ New swap");
+    let screen = h.ctx.content_rect();
+    assert_eq!(new.bottom() < screen.height() / 2.0, slot, "{what}: the action in the top bar");
+    let same_row = |r: Rect| r.center().y > tab.top() && r.center().y < tab.bottom();
+    let one_row = same_row(save) && same_row(chip);
+    assert!(one_row || (!same_row(save) && !same_row(chip)), "{what}: the session bar in one place: tabs {tab:?}, chip {chip:?}, Save {save:?}");
+    let gap = h.ctx.global_style().spacing.item_spacing.x;
+    let room = button_rect(h, "Undo").left() - gap - chip.left();
+    if one_row {
+        let whole = room >= chip.width() + 0.5;
+        assert!(whole || chip.width() >= crate::ui::layout::CHIP_MIN_W, "{what}: the account chip is cut to {:.0}", chip.width());
+    }
+    let mut rects = Vec::new();
+    for l in ["Accounts", "Ground items", "Settings", "+ New swap", "Test Main · Personal", "Undo", "• 2 changes", "Save"] {
+        let r = button_rect(h, l);
+        assert!(screen.expand(0.5).contains_rect(r), "{what}: {l:?} {r:?} on screen");
+        rects.push((l, r));
+    }
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{what}: {a:?} {ra:?} overlaps {b:?} {rb:?}");
         }
     }
+    let out = overflows(h, "top bar");
+    assert!(out.is_empty(), "{what}: {}", out.join("\n"));
+    (one_row, room)
+}
+
+/// An edit in `h`'s session (Undo and the change count show), then Swaps.
+fn with_an_edit(h: &mut AppHarness) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    to_swaps(h);
+}
+
+/// The one-row top bar is decided by what it holds, in the fonts in use (the RuneScape
+/// ones with `BANKSTANDER_FONTS`): across the Medium widths, tall (no action in the bar)
+/// and short (the action's slot in it), one row is never crowded (the chip whole or
+/// keeping 80 pt, nothing overlapping), comes as soon as the chip has that room (within a
+/// step and a point), and stays once it came.
+#[test]
+fn top_bar_one_row_edges_hold() {
+    for (height, slot) in [(800.0, false), (400.0, true)] {
+        let mut h = phone_harness(&format!("adaptive-one-row-{height}"), (1400.0, height));
+        with_an_edit(&mut h);
+        // The chip uncut (Expanded, all the room it wants).
+        let whole = button_rect(&h, "Test Main · Personal").width();
+        let mut first = None;
+        for w in (600..=1020).step_by(10).map(|w| w as f32) {
+            h.set_size(vec2(w, height));
+            h.run_steps(3);
+            let (one_row, room) = top_bar_rows(&h, &format!("{w}x{height}"), slot);
+            match first {
+                None if one_row => {
+                    let least = whole.min(crate::ui::layout::CHIP_MIN_W);
+                    assert!(room < least + 11.0, "{w}x{height}: one row came late, the chip has {room:.0} for {least:.0}");
+                    first = Some(w);
+                }
+                Some(f) => assert!(one_row, "{w}x{height}: two rows again after one row from {f}"),
+                None => {}
+            }
+        }
+        assert!(first.is_some(), "{height} high: one row by 1020");
+    }
+}
+
+/// The phone in landscape (915x412 at x2.625, the phone's touch sizes): the tabs, the
+/// action and the session bar share one row when they fit (the chip whole or keeping 80
+/// pt), giving the second row's 40-odd points of a 412 high screen back to the content.
+/// With only Save in the session bar they fit; Undo and the change count are measured in
+/// as they come (two rows if they no longer fit, a frame later).
+#[test]
+fn landscape_phone_top_bar_is_one_row_when_it_fits() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let b = egui_kittest::Harness::builder().with_size(vec2(LANDSCAPE.0, LANDSCAPE.1)).with_pixels_per_point(2.625);
+    let mut h = with_app(b, "adaptive-one-row-landscape");
+    super::layout_tests::phone_setup(&mut h);
+    let gap = h.ctx.global_style().spacing.item_spacing.x;
+    let edge = crate::ui::theme::SPACE_S;
+    let row = LANDSCAPE.0 - 2.0 * edge;
+    // What the row needs: the tabs and the gear, the slot, the chip (whole or 80 pt) and
+    // the session bar's buttons from `first` to Save, with the gaps.
+    let need = |h: &AppHarness, first: &str| {
+        let chip = button_rect(h, "Test Main · Personal").width().min(crate::ui::layout::CHIP_MIN_W);
+        let buttons = button_rect(h, "Save").right() - button_rect(h, first).left();
+        button_rect(h, "Settings").right() - edge + gap + crate::ui::layout::TOP_SLOT_W + gap + chip + gap + buttons
+    };
+    to_swaps(&mut h);
+    let tab = button_rect(&h, "Ground items");
+    let save = button_rect(&h, "Save");
+    let need_save = need(&h, "Save");
+    assert!(need_save <= row, "Save alone fits: needs {need_save:.0} of {row:.0}");
+    assert!(save.center().y < tab.bottom(), "one row: tabs {tab:?}, Save {save:?}");
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    h.run_steps(3);
+    let (one_row, _) = top_bar_rows(&h, "915x412 with an edit", true);
+    let need_all = need(&h, "Undo");
+    assert_eq!(one_row, need_all <= row + 0.5, "one row when it fits: needs {need_all:.0} of {row:.0}");
 }

@@ -78,22 +78,47 @@ impl Size {
     pub fn action_on_top(self) -> bool {
         self.short && !self.compact()
     }
-
-    /// The top bar (Medium, Expanded) is one row: the tabs and the gear, then the action's
-    /// `slot` (if it is there) and the session bar. Else they are a second row.
-    pub fn one_row_top_bar(self, slot: bool) -> bool {
-        self.width >= if slot { ONE_ROW_BAR_SLOT_MIN } else { ONE_ROW_BAR_MIN }
-    }
 }
 
 /// The width of the action's slot in the top bar (see [`Size::action_on_top`]).
 pub const TOP_SLOT_W: f32 = 160.0;
-/// From this width the session bar fits beside the screen tabs and the gear (the account
-/// chip keeps about 80 pt); narrower, it is a second row under them.
-pub const ONE_ROW_BAR_MIN: f32 = 760.0;
-/// The same with the action's slot in the row too: [`ONE_ROW_BAR_MIN`], the slot and its
-/// gap, and a little to spare.
-pub const ONE_ROW_BAR_SLOT_MIN: f32 = 940.0;
+/// The least the account chip keeps in a one-row top bar, to be read.
+pub const CHIP_MIN_W: f32 = 80.0;
+
+/// Where the session bar keeps what it last measured of itself ([`note_session_bar`]).
+fn session_bar_id() -> egui::Id {
+    egui::Id::new("top-bar-session-measured")
+}
+
+/// The session bar measured itself: `fixed` wide without its account chip (Undo, the
+/// change count, Save and the gaps between them), and the chip `chip` wide uncut. A change
+/// asks for another frame, so the top bar is laid out again by it.
+pub fn note_session_bar(ctx: &egui::Context, fixed: f32, chip: f32) {
+    let id = session_bar_id();
+    if ctx.data(|d| d.get_temp::<(f32, f32)>(id)) != Some((fixed, chip)) {
+        ctx.data_mut(|d| d.insert_temp(id, (fixed, chip)));
+        ctx.request_repaint();
+    }
+}
+
+/// The top bar (Medium, Expanded) is one row when, in the `left` points after the tabs and
+/// the gear (as drawn this frame), the action's `slot` (if it is there) and the session
+/// bar (`session`) fit, `gap` apart: its buttons as it measured them last frame, and its
+/// account chip whole or at least [`CHIP_MIN_W`] of it. Else they are a second row under
+/// the tabs. Before the session bar was first measured: two rows (it measures itself
+/// there, and the next frame lays the bar out again). Nothing measured depends on the
+/// choice, so it never flickers.
+pub fn one_row_top_bar(ctx: &egui::Context, left: f32, gap: f32, slot: bool, session: bool) -> bool {
+    let mut need = 0.0;
+    if slot {
+        need += TOP_SLOT_W + gap;
+    }
+    if session {
+        let Some((fixed, chip)) = ctx.data(|d| d.get_temp::<(f32, f32)>(session_bar_id())) else { return false };
+        need += chip.min(CHIP_MIN_W) + gap + fixed;
+    }
+    need <= left
+}
 
 /// What a screen gets to lay itself out by.
 #[derive(Clone, Debug)]
@@ -171,11 +196,24 @@ mod tests {
     }
 
     #[test]
-    fn one_row_top_bar_from_760_or_940_with_the_slot() {
-        assert!(!Size::of(vec2(759.0, 800.0)).one_row_top_bar(false));
-        assert!(Size::of(vec2(760.0, 800.0)).one_row_top_bar(false));
-        assert!(!Size::of(vec2(939.0, 400.0)).one_row_top_bar(true));
-        assert!(Size::of(vec2(940.0, 400.0)).one_row_top_bar(true));
+    fn one_row_top_bar_fits_what_was_measured() {
+        let ctx = egui::Context::default();
+        let gap = 8.0;
+        // Unmeasured: two rows, unless there is no session bar to place.
+        assert!(!one_row_top_bar(&ctx, 2000.0, gap, false, true));
+        assert!(one_row_top_bar(&ctx, 0.0, gap, false, false));
+        assert!(one_row_top_bar(&ctx, TOP_SLOT_W + gap, gap, true, false));
+        assert!(!one_row_top_bar(&ctx, TOP_SLOT_W + gap - 1.0, gap, true, false));
+        // A short account name needs only its own width.
+        note_session_bar(&ctx, 200.0, 50.0);
+        assert!(one_row_top_bar(&ctx, 50.0 + gap + 200.0, gap, false, true));
+        assert!(!one_row_top_bar(&ctx, 50.0 + gap + 199.0, gap, false, true));
+        note_session_bar(&ctx, 200.0, 300.0);
+        let bar = CHIP_MIN_W + gap + 200.0;
+        assert!(one_row_top_bar(&ctx, bar, gap, false, true));
+        assert!(!one_row_top_bar(&ctx, bar - 1.0, gap, false, true));
+        assert!(one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap, gap, true, true));
+        assert!(!one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap - 1.0, gap, true, true));
     }
 
     #[test]

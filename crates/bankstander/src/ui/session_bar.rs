@@ -85,9 +85,13 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
             tap = Some(BarTap::Undo);
         }
+        let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
+        let text = RichText::new(chip_text(b.account)).color(ink);
+        // What the top bar fits beside its tabs: these buttons, and the chip uncut.
+        let whole = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
+        let chip_w = whole.size().x + 2.0 * ui.spacing().button_padding.x;
+        crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w);
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-            let text = RichText::new(chip_text(b.account)).color(ink);
             let chip = ui.add(egui::Button::new(text).truncate().min_size(vec2(0.0, h)));
             // Read by its account, not its arrow.
             chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.account));

@@ -18,7 +18,7 @@ use crate::text_input;
 use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
-use crate::ui::layout::{Room, TOP_SLOT_W};
+use crate::ui::layout::{self, Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
 use crate::ui::swaps::SwapsView;
@@ -562,8 +562,8 @@ impl App {
 
     /// The top bar. Medium and Expanded: the screen tabs and the gear, then the action's slot
     /// (when short, on a screen with an action; see `Size::action_on_top`) and the session
-    /// bar, in the same row when it is wide enough (`Size::one_row_top_bar`), else in a
-    /// second row. Compact (the screens are in the bottom navigation): the session bar.
+    /// bar, in the same row when they fit beside the tabs (`layout::one_row_top_bar`), else
+    /// in a second row. Compact (the screens are in the bottom navigation): the session bar.
     /// `session`: the session bar shows (not on Settings).
     fn top_bar(&mut self, ui: &mut egui::Ui, session: bool) {
         if self.room.size.compact() {
@@ -598,7 +598,8 @@ impl App {
                 let size = self.room.size;
                 let inspector = self.screen == Screen::Bank && size.expanded();
                 let slot = size.action_on_top() && self.screen.edits() && self.ws.is_some() && !inspector;
-                if size.one_row_top_bar(slot) {
+                let left = ui.max_rect().right() - ui.cursor().left();
+                if layout::one_row_top_bar(ui.ctx(), left, ui.spacing().item_spacing.x, slot, session) {
                     rest(self, ui, slot);
                     None
                 } else {

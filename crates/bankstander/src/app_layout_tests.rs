@@ -47,7 +47,7 @@ pub(super) fn phone_harness(tag: &str, (w, h): (f32, f32)) -> AppHarness {
     h
 }
 
-fn phone_setup(h: &mut AppHarness) {
+pub(super) fn phone_setup(h: &mut AppHarness) {
     if std::env::var_os("BANKSTANDER_FONTS").is_some() {
         with_rs_fonts(h);
     }
