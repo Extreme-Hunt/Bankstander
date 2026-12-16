@@ -1700,15 +1700,17 @@ fn interface_size_scales_text_by_its_factor() {
 }
 
 /// The text sizes at Interface size 100 % (and on the phone) are pinned: each role's
-/// point size in each font, on the desktop (1 px per point) and on the phone (x2.625),
-/// as they were before Interface size scaled the text.
+/// point size in each font, on the desktop (1 px per point) and on the phone (x2.625).
+/// The RuneScape faces' capitals match Noto Sans's per role (`theme::rs_sizes`): on the
+/// desktop titles are 32 pt, the rest 16 pt; on the phone titles 24.4 pt, the rest
+/// 18.3 pt (Plain 11 there was 12.2 pt, far smaller than Noto Sans).
 #[test]
 fn base_text_sizes_are_pinned() {
     let roles = [egui::TextStyle::Heading, theme::label_style(), theme::game_style(), egui::TextStyle::Body, egui::TextStyle::Button, egui::TextStyle::Small, theme::overlay_style()];
-    let phone_rs = 32.0 / 2.625;
+    let phone_rs = 48.0 / 2.625;
     let cases = [
-        (theme::FontChoice::RuneScape, 1.0, [16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0]),
-        (theme::FontChoice::RuneScape, 2.625, [64.0 / 2.625, 48.0 / 2.625, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs]),
+        (theme::FontChoice::RuneScape, 1.0, [32.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0]),
+        (theme::FontChoice::RuneScape, 2.625, [64.0 / 2.625, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs, phone_rs]),
         (theme::FontChoice::NotoSans, 1.0, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
         (theme::FontChoice::NotoSans, 2.625, [22.0, 16.0, 15.0, 15.0, 15.0, 13.0, 12.0]),
     ];
@@ -1913,5 +1915,42 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
         screen_tab(&mut h, "Bank", Screen::Bank);
         super::bank_tests::settle_icons(&mut h);
         shot(&mut h, "bank");
+    }
+}
+
+/// Review PNGs for the font fixes (`.superpowers/sdd/2026-12-16-followups/`, git-ignored):
+/// Settings and the bank (herb labels at their medium length) on the phone, in each font
+/// ("-rs" needs `BANKSTANDER_FONTS`), named `<screen>-412x915-<font><OSRS_SHOT_SUFFIX>.png`.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn fontfix_screenshots() {
+    use super::layout_tests::{screen_tab, shot_at};
+    let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
+    let mut fonts = vec![(theme::FontChoice::NotoSans, "-noto")];
+    if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+        fonts.insert(0, (theme::FontChoice::RuneScape, "-rs"));
+    }
+    for (choice, font) in fonts {
+        let mut h = shot_at(&format!("fontfix{font}"), PHONE, 2.625);
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.labels.font = choice;
+        a.labels.length = crate::herb_labels::LabelLength::Medium;
+        let rs = a.fonts.clone();
+        a.install_fonts(&ctx, rs);
+        h.run_steps(3);
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(3);
+            let path = dir.join(format!("{what}-412x915{font}{suffix}.png"));
+            h.render().expect("wgpu render").save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        };
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        super::bank_tests::settle_icons(&mut h);
+        shot(&mut h, "bank");
+        screen_tab(&mut h, "Settings", Screen::Settings);
+        shot(&mut h, "settings");
     }
 }

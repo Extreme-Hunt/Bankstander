@@ -178,7 +178,7 @@ pub struct App {
     insets_watch: insets::Watch,
     /// The installed RuneScape fonts (any may be missing).
     fonts: theme::RsFonts,
-    /// The screen's scale the text sizes were picked for (see `theme::crisp_size`).
+    /// The screen's scale the text sizes were picked for (see `theme::rs_sizes`).
     fonts_ppp: f32,
     /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
     #[cfg_attr(target_os = "android", allow(dead_code))]

@@ -324,16 +324,41 @@ pub fn current(ctx: &egui::Context) -> LabelSettings {
     ctx.data(|d| d.get_temp(key())).unwrap_or_default()
 }
 
-/// Draws the herb label for `item_name` (if any) at the bottom-left of `rect`, in the
-/// overlay face (RuneScape Plain 11, or Noto Sans) with a 1 px shadow.
+/// Draws the herb label for `item_name` (if any) at the bottom-left of `rect` with a 1 pt
+/// shadow, at a slot label's size ([`theme::slot_label_sizes`]): never past `rect`'s
+/// right edge, shadow included, so a long one is drawn smaller, never cut.
 pub fn paint(ctx: &egui::Context, painter: &Painter, rect: Rect, item_name: &str) {
     let Some((text, kind)) = label(item_name, &current(ctx)) else { return };
-    let font = theme::overlay_style().resolve(&ctx.global_style());
+    paint_text(ctx, painter, rect, text, kind);
+}
+
+/// The 1 pt offset of a label's shadow.
+const SHADOW_OFFSET: f32 = 1.0;
+
+fn paint_text(ctx: &egui::Context, painter: &Painter, rect: Rect, text: &str, kind: HerbKind) {
+    let family = theme::overlay_style().resolve(&ctx.global_style()).family;
+    let room = rect.width() - SHADOW_OFFSET;
+    let layout = |size: f32| painter.layout_no_wrap(text.to_owned(), egui::FontId::new(size, family.clone()), ink(kind));
+    // The largest size that fits (the RuneScape face steps down by whole pixel scales),
+    // else the smallest, shrunk until it fits.
+    let sizes = theme::slot_label_sizes(theme::rs_installed(ctx), theme::native_ppp(ctx));
+    let mut size = sizes[sizes.len() - 1];
+    let mut g = layout(size);
+    for &s in &sizes {
+        let at = layout(s);
+        if at.size().x <= room {
+            (size, g) = (s, at);
+            break;
+        }
+    }
+    while g.size().x > room && room > 0.0 {
+        size *= room / g.size().x * 0.98;
+        g = layout(size);
+    }
     // Two layouts: a galley's own colour wins over the colour given to `galley`.
-    let shadow = painter.layout_no_wrap(text.to_owned(), font.clone(), theme::SHADOW);
-    let g = painter.layout_no_wrap(text.to_owned(), font, ink(kind));
+    let shadow = painter.layout_no_wrap(text.to_owned(), egui::FontId::new(size, family), theme::SHADOW);
     let pos = pos2(rect.left(), rect.bottom() - g.size().y);
-    painter.galley(pos + egui::vec2(1.0, 1.0), shadow, theme::SHADOW);
+    painter.galley(pos + egui::vec2(SHADOW_OFFSET, SHADOW_OFFSET), shadow, theme::SHADOW);
     painter.galley(pos, g, ink(kind));
 }
 
@@ -488,6 +513,77 @@ mod tests {
         assert_eq!(ink(stage(PlantStage::Watered)), theme::WATERED);
         assert_eq!(ink(stage(PlantStage::Seedling)), Color32::WHITE);
         assert_eq!(ink(stage(PlantStage::Sapling)), Color32::WHITE);
+    }
+
+    /// The RuneScape faces: the built ones in `BANKSTANDER_FONTS` when it has them, else
+    /// the test face for each.
+    fn rs_fonts() -> theme::RsFonts {
+        let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(Path::new(&d)));
+        built.filter(theme::RsFonts::usable).unwrap_or_else(|| {
+            let f = || Some(osrs_fonts::testutil::sample_ttf());
+            theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
+        })
+    }
+
+    /// Every label of the tables (herbs, their seeds and grimy herbs, potted trees), both
+    /// lengths.
+    fn every_label() -> Vec<&'static str> {
+        HERBS.iter().flat_map(|h| [h.medium, h.short]).chain(TREES.iter().flat_map(|t| [t.medium, t.short])).collect()
+    }
+
+    /// Bug: in Noto Sans the labels were at the overlay size and ran past their slot
+    /// ("Torstol", "Cadantine"). Every label, in both fonts, on the phone and the
+    /// desktop and at every cell size the bank grid makes (20 to 80 pt a step), stays
+    /// inside the slot's painted area (`SLOT_INSET` and 1 pt in), its 1 pt shadow
+    /// included: smaller, never cut.
+    #[test]
+    fn labels_fit_their_slot_in_both_fonts() {
+        let labels = every_label();
+        for (ppp, choice) in [2.625, 1.0].into_iter().flat_map(|p| [theme::FontChoice::RuneScape, theme::FontChoice::NotoSans].map(move |c| (p, c))) {
+            let cells: Vec<f32> = (20..=80).step_by(4).map(|step| step as f32 - 3.0).collect();
+            let all = labels.clone();
+            let cells_in = cells.clone();
+            let draw = move |ui: &mut egui::Ui| {
+                if !ui.style().text_styles.contains_key(&theme::overlay_style()) {
+                    return;
+                }
+                for (row, cell) in cells_in.iter().enumerate() {
+                    for (col, text) in all.iter().enumerate() {
+                        let slot = Rect::from_min_size(pos2(col as f32 * 90.0, row as f32 * 90.0), egui::vec2(*cell, *cell));
+                        let rect = slot.shrink(crate::ui::widgets::SLOT_INSET + 1.0);
+                        paint_text(ui.ctx(), ui.painter(), rect, text, HerbKind::Clean);
+                    }
+                }
+            };
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(4000.0, 2000.0)).with_pixels_per_point(ppp).build_ui(draw);
+            theme::apply(&h.ctx);
+            theme::install_fonts(&h.ctx, &rs_fonts(), choice);
+            h.run_steps(3);
+            let mut seen = 0;
+            fn walk(s: &egui::Shape, out: &mut Vec<egui::epaint::TextShape>) {
+                match s {
+                    egui::Shape::Text(t) => out.push(t.clone()),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            let mut shapes = Vec::new();
+            for cs in &h.output().shapes {
+                walk(&cs.shape, &mut shapes);
+            }
+            for t in shapes.iter().filter(|t| t.galley.job.sections[0].format.color != theme::SHADOW) {
+                let (col, row) = ((t.pos.x / 90.0).floor() as usize, (t.pos.y / 90.0).floor() as usize);
+                let slot = Rect::from_min_size(pos2(col as f32 * 90.0, row as f32 * 90.0), egui::vec2(cells[row], cells[row]));
+                let room = slot.shrink(crate::ui::widgets::SLOT_INSET + 1.0);
+                let text = t.galley.text();
+                assert_eq!(text, labels[col], "{choice:?} at {ppp}: not cut");
+                // The shadow is the same galley 1 pt right of it.
+                let right = t.pos.x + t.galley.size().x + 1.0;
+                assert!(right <= room.right() + 1e-3, "{choice:?} at {ppp}, cell {}: {text:?} ends at {right}, room to {}", cells[row], room.right());
+                seen += 1;
+            }
+            assert_eq!(seen, labels.len() * cells.len(), "{choice:?} at {ppp}: every label drawn");
+        }
     }
 
     #[test]
