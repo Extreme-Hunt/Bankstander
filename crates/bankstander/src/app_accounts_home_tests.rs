@@ -1,0 +1,158 @@
+//! The Accounts home and Settings (UX step 2, "live-first"): one card per account, tapped
+//! to edit it live, with its rarer actions behind ⋯; the app-level sections in Settings,
+//! behind the gear. Driven headless with egui_kittest on an in-memory phone layout.
+
+use super::accounts_tests::{accounts_fs, back, phone_on};
+use super::*;
+use eframe::egui::accesskit::Role;
+use osrs_sync::SaveTarget;
+use std::sync::Arc;
+
+/// The sections that moved from the old Sync screen to Settings.
+const SETTINGS: [&str; 4] = ["Keep backups", "Display", "Item list, fonts and menus", "Licences"];
+
+/// The four entries of a card's ⋯ menu.
+const MORE: [&str; 4] = ["Copy settings to accounts…", "Backups…", "Remove from list…", "Delete…"];
+
+fn shown(h: &AppHarness, label: &str) -> bool {
+    h.query_all_by_label(label).next().is_some()
+}
+
+/// Taps the gear: Settings.
+fn to_settings(h: &mut AppHarness) {
+    press_button(h, "Settings");
+    h.run_steps(2);
+    assert_eq!(app(h).screen, Screen::Settings);
+}
+
+/// Opens the ⋯ menu of the card labelled `label`.
+fn open_more(h: &mut AppHarness, label: &str) {
+    press_label(h, &format!("More for {label}"));
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "the menu is open");
+}
+
+/// Every label and value on screen, as read out.
+fn visible_texts(h: &AppHarness) -> Vec<String> {
+    h.query_all_by(|_| true)
+        .flat_map(|n| {
+            let node = n.accesskit_node();
+            [node.label(), node.value()]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Fails naming each text on screen that holds the old words.
+fn assert_no_jargon(h: &AppHarness, where_: &str) {
+    let old = ["current/", "Game folder", "Copy in current", "u0", "u10"];
+    let bad: Vec<String> = visible_texts(h).into_iter().filter(|t| old.iter().any(|o| t.contains(o))).collect();
+    assert!(bad.is_empty(), "{where_}: {bad:?}");
+}
+
+#[test]
+fn cards_open_live() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-cards", fs, l);
+    assert_eq!(app(&h).screen, Screen::Accounts, "Accounts is the first screen");
+    press_label(&mut h, "Open Test Alt · Work");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    let source = app(&h).ws.as_ref().expect("a session").session.source.clone();
+    assert_eq!(source, SaveTarget::Game(AccountId::fixture(Place::U10)));
+    assert!(h.query_by_role_and_label(Role::Button, "Test Alt · Work").is_some(), "the chip names it");
+    // Its card says so.
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    assert!(shown(&h, "editing"));
+}
+
+#[test]
+fn more_menu_has_the_four_actions() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-more", fs, l);
+    open_more(&mut h, "Test Main · Personal");
+    for entry in MORE {
+        assert!(h.query_by_role_and_label(Role::Button, entry).is_some(), "{entry}");
+    }
+    // The old row buttons are gone.
+    for gone in ["Copy settings from Test Main · Personal", "Show backups of Test Main · Personal", "Remove Test Main · Personal", "Delete Test Main · Personal"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    press_button(&mut h, "Remove from list…");
+    h.run_steps(2);
+    assert!(shown(&h, "Remove Test Main · Personal?"), "Remove asks first");
+    assert!(shown(&h, "It's hidden here and skipped when copying settings."));
+}
+
+#[test]
+fn settings_holds_app_sections() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-settings", fs, l);
+    for s in SETTINGS {
+        assert!(!shown(&h, s), "{s} is not on Accounts");
+    }
+    to_settings(&mut h);
+    for s in SETTINGS {
+        bring_into_view(&mut h, s);
+    }
+    assert!(!shown(&h, "Open Test Main · Personal"), "no cards in Settings");
+}
+
+#[test]
+fn no_copy_or_profile_jargon_visible() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-jargon", fs, l);
+    assert_no_jargon(&h, "Accounts");
+    open_more(&mut h, "Test Main · Personal");
+    assert_no_jargon(&h, "the ⋯ menu");
+    back(&mut h);
+    to_settings(&mut h);
+    assert_no_jargon(&h, "Settings");
+}
+
+#[test]
+fn empty_states_offer_choose_account() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-empty", fs, l);
+    h.state_mut().as_mut().unwrap().ws = None;
+    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground] {
+        h.state_mut().as_mut().unwrap().screen = screen;
+        h.run_steps(2);
+        assert!(h.query_by_label_contains("Sync screen").is_none(), "{screen:?}: no old wording");
+        assert!(h.query_all_by_label("No account open").count() >= 2, "{screen:?}: the chip and the note");
+        press_button(&mut h, "Choose account");
+        h.run_steps(2);
+        assert_eq!(app(&h).screen, Screen::Accounts, "{screen:?}: Choose account goes to Accounts");
+    }
+}
+
+#[test]
+fn no_accounts_found_offers_refresh() {
+    let h = phone_on("home-none", Arc::new(MemFs::new()), Layout::android_default());
+    assert!(shown(&h, "No accounts found yet: log in to the game once, then Refresh."));
+    assert!(h.query_by_role_and_label(Role::Button, "Refresh").is_some());
+}
+
+#[test]
+fn back_from_settings_goes_to_accounts() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("home-back", fs, l);
+    to_settings(&mut h);
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    assert_eq!(app(&h).backgrounded, 0, "one step per press");
+    back(&mut h);
+    assert_eq!(app(&h).backgrounded, 1, "from Accounts the app goes to the background");
+}
+
+/// The gear is drawn, not shown as a missing glyph, with or without the RuneScape fonts
+/// (the button text falls back to egui's own fonts). The fonts have no "⋯": its dots are
+/// painted.
+#[test]
+fn gear_glyph_exists() {
+    let mut h = harness("home-glyphs", vec2(412.0, 915.0));
+    h.run_steps(1);
+    let font = h.ctx.global_style().text_styles[&crate::ui::theme::label_style()].clone();
+    assert!(h.ctx.fonts_mut(|f| f.has_glyph(&font, '⚙')), "{font:?}");
+}

@@ -138,13 +138,16 @@ fn screen_tabs_switch_screens() {
     let mut h = harness("tabs", vec2(1000.0, 720.0));
     to_swaps(&mut h);
     assert!(h.query_by_label("Entry swaps").is_some());
-    h.get_by_label("Sync").click();
+    h.get_by_label("Accounts").click();
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Accounts);
+    // The gear is not a tab: it opens Settings.
+    press_button(&mut h, "Settings");
+    assert_eq!(app(&h).screen, Screen::Settings);
 }
 
 #[test]
-fn back_goes_to_sync_tab() {
+fn back_goes_to_accounts_tab() {
     let mut h = harness("back-tab", vec2(412.0, 915.0));
     to_swaps(&mut h);
     accounts_tests::back(&mut h);
@@ -154,7 +157,7 @@ fn back_goes_to_sync_tab() {
 }
 
 #[test]
-fn back_on_sync_requests_background() {
+fn back_on_accounts_requests_background() {
     let mut h = harness("back-background", vec2(412.0, 915.0));
     h.run_steps(2);
     accounts_tests::back(&mut h);
@@ -170,7 +173,7 @@ fn back_ignored_while_busy() {
     wait_idle(&mut h);
     let _held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).backgrounded, 0, "on Sync: stays");
+    assert_eq!(app(&h).backgrounded, 0, "on Accounts: stays");
     to_swaps(&mut h);
     accounts_tests::back(&mut h);
     assert_eq!(app(&h).screen, Screen::Swaps, "stays on Swaps");
@@ -178,7 +181,7 @@ fn back_ignored_while_busy() {
 }
 
 /// A job that finishes while another screen is shown is taken in there: the app is not
-/// left busy, so Back works again without a visit to Sync.
+/// left busy, so Back works again without a visit to Accounts.
 #[test]
 fn job_finishing_on_another_screen_frees_back() {
     let mut h = harness("job-other-screen", vec2(412.0, 915.0));
@@ -187,7 +190,7 @@ fn job_finishing_on_another_screen_frees_back() {
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().sync.refresh_status(&ctx);
     wait_idle(&mut h);
-    assert_eq!(app(&h).screen, Screen::Swaps, "never shown Sync");
+    assert_eq!(app(&h).screen, Screen::Swaps, "never shown Accounts");
     accounts_tests::back(&mut h);
     assert_eq!(app(&h).screen, Screen::Accounts, "Back works");
 }
@@ -208,7 +211,7 @@ fn back_closes_menu_first() {
     assert_eq!(swaps(&h), before, "nothing picked");
     assert!(dirty(&h).is_empty());
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).screen, Screen::Accounts, "the next press goes to Sync");
+    assert_eq!(app(&h).screen, Screen::Accounts, "the next press goes to Accounts");
 }
 
 #[test]
@@ -277,9 +280,15 @@ fn button_enabled(h: &AppHarness, label: &str) -> bool {
     !h.get_all_by_role_and_label(egui::accesskit::Role::Button, label).next().unwrap().accesskit_node().is_disabled()
 }
 
-fn to_sync(h: &mut AppHarness) {
+/// Shows Settings (behind the gear) and lets it settle.
+pub(super) fn to_settings(h: &mut AppHarness) {
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    h.run_steps(2);
+}
+
+fn to_accounts(h: &mut AppHarness) {
     h.run_steps(1);
-    h.get_by_label("Sync").click();
+    h.get_by_label("Accounts").click();
     h.run_steps(3);
     assert_eq!(app(h).screen, Screen::Accounts);
 }
@@ -287,7 +296,7 @@ fn to_sync(h: &mut AppHarness) {
 #[test]
 fn save_disabled_without_changes() {
     let mut h = harness("save-disabled", vec2(1000.0, 720.0));
-    to_sync(&mut h);
+    to_accounts(&mut h);
     assert!(dirty(&h).is_empty());
     assert!(!button_enabled(&h, "Save"), "nothing to save");
     // Edit, then edit back by hand to the loaded bytes (no Discard).
@@ -309,7 +318,7 @@ fn save_disabled_without_changes() {
 #[test]
 fn cant_save_disables_the_save_button() {
     let mut h = harness("cant-save", vec2(1000.0, 720.0));
-    to_sync(&mut h);
+    to_accounts(&mut h);
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
     w.session.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
     w.session.note_edit(crate::session::Area::Swaps);
@@ -355,21 +364,22 @@ fn hovering_left_click_chip_shows_tooltip() {
 #[test]
 fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
     let mut h = harness("fonts-failed", vec2(1000.0, 720.0));
+    to_settings(&mut h);
     h.run_steps(1);
-    assert!(h.query_by_label("Refresh fonts").is_some(), "button on the Sync screen");
+    assert!(h.query_by_label("Refresh fonts").is_some(), "button in Settings");
     let before = h.ctx.fonts(|f| f.definitions().clone());
     let e = "Could not build the fonts: download failed: archive.openrs2.org: timed out";
     h.state_mut().as_mut().unwrap().sync.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
     h.run_steps(3);
-    assert!(h.query_by_label(e).is_some(), "error in Results");
+    assert_eq!(h.query_all_by_label(e).count(), 2, "error in Results, and in a toast");
     assert!(h.query_by_label("The current fonts are kept; Refresh fonts tries again.").is_some());
     assert_eq!(app(&h).fonts.count(), 0);
     assert_eq!(h.ctx.fonts(|f| f.definitions().clone()), before, "fonts not reinstalled");
 }
 
-/// Steps until the Sync screen is idle (a job runs on a real thread).
+/// Steps until the Accounts screen is idle (a job runs on a real thread).
 fn wait_idle(h: &mut AppHarness) {
-    crate::test_support::wait_until("Sync screen still busy", || {
+    crate::test_support::wait_until("Accounts screen still busy", || {
         h.run_steps(1);
         !app(h).sync.busy_for_test()
     });
@@ -398,6 +408,7 @@ fn vanished_job_leaves_screen_idle_and_shows_failure() {
 #[test]
 fn successful_font_refresh_installs_the_fonts() {
     let mut h = harness("fonts-ok", vec2(1000.0, 720.0));
+    to_settings(&mut h);
     h.run_steps(1);
     let ttf = include_bytes!("../assets/fonts/PixelifySans-Regular.ttf").to_vec();
     let line = format!("Built RuneScape-Plain-12.ttf ({} KB)", ttf.len().div_ceil(1024));
@@ -523,6 +534,7 @@ const STATUS_2778: &str = "Game menus from cache 2778 (build 243): 1\u{a0}item, 
 #[test]
 fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     let mut h = harness("menus-ok", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     h.run_steps(1);
     assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
     h.state_mut().as_mut().unwrap().menus_source =
@@ -545,6 +557,7 @@ fn refresh_menus_button_builds_saves_and_installs_the_menus() {
 #[test]
 fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
     let mut h = harness("menus-failed", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let a = h.state_mut().as_mut().unwrap();
     a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
     a.menus_source = crate::menus::Source {
@@ -563,6 +576,7 @@ fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
 #[test]
 fn menus_job_that_panics_or_vanishes_is_reported() {
     let mut h = harness("menus-panic", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     h.state_mut().as_mut().unwrap().menus_source =
         crate::menus::Source { caches_json: || panic!("boom in menus"), build: |_| unreachable!() };
     h.run_steps(1);
@@ -580,6 +594,7 @@ fn menus_job_that_panics_or_vanishes_is_reported() {
 #[test]
 fn start_up_check_is_quiet_when_the_menus_are_current() {
     let mut h = harness("menus-current", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
@@ -602,6 +617,7 @@ fn offline() -> Result<String, osrs_menus::MenuError> {
 #[test]
 fn offline_start_up_check_is_quiet_when_menus_exist() {
     let mut h = harness("menus-offline", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
@@ -618,6 +634,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
 
     // Without menus there is nothing to check: no download, nothing reported.
     let mut h = harness("menus-offline-none", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.menus_source = crate::menus::Source { caches_json: || panic!("no check without menus"), build: |_| unreachable!() };
@@ -632,6 +649,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
 #[test]
 fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
     let mut h = harness("menus-offer", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
@@ -655,6 +673,7 @@ fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
 #[test]
 fn saved_menus_are_read_in_the_background() {
     let mut h = harness("menus-load", vec2(1000.0, 1400.0));
+    to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     osrs_menus::save_index(&crate::menus::menus_dir(&a.cache_dir), &sample_menus(2778)).unwrap();
@@ -682,7 +701,7 @@ fn save(h: &mut AppHarness, name: &str) {
     eprintln!("wrote {}", path.display());
 }
 
-/// Status rows and a finished Pull, so the Sync screen shows them.
+/// Status rows and a finished Pull, shown in Results.
 fn with_sync_content(app: &mut App) {
     let fs = MemFs::new();
     let l = Layout::android_default();
@@ -800,13 +819,15 @@ mod bank_tests;
 #[path = "app_ground_tests.rs"]
 mod ground_tests;
 
-/// The Sync screen names the build: the version and the git commit it was built from
+/// Settings names the build: the version and the git commit it was built from
 /// (e.g. "v0.1.0 · 672e980"), so builds can be told apart on the phone.
 #[test]
-fn sync_shows_build_label() {
+fn settings_shows_build_label() {
     let mut h = harness("sync-build-label", vec2(412.0, 915.0));
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Accounts);
+    press_button(&mut h, "Settings");
+    assert_eq!(app(&h).screen, Screen::Settings);
     let want = format!("v{} · ", env!("CARGO_PKG_VERSION"));
     let text = crate::BUILD_LABEL;
     assert!(h.query_by_label(text).is_some(), "{text:?} is shown");
@@ -819,9 +840,10 @@ fn sync_shows_build_label() {
 /// "Licences" beside the build label shows the third-party notices the app carries;
 /// Cancel closes them.
 #[test]
-fn sync_licences_shows_the_notices() {
-    // Tall enough for the whole Sync screen: the label is at its foot.
+fn settings_licences_shows_the_notices() {
+    // Tall enough for the whole Settings screen: the label is at its foot.
     let mut h = harness("sync-licences", vec2(412.0, 3000.0));
+    to_settings(&mut h);
     h.run_steps(2);
     let notice = "Copyright (c) 2016-2017, Adam <Adam@sigterm.info> All rights reserved.";
     assert!(h.query_by_label(notice).is_none());
@@ -1035,3 +1057,6 @@ fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
     assert!(!app(&h).sync.busy_for_test(), "no save under the add dialog");
     assert!(!dirty(&h).is_empty());
 }
+
+#[path = "app_accounts_home_tests.rs"]
+mod accounts_home_tests;

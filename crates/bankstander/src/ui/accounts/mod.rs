@@ -1,5 +1,6 @@
-//! The Sync screen: status and "Copy settings to accounts…" for every account,
-//! plus opening files for editing and saving them.
+//! The Accounts home: one card per account, tapped to edit it live, with "Copy settings
+//! to accounts…", "Backups…", "Remove from list…" and "Delete…" behind its ⋯; plus the
+//! jobs behind them, saving, and the Results log (shown in Settings).
 //!
 //! Every file operation runs on a background thread (root commands and disk access
 //! can be slow); one at a time, with the buttons disabled meanwhile. That includes
@@ -21,7 +22,7 @@ use osrs_sync::Found as Checked;
 use crate::app::spawn;
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
-use crate::herb_labels::{LabelLength, LabelSettings};
+use crate::herb_labels::LabelSettings;
 use crate::session::{self, Session, Workspace};
 use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
 use crate::ui::theme::{self, RsFonts, DANGER as FAIL, SUCCESS as OK};
@@ -163,7 +164,7 @@ struct Accounts {
     removed_found: Vec<AccountId>,
     /// The names read at the last refresh; kept until the next one.
     names: HashMap<AccountId, Option<String>>,
-    /// What each account is called on screen (`osrs_sync::display_names`).
+    /// What each account is called on screen, without where it is (`osrs_sync::short_names`).
     labels: HashMap<AccountId, String>,
     /// An account read has finished, so a side without accounts really has none.
     read: bool,
@@ -199,16 +200,31 @@ impl Accounts {
         all.extend(self.removed.iter().filter(|a| !all.contains(a)).cloned().collect::<Vec<_>>());
         let named: Vec<(AccountId, Option<String>)> =
             all.iter().map(|a| (a.clone(), self.names.get(a).cloned().flatten())).collect();
-        let old = std::mem::replace(&mut self.labels, all.into_iter().zip(osrs_sync::display_names(&named)).collect());
+        let old = std::mem::replace(&mut self.labels, all.into_iter().zip(osrs_sync::short_names(&named)).collect());
         // An account that is gone (its folder deleted) keeps its name in Results.
         for (a, l) in old {
             self.labels.entry(a).or_insert(l);
         }
     }
 
-    /// "Test Main · u0", or "… 5555 · u0" for an account without a known name.
+    /// "Test Main", "Test Main 6789" when names clash, or "… 5555" without a known name.
+    fn short(&self, a: &AccountId) -> String {
+        self.labels.get(a).cloned().unwrap_or_else(|| osrs_sync::short_names(&[(a.clone(), None)]).remove(0))
+    }
+
+    /// "Test Main · Personal", or "… 5555 · Personal" for an account without a known name.
     fn label(&self, a: &AccountId) -> String {
-        self.labels.get(a).cloned().unwrap_or_else(|| osrs_sync::display_names(&[(a.clone(), None)]).remove(0))
+        format!("{} · {}", self.short(a), place_label(a.place))
+    }
+}
+
+/// Where an account is, in plain words: the phone's two profiles are "Personal" (u0) and
+/// "Work" (u10).
+pub(crate) fn place_label(p: Place) -> &'static str {
+    match p {
+        Place::U0 => "Personal",
+        Place::U10 => "Work",
+        Place::Pc => "PC",
     }
 }
 
@@ -243,8 +259,7 @@ const FORCE_BUTTON: &str = "Force close game";
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 const FORCE_WARNING: &str = "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
 const DELETE_TICK: &str = "I understand this can't be undone";
-const REMOVE_HIDDEN: &str =
-    "It is hidden from the app and from Copy settings. Nothing is deleted: its game folder, copy and backups stay as they are.";
+const REMOVE_HIDDEN: &str = "It's hidden here and skipped when copying settings.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
 /// While Copy checks that the game is closed.
@@ -306,12 +321,8 @@ impl From<Refused> for Refusal {
     }
 }
 
-/// At the top of "Open for editing" when `su` is missing, refused or fails (Android).
+/// At the top of Accounts when `su` is missing, refused or fails (Android).
 const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
-
-/// Said once on the Sync screen: what an "account" is here.
-const PER_ACCOUNT: &str =
-    "Settings are per Jagex account: each account that logs in has its own swaps, bank tags and ground items.";
 
 struct Confirm {
     title: String,
@@ -358,6 +369,8 @@ enum Job {
         keep: Option<Keep>,
         /// What couldn't be read (a failed check is shown, never read as "nothing there").
         problems: Vec<String>,
+        /// The game was running (an unreadable process list is not).
+        running: bool,
     },
     /// A smaller N, or bringing back the removed account `back`, would delete these
     /// backups: the confirm asks first.
@@ -475,11 +488,31 @@ fn wrote_to(rep: &Report, source: &SaveTarget, l: &Layout) -> bool {
     })
 }
 
+/// What a tap on an account card asks for.
+#[derive(Debug, Clone, Copy)]
+enum CardTap {
+    /// The card: open the account.
+    Open,
+    /// An entry of its ⋯ menu.
+    More(More),
+}
+
+/// The entries of a card's ⋯ menu.
+#[derive(Debug, Clone, Copy)]
+enum More {
+    Copy,
+    Backups,
+    Remove,
+    Delete,
+}
+
 /// What changed this frame, for the rest of the app.
 #[derive(Debug, Default)]
 pub struct Outcome {
     /// A new session replaced the old one.
     pub opened: bool,
+    /// An account (or folder) was opened as asked: show its swaps.
+    pub edit: bool,
     pub refresh_items: bool,
     /// Freshly built RuneScape fonts to install.
     pub fonts: Option<RsFonts>,
@@ -489,30 +522,6 @@ pub struct Outcome {
     pub labels: Option<LabelSettings>,
     /// Toasts to show (a save, a restore or a copy finished).
     pub toasts: Vec<Toast>,
-}
-
-/// The game menus' state shown on this screen.
-pub struct MenusInfo {
-    /// What the running check or refresh is doing, if one runs.
-    pub busy: Option<&'static str>,
-    /// What menus are in use.
-    pub status: String,
-    /// The start-up check couldn't reach the server.
-    pub unchecked: bool,
-    /// A newer cache is out (its id): offered beside an "Update menus" button.
-    pub available: Option<u32>,
-}
-
-/// Item-list state shown on this screen.
-pub struct ItemsInfo<'a> {
-    pub count: usize,
-    pub busy: bool,
-    pub error: Option<&'a str>,
-    /// RuneScape faces in use (of 4).
-    pub fonts: usize,
-    pub menus: MenusInfo,
-    /// The herb label settings in use.
-    pub labels: LabelSettings,
 }
 
 pub struct AccountsScreen {
@@ -541,18 +550,20 @@ pub struct AccountsScreen {
     confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     force_close: bool,
-    /// The third-party notices are shown ("Licences").
-    licences: bool,
     error: Option<String>,
     /// A run just finished: scroll its result into view.
     show_result: bool,
     /// Where "Refresh fonts" saves the built fonts.
     fonts_dir: PathBuf,
+    /// Failed toasts not handed to the app yet (see `poll`).
+    toasts: Vec<Toast>,
     /// Show the phone's controls (game profiles, root): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
     /// The last account read found that root access is missing or refused (Android).
     no_root: bool,
+    /// The last account read found the game running (the open account's card says so).
+    game_running: bool,
     /// The draft of unsaved edits.
     drafts: Arc<Keeper>,
     /// The start-up question about a draft, while it is asked.
@@ -669,7 +680,7 @@ fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshEr
 }
 
 /// A [`widgets::button`], enabled only if `enabled`: whether it was clicked.
-fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
+pub(crate) fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button(ui, text)).clicked()
 }
 
@@ -680,13 +691,6 @@ fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> 
 
 /// Space between sections.
 const GAP: f32 = 8.0;
-
-fn modified(row: &StatusRow) -> String {
-    match row.info.as_ref().ok().and_then(Option::as_ref).and_then(|i| i.modified) {
-        Some(t) => chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string(),
-        None => String::new(),
-    }
-}
 
 impl AccountsScreen {
     pub fn new(
@@ -715,12 +719,13 @@ impl AccountsScreen {
             backups: None,
             confirm: None,
             force_close: false,
-            licences: false,
             error: None,
             show_result: false,
+            toasts: Vec::new(),
             fonts_dir,
             phone: cfg!(target_os = "android"),
             no_root: false,
+            game_running: false,
             drafts,
             draft_ask: None,
             draft_queue: VecDeque::new(),
@@ -767,11 +772,12 @@ impl AccountsScreen {
         l
     }
 
-    /// "Test Main · u0 game", "Test Main · u0 copy", or a folder's path (relative
-    /// to the sync folder when `rel`).
+    /// "Test Main · Personal" (its game files), "Test Main · Personal copy" (its old copy in
+    /// `current/`, as a draft may still name it), or a folder's path (relative to the sync
+    /// folder when `rel`).
     fn describe(&self, t: &SaveTarget, l: &Layout, rel: bool) -> String {
         match t {
-            SaveTarget::Game(a) => format!("{} game", self.accounts.label(a)),
+            SaveTarget::Game(a) => self.accounts.label(a),
             SaveTarget::Folder { dir, .. } => {
                 match self.accounts.all().iter().find(|a| t.is_current_of(l, a)) {
                     Some(a) => format!("{} copy", self.accounts.label(a)),
@@ -791,7 +797,7 @@ impl AccountsScreen {
         self.job.as_ref().map(|(label, _)| label.as_str())
     }
 
-    /// The open session as the session bar names it ("Test Main · u0 game"), or "No
+    /// The open session as the session bar names it ("Test Main · Personal"), or "No
     /// account open".
     pub(crate) fn open_label(&self, ws: &Option<Workspace>) -> String {
         match ws {
@@ -1011,6 +1017,7 @@ impl AccountsScreen {
                     root: false,
                     keep: None,
                     problems: Vec::new(),
+                    running: false,
                 };
             }
             // Removed accounts are left out of every list, and read again with them.
@@ -1026,7 +1033,7 @@ impl AccountsScreen {
             };
             let kept = |v: Vec<AccountId>| -> Vec<AccountId> { v.into_iter().filter(|a| !removed_set.contains(a)).collect() };
             let d = osrs_sync::discover(fs, &l);
-            problems.extend(d.failed.iter().filter(|(p, _)| p.is_phone() == phone).map(|(p, e)| format!("Could not read the accounts on {}: {e}", p.label())));
+            problems.extend(d.failed.iter().filter(|(p, _)| p.is_phone() == phone).map(|(p, e)| format!("Could not read the accounts on {}: {e}", place_label(*p))));
             let discovered: Vec<AccountId> = d.accounts.into_iter().filter(|a| a.place.is_phone() == phone).collect();
             let removed_found = discovered.iter().filter(|a| removed_set.contains(a)).cloned().collect();
             let found = kept(discovered);
@@ -1045,13 +1052,14 @@ impl AccountsScreen {
                 osrs_sync::read_names(fs, &l, &all)
             });
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep, problems }
+            let running = matches!(fs.game_running(), Ok(true));
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root: true, keep, problems, running }
         });
     }
 
     /// Downloads and builds the RuneScape fonts, then saves them. A failure is shown in
     /// Results and leaves the saved and installed fonts as they were.
-    fn refresh_fonts(&mut self, ctx: &egui::Context) {
+    pub(crate) fn refresh_fonts(&mut self, ctx: &egui::Context) {
         let dir = self.fonts_dir.clone();
         self.start(ctx, "Downloading the RuneScape fonts…", move |_fs| {
             fonts_job(dir.clone(), fonts::refresh(&dir, osrs_fonts::fetch_fonts))
@@ -1321,12 +1329,32 @@ impl AccountsScreen {
         self.refuse(self.delete_title(a), why);
     }
 
-    /// Shows in Results that the run `title` was refused.
+    /// Shows in Results that the run `title` was refused, and says so in a toast (Results
+    /// is in Settings, not where the button was).
     fn refuse(&mut self, title: String, why: Refusal) {
         let base = self.delete_layout().sync_dir;
-        self.log.insert(0, Run { title, at: stamp(), base, result: Err(why) });
+        let run = Run { title, at: stamp(), base, result: Err(why) };
+        self.toast_failure(&run);
+        self.log.insert(0, run);
         self.log.truncate(LOG_LEN);
         self.show_result = true;
+    }
+
+    /// A Failed toast for `run` (with Details) if it was refused or something in it failed;
+    /// for the runs that have no toast of their own.
+    fn toast_failure(&mut self, run: &Run) {
+        let label = |a: &AccountId| self.accounts.label(a);
+        let text = match &run.result {
+            Err(r) => refusal_line(r, &label),
+            Ok(rep) if rep.op_failures() > 0 => rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default(),
+            Ok(_) => return,
+        };
+        let mut actions = match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => self.force_close_action(),
+            _ => Vec::new(),
+        };
+        actions.push(("Details", ToastAction::ShowResults));
+        self.toasts.push(Toast { text, kind: ToastKind::Failed, actions });
     }
 
     /// "Backups…": lists `a`'s backup sets afresh, then opens the Backups list.
@@ -1533,8 +1561,9 @@ impl AccountsScreen {
         self.job = None;
         let mut refresh = true;
         match job {
-            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep, problems } => {
+            Job::Status { found, rows, copies, backups, removed, removed_found, names, root, keep, problems, running } => {
                 self.no_root = !root;
+                self.game_running = running;
                 self.keep = keep;
                 self.status = rows;
                 self.accounts.found = found;
@@ -1554,6 +1583,7 @@ impl AccountsScreen {
                 if let Some(r) = reread {
                     self.apply_reread(ws, out, &mut run, r);
                 }
+                self.toast_failure(&run);
                 self.log.insert(0, run);
                 self.show_result = true;
             }
@@ -1589,6 +1619,7 @@ impl AccountsScreen {
                     *ws = None;
                     out.opened = true;
                 }
+                self.toast_failure(&run);
                 self.log.insert(0, run);
                 self.show_result = true;
             }
@@ -1647,16 +1678,20 @@ impl AccountsScreen {
                     if let (None, Some((source, revision))) = (&note, dropped) {
                         self.drafts.discarded(&source, revision);
                     }
+                    out.edit |= note.is_none();
                     if let Some(note) = note {
                         let mut report = Report::default();
                         report.fail(note);
                         let base = self.delete_layout().sync_dir;
-                        self.log.insert(0, Run { title, at: stamp(), base, result: Ok(report) });
+                        let run = Run { title, at: stamp(), base, result: Ok(report) };
+                        self.toast_failure(&run);
+                        self.log.insert(0, run);
                         self.show_result = true;
                     }
                 }
             },
             Job::Fonts(run, built) => {
+                self.toast_failure(&run);
                 self.log.insert(0, run);
                 self.show_result = true;
                 out.fonts = built.map(fonts::to_rs_fonts);
@@ -1705,6 +1740,7 @@ impl AccountsScreen {
                     *ws = None;
                     out.opened = true;
                 }
+                self.toast_failure(&run);
                 self.log.insert(0, run);
                 self.show_result = true;
             }
@@ -1726,10 +1762,7 @@ impl AccountsScreen {
                     Ok(f) => self.copy_confirm(dialog, ws, &f),
                     Err(r) => {
                         let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), from: dialog.from });
-                        let r = Refusal::Sync(r);
-                        let label = |a: &AccountId| self.accounts.label(a);
-                        out.toasts.push(Toast { text: refusal_line(&r, &label), kind: ToastKind::Failed, actions: vec![("Details", ToastAction::ShowResults)] });
-                        self.refuse(title, r);
+                        self.refuse(title, Refusal::Sync(r));
                     }
                 }
                 refresh = false;
@@ -1806,129 +1839,37 @@ impl AccountsScreen {
     pub fn poll(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
         self.poll_job(ctx, ws, &mut out);
+        out.toasts.append(&mut self.toasts);
         out
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, items: ItemsInfo) -> Outcome {
-        let mut out = Outcome::default();
-        let ctx = ui.ctx().clone();
-        let idle = self.job.is_none()
+    /// Whether nothing runs and none of this screen's dialogs is open: its buttons work.
+    pub(crate) fn idle(&self) -> bool {
+        self.job.is_none()
             && self.draft_ask.is_none()
             && self.confirm.is_none()
             && self.copy.is_none()
             && self.delete.is_none()
             && self.backups.is_none()
             && self.retention_ask.is_none()
-            && !self.force_close;
-
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            if let Some(e) = &self.error {
-                ui.label(RichText::new(e).color(FAIL));
-                ui.add_space(GAP);
-            }
-            #[cfg(not(target_os = "android"))]
-            if let Some(n) = &self.sync_dir_note {
-                widgets::muted(ui, n);
-                ui.add_space(GAP);
-            }
-            self.editing_section(ui, ws, idle);
-            ui.add_space(GAP);
-            #[cfg(not(target_os = "android"))]
-            if !self.phone {
-                self.sync_folder_section(ui, idle);
-                ui.add_space(GAP);
-            }
-            self.status_section(ui, idle);
-            ui.add_space(GAP);
-            widgets::panel(ui, None, |ui| {
-                widgets::collapsible(ui, "sync-items", "Item list, fonts and menus", true, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if items.busy {
-                            ui.spinner();
-                            ui.label(RichText::new("Downloading the item list…").color(theme::TEXT));
-                        } else {
-                            ui.label(RichText::new(crate::app::count_label(items.count, "item")).color(theme::TEXT));
-                        }
-                    });
-                    if let Some(e) = items.error {
-                        ui.label(RichText::new(format!("Item list: {e}")).color(FAIL));
-                    }
-                    let fonts = match items.fonts {
-                        4 => "RuneScape fonts in use".to_string(),
-                        0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, fallback fonts are used)".to_string(),
-                        n => format!("{n} of 4 RuneScape fonts in use"),
-                    };
-                    ui.label(RichText::new(fonts).color(theme::TEXT));
-                    ui.horizontal_wrapped(|ui| match items.menus.busy {
-                        Some(label) => {
-                            ui.spinner();
-                            ui.label(RichText::new(label).color(theme::TEXT));
-                        }
-                        None => {
-                            ui.label(RichText::new(&items.menus.status).color(theme::TEXT));
-                        }
-                    });
-                    if items.menus.unchecked && items.menus.busy.is_none() {
-                        widgets::muted(ui, "Couldn't check for newer menus");
-                    }
-                    if let Some(id) = items.menus.available.filter(|_| items.menus.busy.is_none()) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(crate::menus::offer(id)).color(theme::TEXT));
-                            if button_if(ui, true, "Update menus") {
-                                out.refresh_menus = true;
-                            }
-                        });
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if button_if(ui, !items.busy, "Refresh item list") {
-                            out.refresh_items = true;
-                        }
-                        if button_if(ui, idle, "Refresh fonts") {
-                            self.refresh_fonts(&ctx);
-                        }
-                        if button_if(ui, items.menus.busy.is_none(), "Refresh menus") {
-                            out.refresh_menus = true;
-                        }
-                    });
-                    widgets::muted(ui, "Fonts and menus are built from the game cache on archive.openrs2.org.");
-                });
-            });
-            ui.add_space(GAP);
-            widgets::panel(ui, None, |ui| {
-                widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
-                    let mut s = items.labels;
-                    widgets::muted(ui, "Herb labels on item slots, like RuneLite's Item Identification.");
-                    widgets::checkbox(ui, &mut s.seeds, "Herb seeds");
-                    widgets::checkbox(ui, &mut s.herbs, "Herbs");
-                    widgets::checkbox(ui, &mut s.grimy, "Grimy herbs");
-                    widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
-                    if s != items.labels {
-                        out.labels = Some(s);
-                    }
-                });
-            });
-            ui.add_space(GAP);
-            self.retention_section(ui, idle);
-            self.log_section(ui);
-            self.removed_section(ui, ws, idle);
-            ui.add_space(GAP);
-            ui.horizontal_wrapped(|ui| {
-                widgets::muted(ui, crate::BUILD_LABEL);
-                if button_if(ui, true, "Licences") {
-                    self.licences = true;
-                }
-            });
-        });
-        self.copy_dialog(&ctx);
-        self.delete_dialog(&ctx, ws);
-        self.retention_dialog(&ctx);
-        self.licences_dialog(&ctx);
-        out
+            && !self.force_close
     }
 
-    fn editing_section(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool) {
+    /// Why the last button did nothing, if it didn't (on Accounts and Settings alike).
+    pub(crate) fn error_line(&self, ui: &mut egui::Ui) {
+        if let Some(e) = &self.error {
+            ui.label(RichText::new(e).color(FAIL));
+            ui.add_space(GAP);
+        }
+    }
+
+    /// The Accounts home: the no-root note, a card per account, Refresh, and the removed
+    /// accounts, folded.
+    pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>) {
         let ctx = ui.ctx().clone();
-        widgets::panel(ui, Some("Open for editing"), |ui| {
+        let idle = self.idle();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.error_line(ui);
             // Only the phone needs root; the desktop never says it is missing.
             if self.phone && self.no_root {
                 if widgets::danger_note(ui, NO_ROOT_NOTE, "Check again", idle) {
@@ -1936,46 +1877,31 @@ impl AccountsScreen {
                 }
                 ui.add_space(GAP);
             }
-            match ws.as_ref() {
-                None => widgets::muted(ui, "Nothing open."),
-                Some(w) => {
-                    let s = &w.session;
-                    ui.label(RichText::new(self.describe(&s.source, &w.layout, false)).color(theme::HEADING));
-                    // Not a Grid or a plain horizontal: those never wrap their text, and
-                    // a long status would widen the whole panel past the screen.
-                    for k in FileKind::ALL {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(k.file_name()).color(theme::TEXT));
-                            if let Some(r) = s.locked_reason(k) {
-                                ui.label(RichText::new(format!("not understood, can't be edited ({r})")).color(FAIL));
-                            } else if !s.original.contains_key(&k) {
-                                ui.label(RichText::new("missing").color(theme::MUTED));
-                            } else {
-                                ui.label(RichText::new("OK").color(OK));
-                            }
-                        });
-                    }
-                }
+            // A failed read isn't "no accounts": some may be missing below.
+            for problem in &self.accounts.problems {
+                ui.label(RichText::new(problem).color(FAIL));
             }
-            ui.separator();
-            widgets::muted(ui, PER_ACCOUNT);
-            self.account_list(ui, &ctx, ws, idle);
-            if self.phone {
-                return;
+            self.cards(ui, ws, idle);
+            ui.add_space(GAP);
+            if button_if(ui, idle, "Refresh") {
+                self.refresh_accounts(&ctx);
             }
-            #[cfg(not(target_os = "android"))]
-            {
-                ui.separator();
-                if button_if(ui, idle, "Open folder…") {
-                    self.open_folder_dialog(&ctx, ws);
-                }
-            }
+            self.removed_section(ui, ws, idle);
         });
     }
 
-    /// Every known account by name, with its game folder (if found on this side) and its
-    /// working copy in `current/`.
-    fn account_list(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, ws: &mut Option<Workspace>, idle: bool) {
+    /// The dialogs of Accounts and Settings: the app draws them on every screen.
+    pub fn dialogs(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
+        self.copy_dialog(ctx);
+        self.delete_dialog(ctx, ws);
+        self.retention_dialog(ctx);
+    }
+
+    /// One card per listed account (by place, so the phone's two profiles each together),
+    /// or why there are none. A tapped card opens its account live (the app then shows
+    /// its swaps); its ⋯ holds the rarer actions.
+    fn cards(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool) {
+        let ctx = ui.ctx().clone();
         let all = self.accounts.listed();
         if all.is_empty() {
             // The no-root note above already says why none are found.
@@ -1993,54 +1919,109 @@ impl AccountsScreen {
             widgets::muted(ui, text);
             return;
         }
-        for a in all {
-            let label = self.accounts.label(&a);
-            ui.add_space(2.0);
-            let only_backups = self.accounts.backups_only(&a);
-            let heading = if only_backups { format!("{label} (backups only)") } else { label.clone() };
-            ui.label(RichText::new(heading).color(theme::TEXT));
-            let (mut game, mut copy, mut copy_to, mut backups, mut remove) = (false, false, false, false, false);
-            let found = self.accounts.found.contains(&a);
-            let has_backups = self.accounts.backups.contains(&a);
-            ui.horizontal_wrapped(|ui| {
-                if found {
-                    game = named_button_if(ui, idle, "Game folder", &format!("Open {label} game folder"));
-                }
-                if !only_backups {
-                    copy = named_button_if(ui, idle, "Copy in current/", &format!("Open {label} copy"));
-                }
-                // Only an account with its game folder here is copied from.
-                if found {
-                    copy_to = named_button_if(ui, idle, "Copy settings…", &format!("Copy settings from {label}"));
-                }
-                if has_backups {
-                    backups = named_button_if(ui, idle, "Backups…", &format!("Show backups of {label}"));
-                }
-                remove = named_button_if(ui, idle, "Remove…", &format!("Remove {label}"));
-            });
-            if copy_to {
-                self.open_copy(a);
-                continue;
+        let mut tap = None;
+        for (i, a) in all.into_iter().enumerate() {
+            if i > 0 {
+                ui.add_space(GAP);
             }
-            if backups {
-                self.ask_backups(ctx, a);
-                continue;
-            }
-            if remove {
-                self.ask_remove(ws, a);
-                continue;
-            }
-            // It deletes everything of the account's here, so every row has one.
-            if delete_row(ui, idle, &label) {
-                self.ask_delete(ctx, ws, a);
-                continue;
-            }
-            if game || copy {
-                let Some(l) = self.sync_layout() else { return };
-                let target = if game { SaveTarget::Game(a) } else { SaveTarget::current(&l, &a) };
-                self.request_open(ctx, ws, target, l);
+            if let Some(t) = self.card(ui, ws, &a, idle) {
+                tap = Some((a, t));
             }
         }
+        match tap {
+            Some((a, CardTap::Open)) => {
+                if let Some(l) = self.sync_layout() {
+                    self.request_open(&ctx, ws, SaveTarget::Game(a), l);
+                }
+            }
+            Some((a, CardTap::More(More::Copy))) => self.open_copy(a),
+            Some((a, CardTap::More(More::Backups))) => self.ask_backups(&ctx, a),
+            Some((a, CardTap::More(More::Remove))) => self.ask_remove(ws, a),
+            Some((a, CardTap::More(More::Delete))) => self.ask_delete(&ctx, ws, a),
+            None => {}
+        }
+    }
+
+    /// `a`'s card: its name, where it is, "editing" (and a gold edge) when it is open, and
+    /// a status line when one is due; ⋯ at the right end. Only an account with its game
+    /// folder here can be tapped (opened).
+    fn card(&self, ui: &mut egui::Ui, ws: &Option<Workspace>, a: &AccountId, idle: bool) -> Option<CardTap> {
+        let label = self.accounts.label(a);
+        let open = Self::open_for(ws, a).is_some();
+        let found = self.accounts.found.contains(a);
+        let status = self.card_status(a, open, found);
+        let more = self.more_entries(a, found);
+        let mut picked = None;
+        let builder = egui::UiBuilder::new().id_salt(("account-card", a.key())).sense(if found { egui::Sense::click() } else { egui::Sense::hover() });
+        let card = ui.scope_builder(builder, |ui| {
+            let edge = if open { theme::GOLD } else { theme::BORDER };
+            egui::Frame::new()
+                .fill(theme::PANEL)
+                .stroke(egui::Stroke::new(1.0, edge))
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // Text never takes a tap: the card under it does.
+                    let text = |ui: &mut egui::Ui, t: RichText| ui.add(egui::Label::new(t).selectable(false).truncate());
+                    let row = egui::vec2(ui.available_width(), widgets::min_touch());
+                    ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::more_button(ui, &format!("More for {label}")));
+                        let entries = || more.iter().map(|(_, e)| e.clone()).collect();
+                        picked = widgets::more_menu(&b, entries).map(|i| more[i].0);
+                        if open {
+                            text(ui, RichText::new("editing").color(theme::GOLD_INK));
+                        }
+                        text(ui, RichText::new(place_label(a.place)).color(theme::MUTED));
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            text(ui, RichText::new(self.accounts.short(a)).text_style(theme::label_style()).color(theme::HEADING));
+                        });
+                    });
+                    if let Some((line, color)) = status {
+                        ui.add(egui::Label::new(RichText::new(line).color(color)).selectable(false).wrap());
+                    }
+                });
+        });
+        let card = card.response;
+        if found {
+            card.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, idle, format!("Open {label}")));
+        }
+        if let Some(m) = picked {
+            return Some(CardTap::More(m));
+        }
+        (found && idle && card.clicked()).then_some(CardTap::Open)
+    }
+
+    /// The ⋯ entries of `a`'s card, with what each does: Copy settings only from an
+    /// account with its game folder here; Delete last, in red.
+    fn more_entries(&self, _a: &AccountId, found: bool) -> Vec<(More, widgets::MenuEntry)> {
+        let mut v = Vec::new();
+        if found {
+            v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts…", None)));
+        }
+        v.push((More::Backups, widgets::MenuEntry::new("Backups…", None)));
+        v.push((More::Remove, widgets::MenuEntry::new("Remove from list…", None)));
+        v.push((More::Delete, widgets::MenuEntry::danger("Delete…")));
+        v
+    }
+
+    /// The line under a card's name, if one is due: no game folder here, the game running
+    /// (on the open account's card: saving would be refused), files that couldn't be
+    /// checked, or missing ones.
+    fn card_status(&self, a: &AccountId, open: bool, found: bool) -> Option<(String, egui::Color32)> {
+        if !found {
+            let text = if self.accounts.backups_only(a) { "Backups only" } else { "No game folder here" };
+            return Some((text.into(), theme::MUTED));
+        }
+        if open && self.game_running {
+            return Some(("Game running: close it to save".into(), theme::WARNING));
+        }
+        let rows: Vec<&StatusRow> = self.status.iter().filter(|r| r.account == *a).collect();
+        if rows.iter().any(|r| r.info.is_err()) {
+            return Some(("Files unreadable".into(), FAIL));
+        }
+        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| r.kind.file_name()).collect();
+        (!missing.is_empty()).then(|| (format!("Missing {}", missing.join(", ")), theme::MUTED))
     }
 
     /// "Removed accounts (N)", folded, at the bottom: each removed account by name with
@@ -2115,62 +2096,20 @@ impl AccountsScreen {
         }
     }
 
-    fn status_section(&mut self, ui: &mut egui::Ui, idle: bool) {
-        widgets::panel(ui, None, |ui| {
-            widgets::collapsible(ui, "sync-status", "Game files", true, |ui| {
-                let sides: &[Place] = if self.phone { &[Place::U0, Place::U10] } else { &[Place::Pc] };
-                for problem in &self.accounts.problems {
-                    ui.label(RichText::new(problem).color(FAIL));
-                }
-                for p in sides {
-                    // A failed read isn't "no accounts": the problem is shown above.
-                    if self.accounts.read && self.accounts.problems.is_empty() && !self.accounts.found.iter().any(|a| a.place == *p) {
-                        if self.accounts.removed_found.iter().any(|a| a.place == *p) {
-                            widgets::muted(ui, format!("All accounts on {} are removed.", p.label()));
-                        } else {
-                            widgets::muted(ui, format!("No accounts found on {}", p.label()));
-                        }
-                    }
-                }
-                // Each account's name, then its files: the date under the file name, the
-                // size beside it (more columns don't fit a phone).
-                for a in &self.accounts.found {
-                    ui.label(RichText::new(self.accounts.label(a)).text_style(theme::label_style()).color(theme::HEADING));
-                    egui::Grid::new(("status", a.key())).striped(true).spacing(vec2(14.0, 6.0)).show(ui, |ui| {
-                        for r in self.status.iter().filter(|r| r.account == *a) {
-                            let (size, note) = match &r.info {
-                                Ok(Some(i)) => (RichText::new(format!("{} B", i.size)).color(theme::TEXT), modified(r)),
-                                Ok(None) => (RichText::new("missing").color(theme::MUTED), String::new()),
-                                Err(e) => (RichText::new("couldn't check").color(FAIL), e.clone()),
-                            };
-                            ui.vertical(|ui| {
-                                let line = |ui: &mut egui::Ui, t: RichText| ui.add(egui::Label::new(t).wrap_mode(egui::TextWrapMode::Extend));
-                                line(ui, RichText::new(r.kind.file_name()).color(theme::TEXT));
-                                if !note.is_empty() {
-                                    line(ui, RichText::new(note).small().color(theme::MUTED));
-                                }
-                            });
-                            ui.label(size);
-                            ui.end_row();
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-                if button_if(ui, idle, "Refresh") {
-                    let ctx = ui.ctx().clone();
-                    self.refresh_accounts(&ctx);
-                }
-            });
-        });
-    }
-
-    /// The desktop's bankstander folder and its "Choose…".
+    /// Desktop: the folder holding the backups (and the copies), "Backups folder", with its
+    /// "Choose…"; and "Open folder…", to edit any folder holding the three files.
     #[cfg(not(target_os = "android"))]
-    fn sync_folder_section(&mut self, ui: &mut egui::Ui, idle: bool) {
+    pub(crate) fn folders_section(&mut self, ui: &mut egui::Ui, ws: &Option<Workspace>) {
+        if self.phone {
+            return;
+        }
         let ctx = ui.ctx().clone();
-        widgets::panel(ui, Some("Sync"), |ui| {
+        let idle = self.idle();
+        widgets::panel(ui, Some("Backups folder"), |ui| {
+            if let Some(n) = &self.sync_dir_note {
+                widgets::muted(ui, n);
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("bankstander folder").color(theme::LABEL));
                 match &self.sync_dir {
                     Some(d) => ui.label(RichText::new(d.display().to_string()).color(theme::TEXT)),
                     None => ui.label(RichText::new("not chosen").color(FAIL)),
@@ -2182,13 +2121,20 @@ impl AccountsScreen {
                     self.sync_dir_note = note;
                 }
             });
+            ui.separator();
+            widgets::muted(ui, "Advanced: edit any folder holding the three files.");
+            if button_if(ui, idle, "Open folder…") {
+                self.open_folder_dialog(&ctx, ws);
+            }
         });
+        ui.add_space(GAP);
     }
 
     /// "Keep backups": "Forever" or "Custom" (keep that many, at least 5), and Apply. A
     /// setting that would delete backups asks first (see `ask_retention`).
-    fn retention_section(&mut self, ui: &mut egui::Ui, idle: bool) {
+    pub(crate) fn retention_section(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let idle = self.idle();
         let no_folder = self.layout().is_none();
         let mut apply = None;
         widgets::panel(ui, None, |ui| {
@@ -2258,7 +2204,9 @@ impl AccountsScreen {
         });
     }
 
-    fn log_section(&mut self, ui: &mut egui::Ui) {
+    /// "Results": the last runs, newest first (absent before the first). A finished run
+    /// (or a toast's Details) scrolls it into view.
+    pub(crate) fn log_section(&mut self, ui: &mut egui::Ui) {
         if self.log.is_empty() {
             return;
         }

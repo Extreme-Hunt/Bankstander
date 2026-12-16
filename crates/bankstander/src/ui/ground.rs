@@ -21,7 +21,7 @@ use crate::ui::picker::{ItemSearch, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, MenuEntry};
 
-const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
+const NO_SESSION: &str = "No account open";
 /// The add dialog's title and its hint with an empty box.
 pub(crate) const ADD_TITLE: &str = "Hide items";
 pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";

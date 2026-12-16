@@ -70,6 +70,14 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     tap
 }
 
+/// What Swaps, Bank and Ground items show with no account open: one line and "Choose
+/// account". Whether that was pressed (the app then shows Accounts).
+pub(crate) fn no_account(ui: &mut egui::Ui) -> bool {
+    ui.label(RichText::new("No account open").color(theme::MUTED));
+    ui.add_space(8.0);
+    widgets::primary_button(ui, "Choose account").clicked()
+}
+
 /// The change sheet: the changes per area, why Save is disabled (if it is), and a red
 /// Discard (enabled with `can_discard`). `Some(true)` when Discard is pressed,
 /// `Some(false)` once closed, `None` while open.

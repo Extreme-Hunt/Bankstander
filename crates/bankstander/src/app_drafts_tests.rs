@@ -2,7 +2,7 @@
 //! unsaved and on close, removed by Save and Discard, and offered back at the next start.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, dirty_main_copy, phone_on, press_last};
+use super::accounts_tests::{accounts_fs, dirty_main_copy, open_copy_folder, phone_on, press_last};
 use super::*;
 use crate::drafts::Draft;
 use osrs_formats::Prefs;
@@ -45,7 +45,7 @@ fn close_writes_the_draft_of_unsaved_edits_only() {
     close(&mut h);
     let d = draft(&h).expect("a draft");
     assert_eq!(d.source, main_copy_source(&l));
-    assert_eq!(d.shown, "Test Main · u0's copy");
+    assert_eq!(d.shown, "Test Main · Personal's copy");
     assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![FileKind::Preferences2]);
     assert!(Prefs::parse(&d.files[0].bytes).unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"));
 }
@@ -127,7 +127,7 @@ fn restart_with_draft_of(tag: &str, edit: impl FnOnce(&mut Workspace), before_st
 }
 
 fn question(d: &Draft) -> String {
-    format!("Restore unsaved edits to Test Main · u0's copy from {}?", d.at.format("%Y-%m-%d %H:%M"))
+    format!("Restore unsaved edits to Test Main · Personal's copy from {}?", d.at.format("%Y-%m-%d %H:%M"))
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn discard_draft_deletes_it_and_opens_nothing() {
     wait_idle(&mut h);
     assert!(draft(&h).is_none());
     assert!(app(&h).ws.is_none());
-    assert!(h.query_all_by_label("Open Test Main · u0 copy").next().is_some(), "the accounts are read after the answer");
+    assert!(h.query_all_by_label("Open Test Main · Personal").next().is_some(), "the accounts are read after the answer");
 }
 
 #[test]
@@ -196,9 +196,9 @@ fn a_gone_source_offers_only_discard_draft() {
             fs.remove(&format!("{dir}/{}", k.file_name()));
         }
     });
-    let title = format!("Unsaved edits to Test Main · u0's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let title = format!("Unsaved edits to Test Main · Personal's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some(), "said so");
-    assert!(h.query_by_label("Test Main · u0's copy is no longer there, so they can't be restored.").is_some());
+    assert!(h.query_by_label("Test Main · Personal's copy is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
@@ -220,7 +220,7 @@ fn a_damaged_draft_is_ignored_at_start() {
     a.begin(&ctx, None);
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("Restore unsaved edits").is_none());
-    assert!(h.query_all_by_label("Open Test Main · u0 copy").next().is_some(), "started as usual");
+    assert!(h.query_all_by_label("Open Test Main · Personal").next().is_some(), "started as usual");
 }
 
 fn copy_file(l: &Layout, k: FileKind) -> String {
@@ -255,7 +255,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
 #[test]
 fn a_file_gone_since_is_not_restored() {
     let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&copy_file(l, FileKind::Preferences2)));
-    let title = format!("Unsaved edits to Test Main · u0's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let title = format!("Unsaved edits to Test Main · Personal's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_NOTHING).is_some());
@@ -272,7 +272,10 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
         if fail {
             fs.fail_reads_under(&l.current_copies(&AccountId::fixture(Place::U0)).to_string_lossy().replace('\\', "/"));
         }
-        press_label(&mut h, "Open Test Main · u0 copy");
+        // The same source asked for again (as a draft or Open folder… can).
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.sync.request_open(&ctx, &a.ws, SaveTarget::current(&l, &AccountId::fixture(Place::U0)), l.clone());
         h.run_steps(2);
         press_last(&mut h, "Discard and open");
         wait_idle(&mut h);
@@ -288,7 +291,7 @@ fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
     let l = Layout::android_default();
     let source = SaveTarget::Game(AccountId::fixture(Place::U0));
     let d = Draft {
-        shown: "Test Main · u0's game folder".into(),
+        shown: "Test Main · Personal's game folder".into(),
         at: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap(),
         source: source.clone(),
         layout: l,
@@ -317,11 +320,10 @@ fn cancel_keeps_the_draft_when_another_source_is_edited() {
     let a = put_game_draft(&h, None);
     let a_file = file_of(&h, &a.source);
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "A is asked about");
+    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "A is asked about");
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
-    press_label(&mut h, "Open Test Main · u0 copy");
-    wait_idle(&mut h);
+    open_copy_folder(&mut h, &Layout::android_default(), &AccountId::fixture(Place::U0));
     h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
     h.run_steps(2);
     close(&mut h);
@@ -329,12 +331,12 @@ fn cancel_keeps_the_draft_when_another_source_is_edited() {
     assert!(draft_file(&h).exists(), "B's draft is written beside it");
     // The next start: A (older) first, then B.
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "A first");
+    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "A first");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
     assert!(!a_file.exists(), "A's draft is gone");
     assert!(draft_file(&h).exists(), "B's is kept");
-    assert!(h.query_by_label_contains("Test Main · u0's copy").is_some(), "then B");
+    assert!(h.query_by_label_contains("Test Main · Personal's copy").is_some(), "then B");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     assert!(hides_unsaved(&app(&h).ws.as_ref().unwrap().session));
@@ -348,7 +350,7 @@ fn legacy_draft_bin_is_offered_and_then_removed() {
     let d = put_game_draft(&h, Some("draft.bin"));
     let legacy = file_of(&h, &d.source).with_file_name("draft.bin");
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · u0's game folder").is_some(), "offered");
+    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "offered");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
     assert!(!legacy.exists(), "removed once answered");

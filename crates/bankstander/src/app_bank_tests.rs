@@ -82,9 +82,9 @@ fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
     h.run_steps(2);
 }
 
-/// Steps until the Sync screen is idle (a job runs on a real thread).
+/// Steps until the Accounts screen is idle (a job runs on a real thread).
 pub(super) fn wait_sync_idle(h: &mut AppHarness) {
-    crate::test_support::wait_until("Sync screen still busy", || {
+    crate::test_support::wait_until("Accounts screen still busy", || {
         h.run_steps(1);
         !app(h).sync.busy_for_test()
     });
@@ -239,7 +239,7 @@ fn bank_grid_shows_herb_label() {
 fn display_switches_save_and_apply() {
     let mut h = bank_harness("bank-display", vec2(1000.0, 1800.0));
     wait_sync_idle(&mut h);
-    h.run_steps(2);
+    to_settings(&mut h);
     tap_on(&mut h, "Herb seeds", PointerButton::Primary);
     h.run_steps(2);
     assert!(!app(&h).labels.seeds);

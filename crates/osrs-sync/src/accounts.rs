@@ -157,11 +157,11 @@ pub fn read_names(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<(AccountI
         .collect()
 }
 
-/// What people see for each account, in the same order:
-/// - "Test Main · u0"; the same id elsewhere gets the same name ("Test Main · PC")
-/// - "… 5555 · u0" when no name is known
-/// - "Test Main 5555 · u0" when the same name belongs to different ids
-pub fn display_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
+/// What people call each account, in the same order (the app adds where it is):
+/// - "Test Main"; the same id elsewhere gets the same name
+/// - "… 5555" when no name is known
+/// - "Test Main 5555" when the same name belongs to different ids
+pub fn short_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
     // One name per id: the first one found on any place.
     let mut by_id: HashMap<&str, &str> = HashMap::new();
     for (a, n) in accts {
@@ -176,11 +176,10 @@ pub fn display_names(accts: &[(AccountId, Option<String>)]) -> Vec<String> {
     accts
         .iter()
         .map(|(a, _)| {
-            let place = a.place.label();
             match by_id.get(a.id.as_str()) {
-                None => format!("… {} · {place}", a.short_id()),
-                Some(n) if ids_per_name[n].len() > 1 => format!("{n} {} · {place}", a.short_id()),
-                Some(n) => format!("{n} · {place}"),
+                None => format!("… {}", a.short_id()),
+                Some(n) if ids_per_name[n].len() > 1 => format!("{n} {}", a.short_id()),
+                Some(n) => n.to_string(),
             }
         })
         .collect()
@@ -356,7 +355,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn display_names_fallbacks_and_duplicates() {
+    fn short_names_fallbacks_and_duplicates() {
         let n = |s: &str| Some(s.to_string());
         let other = AccountId::new(Place::U10, "999991111");
         let accts = vec![
@@ -367,8 +366,8 @@ pub(crate) mod tests {
             (other.clone(), n("Test Alt")),
         ];
         assert_eq!(
-            display_names(&accts),
-            vec!["Test Main · u0", "… 6789 · u0", "Test Alt 2222 · u10", "Test Main · PC", "Test Alt 1111 · u10"]
+            short_names(&accts),
+            vec!["Test Main", "… 6789", "Test Alt 2222", "Test Main", "Test Alt 1111"]
         );
     }
 
@@ -415,7 +414,7 @@ pub(crate) mod tests {
         let names = read_names(&fs, &l, &[gone.clone(), c()]);
         assert_eq!(names[0].1.as_deref(), Some("New Name"));
         assert_eq!(names[1].1, Some(format!("game:{}", c().key())));
-        assert_eq!(display_names(&names)[0], "New Name · u0");
+        assert_eq!(short_names(&names)[0], "New Name");
         // No backups folder at all: none.
         assert!(accounts_with_backups(&MemFs::new(), &l).is_empty());
     }

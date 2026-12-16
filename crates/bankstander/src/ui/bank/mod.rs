@@ -29,7 +29,7 @@ const WIDE: f32 = 720.0;
 const KEYBOARD_GAP: f32 = 140.0;
 /// Space between grid cells.
 const GAP: f32 = 3.0;
-const NO_SESSION: &str = "Open game files or a folder on the Sync screen.";
+const NO_SESSION: &str = "No account open";
 
 /// The bank tags of `s`'s prefs, or why there are none.
 pub fn state_of(s: &Session) -> Result<BankState, String> {

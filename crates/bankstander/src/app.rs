@@ -1,5 +1,5 @@
-//! The app: the Sync screen (pull, push, open, save), the swaps view, the bank
-//! editor and the hidden ground items editor.
+//! The app: the Accounts home (open, copy, back up, save), the swaps view, the bank
+//! editor, the hidden ground items editor, and Settings.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -21,7 +21,8 @@ use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, ToastAction, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
-use crate::ui::accounts::{FsMaker, ItemsInfo, MenusInfo, Outcome, AccountsScreen};
+use crate::ui::accounts::{AccountsScreen, FsMaker, Outcome};
+use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen};
 use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.
@@ -37,7 +38,7 @@ enum Back {
     None,
     /// It closes the dialog, popup or menu open on top.
     Closing,
-    /// Nothing was open: unless a dialog takes it, go to Sync or the background.
+    /// Nothing was open: unless a dialog takes it, go to Accounts or the background.
     Unclaimed,
 }
 
@@ -47,11 +48,14 @@ pub enum Screen {
     Swaps,
     Bank,
     Ground,
+    /// Behind the gear, not a tab.
+    Settings,
 }
 
 impl Screen {
+    /// The screen tabs.
     const ALL: [(Screen, &'static str); 4] =
-        [(Screen::Accounts, "Sync"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
+        [(Screen::Accounts, "Accounts"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
 }
 
 /// "16 265 items": thousands grouped, joined by no-break spaces so it never wraps.
@@ -121,6 +125,7 @@ pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
     sync: AccountsScreen,
+    settings: SettingsScreen,
     /// Desktop: the window was asked to close while a job ran; it closes when that ends.
     #[cfg(not(target_os = "android"))]
     close_when_idle: bool,
@@ -192,6 +197,7 @@ impl App {
         App {
             icons: Icons::new(&cache_dir, fetch),
             sync: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),
+            settings: SettingsScreen::default(),
             drafts,
             screen: Screen::Accounts,
             swaps_view: SwapsView::default(),
@@ -363,7 +369,7 @@ impl App {
         }
     }
 
-    /// Acts on what the Sync screen reports changed (by a finished job or a button).
+    /// Acts on what Accounts or Settings report changed (by a finished job or a button).
     fn apply(&mut self, ctx: &egui::Context, out: Outcome) {
         if let Some(rs) = out.fonts {
             theme::install_fonts(ctx, &rs);
@@ -378,6 +384,9 @@ impl App {
         }
         if out.opened {
             self.session_changed();
+        }
+        if out.edit {
+            self.screen = Screen::Swaps;
         }
         if out.refresh_items && !self.items_busy() {
             self.load_db(ctx, true);
@@ -397,7 +406,7 @@ impl App {
             ToastAction::ForceClose => self.sync.ask_force_close(),
             ToastAction::RetrySave => self.sync.save_now(ctx, &mut self.ws),
             ToastAction::ShowResults => {
-                self.screen = Screen::Accounts;
+                self.screen = Screen::Settings;
                 self.sync.show_results();
             }
         }
@@ -433,6 +442,9 @@ impl App {
             if widgets::segmented(ui, &mut screen, &Screen::ALL) {
                 app.screen = screen;
             }
+            if widgets::button_named(ui, "⚙", "Settings").clicked() {
+                app.screen = Screen::Settings;
+            }
             #[cfg(not(target_os = "android"))]
             if let (true, Some(label)) = (app.close_when_idle, app.sync.job_label_any()) {
                 widgets::muted(ui, format!("Will close when this finishes: {label}"));
@@ -456,7 +468,6 @@ impl App {
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref() };
         match session_bar::bar(ui, &bar) {
-            // Accounts, once the Sync screen is renamed.
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.sync.save_now(ui.ctx(), &mut self.ws),
@@ -510,6 +521,7 @@ impl App {
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        self.sync.dialogs(ui.ctx(), &self.ws);
         let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
         self.change_sheet(ui.ctx());
@@ -568,7 +580,7 @@ impl App {
             match self.screen {
                 Screen::Swaps => self.swaps_view.focus_search = true,
                 Screen::Ground => self.ground.focus_search = true,
-                Screen::Accounts | Screen::Bank => {}
+                Screen::Accounts | Screen::Bank | Screen::Settings => {}
             }
         }
     }
@@ -603,8 +615,8 @@ impl App {
     }
 
     /// Back with nothing open to close: the next step, unless something this frame took
-    /// the Escape (e.g. egui cancelling a drag). Another tab goes to Sync; Sync sends
-    /// the app to the background. Never discards anything.
+    /// the Escape (e.g. egui cancelling a drag). Any other screen goes to Accounts;
+    /// Accounts sends the app to the background. Never discards anything.
     fn back_fallback(&mut self, ctx: &egui::Context) {
         let taken = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if taken {
@@ -659,8 +671,20 @@ impl App {
         if let Some(label) = self.sync.job_label_any() {
             session_bar::job_strip(ui, label);
         }
+        let editor = matches!(self.screen, Screen::Swaps | Screen::Bank | Screen::Ground);
+        if editor && self.ws.is_none() {
+            egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+                if session_bar::no_account(ui) {
+                    self.screen = Screen::Accounts;
+                }
+            });
+            return;
+        }
         match self.screen {
             Screen::Accounts => {
+                egui::CentralPanel::default().frame(frame).show(ui, |ui| self.sync.ui(ui, &mut self.ws));
+            }
+            Screen::Settings => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                     let items = ItemsInfo {
                         count: self.db.len(),
@@ -683,7 +707,7 @@ impl App {
                             available: self.menus_available,
                         },
                     };
-                    let out = self.sync.ui(ui, &mut self.ws, items);
+                    let out = self.settings.ui(ui, &mut self.sync, &self.ws, items);
                     self.apply(ui.ctx(), out);
                 });
             }
@@ -703,12 +727,9 @@ impl App {
             }
             Screen::Swaps => {
                 // No margin: the view's action bar spans the full width.
-                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| match &mut self.ws {
-                    Some(w) => self.swaps_view.ui(ui, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons),
-                    None => {
-                        egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
-                            ui.label(egui::RichText::new("Open a folder on the Sync screen first.").color(theme::MUTED));
-                        });
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
+                    if let Some(w) = &mut self.ws {
+                        self.swaps_view.ui(ui, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
                     }
                 });
             }

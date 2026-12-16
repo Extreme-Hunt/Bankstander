@@ -1,5 +1,5 @@
 //! The third-party notices (`THIRD-PARTY-NOTICES.txt`, made by `cargo about`),
-//! built into the app so every copy carries them; "Licences" on the Sync screen shows
+//! built into the app so every copy carries them; "Licences" in Settings shows
 //! them.
 
 use std::sync::OnceLock;

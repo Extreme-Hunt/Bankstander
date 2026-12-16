@@ -12,7 +12,7 @@ mod rootfs;
 mod rootshell;
 mod synced;
 
-pub use accounts::{accounts_with_backups, accounts_with_copies, discover, display_names, read_names, Discovered};
+pub use accounts::{accounts_with_backups, accounts_with_copies, discover, short_names, read_names, Discovered};
 #[cfg(any(test, feature = "testing"))]
 pub use accounts::{with_name_of, NAME_KEY};
 pub use backup::{game_set_of, list_backups, parse_backup_name, shown_time, BackupSet};

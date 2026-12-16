@@ -81,7 +81,7 @@ pub(crate) fn before_restart_polling(
 }
 
 /// [`before_restart_polling`] with the installed keeper (`drafts::installed`) and
-/// `busy`, the Sync screen's running jobs. It waits by `poll`ing the new activity's
+/// `busy`, the Accounts screen's running jobs. It waits by `poll`ing the new activity's
 /// events (`AndroidApp::poll_events`, which answers Android's lifecycle calls), never by
 /// sleeping: Java's main thread waits for them, and a sleep would freeze it into an "app
 /// not responding". `poll` returns whether the activity is gone (Destroy); returns

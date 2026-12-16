@@ -33,7 +33,7 @@ const TITLE: &str = "Bankstander";
 
 /// The app version and the git commit it was built from (build.rs), e.g.
 /// "v0.1.0 · 672e980" ("672e980-dirty" when built from uncommitted changes), shown on
-/// the Sync screen so builds can be told apart.
+/// Settings so builds can be told apart.
 pub const BUILD_LABEL: &str = concat!("v", env!("CARGO_PKG_VERSION"), " · ", env!("BANKSTANDER_GIT"));
 
 /// Logs every panic, with where it happened, before the usual report (which it keeps).

@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, copy_to, make_copies, phone_on, press_last, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, make_copies, more, phone_on, press_last, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -18,7 +18,7 @@ fn game_file(l: &Layout, k: FileKind) -> String {
 }
 
 fn open_main_game(h: &mut AppHarness) {
-    press_label(h, "Open Test Main · u0 game folder");
+    press_label(h, "Open Test Main · Personal");
     wait_idle(h);
 }
 
@@ -39,7 +39,7 @@ fn bar_shows_account_and_count() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bar-count", fs, l);
     open_main_game(&mut h);
-    assert!(h.query_by_role_and_label(Role::Button, "Test Main · u0 game").is_some(), "the account chip");
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account chip");
     assert!(h.query_by_label_contains("● ").is_none(), "no count without changes");
     edit(&mut h);
     assert!(h.query_by_label("● 1 change").is_some());
@@ -48,7 +48,7 @@ fn bar_shows_account_and_count() {
     // The chip goes to the accounts.
     h.state_mut().as_mut().unwrap().screen = Screen::Bank;
     h.run_steps(2);
-    press_button(&mut h, "Test Main · u0 game");
+    press_button(&mut h, "Test Main · Personal");
     assert_eq!(app(&h).screen, Screen::Accounts);
     h.state_mut().as_mut().unwrap().ws = None;
     h.run_steps(2);
@@ -181,7 +181,7 @@ fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>
     edit_and_save(&mut h);
     // The saves' toasts (with their own Restore buttons) fade.
     h.run_steps(50);
-    press_label(&mut h, "Show backups of Test Main · u0");
+    more(&mut h, "Test Main · Personal", "Backups…");
     wait_idle(&mut h);
     h.run_steps(2);
     (h, fs, l, original)
@@ -198,7 +198,7 @@ fn restore_puts_backup_into_the_game() {
     // The oldest is the first save's: the file as it was before.
     press_label(&mut h, rows.last().unwrap());
     h.run_steps(3);
-    let title = h.query_by_label_contains("Restore Test Main · u0's files from ").expect("the confirm").value().unwrap();
+    let title = h.query_by_label_contains("Restore Test Main · Personal's files from ").expect("the confirm").value().unwrap();
     assert!(title.ends_with(" to the game?"), "{title}");
     assert!(h.query_by_label("The game's current files are backed up first.").is_some());
     assert!(h.query_by_label_contains("Nothing is written to the game").is_none(), "no copy wording");
@@ -206,7 +206,7 @@ fn restore_puts_backup_into_the_game() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the game file is the first save's backup");
     let time = rows.last().unwrap().strip_prefix("Restore from ").unwrap();
-    assert!(h.query_by_label(&format!("Restored Test Main · u0 from {time}")).is_some(), "the toast");
+    assert!(h.query_by_label(&format!("Restored Test Main · Personal from {time}")).is_some(), "the toast");
     let w = app(&h).ws.as_ref().unwrap();
     assert_eq!(w.session.changes(), 0);
     assert_eq!(w.session.original.get(&FileKind::EntrySwaps).map(|b| b.as_slice()), Some(original.as_slice()), "the open game folder was read again");
@@ -218,7 +218,7 @@ fn restore_asks_when_open_account_has_edits() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    press_label(&mut h, "Show backups of Test Main · u0");
+    more(&mut h, "Test Main · Personal", "Backups…");
     wait_idle(&mut h);
     let rows = restore_rows(&h);
     press_label(&mut h, rows.last().unwrap());
@@ -232,7 +232,7 @@ fn restore_asks_when_open_account_has_edits() {
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), game);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
     // Discard and restore drops the edit and restores.
-    press_label(&mut h, "Show backups of Test Main · u0");
+    more(&mut h, "Test Main · Personal", "Backups…");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -240,7 +240,7 @@ fn restore_asks_when_open_account_has_edits() {
     press_last(&mut h, "Discard and restore");
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the edit is gone");
-    assert!(h.query_by_label_contains("Restored Test Main · u0 from ").is_some());
+    assert!(h.query_by_label_contains("Restored Test Main · Personal from ").is_some());
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn save_first_saves_then_restores() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    press_label(&mut h, "Show backups of Test Main · u0");
+    more(&mut h, "Test Main · Personal", "Backups…");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -258,7 +258,7 @@ fn save_first_saves_then_restores() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "restored after the save");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
-    assert!(h.query_by_label_contains("Restored Test Main · u0 from ").is_some());
+    assert!(h.query_by_label_contains("Restored Test Main · Personal from ").is_some());
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn wait_a_second() {
 
 /// Opens the main account's Backups list and returns its rows' times, newest first.
 fn backup_times(h: &mut AppHarness) -> Vec<String> {
-    press_label(h, "Show backups of Test Main · u0");
+    more(h, "Test Main · Personal", "Backups…");
     wait_idle(h);
     h.run_steps(2);
     restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").unwrap().to_owned()).collect()
@@ -365,11 +365,11 @@ fn backups_list_has_one_row_per_distinct_state() {
     let game = game_file(&l, FileKind::EntrySwaps);
     let original = fs.get(&game).unwrap();
     // Copying from Test Main makes its copy first.
-    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
+    copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     wait_a_second();
     // The game changes outside the app; the next copy backs up the copy (round 1).
     fs.put(&game, SWAPS_ALT);
-    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
+    copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     wait_a_second();
     // A save backs up the game's file and the copy's, which now match.
     open_main_game(&mut h);
@@ -406,7 +406,7 @@ fn failed_save_first_leaves_no_restore_behind() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    press_label(&mut h, "Show backups of Test Main · u0");
+    more(&mut h, "Test Main · Personal", "Backups…");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);

@@ -1,8 +1,8 @@
-//! "Keep backups" on the Sync screen (backup retention, spec addendum 2026-12-09): the
+//! "Keep backups" in Settings (backup retention, spec addendum 2026-12-09): the
 //! setting, its minimum of 5, the confirm before a smaller number deletes backups, and the
 //! pruning after a copy. Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, alt_u0, copy_to, phone_on, press_last, LONG};
+use super::accounts_tests::{accounts_fs, alt_u0, copy_to, press_last, show, LONG};
 use super::bank_tests::retype;
 use super::*;
 use eframe::egui::accesskit::Role;
@@ -27,6 +27,13 @@ fn seed(fs: &MemFs, l: &Layout, a: &AccountId, kind: FileKind, n: u32) -> Vec<St
             p
         })
         .collect()
+}
+
+/// The phone layout on `fs`, showing Settings (where Keep backups is).
+fn phone_on(tag: &str, fs: Arc<MemFs>, l: Layout) -> AppHarness {
+    let mut h = super::accounts_tests::phone_on(tag, fs, l);
+    show(&mut h, Screen::Settings);
+    h
 }
 
 fn kept(fs: &MemFs, paths: &[String]) -> usize {
@@ -145,9 +152,9 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     // Each row with the newest backup it deletes (2026-12-10: "show the user they will
     // lose backups after that date", per account and file).
     assert!(shown(&h, "Backups that will be deleted:"));
-    assert!(shown(&h, "Test Main · u0, entryswaps.dat: 3 files, from 2026-11-03 10:00:00 and older"));
-    assert!(shown(&h, "Test Main · u0, preferences2.dat: 1 file, from 2026-11-01 10:00:00 and older"));
-    assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · u0, ")).next().is_none(), "5 of 5: none of its");
+    assert!(shown(&h, "Test Main · Personal, entryswaps.dat: 3 files, from 2026-11-03 10:00:00 and older"));
+    assert!(shown(&h, "Test Main · Personal, preferences2.dat: 1 file, from 2026-11-01 10:00:00 and older"));
+    assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · Personal, ")).next().is_none(), "5 of 5: none of its");
     assert!(h.query_all_by_label_contains("and older will be deleted").next().is_none(), "no single date for all");
     assert!(h.query_by_role_and_label(Role::Button, "Delete old backups").is_some());
     let before = fs.paths();
@@ -175,8 +182,8 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
         lines,
         [
             "Keep backups: the last 5",
-            &format!("Test Main · u0: deleted 3 old backups of entryswaps.dat, {} … {}", day("entryswaps", 1), day("entryswaps", 3)),
-            &format!("Test Main · u0: deleted 1 old backup of preferences2.dat, {} … {}", day("preferences2", 1), day("preferences2", 1)),
+            &format!("Test Main · Personal: deleted 3 old backups of entryswaps.dat, {} … {}", day("entryswaps", 1), day("entryswaps", 3)),
+            &format!("Test Main · Personal: deleted 1 old backup of preferences2.dat, {} … {}", day("preferences2", 1), day("preferences2", 1)),
         ]
     );
 }
@@ -208,15 +215,16 @@ fn copy_prunes_to_the_setting() {
     let mut h = phone_on("keep-copy", fs.clone(), l.clone());
     let old = seed(&fs, &l, &alt, FileKind::EntrySwaps, 6);
     fs.put(&setting_file(&l), b"last 5\n");
-    copy_to(&mut h, "Test Main · u0", &["Test Alt · u10"]);
+    copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     assert_eq!(kept(&fs, &old), 4, "two of the old ones went");
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);
     // The count and the dates, not the names (those are in the log).
     let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000.dat")).unwrap().1);
-    let want = format!("Test Alt · u10: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
+    let want = format!("Test Alt · Work: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
-    assert!(shown(&h, &want));
+    show(&mut h, Screen::Settings);
+    assert!(shown(&h, &want), "in Results");
 }
 
 /// A listing that fails is never "no backups": Apply says it couldn't read them, and
@@ -249,8 +257,9 @@ fn bring_back_asks_before_pruning_the_account() {
     let main = seed(&fs, &l, &AccountId::fixture(Place::U0), FileKind::EntrySwaps, 9);
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
     fs.put(&setting_file(&l), b"last 5\n");
-    let mut h = phone_on("keep-bring-back", fs.clone(), l.clone());
-    let label = format!("{LONG} 6789 · u0");
+    // The removed accounts are listed on Accounts.
+    let mut h = super::accounts_tests::phone_on("keep-bring-back", fs.clone(), l.clone());
+    let label = format!("{LONG} 6789 · Personal");
     press_label(&mut h, "Removed accounts (1)");
     h.run_steps(3);
     press_label(&mut h, &format!("Bring back {label}"));
@@ -259,7 +268,7 @@ fn bring_back_asks_before_pruning_the_account() {
     assert!(shown(&h, &format!("Bring back {label}?")));
     assert!(shown(&h, "Keep backups is the last 5: bringing it back deletes these backups."));
     assert!(shown(&h, &format!("{label}, entryswaps.dat: 4 files, from 2026-11-04 10:00:00 and older")));
-    assert!(h.query_all_by_label_contains("Test Main · u0, ").next().is_none(), "that account only");
+    assert!(h.query_all_by_label_contains("Test Main · Personal, ").next().is_none(), "that account only");
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
     assert!(osrs_sync::removed::read(fs.as_ref(), &l).contains(&alt_u0()), "still removed");

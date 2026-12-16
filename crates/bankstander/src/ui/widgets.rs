@@ -455,6 +455,18 @@ pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
     any_button(ui, text, name, Look::Plain, 0.0)
 }
 
+/// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the
+/// fonts have no "⋯".
+pub fn more_button(ui: &mut Ui, name: &str) -> Response {
+    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let c = resp.rect.center();
+    for dx in [-6.0, 0.0, 6.0] {
+        ui.painter().circle_filled(c + vec2(dx, 0.0), 1.8, ink);
+    }
+    resp
+}
+
 /// A red button for an action that destroys something for good.
 pub fn danger_button(ui: &mut Ui, text: &str) -> Response {
     any_button(ui, text, text, Look::Danger, 0.0)
@@ -938,16 +950,23 @@ pub(crate) fn dialog_title(ui: &mut Ui, title: &str, width: f32) -> f32 {
     h
 }
 
-/// One Choose Option line: a white verb and a gold target.
+/// One Choose Option line: a white verb (red when it destroys something) and a gold target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuEntry {
     pub verb: String,
     pub target: Option<String>,
+    /// The verb is in danger ink ("Delete…").
+    pub danger: bool,
 }
 
 impl MenuEntry {
     pub fn new(verb: &str, target: Option<&str>) -> MenuEntry {
-        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned) }
+        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false }
+    }
+
+    /// An entry that destroys something: its verb is red.
+    pub fn danger(verb: &str) -> MenuEntry {
+        MenuEntry { danger: true, ..MenuEntry::new(verb, None) }
     }
 
     /// "Verb target", as read out.
@@ -1028,6 +1047,17 @@ pub fn tapped(resp: &Response) -> bool {
 /// the frame it is clicked. "Cancel" is appended; it, a click on `resp` and a click
 /// anywhere else close the menu. `entries` is only called while the menu is open.
 pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, false, entries)
+}
+
+/// [`choose_option`] for a "⋯" button, which has no other action: a tap opens (and
+/// closes) the menu too.
+pub fn more_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, true, entries)
+}
+
+/// The Choose Option menu of `resp`; with `tap_opens` a click toggles it as well.
+fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
     let ctx = &resp.ctx;
     let popup = Popup::default_response_id(resp);
     let hold = hold_id(resp);
@@ -1049,7 +1079,10 @@ pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) 
         }
         cmd = Some(SetOpenCommand::Bool(true));
     } else if resp.clicked() && !holding {
-        cmd = Some(SetOpenCommand::Bool(false));
+        if tap_opens {
+            open_at = resp.interact_pointer_pos();
+        }
+        cmd = Some(if tap_opens { SetOpenCommand::Toggle } else { SetOpenCommand::Bool(false) });
     }
     if let Some(at) = open_at {
         ctx.data_mut(|d| d.insert_temp(menu_pos_id(popup), at));
@@ -1085,7 +1118,7 @@ pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) 
             .map(|e| {
                 let mut job = LayoutJob::default();
                 let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
-                job.append(&e.verb, 0.0, fmt(theme::MENU_VERB));
+                job.append(&e.verb, 0.0, fmt(if e.danger { theme::DANGER } else { theme::MENU_VERB }));
                 if let Some(t) = &e.target {
                     job.append(t, 6.0, fmt(theme::GOLD_INK));
                 }
@@ -1283,8 +1316,8 @@ mod tests {
 
     fn entries() -> Vec<MenuEntry> {
         vec![
-            MenuEntry { verb: "Remove".into(), target: Some("Rune pouch".into()) },
-            MenuEntry { verb: "Examine".into(), target: Some("Rune pouch".into()) },
+            MenuEntry::new("Remove", Some("Rune pouch")),
+            MenuEntry::new("Examine", Some("Rune pouch")),
         ]
     }
 

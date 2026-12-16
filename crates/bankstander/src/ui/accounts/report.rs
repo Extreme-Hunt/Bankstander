@@ -1,4 +1,4 @@
-//! How the Sync screen words its Results: refusals and report lines, accounts named
+//! How the Accounts screen words its Results: refusals and report lines, accounts named
 //! by their labels and paths relative to the sync folder.
 
 use std::path::Path;
@@ -138,9 +138,9 @@ mod tests {
         chrono::NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(22, 45, 5).unwrap().and_utc()
     }
 
-    /// Accounts without known names: "… 5555 · u0".
+    /// Accounts without known names: "… 5555 · Personal".
     fn nameless(a: &AccountId) -> String {
-        osrs_sync::display_names(&[(a.clone(), None)]).remove(0)
+        format!("{} · {}", osrs_sync::short_names(&[(a.clone(), None)]).remove(0), super::super::place_label(a.place))
     }
 
     fn texts(rep: &Report, l: &Layout) -> Vec<String> {
@@ -157,15 +157,15 @@ mod tests {
     #[test]
     fn push_each_line_names_source_then_target() {
         let lines = push_lines(PushSource::Each);
-        assert!(lines.iter().any(|x| x == "… 2222 · u10 copy -> … 2222 · u10: entryswaps.dat"), "{lines:#?}");
-        assert!(lines.iter().any(|x| x == "… 5555 · u0 copy -> … 5555 · u0: entryswaps.dat"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 2222 · Work copy -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 5555 · Personal: entryswaps.dat"), "{lines:#?}");
     }
 
     #[test]
     fn push_from_u0_line_names_u0_copy_going_to_u10() {
         let lines = push_lines(PushSource::From(AccountId::fixture(Place::U0)));
-        assert!(lines.iter().any(|x| x == "… 5555 · u0 copy -> … 2222 · u10: entryswaps.dat"), "{lines:#?}");
-        assert!(!lines.iter().any(|x| x.starts_with("… 2222 · u10 copy")), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 2222 · Work: entryswaps.dat"), "{lines:#?}");
+        assert!(!lines.iter().any(|x| x.starts_with("… 2222 · Work copy")), "{lines:#?}");
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
         let (fs, l) = seeded();
         let rep = osrs_sync::pull(&fs, &l, at()).unwrap();
         let lines = texts(&rep, &l);
-        assert!(lines.iter().any(|x| x == "… 2222 · u10: entryswaps.dat -> current/u10-12222222222222222222/"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 2222 · Work: entryswaps.dat -> current/u10-12222222222222222222/"), "{lines:#?}");
         let backup = "Backup: osrs_backups/u10-12222222222222222222/entryswaps_20261202_224505Z.dat";
         assert!(lines.iter().any(|x| x == backup), "{lines:#?}");
     }
@@ -187,12 +187,12 @@ mod tests {
         // Its own copy: it has none, so there is nothing to make entryswaps.dat from.
         let rep = osrs_sync::push(&fs, &l, &PushSource::Each, std::slice::from_ref(&alt), at()).unwrap();
         let lines = texts(&rep, &l);
-        assert!(lines.iter().any(|x| x == "… 6789 · u0: no entryswaps.dat (skipped)"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 6789 · Personal: no entryswaps.dat (skipped)"), "{lines:#?}");
         let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), std::slice::from_ref(&alt), at()).unwrap();
         let lines = texts(&rep, &l);
-        assert!(lines.iter().any(|x| x == "… 5555 · u0 copy -> … 6789 · u0: entryswaps.dat (new file)"), "{lines:#?}");
+        assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
-        assert_eq!(refused_text(&ghost.into(), &nameless), "No game folder for … 42 · u10; log in with it there once first");
+        assert_eq!(refused_text(&ghost.into(), &nameless), "No game folder for … 42 · Work; log in with it there once first");
     }
 
 }

@@ -132,7 +132,7 @@ fn describe(ix: &MenuIndex) -> String {
     format!("cache {}{build}: {}, {}", ix.cache_id, count_label(ix.item_count(), "item"), count_label(ix.npc_count(), "NPC"))
 }
 
-/// One line for the Sync screen: what menus are in use.
+/// One line for Settings: what menus are in use.
 pub fn status(index: Option<&MenuIndex>) -> String {
     match index {
         Some(ix) => format!("Game menus from {}", describe(ix)),
@@ -160,7 +160,7 @@ pub fn report(job: &MenusJob, had_index: bool) -> Option<(&'static str, Report)>
     let title = if job.forced { "Refresh menus" } else { "Update menus" };
     let mut rep = Report::default();
     match &job.result {
-        // Offered on the Sync screen, not reported.
+        // Offered in Settings, not reported.
         Ok(Refreshed::UpToDate | Refreshed::Available(_)) => return None,
         Ok(Refreshed::Built(ix)) => {
             rep.ok(format!("Built the game menus from {}", describe(ix)));

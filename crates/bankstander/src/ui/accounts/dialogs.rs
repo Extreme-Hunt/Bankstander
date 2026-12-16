@@ -1,4 +1,4 @@
-//! The Sync screen's dialogs: Copy settings, Delete, Backups, Keep backups, Licences, Force close
+//! The Accounts screen's dialogs: Copy settings, Delete, Backups, Keep backups, Force close
 //! and the confirmations.
 
 use super::*;
@@ -248,21 +248,6 @@ impl AccountsScreen {
             }
             Some(false) => self.copy = None,
             None => {}
-        }
-    }
-
-    /// "Licences": the third-party notices the app carries (`crate::notices`).
-    pub(super) fn licences_dialog(&mut self, ctx: &egui::Context) {
-        if !self.licences {
-            return;
-        }
-        let closed = widgets::list_dialog(ctx, "sync-licences", "Licences", |ui| {
-            for p in crate::notices::paragraphs() {
-                ui.label(RichText::new(p).small().color(theme::TEXT));
-            }
-        });
-        if closed {
-            self.licences = false;
         }
     }
 

@@ -95,8 +95,8 @@ pub fn items_missing(ui: &mut Ui, items: &Items) -> bool {
     }
     let (text, color) = match (items.loading, items.error) {
         (true, _) => ("The item list is still loading…".to_owned(), theme::MUTED),
-        (false, Some(e)) => (format!("The item list isn't loaded ({e}). Refresh it on the Sync screen."), theme::DANGER),
-        (false, None) => ("The item list isn't loaded. Refresh it on the Sync screen.".to_owned(), theme::MUTED),
+        (false, Some(e)) => (format!("The item list isn't loaded ({e}). Refresh it in Settings."), theme::DANGER),
+        (false, None) => ("The item list isn't loaded. Refresh it in Settings.".to_owned(), theme::MUTED),
     };
     ui.label(RichText::new(text).color(color));
     true
