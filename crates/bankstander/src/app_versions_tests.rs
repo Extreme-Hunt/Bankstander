@@ -220,6 +220,29 @@ fn a_read_only_edit_says_why_and_changes_nothing() {
     assert!(session(&h).dirty().is_empty(), "nothing changed");
 }
 
+/// On the desktop, the Bank inspector's Add items is the add path: read only, its search
+/// is off (as the phone's "+ Add items" is), and the items found earlier look inactive.
+#[test]
+fn desktop_add_items_is_off_while_read_only() {
+    let (fs, l) = accounts_fs();
+    let mut v6 = super::accounts_tests::prefs_named("Test Main");
+    v6[0] = 6;
+    fs.put(&game_path(&l, &main_account(), FileKind::Preferences2), &v6);
+    let mut h = harness("versions-desktop-add", vec2(1920.0, 1080.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    open_game(&mut h, "Test Main · Personal");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    show(&mut h, Screen::Bank);
+    h.run_steps(2);
+    let field = h.query_all_by_role(Role::TextInput).find(|n| n.accesskit_node().placeholder() == Some("Search items to add")).expect("the search");
+    assert!(field.accesskit_node().is_disabled(), "off while read only");
+}
+
 /// A copy from an account that isn't open, whose preferences2.dat is in a version not
 /// accepted ("Not now"), writes nothing; once accepted, it still never changes the
 /// target's file version: that file is left as it is, the others are copied.

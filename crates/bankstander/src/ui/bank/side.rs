@@ -107,10 +107,12 @@ impl BankView {
 
     /// The Add items tab: "Search items to add", the matches (✓ on those already in the
     /// open tag) and the limit note. A tap on a row adds it at the first free cell (a ✓
-    /// row does nothing); a row dragged onto a cell is added there.
+    /// row does nothing); a row dragged onto a cell is added there. Read only, the search
+    /// is off and the rows look inactive (a tap or drag on one says why).
     fn find_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
         let w = ui.available_width();
-        let field = text_input::field(ui, "bank-find", &mut self.find, "Search items to add", w);
+        let read_only = self.read_only;
+        let field = ui.add_enabled_ui(!read_only, |ui| text_input::field(ui, "bank-find", &mut self.find, "Search items to add", w)).inner;
         if std::mem::take(&mut self.focus_search) && !text_input::uses_native() {
             field.request_focus();
         }
@@ -129,6 +131,9 @@ impl BankView {
         let ids = ids.to_vec();
         let mut op = None;
         widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().id_salt("bank-find-list").auto_shrink([false, false]).show(ui, |ui| {
+            if read_only {
+                ui.multiply_opacity(ui.visuals().disabled_alpha());
+            }
             for id in ids {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
                 let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
