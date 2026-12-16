@@ -58,6 +58,9 @@ impl Controller {
         self.accepted.insert(ask.format, &ask.version);
         if let Err(e) = self.accepted.save(&self.fonts_dir) {
             log::warn!("saving the file versions to edit failed: {e}");
+            // It holds for this run; the next asks again, and says why now.
+            let text = format!("Kept until the app closes: versions.txt could not be saved ({e})");
+            self.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
         }
         if let Some(w) = ws {
             w.session.set_accepted(&self.accepted);

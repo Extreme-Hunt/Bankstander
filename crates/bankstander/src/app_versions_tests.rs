@@ -151,6 +151,21 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     assert!(asked(&h));
 }
 
+/// "Continue" whose answer can't be saved holds for this run, and says so.
+#[test]
+fn continue_not_saved_says_so() {
+    let (mut h, _fs, _l) = opened_v2("versions-not-saved");
+    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"a file where the folder goes").unwrap();
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Kept until the app closes: versions.txt could not be saved").is_some(), "said");
+    assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None, "edited in this run");
+    let _ = std::fs::remove_file(&dir);
+}
+
 /// The toast's "Edit anyway…" (the lowest of the two on screen; the strip's is at the top).
 fn toast_edit_anyway(h: &AppHarness) -> egui::Pos2 {
     let all = h.query_all_by_role_and_label(Role::Button, "Edit anyway…").map(|n| points(h, n.rect()));
