@@ -555,11 +555,11 @@ impl SwapsView {
             // Short (a phone in landscape): the header scrolls away with the list, so the
             // list keeps the room.
             if !size.short {
-                self.header(ui, stacked, false, f, menus, visible);
+                self.header(ui, stacked, f, menus, visible);
             }
             let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if size.short {
-                    self.header(ui, stacked, false, f, menus, visible);
+                    self.header(ui, stacked, f, menus, visible);
                 }
                 if self.new_swap.open && !size.swaps_pane() {
                     if let Some(e) = self.new_swap.ui(ui, f, menus) {
@@ -614,11 +614,11 @@ impl SwapsView {
                 self.new_swap_bar(ui, room);
                 egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| {
                     if !size.short {
-                        self.header(ui, true, true, f, menus, visible);
+                        self.header(ui, true, f, menus, visible);
                     }
                     let _shown = egui::ScrollArea::vertical().id_salt("swaps-dense").auto_shrink([false, false]).show(ui, |ui| {
                         if size.short {
-                            self.header(ui, true, true, f, menus, visible);
+                            self.header(ui, true, f, menus, visible);
                         }
                         if let Some(e) = self.keys(ui, f, visible) {
                             edit = Some(e);
@@ -731,11 +731,11 @@ impl SwapsView {
         }
     }
 
-    /// The Entry/Alt tabs, search, category filter and hint. `stacked`: the search above
-    /// the filters, else side by side; `dense`: the hint for the dense rows. A changed
-    /// search or filter makes `visible` again (and settles the open line and the
-    /// selection on it).
-    fn header(&mut self, ui: &mut egui::Ui, stacked: bool, dense: bool, f: &SwapFile, menus: Option<&MenuIndex>, visible: &mut Vec<usize>) {
+    /// The Entry/Alt tabs, search and category filter, and while they narrow the list
+    /// how many lines it shows. `stacked`: the search above the filters, else side by
+    /// side. A changed search or filter makes `visible` again (and settles the open line
+    /// and the selection on it).
+    fn header(&mut self, ui: &mut egui::Ui, stacked: bool, f: &SwapFile, menus: Option<&MenuIndex>, visible: &mut Vec<usize>) {
         self.tabs(ui);
         ui.add_space(theme::SPACE_XS);
         let before = (self.state.filter.clone(), self.state.category);
@@ -759,8 +759,9 @@ impl SwapsView {
             *visible = self.state.visible(f, menus);
             self.settle(f, visible);
         }
-        let how = if dense { "Click a line to edit it; right-click for more." } else { "Tap a swap to edit its line; hold or right-click for more." };
-        ui.label(RichText::new(format!("{} of {} lines. {how}", visible.len(), f.lines.len())).small().color(theme::MUTED));
+        if !self.state.filter.trim().is_empty() || self.state.category.is_some() {
+            widgets::muted(ui, format!("{} of {} lines", visible.len(), f.lines.len()));
+        }
         ui.separator();
     }
 
@@ -1162,6 +1163,16 @@ fn pane_frame() -> egui::Frame {
     egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8))
 }
 
+/// A swap line's card: PANEL with a 1 px BORDER edge, its rows SPACE_S in from the
+/// sides; `open` (its editor is open elsewhere), SELECTED_FILL with a GOLD edge. On the
+/// phone the rows' touch slots leave air above and below what they paint; on the
+/// desktop, where a control is painted as big as its slot, SPACE_XS does.
+fn line_card(open: bool) -> egui::Frame {
+    let (fill, edge) = if open { (theme::SELECTED_FILL, theme::GOLD) } else { (theme::PANEL, theme::BORDER) };
+    let y = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
+    egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(theme::RADIUS).inner_margin(Margin::symmetric(theme::SPACE_S as i8, y as i8))
+}
+
 /// Draws and edits swap lines: option chips (tap opens the line's editor, drag reorders), the
 /// line's Choose Option menu, and one line at a time in edit mode ([`OptionList`]).
 /// Shared by the swaps view and the bank swaps panel, which edit the same `SwapFile`.
@@ -1189,12 +1200,15 @@ impl Default for LineEditor {
     }
 }
 
+/// The layout lines are drawn in, for [`line_key`]: bumped when it changes.
+const LINE_LAYOUT: u32 = 2;
+
 /// What a line's height depends on: its text, the width and scale it is drawn at,
-/// whether it has a sprite slot and whether it is in edit mode.
+/// whether it has a sprite slot and whether it is in edit mode (and [`LINE_LAYOUT`]).
 fn line_key(l: &SwapLine, width: f32, ppp: f32, sprites: bool, open: bool, inline: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (&l.name, &l.options, width.to_bits(), ppp.to_bits(), sprites, open, inline).hash(&mut h);
+    (LINE_LAYOUT, &l.name, &l.options, width.to_bits(), ppp.to_bits(), sprites, open, inline).hash(&mut h);
     h.finish()
 }
 
@@ -1269,9 +1283,9 @@ impl LineEditor {
         }
     }
 
-    /// Draws `rows` (line indices of `f`), each followed by a separator. A line out of
-    /// view only takes its room (its height from when it was last drawn), unless it is
-    /// in edit mode or has the dragged chip.
+    /// Draws `rows` (line indices of `f`), each a card ([`line_card`]), SPACE_S apart. A
+    /// line out of view only takes its room (its height from when it was last drawn),
+    /// unless it is in edit mode or has the dragged chip.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -1294,7 +1308,7 @@ impl LineEditor {
         let mut chips = HashMap::new();
         let mut edit = None;
         let (width, ppp, clip) = (ui.available_width(), ui.ctx().pixels_per_point(), ui.clip_rect());
-        let gap = ui.spacing().item_spacing.y;
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, theme::SPACE_S);
         for &i in rows {
             let open = self.editing == Some(i);
             let key = line_key(&f.lines[i], width, ppp, sprites.is_some(), open, self.inline);
@@ -1306,15 +1320,15 @@ impl LineEditor {
                     ui.allocate_space(vec2(width, h));
                 }
                 None => {
-                    if let Some(e) = self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()) {
+                    let card = line_card(open && !self.inline).show(ui, |ui| self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()));
+                    if let Some(e) = card.inner {
                         edit = Some(e);
                     }
-                    // The cursor is one item gap below the line's last row.
-                    self.heights.insert(i, (key, ui.cursor().top() - top - gap));
+                    self.heights.insert(i, (key, card.response.rect.height()));
                 }
             }
-            ui.separator();
         }
+        ui.spacing_mut().item_spacing.y = spacing;
         if self.editing.is_none() {
             self.list.shown.clear();
         }
@@ -1348,24 +1362,29 @@ impl LineEditor {
             return self.editor_with(ui, f, i, menus, sprites, Head::Inline);
         }
         let l = &f.lines[i];
-        // Detached, the line whose editor is open elsewhere is named in gold.
-        let open = self.editing == Some(i);
         let mut edit = None;
-        ui.horizontal_wrapped(|ui| {
-            // Item lines show their sprite; other lines keep the empty slot, so names align.
-            if let Some(s) = sprites {
-                s.slot(ui, &l.name, st::names_item(l, menus));
-            }
-            let pencil_w = widgets::pencil_width(ui) + ui.spacing().item_spacing.x;
-            if let Some(e) = self.name_row(ui, l, i, self.name_id(i), menus, pencil_w, open) {
-                edit = Some(e);
-            }
-            if widgets::pencil_button(ui, &format!("Edit {}", l.name)).clicked() {
-                self.edit(Some(i));
-            }
-        });
+        // The rows' touch slots abut: no gap between them.
+        ui.spacing_mut().item_spacing.y = 0.0;
+        // Row 1, one touch-high band: the sprite, the name and context, the ✎ at the end.
+        let band_h = widgets::min_touch().max(widgets::ROW_ICON);
+        let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), band_h), Sense::hover());
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        // Item lines show their sprite; other lines keep the empty slot, so names align.
+        if let Some(s) = sprites {
+            s.slot(&mut row, &l.name, st::names_item(l, menus));
+        }
+        let pencil_w = widgets::pencil_width() + row.spacing().item_spacing.x;
+        if let Some(e) = self.name_row(&mut row, l, i, self.name_id(i), menus, pencil_w) {
+            edit = Some(e);
+        }
+        let pencil = row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| widgets::pencil_button(ui, &format!("Edit {}", l.name))).inner;
+        if pencil.clicked() {
+            self.edit(Some(i));
+        }
         let hover = self.drag.filter(|d| d.line == i).and_then(|_| self.drop_target(ui, i));
         ui.horizontal_wrapped(|ui| {
+            // Each chip row a touch slot high, the next right under it.
+            ui.spacing_mut().item_spacing = vec2(theme::SPACE_S, 0.0);
             for (o, text) in l.options.iter().enumerate() {
                 let kind = chip_kind(o, text);
                 let dragging = self.is_dragging(i, o);
@@ -1405,9 +1424,8 @@ impl LineEditor {
 
     /// The line's name (a hold or right-click opens its menu; a long one ends in "…",
     /// whole in its tooltip) and its context, keeping `after` of the row for what
-    /// follows them. `id`: its hit area's. `gold`: the name in gold ink (the line is open).
-    #[allow(clippy::too_many_arguments)]
-    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32, gold: bool) -> Option<Edit> {
+    /// follows them. `id`: its hit area's.
+    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32) -> Option<Edit> {
         // Where the line applies, as the filters and "+ New swap" word it.
         let kind = OptionsKind::of_line(l, menus);
         let context = RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED);
@@ -1416,8 +1434,7 @@ impl LineEditor {
         // What is left of this row (a wrapping layout's available width is a new row's).
         let left = ui.max_rect().right() - ui.cursor().left();
         let room = (left - context_w - gap - after).max(widgets::min_touch());
-        let ink = if gold { theme::GOLD_INK } else { theme::HEADING };
-        let text = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(ink);
+        let text = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING);
         let whole = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
         let name = egui::Label::new(text).selectable(false).truncate();
         let centred = egui::Layout::left_to_right(egui::Align::Center);
@@ -1453,7 +1470,7 @@ impl LineEditor {
                 // The page's top row names the line, and its action bar has Done.
                 let kind = OptionsKind::of_line(l, menus);
                 ui.label(RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED));
-            } else if let Some(e) = self.name_row(ui, l, i, self.head_name_id(i, head), menus, 0.0, false) {
+            } else if let Some(e) = self.name_row(ui, l, i, self.head_name_id(i, head), menus, 0.0) {
                 edit = Some(e);
             }
             if widgets::button_named(ui, "Delete line", &format!("Delete line {}", l.name)).clicked() {

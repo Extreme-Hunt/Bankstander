@@ -185,7 +185,7 @@ fn search_fields_still_filter() {
     let lines = swaps(&h).lines.len();
     super::swaps_tests::search(&mut h, "Battlestaff");
     let matching = swaps(&h).lines.iter().filter(|l| l.name.to_lowercase().contains("battlestaff")).count();
-    assert!(h.query_by_label_contains(&format!("{matching} of {lines} lines.")).is_some(), "the swaps list is filtered");
+    assert!(h.query_by_label_contains(&format!("{matching} of {lines} lines")).is_some(), "the swaps list is filtered");
     assert!(dirty(&h).is_empty(), "searching edits nothing");
 }
 

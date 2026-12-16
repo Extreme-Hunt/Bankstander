@@ -6,6 +6,7 @@ use super::bank_tests::{assert_plain, bank_db, retype, tap, tap_on};
 use super::*;
 use crate::ui::swaps::ADD_TITLE;
 use eframe::egui::accesskit::Role;
+use crate::ui::theme;
 use osrs_formats::SwapLine;
 
 /// The swaps screen at the user's phone width, with `menus` in use.
@@ -451,8 +452,8 @@ fn shop_filter_tab_lists_shop_lines() {
     assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
     tap_on(&mut h, "Show Buy", PointerButton::Primary);
     h.run_steps(2);
-    let count = format!("{} of {} lines.", shop.len(), f.lines.len());
-    assert!(h.query_by_label_contains(&count).is_some(), "{count}");
+    let count = format!("{} of {} lines", shop.len(), f.lines.len());
+    assert!(h.query_by_label(&count).is_some(), "{count}");
     assert!(h.query_by_label("Buy 50, left-click").is_some(), "the shop line's chips");
 }
 
@@ -533,12 +534,12 @@ fn swaps_names_use_plain_font() {
     assert_plain(&h, &first);
 }
 
-/// The header's "N of M lines" count.
-fn shown_count(h: &AppHarness) -> String {
-    let n = h.query_all_by_label_contains(" lines. Tap").next().expect("the count line");
+/// The header's "N of M lines" count, shown while the list is narrowed.
+fn shown_count(h: &AppHarness) -> Option<String> {
+    let n = h.query_all_by_label_contains(" lines").next()?;
     let a = n.accesskit_node();
     let text = a.label().or(a.value()).expect("its text");
-    text.split(" lines.").next().unwrap().to_owned()
+    Some(text.strip_suffix(" lines").expect("only the count").to_owned())
 }
 
 /// Whether a label `name` is in the swaps list.
@@ -550,13 +551,13 @@ fn listed(h: &AppHarness, name: &str) -> bool {
 fn clear_button_empties_field() {
     let mut h = swaps_harness("swaps-clear-search", vec2(412.0, 915.0), None);
     let first = swaps(&h).lines.iter().find(|l| l.name != "Battlestaff").unwrap().name.clone();
-    let all = shown_count(&h);
+    assert_eq!(shown_count(&h), None, "no count while nothing narrows the list");
     let n = swaps(&h).lines.len();
-    assert_eq!(all, format!("{n} of {n}"));
     assert!(listed(&h, &first));
     search(&mut h, "Battlestaff");
     assert!(!listed(&h, &first), "filtered away");
-    assert_ne!(shown_count(&h), all);
+    let matching = swaps(&h).lines.iter().filter(|l| l.name.to_lowercase().contains("battlestaff")).count();
+    assert_eq!(shown_count(&h), Some(format!("{matching} of {n}")));
     let field = points(&h, h.get_by_role(Role::TextInput).rect());
     let x = points(&h, h.get_by_label("Clear Search swaps").rect());
     assert!(x.width() >= 32.0, "a 32-point wide target: {x:?}");
@@ -567,7 +568,7 @@ fn clear_button_empties_field() {
     h.run_steps(2);
     assert_eq!(app(&h).swaps_view.filter_for_test(), "", "the search String is emptied");
     assert_eq!(h.get_by_role(Role::TextInput).accesskit_node().value().unwrap_or_default(), "");
-    assert_eq!(shown_count(&h), all, "the list shows every line again");
+    assert_eq!(shown_count(&h), None, "the list shows every line again");
     assert!(listed(&h, &first), "the list shows everything again");
     assert!(h.query_by_label("Clear Search swaps").is_none(), "gone once empty");
     assert!(dirty(&h).is_empty(), "searching edits nothing");
@@ -709,7 +710,6 @@ fn filters_and_new_swap_share_words() {
 #[test]
 fn move_to_bottom_wording() {
     let mut h = swaps_harness("swaps-move-bottom", vec2(412.0, 915.0), None);
-    assert!(h.query_by_label_contains("Tap a swap to edit its line; hold or right-click for more.").is_some());
     assert!(h.query_by_label_contains("to move it to the bottom").is_none());
     assert!(h.query_by_label_contains("deprioritise").is_none());
     let name = swaps(&h).lines[0].name.clone();
@@ -875,4 +875,137 @@ fn long_name_keeps_pencil_on_row() {
     h.hover_at(at);
     h.run_steps(30);
     assert!(h.query_all_by_label(long).count() >= 2, "the full name in a tooltip");
+}
+
+// ---- One card per line ------------------------------------------------------------------
+
+/// Four lines with distinct names: one withdraw line, a worn, an NPC and an item line.
+const CARD_LINES: [&str; 4] = ["Coal,Withdraw-1,Withdraw-All", "Ardougne cloak 4,Farm Teleport,Kandarin Monastery", "Banker,Bank,Talk-to,Collect", "Rune pouch,Open,Empty"];
+
+/// The swaps screen at `size` on the phone, its file [`CARD_LINES`].
+fn card_harness(tag: &str, size: egui::Vec2) -> AppHarness {
+    let mut h = swaps_harness(tag, size, None);
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
+        f.lines = CARD_LINES.iter().map(|l| SwapLine::from_csv(l)).collect();
+    });
+    h.remove_cursor();
+    h.run_steps(2);
+    h
+}
+
+/// The rects (points) of line `l`'s name, its "Edit {name}" and its chips.
+pub(super) fn line_parts(h: &AppHarness, l: &SwapLine) -> Vec<Rect> {
+    let mut out = vec![points(h, h.get_all_by_label(&l.name).next().expect("the name").rect())];
+    out.push(button(h, &format!("Edit {}", l.name)));
+    for (k, o) in l.options.iter().enumerate() {
+        let kind = match (k, o.starts_with('-')) {
+            (_, true) => crate::ui::widgets::ChipKind::Deprioritised,
+            (0, false) => crate::ui::widgets::ChipKind::LeftClick,
+            _ => crate::ui::widgets::ChipKind::Normal,
+        };
+        let shown = o.strip_prefix('-').unwrap_or(o);
+        let name = crate::ui::widgets::chip_name(shown, kind);
+        out.push(points(h, h.get_all_by_label(&name).next().unwrap_or_else(|| panic!("no chip {name:?}")).rect()));
+    }
+    out
+}
+
+/// The painted boxes with a PANEL fill and a BORDER edge (the line cards).
+pub(super) fn panel_boxes(h: &AppHarness) -> Vec<Rect> {
+    super::bank_tests::flat_shapes(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill == theme::PANEL && r.stroke.color == theme::BORDER && r.stroke.width > 0.0 => Some(r.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The smallest PANEL card holding all of `parts`.
+pub(super) fn card_of(h: &AppHarness, parts: &[Rect]) -> Rect {
+    panel_boxes(h)
+        .into_iter()
+        .filter(|c| parts.iter().all(|p| c.expand(0.5).contains_rect(*p)))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .unwrap_or_else(|| panic!("no card holds {parts:?}"))
+}
+
+#[test]
+fn each_line_is_a_card() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = card_harness("swaps-cards", vec2(412.0, 915.0));
+    let f = swaps(&h);
+    let cards: Vec<Rect> = f.lines[..3].iter().map(|l| card_of(&h, &line_parts(&h, l))).collect();
+    for (k, l) in f.lines[..3].iter().enumerate() {
+        for (j, other) in f.lines.iter().enumerate().filter(|&(j, _)| j != k) {
+            let name = points(&h, h.get_all_by_label(&other.name).next().unwrap().rect());
+            assert!(!cards[k].contains_rect(name), "{:?}'s card {:?} holds line {j} too", l.name, cards[k]);
+        }
+    }
+    for w in cards.windows(2) {
+        assert!(!w[0].intersects(w[1]), "the cards {:?} and {:?} overlap", w[0], w[1]);
+        let gap = w[1].top() - w[0].bottom();
+        assert!((gap - theme::SPACE_S).abs() <= 0.5, "cards SPACE_S apart: {gap} between {:?} and {:?}", w[0], w[1]);
+    }
+    let rules: Vec<_> = super::bank_tests::flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points: [a, b], .. } if (a.y - b.y).abs() < 0.5 => Some((a, b)),
+            _ => None,
+        })
+        .filter(|(a, _)| cards.windows(2).any(|w| a.y >= w[0].bottom() - 0.5 && a.y <= w[1].top() + 0.5))
+        .collect();
+    assert!(rules.is_empty(), "no separator between the cards: {rules:?}");
+}
+
+#[test]
+fn pencil_is_unboxed_at_the_row_end() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = card_harness("swaps-pencil-unboxed", vec2(412.0, 915.0));
+    let l = swaps(&h).lines[1].clone();
+    let pencil = button(&h, &format!("Edit {}", l.name));
+    assert!((pencil.width() - 48.0).abs() <= 0.5 && (pencil.height() - 48.0).abs() <= 0.5, "a 48 x 48 slot: {pencil:?}");
+    let boxed: Vec<_> = super::bank_tests::flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 && pencil.expand(1.0).contains_rect(r.rect) && r.rect.contains(pencil.center()) => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    assert!(boxed.is_empty(), "no box around the pencil: {boxed:?}");
+    let card = card_of(&h, &line_parts(&h, &l));
+    let inner_right = card.right() - 1.0 - theme::SPACE_S;
+    assert!((inner_right - pencil.right()).abs() <= theme::SPACE_S, "the ✎ {pencil:?} ends the row of {card:?}");
+}
+
+#[test]
+fn hint_shows_only_the_count_while_narrowed() {
+    let mut h = card_harness("swaps-hint-count", vec2(412.0, 915.0));
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines.truncate(1));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("lines").is_none(), "no count with nothing narrowing the list");
+    tap_on(&mut h, "Show Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    let count = h.get_by_label_contains("lines").accesskit_node();
+    assert_eq!(count.label().or(count.value()).as_deref(), Some("1 of 1 lines"));
+    assert!(h.query_by_label_contains("Tap a swap").is_none() && h.query_by_label_contains("Click a line").is_none());
+}
+
+#[test]
+fn long_name_card_keeps_context_and_pencil_on_screen() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let long = "W".repeat(60);
+    let mut h = card_harness("swaps-long-card", vec2(360.0, 800.0));
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines[0].name = long.clone());
+    h.run_steps(2);
+    let name = points(&h, h.get_all_by_label(&long).next().expect("the name, read out whole").rect());
+    let pencil = button(&h, &format!("Edit {long}"));
+    let context = points(&h, h.get_all_by_label("Bank \u{b7} Withdraw").next().expect("where it applies").rect());
+    assert!((pencil.center().y - name.center().y).abs() < 1.0, "the ✎ {pencil:?} is on the name row {name:?}");
+    assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
+    let parts = line_parts(&h, &swaps(&h).lines[0]);
+    let card = card_of(&h, &[parts.as_slice(), &[context]].concat());
+    assert!(card.right() <= 360.0, "the card is on screen: {card:?}");
+    let out = super::layout_tests::overflows(&h, "long name card");
+    assert!(out.is_empty(), "{out:#?}");
 }

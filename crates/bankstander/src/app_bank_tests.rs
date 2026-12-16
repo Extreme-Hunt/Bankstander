@@ -281,7 +281,7 @@ fn herb_label_inside_its_cell() {
 }
 
 /// The last frame's shapes, nested ones flattened.
-fn flat_shapes(h: &AppHarness) -> Vec<egui::Shape> {
+pub(super) fn flat_shapes(h: &AppHarness) -> Vec<egui::Shape> {
     fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -1473,4 +1473,20 @@ fn escape_during_a_drag_cancels_only_the_drag() {
     assert!(tags(&h) == before, "nothing moved");
     assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS));
     assert_eq!(app(&h).screen, Screen::Bank);
+}
+
+/// The bank panel's swap lines for an item are cards too, as in the Swaps list.
+#[test]
+fn bank_panel_lines_are_cards() {
+    use super::swaps_tests::card_of;
+    let h = secateurs_panel("bank-panel-cards", &["Magic secateurs,Withdraw-1,Withdraw-5", "Magic secateurs,Deposit-All"]);
+    let rect = |label: &str| points(&h, h.get_by_role_and_label(Role::Button, label).rect());
+    let mut pencils: Vec<Rect> = h.get_all_by_role_and_label(Role::Button, "Edit Magic secateurs").map(|n| points(&h, n.rect())).collect();
+    pencils.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(pencils.len(), 2, "{pencils:?}");
+    let withdraw = card_of(&h, &[pencils[0], rect("Withdraw-1, left-click"), rect("Withdraw-5")]);
+    let deposit = card_of(&h, &[pencils[1], rect("Deposit-All, left-click")]);
+    assert!(!withdraw.intersects(deposit), "one card each: {withdraw:?} {deposit:?}");
+    let gap = deposit.top() - withdraw.bottom();
+    assert!((gap - crate::ui::theme::SPACE_S).abs() <= 0.5, "SPACE_S apart: {gap}");
 }

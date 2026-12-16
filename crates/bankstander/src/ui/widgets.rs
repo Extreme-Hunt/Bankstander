@@ -73,6 +73,12 @@ pub fn painted_h(token: f32, text_h: f32) -> f32 {
     (text_h + 2.0 * theme::SPACE_XS).max(token.min(min_touch()))
 }
 
+/// Whether controls are sized for a finger (the phone): their hit slots are larger than
+/// what is painted, so the painted padding can be tighter than on the desktop.
+pub(crate) fn finger_sized() -> bool {
+    min_touch() >= theme::TOUCH
+}
+
 /// Allocates a hit slot for a control painted `visual` big: `visual` grown to
 /// [`min_touch`] in each axis. Returns the painted rect, centred in the slot, and the
 /// response, which covers the whole slot.
@@ -383,7 +389,7 @@ pub(crate) fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius:
 /// A swap option (click, and drag with [`drag_gesture`]).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
     let g = galley(ui, text, font(ui, game_style()), 0.0);
-    let pad = vec2(theme::SPACE_M, theme::SPACE_XS);
+    let pad = vec2(if finger_sized() { theme::SPACE_S } else { theme::SPACE_M }, theme::SPACE_XS);
     let bar = if kind == ChipKind::LeftClick { theme::SPACE_XS } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, painted_h(theme::CONTROL_S, g.size().y));
     let (rect, resp) = touch_slot(ui, size, drag_sense(ui, Sense::click_and_drag()));
@@ -705,9 +711,9 @@ pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
 /// The pencil button's text: room for the painted pencil.
 const PENCIL_TEXT: &str = "    ";
 
-/// How wide [`pencil_button`] is, so a row can keep room for it.
-pub fn pencil_width(ui: &Ui) -> f32 {
-    button_width(ui, PENCIL_TEXT)
+/// How wide [`pencil_button`] is, so a row can keep room for it: its touch slot.
+pub fn pencil_width() -> f32 {
+    min_touch()
 }
 
 /// How wide a plain button reading `text` is, so a row can place it before drawing it.
@@ -715,12 +721,22 @@ pub fn button_width(ui: &Ui, text: &str) -> f32 {
     button_size(&galley(ui, text, font(ui, label_style()), 0.0), 0.0).x
 }
 
-/// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".
+/// A pencil button (edit), read out as `name`: the pencil alone, with no box, in a
+/// touch-sized slot; on hover or press a fill behind it, [`theme::CONTROL_M`] square. The
+/// pencil is painted: not every font has "\u{270e}".
 pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
-    let (rect, resp) = sized_button(ui, PENCIL_TEXT, name, Look::Plain, 0.0, Size::Text);
+    let (rect, resp) = touch_slot(ui, egui::Vec2::splat(theme::CONTROL_M.min(min_touch())), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
     let c = rect.center();
     let p = paint_as_is(ui);
+    if ui.is_enabled() && (resp.hovered() || resp.is_pointer_button_down_on()) {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+    }
+    focus_ring(ui, &resp, rect);
     // The body runs from the lower left to the upper right; a short stroke is the tip's base.
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], Stroke::new(3.0, ink));
     p.line_segment([c + vec2(-6.5, 6.5), c + vec2(-5.0, 5.0)], Stroke::new(1.5, ink));
@@ -984,7 +1000,8 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
     let slot_h = h.max(min_touch());
     // Rows a slot apart, and at least a gap between the painted pills.
     let pitch = slot_h.max(h + theme::SPACE_S);
-    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + theme::SPACE_L * 2.0).collect();
+    let pad = if finger_sized() { theme::SPACE_M } else { theme::SPACE_L };
+    let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
     // Place each pill's slot after the last, on a new row when it would pass `room`.
     let (mut x, mut y, mut right) = (0.0_f32, 0.0_f32, 0.0_f32);
     let mut places = Vec::with_capacity(widths.len());
@@ -1003,7 +1020,8 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
     let mut rings = Vec::new();
     for (i, (((v, _), g), (at, w))) in options.iter().zip(galleys).zip(places.into_iter().zip(widths)).enumerate() {
         let cell = Rect::from_min_size(area.min + at, vec2(w.max(min_touch()), slot_h));
-        let r = Rect::from_center_size(cell.center(), vec2(w, h));
+        // A pill narrower than its slot is widened to it: pills stay SPACE_S apart.
+        let r = Rect::from_center_size(cell.center(), vec2(cell.width(), h));
         let slot = touch_rect(r, cell);
         let resp = ui.interact(slot, segment_id(base, i), Sense::click());
         let label = name(options[i].1);
