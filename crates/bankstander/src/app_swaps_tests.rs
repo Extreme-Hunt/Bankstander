@@ -292,7 +292,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
     assert!(app(&h).swaps_view.suggestions_cached_for_test());
-    tap_on(&mut h, "Shift-click swaps", PointerButton::Primary);
+    tap_on(&mut h, "Shift-click swaps file", PointerButton::Primary);
     h.run_steps(2);
     assert!(!app(&h).swaps_view.suggestions_cached_for_test(), "forgotten on the switch");
     pick(&mut h);
@@ -305,9 +305,9 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
 fn add_swap_worn_menu_starts_with_remove() {
     let mut h = swaps_harness("swaps-guided-worn", vec2(412.0, 915.0), Some(sample_menus(2778)));
     guided_add(&mut h, "Banker");
-    assert_eq!(h.query_all_by_label("Worn").count(), 1, "only the filter: no worn tab for an NPC");
+    assert!(h.query_by_label("New swap: Worn").is_none(), "no worn tab for an NPC");
     guided_add(&mut h, "Ardougne cloak 3");
-    tap_on(&mut h, "Worn", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Worn", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(rows(&h), ["Remove", "Kandarin Monastery", "Ardougne Farm"]);
     assert!(offered(&h, "Examine") && !offered(&h, "Monastery Teleport"));
@@ -333,7 +333,7 @@ fn sub_ops_are_offered_in_both_item_menus() {
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(rows(&h), ["Wear", "Use", "Rub", "Drop", "Draynor Village"]);
-    tap_on(&mut h, "Worn", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Worn", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(rows(&h), ["Remove", "Edgeville", "Karamja"]);
     assert!(offered(&h, "Draynor Village"), "worn: offered too");
@@ -441,7 +441,7 @@ fn shop_filter_tab_lists_shop_lines() {
     let f = swaps(&h);
     let shop: Vec<_> = f.lines.iter().filter(|l| crate::swaps_state::LineFilter::Buy.matches(l, None)).collect();
     assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
-    tap_on(&mut h, "Buy", PointerButton::Primary);
+    tap_on(&mut h, "Show Buy", PointerButton::Primary);
     h.run_steps(2);
     let count = format!("{} of {} lines.", shop.len(), f.lines.len());
     assert!(h.query_by_label_contains(&count).is_some(), "{count}");
@@ -453,12 +453,12 @@ fn shop_filter_tab_lists_shop_lines() {
 fn guided_add_buy_preselects_shop_menu() {
     let mut h = swaps_harness("swaps-guided-buy", vec2(412.0, 915.0), Some(sample_menus(2778)));
     guided_add(&mut h, "Battlestaff");
-    tap_on(&mut h, "Buy", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Buy", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(rows(&h), ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50"]);
     assert!(offered(&h, "Examine"));
     assert!(!offered(&h, "Withdraw-1") && !offered(&h, "Sell 1"));
-    tap_on(&mut h, "Sell", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Sell", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(rows(&h), ["Value", "Sell 1", "Sell 5", "Sell 10", "Sell 50"]);
     tap_on(&mut h, "Add swap", PointerButton::Primary);
@@ -475,11 +475,11 @@ fn guided_add_refuses_a_second_bank_line_of_a_kind() {
     let before = swaps(&h);
     assert_eq!(before.lines.iter().filter(|l| l.name == "Ranarr weed").count(), 1);
     guided_add(&mut h, "Ranarr weed");
-    tap_on(&mut h, "Deposit", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Deposit", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label("Ranarr weed already has a deposit swap: edit it in the list.").is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Add swap").accesskit_node().is_disabled());
-    tap_on(&mut h, "Withdraw", PointerButton::Primary);
+    tap_on(&mut h, "New swap: Withdraw", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label_contains("already has a deposit swap").is_none());
     tap_on(&mut h, "Add swap", PointerButton::Primary);
@@ -618,6 +618,71 @@ fn context_labels_by_data() {
     assert_eq!(context_label(C::Item, Some(K::Worn)), "Worn");
     assert_eq!(context_label(C::Item, Some(K::Any)), "Item");
     assert_eq!(context_label(C::NpcObject, Some(K::Any)), "NPC/object");
+    // Moved to the bottom (a "-" option makes the line's category NPC/object): the menu decides.
+    let moved = |s: &str| {
+        let l = SwapLine::from_csv(s);
+        (context_label(l.category(), Some(K::of_line(&l, None))), l)
+    };
+    assert_eq!(moved("Coal,-Withdraw-1,Withdraw-All").0, "Bank \u{b7} Withdraw");
+    assert_eq!(moved("Coal,-Deposit-All").0, "Bank \u{b7} Deposit");
+    assert_eq!(moved("Battlestaff,-Buy 1,Value").0, "Shop \u{b7} Buy");
+    assert_eq!(moved("Battlestaff,-Sell 1,Value").0, "Shop \u{b7} Sell");
+    assert_eq!(moved("Farming cape(t),-Teleport,Remove").0, "Worn");
+    assert_eq!(moved("Guard,-Attack").0, "NPC/object");
+    use crate::swaps_state::LineFilter as F;
+    assert!(F::Withdraw.matches(&moved("Coal,-Withdraw-1,Withdraw-All").1, None));
+    assert!(F::Buy.matches(&moved("Battlestaff,-Buy 1,Value").1, None));
+    assert!(F::Worn.matches(&moved("Farming cape(t),-Teleport,Remove").1, None));
+    assert!(!F::NpcObject.matches(&moved("Coal,-Withdraw-1,Withdraw-All").1, None));
+    assert!(F::NpcObject.matches(&moved("Guard,-Attack").1, None));
+}
+
+/// Moving an option to the bottom keeps where the line applies.
+#[test]
+fn moving_to_bottom_keeps_the_context() {
+    let mut h = swaps_harness("swaps-move-context", vec2(412.0, 915.0), None);
+    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap().lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")];
+    h.run_steps(2);
+    tap_on(&mut h, "Withdraw-1, left-click", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "Withdraw-All"]);
+    assert!(h.query_by_label("Bank \u{b7} Withdraw").is_some(), "still a withdraw line");
+    assert!(h.query_by_label("NPC/object").is_none());
+    tap_on(&mut h, "Show Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("1 of 1 lines").is_some(), "still under the Withdraw filter");
+}
+
+/// With "+ New swap" open no two segments or tabs share an accessible name.
+#[test]
+fn segments_have_distinct_names() {
+    let mut h = swaps_harness("swaps-segment-names", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    guided_add(&mut h, "Ardougne cloak 3");
+    for (_, l) in crate::ui::swaps::KINDS {
+        assert_eq!(h.query_all_by_label(&format!("New swap: {l}")).count(), 1, "New swap: {l}");
+    }
+    for (_, l) in crate::ui::swaps::CATEGORIES {
+        assert_eq!(h.query_all_by_label(&format!("Show {l}")).count(), 1, "Show {l}");
+    }
+    for bare in ["Withdraw", "Deposit", "Buy", "Sell"] {
+        assert_eq!(h.query_all_by_label(bare).count(), 0, "{bare} is only a visible word");
+    }
+    assert_eq!(h.query_all_by_label("Swaps file").count(), 1);
+    assert_eq!(h.query_all_by_label("Shift-click swaps file").count(), 1);
+    assert_eq!(h.query_all_by_label("Swaps").count(), 1, "the screen tab");
+}
+
+/// A name that is both an item and an NPC: the NPC/object tab starts with the NPC's menu.
+#[test]
+fn npc_object_tab_prefers_the_npc_menu() {
+    let ring = osrs_menus::ItemMenus::from_ops(["", "Wear", "Rub", "", "Drop"], &[]);
+    let menus = osrs_menus::MenuIndex::from_parts(2778, Some(243), [("Guard".into(), ring)], [("Guard".into(), vec!["Attack".into(), "Pickpocket".into()])]);
+    let mut h = swaps_harness("swaps-npc-tab", vec2(412.0, 915.0), Some(menus));
+    guided_add(&mut h, "Guard");
+    assert_eq!(rows(&h), ["Wear", "Rub", "Use", "Drop"], "the Item tab: the item's menu");
+    tap_on(&mut h, "New swap: NPC/object", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(rows(&h), ["Attack", "Pickpocket"]);
 }
 
 /// The Swaps filters and the New swap tabs are the same words (All aside), in one order.

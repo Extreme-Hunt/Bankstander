@@ -137,7 +137,7 @@ fn first_line_with_options(h: &AppHarness, n: usize) -> usize {
 fn screen_tabs_switch_screens() {
     let mut h = harness("tabs", vec2(1000.0, 720.0));
     to_swaps(&mut h);
-    assert!(h.query_by_label("Shift-click swaps").is_some());
+    assert!(h.query_by_label("Shift-click swaps file").is_some());
     h.get_by_label("Accounts").click();
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Accounts);

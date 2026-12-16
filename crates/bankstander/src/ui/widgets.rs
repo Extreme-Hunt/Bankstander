@@ -580,6 +580,12 @@ fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
 /// shrinks first; if they still don't fit they wrap onto more rows, each stretched to
 /// the same width.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    segmented_named(ui, value, options, |l| l.to_owned())
+}
+
+/// [`segmented`] whose segments are read out as `name(label)`: for a row whose words
+/// another row repeats.
+pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, TextStyle::Button);
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -610,7 +616,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     let mut changed = false;
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -634,7 +640,8 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 }
 
 /// Tabs with the active one in gold ink over a 2px gold underline (sub-tabs).
-pub fn underline_tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+/// Read out as `name(label)`.
+pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -647,7 +654,7 @@ pub fn underline_tabs<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: 
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 32.0, h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -1324,7 +1331,7 @@ mod tests {
 
     #[test]
     fn underline_tabs_click_changes_value() {
-        tabs_test(underline_tabs);
+        tabs_test(|ui, v, o| underline_tabs_named(ui, v, o, |l| l.to_owned()));
     }
 
     fn entries() -> Vec<MenuEntry> {

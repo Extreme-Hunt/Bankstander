@@ -275,7 +275,7 @@ impl SwapsView {
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let mut alt = self.alt;
-        if widgets::underline_tabs(ui, &mut alt, &TABS) {
+        if widgets::underline_tabs_named(ui, &mut alt, &TABS, |l| format!("{l} file")) {
             self.alt = alt;
             self.lines.reset();
             // The other file's names.
@@ -336,12 +336,12 @@ impl SwapsView {
         if ui.available_width() >= WIDE_HEADER {
             ui.horizontal(|ui| {
                 search(ui, &mut self.state.filter, &mut self.focus_search);
-                widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
+                widgets::segmented_named(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
             });
         } else {
             search(ui, &mut self.state.filter, &mut self.focus_search);
             ui.add_space(2.0);
-            widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
+            widgets::segmented_named(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
         }
         let visible = self.state.visible(f, menus);
         ui.label(
@@ -399,7 +399,7 @@ struct NewSwap {
     /// The name (as the index keys it), menu and game menus (their cache, `None`
     /// without them) that `menu` and `order` are for: menus that arrive later (they load
     /// in the background) or change make them again.
-    made_for: Option<(String, OptionsKind, Option<u32>)>,
+    made_for: Option<(String, NewKind, Option<u32>)>,
     /// Every option of that menu.
     menu: Vec<String>,
     /// The line being made.
@@ -438,17 +438,24 @@ impl NewSwap {
                 self.kind = NewKind::Item;
             }
             let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != NewKind::Worn || worn).collect();
-            widgets::segmented(ui, &mut self.kind, &kinds);
+            widgets::segmented_named(ui, &mut self.kind, &kinds, |l| format!("New swap: {l}"));
             if name.is_empty() {
                 return;
             }
             let kind = self.kind.options_kind();
-            let key = (st::name_key(&name), kind, menus.map(|m| m.cache_id));
+            let key = (st::name_key(&name), self.kind, menus.map(|m| m.cache_id));
             if self.made_for.as_ref() != Some(&key) {
                 self.menu = st::options_for(menus, f, &name, kind);
                 // Only the game's own menu, when known. Examine, sub-options and the
                 // file's extras stay available, not preselected.
                 self.order = st::default_menu(menus, &name, kind).unwrap_or_default();
+                if self.kind == NewKind::NpcObject {
+                    // The NPC's and object's options lead, even for a name that is an item too.
+                    if let Some(own) = st::npc_object_menu(menus, &name) {
+                        self.menu = own.iter().cloned().chain(self.menu.iter().filter(|o| !own.contains(o)).cloned()).collect();
+                        self.order = own;
+                    }
+                }
                 self.made_for = Some(key);
                 self.list.reset();
             }

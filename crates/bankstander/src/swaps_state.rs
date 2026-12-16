@@ -207,7 +207,7 @@ fn bank_side(m: &ItemMenus) -> Vec<String> {
 
 /// The options of the NPC and of the object named `name`, the NPC's first, each once
 /// (spec addendum 4: a name both have gets both lists). `None` when neither is known.
-fn npc_object_menu(index: Option<&MenuIndex>, name: &str) -> Option<Vec<String>> {
+pub fn npc_object_menu(index: Option<&MenuIndex>, name: &str) -> Option<Vec<String>> {
     let ix = index?;
     let (npc, object) = (ix.npc(name), ix.object(name));
     if npc.is_none() && object.is_none() {
@@ -346,30 +346,38 @@ pub enum LineFilter {
 impl LineFilter {
     /// Whether line `l` is one of these (by its category and menu, as [`context_label`] says).
     pub fn matches(self, l: &SwapLine, index: Option<&MenuIndex>) -> bool {
+        // The menu decides, also for a line with moved-to-bottom ("-") options, which make
+        // its category NPC/object; only a line of the item/NPC menu goes by its category.
         let (c, kind) = (l.category(), OptionsKind::of_line(l, index));
+        let own = kind == OptionsKind::Any;
         match self {
-            LineFilter::Item => c == Category::Item && kind != OptionsKind::Worn,
-            LineFilter::Worn => c == Category::Item && kind == OptionsKind::Worn,
-            LineFilter::Withdraw => c == Category::BankWithdraw,
-            LineFilter::Deposit => c == Category::BankDeposit,
-            LineFilter::Buy => c == Category::Shop && kind != OptionsKind::ShopSell,
-            LineFilter::Sell => c == Category::Shop && kind == OptionsKind::ShopSell,
-            LineFilter::NpcObject => c == Category::NpcObject,
+            LineFilter::Item => own && c != Category::NpcObject,
+            LineFilter::Worn => kind == OptionsKind::Worn,
+            LineFilter::Withdraw => kind == OptionsKind::BankWithdraw,
+            LineFilter::Deposit => kind == OptionsKind::BankDeposit,
+            LineFilter::Buy => kind == OptionsKind::ShopBuy,
+            LineFilter::Sell => kind == OptionsKind::ShopSell,
+            LineFilter::NpcObject => own && c == Category::NpcObject,
         }
     }
 }
 
 /// Where a line applies, shown after its name.
 pub fn context_label(c: Category, kind: Option<OptionsKind>) -> &'static str {
-    match (c, kind) {
-        (Category::BankWithdraw, _) => "Bank \u{b7} Withdraw",
-        (Category::BankDeposit, _) => "Bank \u{b7} Deposit",
-        (Category::Shop, Some(OptionsKind::ShopSell)) => "Shop \u{b7} Sell",
-        (Category::Shop, Some(OptionsKind::ShopBuy)) => "Shop \u{b7} Buy",
-        (Category::Shop, _) => "Shop",
-        (Category::NpcObject, _) => "NPC/object",
-        (Category::Item, Some(OptionsKind::Worn)) => "Worn",
-        (Category::Item, _) => "Item",
+    // The line's menu first: a moved-to-bottom option makes the category NPC/object.
+    match kind {
+        Some(OptionsKind::BankWithdraw) => "Bank \u{b7} Withdraw",
+        Some(OptionsKind::BankDeposit) => "Bank \u{b7} Deposit",
+        Some(OptionsKind::ShopBuy) => "Shop \u{b7} Buy",
+        Some(OptionsKind::ShopSell) => "Shop \u{b7} Sell",
+        Some(OptionsKind::Worn) => "Worn",
+        Some(OptionsKind::Any) | None => match c {
+            Category::BankWithdraw => "Bank \u{b7} Withdraw",
+            Category::BankDeposit => "Bank \u{b7} Deposit",
+            Category::Shop => "Shop",
+            Category::NpcObject => "NPC/object",
+            Category::Item => "Item",
+        },
     }
 }
 
