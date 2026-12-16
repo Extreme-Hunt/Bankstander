@@ -17,7 +17,7 @@ use crate::app::count_label;
 use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::text_input;
-use crate::ui::layout::Room;
+use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::picker::{first_matches, ItemSearch};
 use crate::ui::theme;
 use crate::ui::widgets::{self, MenuEntry};
@@ -85,7 +85,7 @@ impl GroundView {
         false
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, _room: &Room, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
         let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let name = FileKind::Preferences2.file_name();
@@ -106,7 +106,10 @@ impl GroundView {
             });
         });
         let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_S as i8, bottom: 0 };
-        Frame::new().inner_margin(margin).show(ui, |ui| {
+        // Columns of names on the desktop; one readable column below.
+        let cols = columns(room);
+        let max_w = if cols > 1 { f32::INFINITY } else { READABLE_W };
+        layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
             let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
@@ -125,14 +128,27 @@ impl GroundView {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
                 ui.label(RichText::new(text).color(theme::MUTED));
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), shown.len(), |ui, range| {
-                for &i in &shown[range] {
-                    if let Some(o) = row(ui, i, &hidden[i], &mut sprites) {
-                        op = Some(o);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), shown.len().div_ceil(cols), |ui, range| {
+                for r in range {
+                    let cells = &shown[r * cols..shown.len().min((r + 1) * cols)];
+                    if cols == 1 {
+                        if let Some(o) = row(ui, cells[0], &hidden[cells[0]], &mut sprites, false) {
+                            op = Some(o);
+                        }
+                        continue;
                     }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_M;
+                        let w = (ui.available_width() - theme::SPACE_M * (cols - 1) as f32) / cols as f32;
+                        for &i in cells {
+                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true)).inner {
+                                op = Some(o);
+                            }
+                        }
+                    });
                 }
             });
-        });
+        }));
         if let Some(o) = self.add_dialog(ui.ctx(), hidden, db, icons) {
             op = Some(o);
         }
@@ -146,8 +162,7 @@ impl GroundView {
         if let Some(e) = &self.error {
             ui.label(RichText::new(e).small().color(theme::DANGER));
         }
-        let w = ui.available_width();
-        if widgets::primary_button_wide(ui, "+ Hide items", w).clicked() {
+        if widgets::action_button(ui, "+ Hide items").clicked() {
             self.add.open("ground-add", ADD_TITLE, ADD_HINT);
             self.error = None;
         }
@@ -217,8 +232,19 @@ fn row_height() -> f32 {
     widgets::row_min()
 }
 
-/// One hidden name and its Remove button; the name also opens a Choose Option menu.
-fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Option<Op> {
+/// How many columns of names: `clamp(floor(w / 360), 2, 3)` at Expanded, else one.
+fn columns(room: &Room) -> usize {
+    if room.size.expanded() {
+        ((room.size.width / 360.0).floor() as usize).clamp(2, 3)
+    } else {
+        1
+    }
+}
+
+/// One hidden name and its Remove button, at the row's right end or, `beside`, right
+/// after the name (a column's cell: the name and its button read together); the name
+/// also opens a Choose Option menu.
+fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     let mut op = None;
@@ -231,9 +257,6 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
     if resp.hovered() {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
-    let button = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| {
-        widgets::button_named(ui, "Remove", &format!("Remove {name}"))
-    });
     // The sprite slot is always reserved, so names line up with or without one.
     let slot = egui::Rect::from_min_size(
         egui::pos2(rect.left() + theme::SPACE_S, rect.center().y - widgets::ROW_ICON / 2.0),
@@ -243,9 +266,14 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
     // The plain body face: names in a list read as text, not as labels.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(name.to_owned(), font, theme::TEXT);
+    let pos = egui::pos2(slot.right() + widgets::ROW_ICON_GAP, rect.center().y - g.size().y / 2.0);
+    let right = if beside { (pos.x + g.size().x + theme::SPACE_S + widgets::button_width(ui, "Remove")).min(rect.right()) } else { rect.right() };
+    let room = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
+    let button = ui.scope_builder(UiBuilder::new().max_rect(room).layout(Layout::right_to_left(Align::Center)), |ui| {
+        widgets::button_named(ui, "Remove", &format!("Remove {name}"))
+    });
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - theme::SPACE_S, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);
-    let pos = egui::pos2(slot.right() + widgets::ROW_ICON_GAP, rect.center().y - g.size().y / 2.0);
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("ground-name-x", i)), pos.x));
     painter.galley(pos, g, theme::TEXT);

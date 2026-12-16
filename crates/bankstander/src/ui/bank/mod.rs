@@ -523,8 +523,7 @@ impl BankView {
                 if self.items_note && items_missing(ui, items) {
                     ui.add_space(theme::SPACE_XS);
                 }
-                let w = ui.available_width();
-                if ui.add_enabled(st.open_tag().is_some(), |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "+ Add items", w)).clicked() {
+                if ui.add_enabled(st.open_tag().is_some(), |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items")).clicked() {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {

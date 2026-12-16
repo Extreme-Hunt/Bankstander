@@ -649,3 +649,134 @@ fn undo_after_delete_keeps_selection_valid() {
     key(&mut h, egui::Key::ArrowDown);
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(n - 1));
 }
+
+// ---- Accounts and Ground at Expanded; width caps --------------------------------------
+
+/// The last frame's painted texts reading exactly `text`, as rects (points).
+fn painted_rects(h: &AppHarness, text: &str) -> Vec<Rect> {
+    fn walk(s: &egui::Shape, text: &str, out: &mut Vec<Rect>) {
+        match s {
+            egui::Shape::Text(t) if t.galley.text() == text => out.push(t.galley.rect.translate(t.pos.to_vec2())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, text, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, text, &mut out);
+    }
+    out
+}
+
+/// The phone's accounts (in memory) in a desktop window of `size`, after their first read.
+fn accounts_at(tag: &str, size: (f32, f32)) -> AppHarness {
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    let mut h = harness(tag, vec2(size.0, size.1));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
+    bank_tests::wait_sync_idle(&mut h);
+    h
+}
+
+/// The widget labelled `label` furthest right (the details column, beside the cards).
+fn rightmost(h: &AppHarness, label: &str) -> Option<Rect> {
+    h.query_all_by_label(label).map(|n| points(h, n.rect())).max_by(|a, b| a.left().total_cmp(&b.left()))
+}
+
+#[test]
+fn expanded_accounts_has_two_columns() {
+    let mut h = accounts_at("adaptive-accounts-two", DESKTOP);
+    press_label(&mut h, "Open Test Main · Personal");
+    bank_tests::wait_sync_idle(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    s.note_edit(crate::session::Area::GroundItems);
+    super::accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    h.run_steps(2);
+    let copy = h.get_by_role_and_label(Role::Button, "Copy settings to accounts…");
+    let details = points(&h, copy.rect()).left();
+    let cards: Vec<Rect> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Open "))).map(|n| points(&h, n.rect())).collect();
+    assert!(cards.len() >= 2, "the cards: {cards:?}");
+    for c in &cards {
+        assert!(c.right() <= details, "a card {c:?} reaches into the details from {details}");
+    }
+    for text in ["Test Main", "Personal", "Ground items: 1"] {
+        let r = rightmost(&h, text).unwrap_or_else(|| panic!("no {text:?}"));
+        assert!(r.left() >= details - 1.0, "{text:?} in the details: {r:?}, details from {details}");
+    }
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Test Main · Personal").count(), 1, "one button of that name: the chip");
+    let out = overflows(&h, "expanded accounts");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+#[test]
+fn expanded_accounts_without_an_open_account() {
+    let h = accounts_at("adaptive-accounts-none", DESKTOP);
+    let note = rightmost(&h, "No account open. Tap an account to edit it.").expect("the details say nothing is open");
+    let card = points(&h, h.get_by_label("Open Test Main · Personal").rect());
+    assert!(card.right() <= note.left(), "beside the cards: {card:?} {note:?}");
+}
+
+#[test]
+fn ground_uses_columns_on_desktop() {
+    let mut h = harness("adaptive-ground-columns", vec2(DESKTOP.0, DESKTOP.1));
+    bank_tests::wait_sync_idle(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().truncate(10);
+    super::ground_tests::to_ground(&mut h);
+    let names = bank_tests::session_prefs(&h).hidden_ground_items().to_vec();
+    assert_eq!(names.len(), 10);
+    let mut lefts: Vec<i32> = Vec::new();
+    for name in &names {
+        let row = h.get_all_by_label(name).find(|n| n.accesskit_node().role() == Role::Label).unwrap_or_else(|| panic!("no row {name:?}"));
+        lefts.push(points(&h, row.rect()).left().round() as i32);
+        let text = painted_rects(&h, name);
+        let text = text.first().unwrap_or_else(|| panic!("{name:?} is painted"));
+        let remove = points(&h, h.get_by_label(&format!("Remove {name}")).rect());
+        let gap = remove.left() - text.right();
+        assert!((0.0..120.0).contains(&gap), "{name:?}: Remove {remove:?} is {gap:.0} from its name {text:?}");
+    }
+    lefts.sort_unstable();
+    lefts.dedup();
+    assert!(lefts.len() >= 2, "names in columns: lefts {lefts:?}");
+    let out = overflows(&h, "ground columns");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+const WIDE: (f32, f32) = (1536.0, 864.0);
+
+#[test]
+fn settings_is_capped_at_readable_width() {
+    use crate::ui::layout::READABLE_W;
+    let mut h = harness("adaptive-settings-cap", vec2(WIDE.0, WIDE.1));
+    bank_tests::wait_sync_idle(&mut h);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Settings);
+    let top = egui::PanelState::load(&h.ctx, egui::Id::new("top")).unwrap().outer_rect.bottom();
+    let widgets: Vec<Rect> = h
+        .query_all_by(|n| n.label().is_some() && !matches!(n.role(), Role::Window | Role::GenericContainer | Role::ScrollView))
+        .map(|n| points(&h, n.rect()))
+        .filter(|r| r.top() >= top && r.width() > 0.0)
+        .collect();
+    assert!(widgets.len() > 5, "Settings' widgets: {widgets:?}");
+    let left = widgets.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
+    let right = widgets.iter().map(|r| r.right()).fold(f32::NEG_INFINITY, f32::max);
+    assert!(right - left <= READABLE_W + 2.0 * theme::SPACE_S, "Settings spans {left}..{right}");
+    assert!(((left + right) / 2.0 - WIDE.0 / 2.0).abs() <= 2.0, "centred: {left}..{right} in {}", WIDE.0);
+}
+
+#[test]
+fn action_buttons_are_capped() {
+    use crate::ui::layout::ACTION_MAX_W;
+    let mut h = harness("adaptive-action-cap", vec2(WIDE.0, WIDE.1));
+    bank_tests::wait_sync_idle(&mut h);
+    super::ground_tests::to_ground(&mut h);
+    let b = points(&h, h.get_by_role_and_label(Role::Button, "+ Hide items").rect());
+    assert!(b.width() <= ACTION_MAX_W, "{b:?}");
+    assert!((b.center().x - WIDE.0 / 2.0).abs() <= 2.0, "centred in its bar: {b:?}");
+}

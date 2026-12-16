@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::icons::Icons;
+use crate::ui::layout::ACTION_MAX_W;
 use crate::ui::theme::{self, game_style, label_style};
 use osrs_items::ItemDb;
 
@@ -555,9 +556,11 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     any_button(ui, text, text, Look::Primary, 0.0)
 }
 
-/// A primary button as wide as `width` (the action bar's main action).
-pub fn primary_button_wide(ui: &mut Ui, text: &str, width: f32) -> Response {
-    any_button(ui, text, text, Look::Primary, width)
+/// An action bar's main action: a primary button as wide as the bar, at most
+/// [`ACTION_MAX_W`], centred in it.
+pub fn action_button(ui: &mut Ui, text: &str) -> Response {
+    let width = ui.available_width().min(ACTION_MAX_W);
+    ui.vertical_centered(|ui| any_button(ui, text, text, Look::Primary, width)).inner
 }
 
 /// A button whose accessible name says more than its short `text`, e.g. "Game" read
@@ -571,7 +574,12 @@ const PENCIL_TEXT: &str = "    ";
 
 /// How wide [`pencil_button`] is, so a row can keep room for it.
 pub fn pencil_width(ui: &Ui) -> f32 {
-    button_size(&galley(ui, PENCIL_TEXT, font(ui, label_style()), 0.0), 0.0).x
+    button_width(ui, PENCIL_TEXT)
+}
+
+/// How wide a plain button reading `text` is, so a row can place it before drawing it.
+pub fn button_width(ui: &Ui, text: &str) -> f32 {
+    button_size(&galley(ui, text, font(ui, label_style()), 0.0), 0.0).x
 }
 
 /// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".

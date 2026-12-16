@@ -10,7 +10,7 @@ use eframe::egui::{self, RichText};
 use crate::herb_labels::{LabelLength, LabelSettings};
 use crate::session::Workspace;
 use crate::ui::accounts::{button_if, AccountsScreen, Outcome};
-use crate::ui::layout::Room;
+use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::{theme, widgets};
 
 /// Space between sections.
@@ -50,22 +50,25 @@ impl SettingsScreen {
     #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, accounts: &mut AccountsScreen, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
+        // One readable column at every size: the whole width when narrower.
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            accounts.error_line(ui);
-            items_section(ui, accounts, &items, &mut out);
-            ui.add_space(GAP);
-            display_section(ui, items.labels, &mut out);
-            ui.add_space(GAP);
-            accounts.retention_section(ui);
-            accounts.log_section(ui);
-            ui.add_space(GAP);
-            #[cfg(not(target_os = "android"))]
-            accounts.folders_section(ui, ws);
-            ui.horizontal_wrapped(|ui| {
-                widgets::muted(ui, crate::BUILD_LABEL);
-                if button_if(ui, true, "Licences") {
-                    self.licences = true;
-                }
+            layout::readable(ui, READABLE_W, |ui| {
+                accounts.error_line(ui);
+                items_section(ui, accounts, &items, &mut out);
+                ui.add_space(GAP);
+                display_section(ui, items.labels, &mut out);
+                ui.add_space(GAP);
+                accounts.retention_section(ui);
+                accounts.log_section(ui);
+                ui.add_space(GAP);
+                #[cfg(not(target_os = "android"))]
+                accounts.folders_section(ui, ws);
+                ui.horizontal_wrapped(|ui| {
+                    widgets::muted(ui, crate::BUILD_LABEL);
+                    if button_if(ui, true, "Licences") {
+                        self.licences = true;
+                    }
+                });
             });
         });
         self.licences_dialog(ui.ctx());

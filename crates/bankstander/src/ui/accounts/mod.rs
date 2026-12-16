@@ -24,7 +24,7 @@ use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::LabelSettings;
 use crate::session::{self, Session, Workspace};
-use crate::ui::layout::Room;
+use crate::ui::layout::{self, Room};
 use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
 use crate::ui::theme::{self, RsFonts, DANGER as FAIL, SUCCESS as OK};
 use osrs_fonts::Face;
@@ -839,6 +839,8 @@ fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> 
 
 /// Space between sections.
 const GAP: f32 = theme::SPACE_S;
+/// The widest the cards' column gets beside the details (Expanded).
+const CARDS_W: f32 = 560.0;
 
 impl AccountsScreen {
     pub fn new(
@@ -2307,38 +2309,93 @@ impl AccountsScreen {
         }
     }
 
-    /// The Accounts home: the no-root note, a card per account, Refresh, and the removed
-    /// accounts, folded. `edit` when the open account's own card was tapped (the app then
-    /// shows its swaps; nothing is opened again).
-    pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, ws: &mut Option<Workspace>) -> Outcome {
-        let ctx = ui.ctx().clone();
+    /// The Accounts home: the list (see [`Self::list`]) in one readable column; at
+    /// Expanded, beside it, the open account's details. `edit` when the open account's own
+    /// card was tapped (the app then shows its swaps; nothing is opened again).
+    pub fn ui(&mut self, ui: &mut egui::Ui, room: &Room, ws: &mut Option<Workspace>) -> Outcome {
         let idle = self.idle();
         let mut out = Outcome::default();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            self.error_line(ui);
-            // Only the phone needs root; the desktop never says it is missing.
-            if self.phone && self.no_root {
-                if widgets::danger_note(ui, NO_ROOT_NOTE, "Check again", idle) {
-                    self.check_root_again(&ctx);
-                }
-                ui.add_space(GAP);
-            }
-            // A failed read isn't "no accounts": some may be missing below.
-            for problem in &self.accounts.problems {
-                ui.label(RichText::new(problem).color(FAIL));
-            }
-            if let Some(note) = &self.reopen_note {
-                widgets::muted(ui, note);
-                ui.add_space(GAP);
-            }
-            self.cards(ui, ws, idle, &mut out);
-            ui.add_space(GAP);
-            if button_if(ui, idle, "Refresh") {
-                self.refresh_accounts(&ctx);
-            }
-            self.removed_section(ui, ws, idle);
+        let scroll = || egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if !room.size.expanded() {
+            scroll().show(ui, |ui| layout::readable(ui, layout::READABLE_W, |ui| self.list(ui, ws, idle, &mut out)));
+            return out;
+        }
+        layout::readable(ui, layout::TWO_COLUMN_W, |ui| {
+            let cards = egui::Frame::new().inner_margin(egui::Margin { right: theme::SPACE_M as i8, ..Default::default() });
+            egui::Panel::left("accounts-cards").exact_size(CARDS_W).resizable(false).frame(cards).show(ui, |ui| {
+                scroll().show(ui, |ui| self.list(ui, ws, idle, &mut out));
+            });
+            let details = egui::Frame::new().inner_margin(egui::Margin { left: theme::SPACE_M as i8, ..Default::default() });
+            egui::CentralPanel::default().frame(details).show(ui, |ui| {
+                scroll().show(ui, |ui| self.details(ui, ws, idle));
+            });
         });
         out
+    }
+
+    /// The list: the no-root note, a card per account, Refresh, and the removed accounts,
+    /// folded.
+    fn list(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>, idle: bool, out: &mut Outcome) {
+        let ctx = ui.ctx().clone();
+        self.error_line(ui);
+        // Only the phone needs root; the desktop never says it is missing.
+        if self.phone && self.no_root {
+            if widgets::danger_note(ui, NO_ROOT_NOTE, "Check again", idle) {
+                self.check_root_again(&ctx);
+            }
+            ui.add_space(GAP);
+        }
+        // A failed read isn't "no accounts": some may be missing below.
+        for problem in &self.accounts.problems {
+            ui.label(RichText::new(problem).color(FAIL));
+        }
+        if let Some(note) = &self.reopen_note {
+            widgets::muted(ui, note);
+            ui.add_space(GAP);
+        }
+        self.cards(ui, ws, idle, out);
+        ui.add_space(GAP);
+        if button_if(ui, idle, "Refresh") {
+            self.refresh_accounts(&ctx);
+        }
+        self.removed_section(ui, ws, idle);
+    }
+
+    /// The open account's details (Expanded, beside the cards): its short name (the full
+    /// one is the chip's), where it is, its status lines and its unsaved changes per area,
+    /// then the card's ⋯ actions that act on it as a whole: "Copy settings to accounts…"
+    /// and "Backups…" (Remove and Delete stay in ⋯). With nothing open, says how to open
+    /// one.
+    fn details(&mut self, ui: &mut egui::Ui, ws: &Option<Workspace>, idle: bool) {
+        let Some(a) = self.accounts.listed().into_iter().find(|a| Self::live_for(ws, a)) else {
+            widgets::muted(ui, "No account open. Tap an account to edit it.");
+            return;
+        };
+        let found = self.accounts.found.contains(&a);
+        ui.label(RichText::new(self.accounts.short(&a)).color(theme::HEADING));
+        widgets::muted(ui, place_label(a.place));
+        if let Some((line, color)) = self.card_status(&a, true, found) {
+            ui.label(RichText::new(line).color(color));
+        }
+        if let Some(&at) = self.accounts.last_backup.get(&a) {
+            widgets::muted(ui, last_saved(at, chrono::Utc::now(), &chrono::Local));
+        }
+        for (area, n) in ws.as_ref().map(|w| w.session.changes_by_area()).unwrap_or_default() {
+            ui.label(RichText::new(format!("{}: {n}", area.label())).color(theme::TEXT));
+        }
+        ui.add_space(GAP);
+        let mut picked = None;
+        ui.horizontal_wrapped(|ui| {
+            // The same names as the ⋯ entries: the same actions.
+            for (m, entry) in self.more_entries(found, self.accounts.backups.contains(&a)) {
+                if matches!(m, More::Copy | More::Backups) && button_if(ui, idle, &entry.verb) {
+                    picked = Some(m);
+                }
+            }
+        });
+        if let Some(m) = picked {
+            self.more(ui.ctx(), ws, a, m);
+        }
     }
 
     /// The dialogs of Accounts and Settings: the app draws them on every screen.
@@ -2393,12 +2450,19 @@ impl AccountsScreen {
                     self.request_open(&ctx, ws, SaveTarget::Game(a), l);
                 }
             }
-            Some((a, CardTap::More(More::Copy))) => self.open_copy(a),
-            Some((a, CardTap::More(More::Backups))) => self.ask_backups(&ctx, a),
-            // Asks nothing (it can be put back): refused only with unsaved edits.
-            Some((a, CardTap::More(More::Remove))) => self.start_removal(&ctx, ws, a, true, None),
-            Some((a, CardTap::More(More::Delete))) => self.ask_delete(&ctx, ws, a),
+            Some((a, CardTap::More(m))) => self.more(&ctx, ws, a, m),
             None => {}
+        }
+    }
+
+    /// Does `m` (a ⋯ entry, or its button in the details) for `a`.
+    fn more(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, m: More) {
+        match m {
+            More::Copy => self.open_copy(a),
+            More::Backups => self.ask_backups(ctx, a),
+            // Asks nothing (it can be put back): refused only with unsaved edits.
+            More::Remove => self.start_removal(ctx, ws, a, true, None),
+            More::Delete => self.ask_delete(ctx, ws, a),
         }
     }
 

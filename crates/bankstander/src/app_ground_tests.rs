@@ -7,7 +7,7 @@ use crate::ui::ground::ADD_TITLE;
 use eframe::egui::accesskit::Role;
 use osrs_formats::Prefs;
 
-fn to_ground(h: &mut AppHarness) {
+pub(super) fn to_ground(h: &mut AppHarness) {
     h.run_steps(1);
     let tab = points(h, h.get_by_label("Ground items").rect());
     click(h, tab.center(), PointerButton::Primary);

@@ -481,8 +481,7 @@ impl SwapsView {
             return;
         }
         widgets::action_bar(ui, "swaps-actions", |ui| {
-            let w = ui.available_width();
-            if widgets::primary_button_wide(ui, "+ New swap", w).clicked() {
+            if widgets::action_button(ui, "+ New swap").clicked() {
                 self.new_swap.begin(self.state.category);
             }
         });
@@ -497,8 +496,7 @@ impl SwapsView {
     fn page(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons) -> Option<Edit> {
         let i = self.lines.editing()?;
         widgets::action_bar(ui, "swaps-actions", |ui| {
-            let w = ui.available_width();
-            if widgets::primary_button_wide(ui, "Done", w).clicked() {
+            if widgets::action_button(ui, "Done").clicked() {
                 self.lines.edit(None);
             }
         });

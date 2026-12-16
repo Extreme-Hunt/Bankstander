@@ -75,6 +75,7 @@ impl Size {
     }
 
     /// The screen's action goes into the top bar, keeping the height for the content.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the top-bar action slot comes with the app chrome, later in UX step 5"))]
     pub fn action_on_top(self) -> bool {
         self.short && !self.compact()
     }
