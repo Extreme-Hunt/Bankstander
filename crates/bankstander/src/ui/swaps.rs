@@ -243,8 +243,9 @@ pub struct SwapsView {
     /// At Expanded: the row the arrow keys move through (a line of the file).
     selected: Option<usize>,
     /// That line as it was last frame, to find it again when an undo or reload moves
-    /// lines under it.
+    /// lines under it, and the file's line count then (the same count: no line moved).
     selected_line: Option<SwapLine>,
+    selected_of: usize,
     /// Scroll the selected row into view on its next draw (it was moved to by a key).
     reveal: bool,
     /// The rows shown last frame, in order (where Delete's selection goes next).
@@ -270,6 +271,7 @@ impl Default for SwapsView {
             focus_search: false,
             selected: None,
             selected_line: None,
+            selected_of: 0,
             reveal: false,
             shown: Vec::new(),
             #[cfg(test)]
@@ -362,7 +364,7 @@ impl SwapsView {
             // Lines added: the selected one is found again by its text.
             _ if shifted => {}
             // The same lines at the same places: the selected one may have new options.
-            _ => self.selected_line = self.selected.and_then(|s| f.lines.get(s).cloned()),
+            _ => self.keep_selected(f),
         }
     }
 
@@ -378,23 +380,25 @@ impl SwapsView {
             let next = p.and_then(|p| self.shown.get(p + 1).or_else(|| self.shown.get(p.checked_sub(1)?)));
             next.map(|&x| up(x))
         };
-        self.selected_line = self.selected.and_then(|s| f.lines.get(s).cloned());
+        self.keep_selected(f);
     }
 
     /// Selects line `i` (a row shown).
     fn select(&mut self, f: &SwapFile, i: usize) {
         self.selected = Some(i);
-        self.selected_line = f.lines.get(i).cloned();
+        self.keep_selected(f);
     }
 
     /// The rows `visible` this frame: an open line that is no longer among them closes
     /// (as it always did), and the selection follows its line when lines moved under it
-    /// (an undo, a reload), or goes when it is no longer shown.
+    /// (an undo, a reload), or goes when it is no longer shown. With as many lines as
+    /// before, none moved: the selection stays where it is, whatever its line's options
+    /// became (an undo of an option edit, an edit in the bank panel).
     fn settle(&mut self, f: &SwapFile, visible: &[usize]) {
         if self.lines.editing().is_some_and(|i| !visible.contains(&i)) {
             self.lines.edit(None);
         }
-        if let Some(s) = self.selected {
+        if let Some(s) = self.selected.filter(|_| f.lines.len() != self.selected_of) {
             let want = self.selected_line.as_ref();
             if f.lines.get(s) != want {
                 self.selected = want.and_then(|w| (0..f.lines.len()).filter(|&j| &f.lines[j] == w).min_by_key(|&j| j.abs_diff(s)));
@@ -403,10 +407,16 @@ impl SwapsView {
         if self.selected.is_some_and(|s| !visible.contains(&s)) {
             self.selected = None;
         }
+        self.keep_selected(f);
+    }
+
+    /// Notes the selected line's text and the file's line count, to follow it by.
+    fn keep_selected(&mut self, f: &SwapFile) {
         let now = self.selected.and_then(|s| f.lines.get(s));
         if self.selected_line.as_ref() != now {
             self.selected_line = now.cloned();
         }
+        self.selected_of = f.lines.len();
     }
 
     /// The tabs and a message in place of the editor.
@@ -661,6 +671,8 @@ impl SwapsView {
                 edit = e;
             }
             if widgets::tapped(&resp) {
+                // A row focused with Tab and then clicked lets go, so the keys work on.
+                resp.surrender_focus();
                 self.select(f, i);
                 self.lines.edit(Some(i));
             }

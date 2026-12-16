@@ -489,6 +489,35 @@ fn expanded_keys_move_select_edit_delete() {
     assert!(h.query_by_label(&format!("Undo Removed \"{gone}\"")).is_some(), "said, with its Undo");
     ctrl(&mut h, egui::Key::Z);
     assert_eq!(swaps(&h), before, "Ctrl+Z brings it back");
+    // A click on a row takes no keyboard focus: the keys go on from it.
+    assert_eq!(swaps(&h).lines[3].name, "Banker");
+    tap_first(&mut h, "Edit Banker");
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(3));
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(4), "↓ after a click");
+}
+
+/// An undo that changes only the open line's options keeps its selection (and the keys
+/// go on from it).
+#[test]
+fn undo_of_an_option_edit_keeps_the_selection() {
+    let mut h = swaps_at("adaptive-swaps-undo-option", DESKTOP);
+    for _ in 0..4 {
+        key(&mut h, egui::Key::ArrowDown);
+    }
+    key(&mut h, egui::Key::Enter);
+    assert_eq!(editing(&h), Some(3));
+    assert_eq!(swaps(&h).lines[3].name, "Banker");
+    bank_tests::tap_on(&mut h, "Move to bottom Bank", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[3].options[0], "-Bank", "edited");
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(3), "selected through the edit");
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h).lines[3].options[0], "Bank", "undone");
+    assert_eq!(editing(&h), Some(3), "the editor stays");
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(3), "and so does the selection");
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(4));
 }
 
 #[test]
