@@ -87,12 +87,46 @@ fn count(n: usize, what: &str) -> Result<u16, FormatError> {
 }
 
 impl Prefs {
+    /// The version this crate reads and writes: the first byte.
+    pub const VERSION: u8 = 5;
+
+    /// Reads a file of [`Self::VERSION`]; any other first byte is an unknown version.
     pub fn parse(bytes: &[u8]) -> Result<Prefs, FormatError> {
+        match bytes.first() {
+            Some(&v) if v != Self::VERSION => Err(FormatError::UnknownVersion { found: v.to_string() }),
+            _ => Self::parse_layout(bytes),
+        }
+    }
+
+    /// Reads a file whatever version its first byte says, with the known layout. A file
+    /// of [`Self::VERSION`] reads as [`Self::parse`] reads it. Another version is read
+    /// only when it parses without an error and writes back to exactly its bytes; else it
+    /// is an unknown version, as `parse` says.
+    pub fn parse_any_version(bytes: &[u8]) -> Result<Prefs, FormatError> {
+        let read = Self::parse_layout(bytes);
+        match bytes.first() {
+            Some(&v) if v != Self::VERSION => match read {
+                Ok(p) if p.to_bytes().as_deref() == Ok(bytes) => Ok(p),
+                _ => Err(FormatError::UnknownVersion { found: v.to_string() }),
+            },
+            _ => read,
+        }
+    }
+
+    /// The version, when it isn't [`Self::VERSION`].
+    pub fn unknown_version(&self) -> Option<u8> {
+        (self.version != Self::VERSION).then_some(self.version)
+    }
+
+    /// The version `bytes` say they are (`None`: empty); nothing else is read.
+    pub fn version_of(bytes: &[u8]) -> Option<u8> {
+        bytes.first().copied()
+    }
+
+    /// The known layout, whatever the version byte says.
+    fn parse_layout(bytes: &[u8]) -> Result<Prefs, FormatError> {
         let mut r = Reader { b: bytes, pos: 0 };
         let version = r.u8()?;
-        if version != 5 {
-            return Err(FormatError::UnknownVersion { found: version.to_string() });
-        }
         let n = r.u16()?;
         let mut records = Vec::with_capacity(n as usize);
         for _ in 0..n {
@@ -199,7 +233,7 @@ impl Prefs {
     /// key is missing, isn't a string, or the file isn't understood up to it.
     pub fn read_str(bytes: &[u8], key: u16) -> Option<String> {
         let mut r = Reader { b: bytes, pos: 0 };
-        if r.u8().ok()? != 5 {
+        if r.u8().ok()? != Self::VERSION {
             return None;
         }
         for _ in 0..r.u16().ok()? {
@@ -321,6 +355,42 @@ pub(crate) mod tests {
         let mut b = include_bytes!("../tests/fixtures/prefs_u0.dat").to_vec();
         b[0] = 6;
         assert!(matches!(Prefs::parse(&b), Err(FormatError::UnknownVersion { .. })));
+    }
+    /// Another version byte with the known layout (it writes back to exactly its bytes) is
+    /// read, and keeps its version when edited.
+    #[test]
+    fn any_version_reads_a_clean_unknown_version() {
+        let mut b = include_bytes!("../tests/fixtures/prefs_u0.dat").to_vec();
+        b[0] = 6;
+        let mut p = Prefs::parse_any_version(&b).unwrap();
+        assert_eq!((p.version, p.unknown_version(), p.records.len()), (6, Some(6), 493));
+        assert_eq!(p.to_bytes().unwrap(), b);
+        p.hidden_ground_items_mut().push("Bones".into());
+        assert_eq!(p.to_bytes().unwrap()[0], 6, "saved in its own version");
+        assert_eq!(Prefs::parse_any_version(include_bytes!("../tests/fixtures/prefs_u0.dat")).unwrap().unknown_version(), None);
+        // A lower version is unknown too.
+        b[0] = 4;
+        assert_eq!(Prefs::parse_any_version(&b).unwrap().unknown_version(), Some(4));
+        assert_eq!((Prefs::version_of(&b), Prefs::version_of(b"")), (Some(4), None));
+    }
+    /// Another version whose layout differs (more after the end, a record type the known
+    /// layout doesn't have, cut short) is refused, naming the version.
+    #[test]
+    fn any_version_refuses_an_unknown_version_that_does_not_read_cleanly() {
+        let mut b = include_bytes!("../tests/fixtures/prefs_u0.dat").to_vec();
+        b[0] = 6;
+        let mut longer = b.clone();
+        longer.extend_from_slice(&[0, 1, 0, 9]);
+        let mut other_type = b.clone();
+        other_type[5] = 9;
+        let short = b[..b.len() - 3].to_vec();
+        for bad in [longer, other_type, short] {
+            assert_eq!(Prefs::parse_any_version(&bad), Err(FormatError::UnknownVersion { found: "6".into() }));
+        }
+        // The known version's own errors stay as they are.
+        let mut five = include_bytes!("../tests/fixtures/prefs_u0.dat").to_vec();
+        five.extend_from_slice(b"xyz");
+        assert!(matches!(Prefs::parse_any_version(&five), Err(FormatError::Malformed { .. })));
     }
     #[test]
     fn rejects_unknown_record_type() {

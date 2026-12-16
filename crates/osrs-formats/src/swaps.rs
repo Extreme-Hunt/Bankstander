@@ -125,20 +125,59 @@ pub struct SwapFile {
 }
 
 impl SwapFile {
+    /// The version this crate reads and writes: the header line.
+    pub const VERSION: &'static str = "1";
+
+    /// Reads a file of [`Self::VERSION`]; any other header is an unknown version.
     pub fn parse(bytes: &[u8]) -> Result<SwapFile, FormatError> {
+        let f = Self::read(bytes);
+        if f.header != Self::VERSION {
+            return Err(FormatError::UnknownVersion { found: f.header });
+        }
+        Ok(f)
+    }
+
+    /// Reads a file whatever version its header says, with the known layout. A file of
+    /// [`Self::VERSION`] reads as [`Self::parse`] reads it. Another version is read only
+    /// when its header is a number and the file writes back to exactly its bytes; else it
+    /// is an unknown version, as `parse` says. A header that isn't a number (a BOM before
+    /// it, a space after it) is no version.
+    pub fn parse_any_version(bytes: &[u8]) -> Result<SwapFile, FormatError> {
+        let f = Self::read(bytes);
+        if f.header == Self::VERSION {
+            return Ok(f);
+        }
+        let number = !f.header.is_empty() && f.header.bytes().all(|b| b.is_ascii_digit());
+        if number && f.to_bytes().as_deref() == Ok(bytes) {
+            return Ok(f);
+        }
+        Err(FormatError::UnknownVersion { found: f.header })
+    }
+
+    /// The version, when it isn't [`Self::VERSION`].
+    pub fn unknown_version(&self) -> Option<&str> {
+        (self.header != Self::VERSION).then_some(self.header.as_str())
+    }
+
+    /// The version `bytes` say they are, as `parse` reads the header; nothing else is read.
+    pub fn version_of(bytes: &[u8]) -> String {
+        let first = bytes.split(|b| *b == b'\n').next().unwrap_or_default();
+        let (text, _) = WINDOWS_1252.decode_without_bom_handling(first);
+        text.trim_end_matches('\r').to_owned()
+    }
+
+    /// The header and the lines, whatever the header says.
+    fn read(bytes: &[u8]) -> SwapFile {
         // Never BOM-sniffed: a file starting with one has no `1` header (as the sync's
         // damage check says), and every byte is Windows-1252.
         let (text, _) = WINDOWS_1252.decode_without_bom_handling(bytes);
         let mut rows = text.split('\n').map(|l| l.trim_end_matches('\r'));
-        let header = rows.next().unwrap_or("");
-        if header != "1" {
-            return Err(FormatError::UnknownVersion { found: header.to_owned() });
-        }
+        let header = rows.next().unwrap_or("").to_owned();
         let lines = rows
             .filter(|l| !l.trim().is_empty())
             .map(SwapLine::from_csv)
             .collect();
-        Ok(SwapFile { header: header.to_owned(), lines })
+        SwapFile { header, lines }
     }
 
     /// The file's bytes. Fails, rather than change the file's structure, when the header
@@ -304,6 +343,36 @@ mod tests {
     }
     #[test] fn rejects_unknown_header() {
         assert!(matches!(SwapFile::parse(b"2\nA,x\n"), Err(FormatError::UnknownVersion { .. })));
+    }
+    /// Another version that reads cleanly with the known layout (it writes back to exactly
+    /// its bytes) is read, and keeps its version.
+    #[test] fn any_version_reads_a_clean_unknown_version() {
+        let b = b"2\nA,x,y\nB,z\n";
+        let f = SwapFile::parse_any_version(b).unwrap();
+        assert_eq!((f.header.as_str(), f.lines.len()), ("2", 2));
+        assert_eq!(f.unknown_version(), Some("2"));
+        assert_eq!(f.to_bytes().unwrap(), b.to_vec());
+        let mut edited = f.clone();
+        edited.upsert(SwapLine::from_csv("C,w"));
+        assert_eq!(edited.to_bytes().unwrap(), b"2\nA,x,y\nB,z\nC,w\n".to_vec(), "saved in its own version");
+        // The known version reads as `parse` reads it (a CRLF file too) and is not unknown.
+        let known = SwapFile::parse_any_version(b"1\r\nA,x\r\n").unwrap();
+        assert_eq!((known.unknown_version(), known.lines.len()), (None, 1));
+    }
+    /// Another version that doesn't write back to exactly its bytes is refused, naming it:
+    /// CRLF, a blank line, no final newline.
+    #[test] fn any_version_refuses_an_unknown_version_that_does_not_round_trip() {
+        for b in [&b"2\r\nA,x\r\n"[..], b"2\nA,x\n\nB,y\n", b"2\nA,x"] {
+            assert_eq!(SwapFile::parse_any_version(b), Err(FormatError::UnknownVersion { found: "2".into() }), "{b:?}");
+        }
+    }
+    /// A first line that isn't a number is no version: damage, refused as before.
+    #[test] fn any_version_refuses_a_first_line_that_is_not_a_number() {
+        for b in [&b"\xef\xbb\xbf1\nA,x\n"[..], b"1 \nA,x\n", b"\nA,x\n", b"v2\nA,x\n", b""] {
+            assert!(matches!(SwapFile::parse_any_version(b), Err(FormatError::UnknownVersion { .. })), "{b:?}");
+        }
+        assert_eq!(SwapFile::version_of(b"2\r\nA,x\r\n"), "2");
+        assert_eq!(SwapFile::version_of(b""), "");
     }
     #[test] fn same_menu_is_name_plus_option_set_with_dash() {
         let l = |s: &str| SwapLine::from_csv(s);
