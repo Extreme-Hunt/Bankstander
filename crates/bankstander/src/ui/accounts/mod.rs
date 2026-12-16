@@ -1,5 +1,5 @@
 //! The Accounts home: one card per account, tapped to edit it live, with "Copy settings
-//! to accounts…", "Backups…", "Remove from list" and "Delete…" behind its ⋯; and the
+//! to accounts", "Backups", "Remove from list" and "Delete" behind its ⋯; and the
 //! dialogs the controller's questions are asked in (on every screen). What these start
 //! runs in the [`Controller`].
 
@@ -196,9 +196,10 @@ impl AccountsScreen {
         ui.add_space(GAP);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            // The same names as the ⋯ entries: the same actions.
+            // The ⋯ entries' names, with the "…" of a button that opens a dialog (the
+            // game-style menu leaves it out): the same actions.
             for (m, entry) in self.more_entries(found, ctl.accounts.backups.contains(&a)) {
-                if matches!(m, More::Copy | More::Backups) && button_if(ui, idle, &entry.verb) {
+                if matches!(m, More::Copy | More::Backups) && button_if(ui, idle, &format!("{}…", entry.verb)) {
                     picked = Some(m);
                 }
             }
@@ -338,16 +339,17 @@ impl AccountsScreen {
 
     /// The ⋯ entries of `a`'s card, with what each does: Copy settings only from an
     /// account with its game folder here; Backups only when it has some; Delete last, in red.
+    /// No "…" on them: the game's own menus never use one.
     fn more_entries(&self, found: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
         if found {
-            v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts…", None)));
+            v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts", None)));
         }
         if has_backups {
-            v.push((More::Backups, widgets::MenuEntry::new("Backups…", None)));
+            v.push((More::Backups, widgets::MenuEntry::new("Backups", None)));
         }
         v.push((More::Remove, widgets::MenuEntry::new("Remove from list", None)));
-        v.push((More::Delete, widgets::MenuEntry::danger("Delete…")));
+        v.push((More::Delete, widgets::MenuEntry::danger("Delete")));
         v
     }
 

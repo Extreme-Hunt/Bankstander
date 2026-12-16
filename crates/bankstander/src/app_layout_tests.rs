@@ -338,7 +338,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label("Save or discard Test Main · Personal's changes first.").is_some(), "refused");
     out.extend(overflows(h, "remove refused"));
     // Delete the backups-only account, to its result.
-    super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete…");
+    super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete");
     wait_idle(h);
     h.run_steps(3);
     let tick = h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm");
@@ -425,7 +425,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     fs.put(&l.backup_dir_for(&a).join("entryswaps_20261207_120000.dat").to_string_lossy(), b"x");
     h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
     let label = format!("{} 6543 · Work", super::accounts_tests::LONG);
-    super::accounts_tests::more(h, &label, "Delete…");
+    super::accounts_tests::more(h, &label, "Delete");
     wait_idle(h);
     h.run_steps(3);
     assert!(h.query_by_label("I understand this can't be undone").is_some(), "the delete confirm is open");
@@ -1429,7 +1429,7 @@ fn open_many_backups(h: &mut AppHarness) -> String {
     h.state_mut().as_mut().unwrap().ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
-    super::accounts_tests::more(h, &format!("{} · Work", super::accounts_tests::LONG), "Backups…");
+    super::accounts_tests::more(h, &format!("{} · Work", super::accounts_tests::LONG), "Backups");
     wait_idle(h);
     h.run_steps(4);
     dir

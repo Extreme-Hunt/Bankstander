@@ -612,9 +612,9 @@ fn ask_delete_removed(h: &mut AppHarness, label: &str) {
     h.run_steps(2);
 }
 
-/// Picks "Delete…" in `label`'s ⋯ menu and waits for its folders to be listed.
+/// Picks "Delete" in `label`'s ⋯ menu and waits for its folders to be listed.
 fn ask_delete(h: &mut AppHarness, label: &str) {
-    more(h, label, "Delete…");
+    more(h, label, "Delete");
     wait_idle(h);
     h.run_steps(2);
 }
@@ -701,7 +701,7 @@ fn delete_refused_with_unsaved_edits() {
         let a = h.state_mut().as_mut().unwrap();
         crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
         h.run_steps(2);
-        more(&mut h, "Test Main · Personal", "Delete…");
+        more(&mut h, "Test Main · Personal", "Delete");
         wait_idle(&mut h);
         assert!(h.query_by_label("Delete for good").is_none(), "no dialog");
         assert!(shown(&h, refused), "copy: {copy}: the toast");
@@ -1239,9 +1239,9 @@ fn backups_named_in_utc_show_local_time() {
     assert!(row(&h, &local).top() < row(&h, "2026-12-07 18:52:04").top(), "newest first");
 }
 
-/// Picks "Backups…" in `label`'s ⋯ menu and waits for the list.
+/// Picks "Backups" in `label`'s ⋯ menu and waits for the list.
 fn show_backups(h: &mut AppHarness, label: &str) {
-    more(h, label, "Backups…");
+    more(h, label, "Backups");
     wait_idle(h);
     h.run_steps(2);
 }
@@ -1341,9 +1341,9 @@ fn backups_only_account_listed() {
     // Nothing to copy from: it has no game folder.
     press_label(&mut h, "More for Test Alt · Personal");
     h.run_steps(2);
-    assert!(h.query_by_label("Copy settings to accounts…").is_none());
+    assert!(h.query_by_label("Copy settings to accounts").is_none());
     // Its backups are listed, but can't be restored: there is no game folder to restore into.
-    press_button(&mut h, "Backups…");
+    press_button(&mut h, "Backups");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(shown(&h, "This account is not in the game on this device, so these can't be restored."));
@@ -2131,9 +2131,9 @@ fn edit_open(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// Picks "Copy settings to accounts…" in `from`'s ⋯ menu.
+/// Picks "Copy settings to accounts" in `from`'s ⋯ menu.
 pub(super) fn open_copy(h: &mut AppHarness, from: &str) {
-    more(h, from, "Copy settings to accounts…");
+    more(h, from, "Copy settings to accounts");
     h.run_steps(1);
 }
 
@@ -2382,7 +2382,7 @@ fn card_shows_last_saved() {
     assert!(hhmm.len() == 5 && hhmm.as_bytes()[2] == b':', "today's: a time, {lines:?}");
 }
 
-/// "Backups…" is in a card's ⋯ only when its account has backups.
+/// "Backups" is in a card's ⋯ only when its account has backups.
 #[test]
 fn backups_entry_hidden_without_backups() {
     let (fs, l) = accounts_fs();
@@ -2393,7 +2393,7 @@ fn backups_entry_hidden_without_backups() {
         press_label(&mut h, &format!("More for {label}"));
         h.run_steps(2);
         assert!(shown(&h, "Remove from list"), "{label}: the menu is open");
-        assert_eq!(h.query_by_role_and_label(Role::Button, "Backups…").is_some(), has, "{label}");
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Backups").is_some(), has, "{label}");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
     }

@@ -12,7 +12,8 @@ use std::sync::Arc;
 const SETTINGS: [&str; 4] = ["Keep backups", "Display", "Item list, fonts and menus", "Licences"];
 
 /// The four entries of a card's ⋯ menu.
-const MORE: [&str; 4] = ["Copy settings to accounts…", "Backups…", "Remove from list", "Delete…"];
+/// The ⋯ entries, as the game's menus word them: no "…".
+const MORE: [&str; 4] = ["Copy settings to accounts", "Backups", "Remove from list", "Delete"];
 
 fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()

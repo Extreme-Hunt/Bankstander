@@ -104,7 +104,7 @@ fn visible_text_has_no_old_words() {
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     old_words(&h, "more menu", &mut out);
-    press_button(&mut h, "Backups…");
+    press_button(&mut h, "Backups");
     wait_idle(&mut h);
     h.run_steps(2);
     old_words(&h, "backups", &mut out);

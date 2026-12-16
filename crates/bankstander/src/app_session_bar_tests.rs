@@ -280,7 +280,7 @@ fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>
     edit_and_save(&mut h);
     // The saves' toasts (with their own Restore buttons) fade.
     h.run_steps(50);
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     h.run_steps(2);
     (h, fs, l, original)
@@ -317,7 +317,7 @@ fn restore_asks_when_open_account_has_edits() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     let rows = restore_rows(&h);
     press_label(&mut h, rows.last().unwrap());
@@ -331,7 +331,7 @@ fn restore_asks_when_open_account_has_edits() {
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), game);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
     // Discard and restore drops the edit and restores.
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -348,7 +348,7 @@ fn save_first_saves_then_restores() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -470,7 +470,7 @@ fn wait_a_second(h: &AppHarness) {
 
 /// Opens the main account's Backups list and returns its rows' times, newest first.
 fn backup_times(h: &mut AppHarness) -> Vec<String> {
-    more(h, "Test Main · Personal", "Backups…");
+    more(h, "Test Main · Personal", "Backups");
     wait_idle(h);
     h.run_steps(2);
     restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").unwrap().to_owned()).collect()
@@ -536,7 +536,7 @@ fn failed_save_first_leaves_no_restore_behind() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -1105,7 +1105,7 @@ fn discard_and_restore_keeps_edits_when_the_restore_fails() {
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups…");
+    more(&mut h, "Test Main · Personal", "Backups");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);

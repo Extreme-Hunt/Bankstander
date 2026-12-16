@@ -1555,12 +1555,14 @@ pub(crate) fn dialog_title(ui: &mut Ui, title: &str, width: f32) -> f32 {
 pub struct MenuEntry {
     pub verb: String,
     pub target: Option<String>,
-    /// The verb is in danger ink ("Delete…").
+    /// The verb is in danger ink ("Delete").
     pub danger: bool,
 }
 
 impl MenuEntry {
+    /// `verb` has no "…": the game's own menus never use one.
     pub fn new(verb: &str, target: Option<&str>) -> MenuEntry {
+        debug_assert!(!verb.ends_with('\u{2026}'), "a Choose Option entry with a \"…\": {verb:?}");
         MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false }
     }
 
