@@ -46,6 +46,7 @@ pub struct SettingsScreen {
 }
 
 impl SettingsScreen {
+    #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub fn ui(&mut self, ui: &mut egui::Ui, accounts: &mut AccountsScreen, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -66,7 +67,6 @@ impl SettingsScreen {
                 }
             });
         });
-        let _ = ws;
         self.licences_dialog(ui.ctx());
         out
     }

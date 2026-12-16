@@ -152,7 +152,7 @@ pub(crate) fn spawn<T: Send + 'static>(
 pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
-    sync: AccountsScreen,
+    accounts: AccountsScreen,
     settings: SettingsScreen,
     /// Desktop: the window was asked to close while a job ran; it closes when that ends.
     #[cfg(not(target_os = "android"))]
@@ -234,7 +234,7 @@ impl App {
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            sync: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
+            accounts: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
             settings: SettingsScreen::default(),
             drafts,
             screen: Screen::Accounts,
@@ -331,7 +331,7 @@ impl App {
         self.menus_rx = None;
         self.menus_unchecked = menus::unchecked(&job, self.menus.is_some());
         if let Some((title, report)) = menus::report(&job, self.menus.is_some()) {
-            self.sync.add_result(title, report, job.forced);
+            self.accounts.add_result(title, report, job.forced);
         }
         match job.result {
             Ok(Refreshed::Built(ix)) => {
@@ -367,14 +367,14 @@ impl App {
     /// The start's file work: a draft of unsaved edits is asked about first, then
     /// `start_dir` is opened and the accounts read (see [`AccountsScreen::begin`]).
     fn begin(&mut self, ctx: &egui::Context, start_dir: Option<PathBuf>) {
-        self.sync.begin(ctx, &self.ws, start_dir);
+        self.accounts.begin(ctx, &self.ws, start_dir);
     }
 
     /// Keeps the draft of unsaved edits: the session is offered every frame, and written
     /// off the UI thread at most every 30 s while it has edits not drafted yet.
     fn keep_draft(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        match self.drafts.offer(self.ws.as_ref(), |w| self.sync.draft_title(w), now) {
+        match self.drafts.offer(self.ws.as_ref(), |w| self.accounts.draft_title(w), now) {
             Offer::Idle => {}
             Offer::Wait(secs) => ctx.request_repaint_after_secs(secs as f32),
             Offer::Due => {
@@ -405,7 +405,7 @@ impl App {
     /// Takes in what finished in the background: every frame, whichever screen is shown.
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_menus(ctx);
-        let out = self.sync.poll(ctx, &mut self.ws);
+        let out = self.accounts.poll(ctx, &mut self.ws);
         self.apply(ctx, out);
         let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
@@ -461,7 +461,7 @@ impl App {
         if action == ToastAction::ShowResults {
             self.screen = Screen::Settings;
         }
-        self.sync.toast_action(ctx, &mut self.ws, action);
+        self.accounts.toast_action(ctx, &mut self.ws, action);
     }
 
     /// The change sheet, while open: Discard closes it and asks first.
@@ -474,12 +474,12 @@ impl App {
             return;
         };
         let lines: Vec<String> = w.session.changes_by_area().iter().map(|(a, n)| format!("{}: {n}", a.label())).collect();
-        let blocker = self.sync.save_blocker(&self.ws);
-        let can_discard = !self.sync.busy() && !w.session.dirty().is_empty();
+        let blocker = self.accounts.save_blocker(&self.ws);
+        let can_discard = !self.accounts.busy() && !w.session.dirty().is_empty();
         match session_bar::change_sheet(ctx, &lines, blocker.as_deref(), can_discard) {
             Some(true) => {
                 self.sheet = false;
-                self.sync.ask_discard(&self.ws);
+                self.accounts.ask_discard(&self.ws);
             }
             Some(false) => self.sheet = false,
             None => {}
@@ -498,7 +498,7 @@ impl App {
                 app.screen = Screen::Settings;
             }
             #[cfg(not(target_os = "android"))]
-            if let (true, Some(label)) = (app.close_when_idle, app.sync.job_label_any()) {
+            if let (true, Some(label)) = (app.close_when_idle, app.accounts.job_label_any()) {
                 widgets::muted(ui, format!("Will close when this finishes: {label}"));
             }
         };
@@ -521,14 +521,14 @@ impl App {
 
     /// The open account, its change count and Save (on every screen).
     fn session_bar(&mut self, ui: &mut egui::Ui) {
-        let account = self.sync.open_label(&self.ws);
-        let blocker = self.sync.save_blocker(&self.ws);
+        let account = self.accounts.open_label(&self.ws);
+        let blocker = self.accounts.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref() };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
-            Some(BarTap::Save) => self.sync.save_now(ui.ctx(), &mut self.ws),
+            Some(BarTap::Save) => self.accounts.save_now(ui.ctx(), &mut self.ws),
             None => {}
         }
     }
@@ -544,10 +544,10 @@ impl eframe::App for App {
     /// (eframe persistence).
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_os = "android"))]
-        if let Some(d) = &self.sync.sync_dir {
+        if let Some(d) = &self.accounts.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
         }
-        if let Some(a) = self.sync.last_account() {
+        if let Some(a) = self.accounts.last_account() {
             storage.set_string(LAST_ACCOUNT_KEY, a.key());
         }
     }
@@ -585,14 +585,14 @@ impl App {
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
-        self.sync.dialogs(ui.ctx(), &self.ws);
-        let out = self.sync.draft_dialog(ui.ctx(), &mut self.ws);
+        self.accounts.dialogs(ui.ctx(), &self.ws);
+        let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
         self.change_sheet(ui.ctx());
-        let out = self.sync.confirm_dialog(ui.ctx(), &mut self.ws);
+        let out = self.accounts.confirm_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
-        self.sync.backups_dialog(ui.ctx(), &self.ws);
-        self.sync.force_close_dialog(ui.ctx());
+        self.accounts.backups_dialog(ui.ctx(), &self.ws);
+        self.accounts.force_close_dialog(ui.ctx());
         if let Some(action) = self.toasts.ui(ui.ctx()) {
             self.toast_action(ui.ctx(), action);
         }
@@ -610,14 +610,14 @@ impl App {
     fn came_back(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.focused);
         if self.focused.replace(now) == Some(false) && now {
-            self.sync.check_disk(ctx, &mut self.ws, false);
+            self.accounts.check_disk(ctx, &mut self.ws, false);
         }
     }
 
     /// Android: writes the account opened live last to `last_account.txt` when it changes.
     #[cfg(target_os = "android")]
     fn remember_last_account(&mut self) {
-        let Some(a) = self.sync.last_account() else { return };
+        let Some(a) = self.accounts.last_account() else { return };
         if self.last_written.as_ref() == Some(a) {
             return;
         }
@@ -630,10 +630,10 @@ impl App {
 
     /// The window's close while a job runs (desktop): the close is cancelled, the top bar
     /// says what is awaited, and the window closes by itself when the job ends. Closing
-    /// would end the process in the middle of a push, pull or delete.
+    /// would end the process in the middle of a save, a copy, a restore or a delete.
     #[cfg(not(target_os = "android"))]
     fn hold_close(&mut self, ctx: &egui::Context) {
-        if self.sync.busy() {
+        if self.accounts.busy() {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close_when_idle = true;
@@ -659,7 +659,7 @@ impl App {
             return;
         }
         if save {
-            self.sync.save_now(ctx, &mut self.ws);
+            self.accounts.save_now(ctx, &mut self.ws);
         }
         if let Some(n) = screen {
             self.screen = Screen::ALL[n].0;
@@ -680,7 +680,7 @@ impl App {
     /// confirms on Escape. While a run is in progress Back does nothing.
     fn begin_back(&mut self, ctx: &egui::Context) -> Back {
         let presses = ctx.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
-        if presses == 0 || self.sync.busy() {
+        if presses == 0 || self.accounts.busy() {
             return Back::None;
         }
         // Open last frame: a popup or menu (closes on Escape without consuming it), or
@@ -756,7 +756,7 @@ impl App {
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(8.0);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
-        if let Some(label) = self.sync.job_label_any() {
+        if let Some(label) = self.accounts.job_label_any() {
             session_bar::job_strip(ui, label);
         }
         let editor = matches!(self.screen, Screen::Swaps | Screen::Bank | Screen::Ground);
@@ -771,7 +771,7 @@ impl App {
         match self.screen {
             Screen::Accounts => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    let out = self.sync.ui(ui, &mut self.ws);
+                    let out = self.accounts.ui(ui, &mut self.ws);
                     self.apply(ui.ctx(), out);
                 });
             }
@@ -798,7 +798,7 @@ impl App {
                             available: self.menus_available,
                         },
                     };
-                    let out = self.settings.ui(ui, &mut self.sync, &self.ws, items);
+                    let out = self.settings.ui(ui, &mut self.accounts, &self.ws, items);
                     self.apply(ui.ctx(), out);
                 });
             }

@@ -84,7 +84,7 @@ fn open_card_tap_keeps_edits() {
     press_label(&mut h, "Open Test Main · Personal");
     h.run_steps(3);
     assert!(h.query_by_label("Discard and open").is_none(), "nothing asked");
-    assert!(!app(&h).sync.busy_for_test(), "nothing read again");
+    assert!(!app(&h).accounts.busy_for_test(), "nothing read again");
     assert_eq!(app(&h).screen, Screen::Swaps);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert_eq!(s.revision(), revision, "the same session");
@@ -169,8 +169,8 @@ fn desktop_without_pc_client_points_to_open_folder() {
         let mut l = Layout::windows_default("/s".into());
         l.pc_users = pc_users.map(Into::into);
         let a = h.state_mut().as_mut().unwrap();
-        a.sync.use_fs_for_test(Arc::new(fs), l);
-        a.sync.refresh_accounts(&ctx);
+        a.accounts.use_fs_for_test(Arc::new(fs), l);
+        a.accounts.refresh_accounts(&ctx);
         wait_idle(&mut h);
         h
     };
@@ -222,9 +222,9 @@ pub(super) fn start_with_last(tag: &str, fs: Arc<MemFs>, l: Layout, last: Option
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.set_last_account_for_test(last);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.set_last_account_for_test(last);
     a.begin(&ctx, None);
     wait_idle(&mut h);
     h
@@ -285,11 +285,11 @@ fn opening_live_remembers_the_account() {
     }
     let (fs, l) = accounts_fs();
     let mut h = phone_on("start-remember", fs, l);
-    assert_eq!(app(&h).sync.last_account(), None);
+    assert_eq!(app(&h).accounts.last_account(), None);
     press_label(&mut h, "Open Test Alt · Work");
     wait_idle(&mut h);
     let alt = AccountId::fixture(Place::U10);
-    assert_eq!(app(&h).sync.last_account(), Some(&alt));
+    assert_eq!(app(&h).accounts.last_account(), Some(&alt));
     let mut storage = Mem::default();
     eframe::App::save(h.state_mut().as_mut().unwrap(), &mut storage);
     assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), Some(alt.key()));

@@ -306,7 +306,7 @@ impl AccountsScreen {
         if let Some(i) = chosen {
             let d = self.backups.take().unwrap();
             let set = d.sets[i].clone();
-            self.ask_restore_to_game(ctx, ws, d.account, set);
+            self.ask_restore_to_game(ws, d.account, set);
         } else if closed {
             self.backups = None;
         }
@@ -316,7 +316,7 @@ impl AccountsScreen {
     /// the files it holds, and that the game's current files are backed up first. If `a`
     /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
     /// restore" or Cancel.
-    pub(crate) fn ask_restore_to_game(&mut self, _ctx: &egui::Context, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
         let name = self.accounts.label(&a);
         let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
         lines.push(BACKS_UP.into());

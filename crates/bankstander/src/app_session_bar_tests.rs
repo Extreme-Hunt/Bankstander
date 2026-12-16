@@ -85,7 +85,7 @@ fn save_disabled_reason() {
     let mut h = phone_on("bar-save-reason", fs, l);
     open_main_game(&mut h);
     assert!(!button_enabled(&h, "Save"), "nothing to save");
-    assert_eq!(app(&h).sync.save_blocker(&app(&h).ws).as_deref(), Some("Nothing to save"));
+    assert_eq!(app(&h).accounts.save_blocker(&app(&h).ws).as_deref(), Some("Nothing to save"));
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     s.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
     s.note_edit(Area::Swaps);
@@ -95,7 +95,7 @@ fn save_disabled_reason() {
     h.run_steps(2);
     assert!(h.query_by_label("Swaps: 1").is_some(), "the changes per area");
     assert!(h.query_by_label_contains("Can't save: ").is_some(), "the sheet says why");
-    let why = app(&h).sync.save_blocker(&app(&h).ws).unwrap();
+    let why = app(&h).accounts.save_blocker(&app(&h).ws).unwrap();
     assert!(!why.contains("a,b"), "the user's text is not quoted: {why}");
 }
 
@@ -125,7 +125,7 @@ fn game_running_toast_stays_with_retry() {
 fn job_strip_on_every_screen() {
     let mut h = harness("bar-job-strip", vec2(412.0, 915.0));
     wait_idle(&mut h);
-    let held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    let held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
     for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts] {
         h.state_mut().as_mut().unwrap().screen = screen;
         h.run_steps(2);
@@ -349,9 +349,9 @@ fn toast_actions_do_nothing_under_a_dialog() {
         let a = h.state_mut().as_mut().unwrap();
         let ws = a.ws.clone();
         let (source, layout) = (ws.as_ref().unwrap().session.source.clone(), ws.as_ref().unwrap().layout.clone());
-        a.sync.save_for_test(&ctx, &ws);
+        a.accounts.save_for_test(&ctx, &ws);
         // The save is still running: the confirm asks about the edits it was started with.
-        a.sync.request_open(&ctx, &ws, source, layout);
+        a.accounts.request_open(&ctx, &ws, source, layout);
     }
     wait_idle(&mut h);
     assert!(modal_open(&h) && h.query_by_label_contains("has unsaved edits").is_some(), "the dialog is open");
@@ -684,7 +684,7 @@ fn toast_restore_pressed_while_busy_runs_once_idle() {
     let mut h = phone_on("bar-toast-busy", fs, l);
     open_main_game(&mut h);
     edit_and_save(&mut h);
-    let hold = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
+    let hold = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
     h.run_steps(1);
     press_button(&mut h, "Restore");
     h.run_steps(2);
@@ -729,7 +729,7 @@ fn quiet_reload_of_settings_keeps_the_new_swap_dialog() {
     fs.put(&prefs, &played.to_bytes().unwrap());
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.check_disk(&ctx, &mut a.ws, false);
+    a.accounts.check_disk(&ctx, &mut a.ws, false);
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "reloaded");
@@ -751,11 +751,11 @@ fn return_check_waits_for_an_open_confirm() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     let ws = a.ws.clone();
-    a.sync.ask_discard(&ws);
-    a.sync.check_disk(&ctx, &mut a.ws, false);
-    assert!(!app(&h).sync.busy_for_test(), "not under the confirm");
+    a.accounts.ask_discard(&ws);
+    a.accounts.check_disk(&ctx, &mut a.ws, false);
+    assert!(!app(&h).accounts.busy_for_test(), "not under the confirm");
     h.run_steps(2);
-    assert!(!app(&h).sync.busy_for_test(), "still waiting");
+    assert!(!app(&h).accounts.busy_for_test(), "still waiting");
     press_last(&mut h, "Cancel");
     h.run_steps(2);
     wait_idle(&mut h);
@@ -818,7 +818,7 @@ fn save_first_says_when_it_does_not_go_on() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     let ws = a.ws.clone();
-    a.sync.save_then_open_for_test(&ctx, &ws, SaveTarget::Game(AccountId::fixture(Place::U10)), l);
+    a.accounts.save_then_open_for_test(&ctx, &ws, SaveTarget::Game(AccountId::fixture(Place::U10)), l);
     edit(&mut h);
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()), "not opened");

@@ -314,7 +314,7 @@ fn save_finishing_keeps_the_open_add_dialog() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Saved meanwhile".into());
-    a.sync.save_for_test(&ctx, &a.ws);
+    a.accounts.save_for_test(&ctx, &a.ws);
     wait_sync_idle(&mut h);
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved and read back");
     assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog is still open");

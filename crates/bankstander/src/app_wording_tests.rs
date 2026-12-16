@@ -24,7 +24,7 @@ fn texts(h: &AppHarness) -> Vec<String> {
 
 /// The lines of every run in Results, which may keep the account keys (u0, u10).
 fn result_lines(h: &AppHarness) -> Vec<String> {
-    let s = &app(h).sync;
+    let s = &app(h).accounts;
     (0..s.log_len_for_test()).flat_map(|i| s.run_lines_for_test(i)).collect()
 }
 
@@ -142,9 +142,9 @@ fn visible_text_has_no_old_words() {
     let mut d = harness("wording-desktop", vec2(1280.0, 800.0));
     let ctx = d.ctx.clone();
     let a = d.state_mut().as_mut().unwrap();
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.refresh_accounts(&ctx);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut d);
     open_game(&mut d, "Test Main · Personal");
     plain_screens(&mut d, "desktop", &mut out);

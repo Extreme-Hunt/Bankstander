@@ -1,8 +1,8 @@
 //! An open set of game files: what was read, what parsed, and what changed.
 //!
 //! Only files that parsed (`Parsed::Ok`) can be edited or saved. A file the formats
-//! crate doesn't understand is `Locked` and left exactly as it is; pull and push still
-//! move it, since they copy bytes.
+//! crate doesn't understand is `Locked` and left exactly as it is; a copy to other
+//! accounts still moves it, since it copies bytes.
 
 use std::collections::HashMap;
 use std::io;

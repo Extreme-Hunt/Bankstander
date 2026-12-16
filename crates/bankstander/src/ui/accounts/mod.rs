@@ -899,7 +899,7 @@ impl AccountsScreen {
     fn known_layout(&mut self) -> Option<Layout> {
         let l = self.layout();
         if l.is_none() {
-            self.error = Some("Choose the bankstander folder first.".into());
+            self.error = Some("Choose the Backups folder first.".into());
         }
         l
     }
@@ -1199,12 +1199,12 @@ impl AccountsScreen {
 
     /// What the start does once there is no draft question (left): open the start
     /// folder, and read the accounts.
+    #[cfg_attr(target_os = "android", allow(unused_variables))]
     fn after_draft(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
         #[cfg(not(target_os = "android"))]
         if let Some(dir) = self.start_dir.take() {
             self.open_folder(ctx, ws, &dir);
         }
-        let _ = ws;
         // The account read opens the last account, if nothing else is open by then.
         self.reopen_due = true;
         if !self.busy() {
@@ -1462,7 +1462,7 @@ impl AccountsScreen {
     }
 
     /// The busy label, the Results title and the number of targets of a copy: "Copy
-    /// Test Main · u0 to 3 accounts".
+    /// Test Main · Personal to 3 accounts".
     fn op_titles(&self, op: &SyncOp) -> (&'static str, String, usize) {
         let SyncOp::Copy { from, to } = op;
         let n = to.len();
@@ -1599,7 +1599,7 @@ impl AccountsScreen {
         }
     }
 
-    /// "Delete Test Main · u0": the Results title of a delete.
+    /// "Delete Test Main · Personal": the Results title of a delete.
     fn delete_title(&self, a: &AccountId) -> String {
         format!("Delete {}", self.accounts.label(a))
     }
@@ -2059,7 +2059,7 @@ impl AccountsScreen {
                     s
                 });
                 match set {
-                    Some(set) => self.ask_restore_to_game(ctx, ws, account, set),
+                    Some(set) => self.ask_restore_to_game(ws, account, set),
                     // Pruned by "Keep backups" since.
                     None => out.toasts.push(Toast { text: "That backup is no longer kept".into(), kind: ToastKind::Failed, actions: Vec::new() }),
                 }
@@ -2360,7 +2360,7 @@ impl AccountsScreen {
         let open = Self::live_for(ws, a);
         let found = self.accounts.found.contains(a);
         let status = self.card_status(a, open, found);
-        let more = self.more_entries(a, found);
+        let more = self.more_entries(found);
         let mut picked = None;
         let builder = egui::UiBuilder::new().id_salt(("account-card", a.key())).sense(if found { egui::Sense::click() } else { egui::Sense::hover() });
         let card = ui.scope_builder(builder, |ui| {
@@ -2404,7 +2404,7 @@ impl AccountsScreen {
 
     /// The ⋯ entries of `a`'s card, with what each does: Copy settings only from an
     /// account with its game folder here; Delete last, in red.
-    fn more_entries(&self, _a: &AccountId, found: bool) -> Vec<(More, widgets::MenuEntry)> {
+    fn more_entries(&self, found: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
         if found {
             v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts…", None)));
@@ -2474,7 +2474,7 @@ impl AccountsScreen {
         let picked = self.picked_for_test.take();
         #[cfg(not(test))]
         let picked = rfd::FileDialog::new()
-            .set_title("Choose the bankstander folder")
+            .set_title("Choose the Backups folder")
             .pick_folder();
         if let Some(d) = picked {
             // current/ or osrs_backups/ picked: the folder holding them is the sync folder.
@@ -2502,7 +2502,7 @@ impl AccountsScreen {
         }
         match found {
             Some((t, l)) => self.request_open(ctx, ws, t, l),
-            None => self.error = Some("Choose the bankstander folder first: backups of this folder go there.".into()),
+            None => self.error = Some("Choose the Backups folder first: backups of this folder go there.".into()),
         }
     }
 
@@ -2551,7 +2551,7 @@ impl AccountsScreen {
             widgets::collapsible(ui, "sync-retention", "Keep backups", true, |ui| {
                 let Some(saved) = self.keep else {
                     let text = if no_folder {
-                        "Choose the bankstander folder first: the setting is kept there."
+                        "Choose the Backups folder first: the setting is kept there."
                     } else {
                         "Not read yet: Refresh reads it."
                     };

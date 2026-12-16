@@ -72,9 +72,9 @@ pub(super) fn phone_on(tag: &str, fs: Arc<MemFs>, l: Layout) -> AppHarness {
     let mut h = harness(tag, vec2(412.0, 915.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.refresh_accounts(&ctx);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     h
 }
@@ -90,7 +90,7 @@ fn source(h: &AppHarness) -> SaveTarget {
 pub(super) fn make_copies(h: &mut AppHarness, fs: &MemFs, l: &Layout) {
     crate::test_support::pull_every(fs, l, chrono::Utc::now());
     let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
+    h.state_mut().as_mut().unwrap().accounts.refresh_accounts(&ctx);
     wait_idle(h);
 }
 
@@ -143,7 +143,7 @@ pub(super) fn open_game(h: &mut AppHarness, label: &str) {
 pub(super) fn open_copy_folder(h: &mut AppHarness, l: &Layout, a: &AccountId) {
     let ctx = h.ctx.clone();
     let a2 = h.state_mut().as_mut().unwrap();
-    a2.sync.open_for_test(&ctx, &a2.ws, SaveTarget::current(l, a), l.clone());
+    a2.accounts.open_for_test(&ctx, &a2.ws, SaveTarget::current(l, a), l.clone());
     wait_idle(h);
     show(h, Screen::Accounts);
 }
@@ -362,7 +362,7 @@ fn names_load_in_background_and_refresh() {
     fs.put(&game_file(&l, &main, FileKind::EntrySwaps), SWAPS);
     fs.put(&game_file(&l, &main, FileKind::Preferences2), b"not prefs");
     press_label(&mut h, "Refresh");
-    assert!(app(&h).sync.busy_for_test(), "read in a background job");
+    assert!(app(&h).accounts.busy_for_test(), "read in a background job");
     wait_idle(&mut h);
     assert!(h.query_by_label("Open … 5555 · Personal").is_some());
     assert!(!shown(&h, NONE));
@@ -370,7 +370,7 @@ fn names_load_in_background_and_refresh() {
     // The name is cached: a status read (as after a save or push) doesn't read it again.
     fs.put(&game_file(&l, &main, FileKind::Preferences2), &prefs_named("Test Main"));
     let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().sync.refresh_status(&ctx);
+    h.state_mut().as_mut().unwrap().accounts.refresh_status(&ctx);
     wait_idle(&mut h);
     assert!(h.query_by_label("Open … 5555 · Personal").is_some());
     // Refresh reads it.
@@ -567,7 +567,7 @@ fn a_failed_prune_does_not_fail_save_and_copy() {
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "read back as saved");
     assert!(!draft.exists(), "the draft is gone");
     assert_eq!(results(&mut h)[..2], ["Copy Test Main · Personal to 3 accounts", "Save to Test Main · Personal"]);
-    let saved = app(&h).sync.run_lines_for_test(1);
+    let saved = app(&h).accounts.run_lines_for_test(1);
     assert!(
         saved.iter().any(|x| x.starts_with("Could not delete the old backup ") && x.contains("preferences2_20200101_100000.dat")),
         "{saved:#?}"
@@ -749,7 +749,7 @@ fn refused_delete_keeps_open_session() {
     assert_eq!(game_files(&fs, &l, &main), before);
 }
 
-/// The desktop with no sync folder chosen: deleting a PC account needs only the PC
+/// The desktop with no Backups folder chosen: deleting a PC account needs only the PC
 /// client's folder, and it reports in Results like any other run.
 #[test]
 fn delete_without_layout_reports() {
@@ -762,9 +762,9 @@ fn delete_without_layout_reports() {
     let mut h = harness("acct-delete-no-layout", vec2(1000.0, 900.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    assert!(a.sync.sync_dir.is_none(), "no sync folder chosen");
-    a.sync.use_fs_only_for_test(fs.clone());
-    a.sync.refresh_accounts(&ctx);
+    assert!(a.accounts.sync_dir.is_none(), "no Backups folder chosen");
+    a.accounts.use_fs_only_for_test(fs.clone());
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     ask_delete(&mut h, "Test Main · PC");
     press_role(&mut h, Role::CheckBox, TICK);
@@ -776,7 +776,7 @@ fn delete_without_layout_reports() {
     // Refused (the PC client runs): said in Results too.
     fs.put(&format!("{base}/preferences2.dat"), &prefs_named("Test Main"));
     fs.put(&format!("{base}/entryswaps.dat"), SWAPS);
-    h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
+    h.state_mut().as_mut().unwrap().accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     ask_delete(&mut h, "Test Main · PC");
     press_role(&mut h, Role::CheckBox, TICK);
@@ -828,9 +828,9 @@ fn cards_fit_all_sizes() {
         let mut h = harness("acct-delete-row", size);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.sync.set_phone_for_test();
-        a.sync.use_fs_for_test(fs, l);
-        a.sync.refresh_accounts(&ctx);
+        a.accounts.set_phone_for_test();
+        a.accounts.use_fs_for_test(fs, l);
+        a.accounts.refresh_accounts(&ctx);
         wait_idle(&mut h);
         h.run_steps(3);
         let rect = |h: &AppHarness, label: &str| {
@@ -884,9 +884,9 @@ fn no_root_note_wraps_at_360() {
     let mut h = harness("acct-no-root-360", vec2(360.0, 800.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.refresh_accounts(&ctx);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     h.run_steps(3);
     for label in [NO_ROOT_NOTE, "Check again"] {
@@ -904,8 +904,8 @@ fn desktop_never_shows_no_root_note() {
     let mut h = harness("acct-no-root-desktop", vec2(915.0, 412.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.use_fs_for_test(fs, l);
-    a.sync.refresh_accounts(&ctx);
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     assert!(!shown(&h, NO_ROOT_NOTE));
     assert!(h.query_by_label("Check again").is_none());
@@ -984,8 +984,8 @@ fn desktop_refusal_has_no_force_close() {
     let mut h = harness("acct-force-desktop", vec2(1000.0, 900.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.use_fs_only_for_test(fs.clone());
-    a.sync.refresh_accounts(&ctx);
+    a.accounts.use_fs_only_for_test(fs.clone());
+    a.accounts.refresh_accounts(&ctx);
     wait_idle(&mut h);
     ask_delete(&mut h, "Test Main · PC");
     press_role(&mut h, Role::CheckBox, TICK);
@@ -1007,7 +1007,7 @@ fn other_u0() -> AccountId {
 
 /// Line texts of the newest run in Results.
 fn newest_run(h: &AppHarness) -> Vec<String> {
-    app(h).sync.run_lines_for_test(0)
+    app(h).accounts.run_lines_for_test(0)
 }
 
 #[test]
@@ -1364,7 +1364,7 @@ fn session_edited_during_restore_is_not_reloaded() {
     let a = h.state_mut().as_mut().unwrap();
     let revision = a.ws.as_ref().unwrap().session.revision();
     a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    a.sync.finish_restore_for_test(main.clone(), osrs_sync::Report::default(), reloaded, revision);
+    a.accounts.finish_restore_for_test(main.clone(), osrs_sync::Report::default(), reloaded, revision);
     wait_idle(&mut h);
     let note = "Test Main · Personal: your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
     assert_eq!(newest_run(&h), [note]);
@@ -1691,7 +1691,7 @@ fn removed_account_can_be_deleted() {
     // A removed account with nothing left but its line: Delete takes the line out.
     osrs_sync::removed::write(&*fs, &l, &std::collections::BTreeSet::from([main.clone(), AccountId::fixture(Place::U10)])).unwrap();
     let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().sync.refresh_status(&ctx);
+    h.state_mut().as_mut().unwrap().accounts.refresh_status(&ctx);
     wait_idle(&mut h);
     h.run_steps(2);
     ask_delete_removed(&mut h, "Test Main · Personal");
@@ -1767,7 +1767,7 @@ fn save_keeps_edits_made_meanwhile_on_another_screen() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.screen = Screen::Ground;
-    a.sync.save_for_test(&ctx, &a.ws);
+    a.accounts.save_for_test(&ctx, &a.ws);
     hide_in_session(&mut h, "Meanwhile");
     wait_idle(&mut h);
     assert_eq!(app(&h).screen, Screen::Ground, "taken in on the Ground screen");
@@ -1777,7 +1777,7 @@ fn save_keeps_edits_made_meanwhile_on_another_screen() {
     assert!(newest_run(&h).iter().any(|t| t == EDITED_WHILE_SAVING), "{:?}", newest_run(&h));
     // Saving again writes it.
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.save_for_test(&ctx, &a.ws);
+    a.accounts.save_for_test(&ctx, &a.ws);
     wait_idle(&mut h);
     let copy = Prefs::parse(&main_copy(&fs, &l)).unwrap();
     assert!(copy.hidden_ground_items().iter().any(|n| n == "Meanwhile"));
@@ -1794,7 +1794,7 @@ fn open_keeps_edits_made_meanwhile() {
     open_copy_folder(&mut h, &l, &main);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.open_for_test(&ctx, &a.ws, SaveTarget::Game(main.clone()), l.clone());
+    a.accounts.open_for_test(&ctx, &a.ws, SaveTarget::Game(main.clone()), l.clone());
     hide_in_session(&mut h, "Meanwhile");
     wait_idle(&mut h);
     assert!(source(&h).is_current_of(&l, &main), "still the copy");
@@ -1881,16 +1881,16 @@ fn choosing_current_as_the_sync_folder_uses_its_parent() {
     assert!(h.query_by_role_and_label(Role::Button, "Choose…").is_some(), "chosen in Settings");
     let sync = PathBuf::from("osrs-sync-test").join("sync");
     let picked = sync.join("current");
-    h.state_mut().as_mut().unwrap().sync.pick_sync_dir_for_test(picked.clone());
+    h.state_mut().as_mut().unwrap().accounts.pick_sync_dir_for_test(picked.clone());
     press_label(&mut h, "Choose…");
     h.run_steps(2);
-    assert_eq!(app(&h).sync.sync_dir_for_test(), Some(sync.as_path()));
+    assert_eq!(app(&h).accounts.sync_dir_for_test(), Some(sync.as_path()));
     let note = format!("Using {}: {} is inside the sync folder.", sync.display(), picked.display());
     assert!(shown(&h, &note), "the note is shown");
     wait_idle(&mut h);
     assert!(shown(&h, &note), "the note survives the pick's own refresh");
     let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().sync.refresh_accounts(&ctx);
+    h.state_mut().as_mut().unwrap().accounts.refresh_accounts(&ctx);
     h.run_steps(2);
     assert!(!shown(&h, &note), "the note goes when a job starts");
 }

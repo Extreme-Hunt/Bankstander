@@ -153,9 +153,9 @@ fn restart_from(
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs.clone(), l.clone());
-    a.sync.set_last_account_for_test(last);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs.clone(), l.clone());
+    a.accounts.set_last_account_for_test(last);
     a.begin(&ctx, None);
     wait_idle(&mut h);
     (h, fs, l, d)
@@ -190,10 +190,10 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
 #[test]
 fn restoring_a_draft_remembers_its_account() {
     let (mut h, _fs, _l, _d) = restart_with_draft("draft-last-account", |_, _| {});
-    assert_eq!(app(&h).sync.last_account(), None, "none remembered before");
+    assert_eq!(app(&h).accounts.last_account(), None, "none remembered before");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
-    assert_eq!(app(&h).sync.last_account(), Some(&AccountId::fixture(Place::U0)));
+    assert_eq!(app(&h).accounts.last_account(), Some(&AccountId::fixture(Place::U0)));
 }
 
 #[test]
@@ -256,8 +256,8 @@ fn a_damaged_draft_is_ignored_at_start() {
     std::fs::write(&file, b"not a draft").unwrap();
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.sync.set_phone_for_test();
-    a.sync.use_fs_for_test(fs, l);
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
     a.begin(&ctx, None);
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("Restore unsaved edits").is_none());
@@ -294,7 +294,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), UNKNOWN, "never written");
-    let lines = app(&h).sync.run_lines_for_test(0);
+    let lines = app(&h).accounts.run_lines_for_test(0);
     assert!(lines.iter().any(|x| x.starts_with("Left as is (not understood): preferences2.dat")), "{lines:?}");
     assert!(lines.iter().any(|x| x.starts_with("edited entryswaps.dat -> current/")), "{lines:?}");
 }
@@ -324,7 +324,7 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
         // The same source asked for again (as a draft or its card can).
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.sync.request_open(&ctx, &a.ws, main_source(), l.clone());
+        a.accounts.request_open(&ctx, &a.ws, main_source(), l.clone());
         h.run_steps(2);
         press_last(&mut h, "Discard and open");
         wait_idle(&mut h);
