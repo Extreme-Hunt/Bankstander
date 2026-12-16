@@ -1273,7 +1273,8 @@ pub(crate) mod tests {
     }
 
     /// Q4: a source preferences2.dat that can't be parsed stops the whole target before
-    /// any write, swap files included (here: an unknown file version).
+    /// any write, swap files included (here: an unknown file version that doesn't read
+    /// cleanly with the known layout).
     #[test]
     fn push_from_other_account_is_all_or_nothing_on_unknown_prefs() {
         let (fs, l) = seeded();
@@ -1281,12 +1282,29 @@ pub(crate) mod tests {
         // An unknown version is not damage (it moves as is), but it has no name to keep.
         let mut p = bytes("cur", &b(), FileKind::Preferences2);
         p[0] = 6;
+        p.extend_from_slice(&[0, 1]);
         fs.put(&cur_file(&l, &b(), FileKind::Preferences2), &p);
         let before = game_and_backups(&fs, &l, &a());
         let rep = push(&fs, &l, &PushSource::From(b()), &[a()], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert!(fail_texts(&rep)[0].contains("nothing copied") && fail_texts(&rep)[0].contains(&a().key()));
         assert_eq!(game_and_backups(&fs, &l, &a()), before, "neither swap file is written");
+    }
+
+    /// A source preferences2.dat in another version that reads cleanly moves to another
+    /// account with that account's name, in its own version.
+    #[test]
+    fn push_from_other_account_moves_a_clean_unknown_version() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let mut p = bytes("cur", &b(), FileKind::Preferences2);
+        p[0] = 6;
+        fs.put(&cur_file(&l, &b(), FileKind::Preferences2), &p);
+        let rep = push(&fs, &l, &PushSource::From(b()), &[a()], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let got = fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap();
+        assert_eq!(got, with_name_of(&p, Some(&bytes("game", &a(), FileKind::Preferences2))).unwrap());
+        assert_eq!(got[0], 6);
     }
 
     #[test]

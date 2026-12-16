@@ -112,9 +112,19 @@ pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
 }
 
 /// The account's name from its `preferences2.dat` bytes (key `0x0234`), trimmed, with
-/// the game's non-breaking spaces as plain spaces. `None` if missing or blank.
+/// the game's non-breaking spaces as plain spaces. `None` if missing or blank. A file in
+/// another version is read whole, and only if it reads cleanly (see
+/// `Prefs::parse_any_version`).
 pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
-    let s = osrs_formats::Prefs::read_str(prefs_bytes, NAME_KEY)?;
+    use osrs_formats::Prefs;
+    let s = if Prefs::version_of(prefs_bytes) == Some(Prefs::VERSION) {
+        Prefs::read_str(prefs_bytes, NAME_KEY)?
+    } else {
+        match Prefs::parse_any_version(prefs_bytes).ok()?.get(NAME_KEY)? {
+            osrs_formats::Value::Str(s) => s.clone(),
+            _ => return None,
+        }
+    };
     let s = s.replace('\u{a0}', " ");
     let s = s.trim();
     (!s.is_empty()).then(|| s.to_string())
@@ -124,12 +134,13 @@ pub fn account_name(prefs_bytes: &[u8]) -> Option<String> {
 /// in `target_prefs`, mirroring the target's name record: copied byte for byte when it
 /// has one, left out when it parses without one, empty when the target has no file.
 /// Fails if `src` or the target can't be parsed, so a half-changed file is never
-/// produced and an unreadable name is never blanked.
+/// produced and an unreadable name is never blanked. Either may be in another version
+/// that reads cleanly (see `Prefs::parse_any_version`); the result keeps `src`'s.
 pub fn with_name_of(src: &[u8], target_prefs: Option<&[u8]>) -> Result<Vec<u8>, osrs_formats::FormatError> {
-    let mut p = osrs_formats::Prefs::parse(src)?;
+    let mut p = osrs_formats::Prefs::parse_any_version(src)?;
     match target_prefs {
         None => p.set(NAME_KEY, osrs_formats::Value::Str(String::new())),
-        Some(t) => match osrs_formats::Prefs::parse(t)?.get(NAME_KEY) {
+        Some(t) => match osrs_formats::Prefs::parse_any_version(t)?.get(NAME_KEY) {
             Some(v) => p.set(NAME_KEY, v.clone()),
             None => {
                 p.remove(NAME_KEY);
@@ -237,6 +248,43 @@ pub(crate) mod tests {
         target.remove(NAME_KEY);
         let out = with_name_of(PREFS_U0, Some(&target.to_bytes().unwrap())).unwrap();
         assert!(osrs_formats::Prefs::parse(&out).unwrap().get(NAME_KEY).is_none());
+    }
+
+    /// `b` as version 6: the same layout, another version byte.
+    fn v6(b: &[u8]) -> Vec<u8> {
+        let mut b = b.to_vec();
+        b[0] = 6;
+        b
+    }
+
+    /// The name record of `b`, read whatever its version.
+    fn name_in(b: &[u8]) -> Option<osrs_formats::Value> {
+        osrs_formats::Prefs::parse_any_version(b).unwrap().get(NAME_KEY).cloned()
+    }
+
+    /// A file in another version that reads cleanly (see `Prefs::parse_any_version`) takes
+    /// the target's name and keeps its own version, on either side; one that doesn't read
+    /// cleanly is refused, on either side.
+    #[test]
+    fn with_name_of_reads_a_clean_unknown_version() {
+        let out = with_name_of(&v6(PREFS_U0), Some(PREFS_U10)).unwrap();
+        assert_eq!((out[0], name_in(&out)), (6, Some(osrs_formats::Value::Str("Test Alt".into()))));
+        let out = with_name_of(PREFS_U0, Some(&v6(PREFS_U10))).unwrap();
+        assert_eq!((out[0], name_in(&out)), (5, Some(osrs_formats::Value::Str("Test Alt".into()))));
+        let mut bad = v6(PREFS_U10);
+        bad.extend_from_slice(&[0, 1]);
+        assert!(with_name_of(PREFS_U0, Some(&bad)).is_err());
+        assert!(with_name_of(&bad, Some(PREFS_U10)).is_err());
+    }
+
+    /// An account's name is read from a file in another version that reads cleanly; not
+    /// from one that doesn't.
+    #[test]
+    fn account_name_of_a_clean_unknown_version() {
+        assert_eq!(account_name(&v6(PREFS_U0)).as_deref(), Some("Test Main"));
+        let mut bad = v6(PREFS_U0);
+        bad.push(0);
+        assert_eq!(account_name(&bad), None);
     }
 
     #[test]
