@@ -279,7 +279,7 @@ fn item_tooltip_title_uses_sans() {
 use eframe::egui::epaint::RectShape;
 
 /// The last frame's painted rects.
-fn rects<S>(h: &Harness<'_, S>) -> Vec<RectShape> {
+pub(super) fn rects<S>(h: &Harness<'_, S>) -> Vec<RectShape> {
     fn walk(s: &Shape, out: &mut Vec<RectShape>) {
         match s {
             Shape::Rect(r) => out.push(r.clone()),
@@ -690,5 +690,27 @@ fn segmented_ring_not_overpainted() {
         let all = rects(&h);
         let ring = all.iter().rposition(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD).expect("a ring");
         assert_eq!(ring, all.len() - 1, "{case}: the ring is painted last, over the cells");
+    }
+}
+
+/// On a 360 pt phone a long account name is cut with "..." and the arrow stays, the chip
+/// stopping short of Undo.
+#[test]
+fn long_account_keeps_its_arrow_at_360() {
+    let _phone = widgets::phone_touch_for_test();
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            ui.scope(|ui| {
+                ui.set_max_width(360.0 - 16.0);
+                crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: "A very long account name, Personal copy two", changes: 3, blocker: None, undo: true, busy: false });
+            });
+        });
+        h.run_steps(2);
+        let t = texts(&h, |t| t.contains('\u{23f7}'));
+        assert_eq!(t.len(), 1, "{case}: the chip's text");
+        let (text, right) = (t[0].galley.text().to_owned(), t[0].pos.x + t[0].galley.size().x);
+        assert!(text.ends_with(" \u{23f7}") && text.contains('\u{2026}'), "{case}: cut name, arrow kept: {text:?}");
+        let undo = h.get_by_role_and_label(egui::accesskit::Role::Button, "Undo").rect();
+        assert!(right <= undo.left() + 0.5, "{case}: the chip stops short of Undo: {right} vs {}", undo.left());
     }
 }

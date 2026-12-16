@@ -32,6 +32,12 @@ pub(crate) struct Bar<'a> {
     pub busy: bool,
 }
 
+/// Whether `name` is a [`change_count`] (the pill's accessible name).
+#[cfg(test)]
+pub(crate) fn is_change_count(name: &str) -> bool {
+    name.strip_prefix("• ").and_then(|w| w.split_once(' ')).and_then(|(n, _)| n.parse::<usize>().ok()).is_some_and(|n| change_count(n) == name)
+}
+
 /// "• 1 change", "• 3 changes".
 pub(crate) fn change_count(n: usize) -> String {
     format!("• {}", change_words(n))
@@ -60,8 +66,11 @@ pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'sta
 
 /// The account chip's text: the account and a down arrow.
 fn chip_text(account: &str) -> String {
-    format!("{account} ⏷")
+    format!("{account}{ARROW}")
 }
+
+/// What follows the account on the chip.
+const ARROW: &str = " ⏷";
 
 /// The session bar's unsaved pill: the [`unsaved_pill`] look, painted [`theme::CONTROL_S`]
 /// tall in a touch-sized slot, read out as [`change_count`].
@@ -92,13 +101,19 @@ pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
 /// touch-sized slot (a hover fill, a focus ring). Read out as `account`.
 fn account_chip(ui: &mut egui::Ui, account: &str, ink: egui::Color32) -> egui::Response {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let job = egui::text::LayoutJob::simple_singleline(chip_text(account), font, ink);
-    let room = (ui.available_width() - 2.0 * theme::SPACE_S).max(0.0);
-    let (g, _) = widgets::one_row(ui, job, room);
+    // Only the name is cut: the arrow says the chip opens something, so it stays.
+    let arrow = egui::text::TextFormat::simple(font.clone(), ink);
+    let arrow_w = ui.painter().layout_no_wrap(ARROW.to_owned(), font.clone(), ink).size().x;
+    let room = (ui.available_width() - 2.0 * theme::SPACE_S - arrow_w).max(0.0);
+    let (name, _) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(account.to_owned(), font, ink), room);
+    let mut job = (*name.job).clone();
+    job.wrap = egui::text::TextWrapping::no_max_width();
+    job.append(ARROW, 0.0, arrow);
+    let g = ui.painter().layout_job(job);
     let visual = vec2(g.size().x + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, g.size().y));
     let (rect, resp) = widgets::touch_slot(ui, visual, egui::Sense::click());
     // Read by its account, not its arrow.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), account));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, account));
     if ui.is_rect_visible(rect) {
         if resp.hovered() && ui.is_enabled() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);

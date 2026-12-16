@@ -1609,6 +1609,11 @@ fn session_bar_is_one_compact_row() {
         assert!(r.height() >= 48.0 - 0.5, "{n} hit slot {r:?}");
         assert!((r.center().y - rects[0].center().y).abs() < 1.0, "{n} shares the row: {rects:?}");
     }
+    for (i, a) in rects.iter().enumerate() {
+        for (j, b) in rects.iter().enumerate().skip(i + 1) {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{} and {} overlap: {a:?} {b:?}", names[i], names[j]);
+        }
+    }
     let painted = crate::ui::widgets::painted_for_test(&h.ctx);
     let tall = |n: &str| painted.iter().find(|(p, _)| p == n).unwrap_or_else(|| panic!("{n} painted: {painted:?}")).1.height();
     assert!((tall("• 3 changes") - 28.0).abs() < 0.5, "pill {}", tall("• 3 changes"));
@@ -1642,4 +1647,18 @@ fn account_chip_has_no_frame() {
         .filter(|r| r.stroke.width > 0.0 && r.stroke.color != egui::Color32::TRANSPARENT && chip.contains_rect(egui::Rect::from_min_max(r.rect.min, r.rect.max).shrink(0.5)))
         .collect();
     assert!(framed.is_empty(), "no stroked rect inside the chip's slot: {framed:?}");
+}
+
+/// A focused account chip is ringed in gold around its painted box, not its larger slot.
+#[test]
+fn account_chip_focus_ring_hugs_its_text() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = compact_bar("bar-chip-focus");
+    h.remove_cursor();
+    h.get_by_role_and_label(Role::Button, "Test Main · Personal").focus();
+    h.run_steps(2);
+    let chip = button_rect(&h, "Test Main · Personal");
+    let ring: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.stroke.color == crate::ui::theme::GOLD && r.stroke.width == 2.0 && chip.contains_rect(r.rect)).collect();
+    assert_eq!(ring.len(), 1, "one gold ring inside the chip's slot");
+    assert!(ring[0].rect.height() < chip.height() - 8.0, "it hugs the painted box: {:?} in {chip:?}", ring[0].rect);
 }

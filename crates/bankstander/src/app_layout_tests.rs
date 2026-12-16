@@ -534,7 +534,7 @@ fn painted_sizes(h: &AppHarness, scene: &str) -> (Vec<String>, Vec<String>) {
         };
         let ok = if icon_button(&name) {
             near(v.width(), theme::CONTROL_M) && near(v.height(), theme::CONTROL_M)
-        } else if stateful || name.starts_with("• ") {
+        } else if stateful || crate::ui::session_bar::is_change_count(&name) {
             near(v.height(), theme::CONTROL_S)
         } else {
             near(v.height(), theme::CONTROL_L)
