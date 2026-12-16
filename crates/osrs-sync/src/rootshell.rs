@@ -103,12 +103,14 @@ pub fn init_line(tmp_base: &str, marker: &str) -> String {
 /// touches the folder, so a long job's folder never looks stale to another shell. The
 /// script goes in quoted whole, through `eval` in a subshell: an `exit` in it ends only
 /// the subshell, and a script that doesn't parse fails as one command. Stdin from
-/// `/dev/null` keeps it from reading the commands that follow.
+/// `/dev/null` keeps it from reading the commands that follow. The header's two sizes come
+/// from one `stat` (one process per command fewer than a `wc` each; on the phone each
+/// process costs a few milliseconds).
 pub fn command_line(script: &str, marker: &str) -> String {
     format!(
         "{{ [ -L \"$__osrs_d\" ] || [ ! -d \"$__osrs_d\" ]; }} && {{ echo 'the root shell folder was replaced; stopping' >&2; exit 1; }}; \
          touch -- \"$__osrs_d\" 2>/dev/null; ( eval {} ) </dev/null >\"$__osrs_d/o\" 2>\"$__osrs_d/e\"; __osrs_c=$?; \
-         printf '\\n%s %s %s %s\\n' {marker} \"$__osrs_c\" \"$(wc -c <\"$__osrs_d/o\")\" \"$(wc -c <\"$__osrs_d/e\")\"; \
+         printf '\\n%s %s %s %s\\n' {marker} \"$__osrs_c\" $(stat -c %s -- \"$__osrs_d/o\" \"$__osrs_d/e\"); \
          cat -- \"$__osrs_d/o\" \"$__osrs_d/e\"\n",
         sh_quote(script)
     )
@@ -729,6 +731,16 @@ mod tests {
         assert!(init.starts_with("find '/data/a b' -maxdepth 1 -name 'osrs-sh.*' -type d -mmin +10 -exec rm -rf -- {} + 2>/dev/null; "), "{init}");
         assert!(init.contains(&format!("__osrs_d=$(mktemp -d '/data/a b'/osrs-sh.XXXXXX) || {{ printf '\\n%s\\n' {M}_INIT_FAILED; exit 1; }}; ")), "{init}");
         assert!(init.ends_with(&format!("EXIT; printf '\\n%s\\n' {M}_READY\n")), "{init}");
+    }
+
+    /// The frame costs as few processes as it can: the sizes of both output files come from
+    /// one `stat`, not a command substitution and a `wc` each.
+    #[test]
+    fn the_frame_sizes_both_files_with_one_command() {
+        let line = command_line("true", M);
+        assert!(!line.contains("wc -c"), "{line}");
+        assert_eq!(line.matches("$(").count(), 1, "{line}");
+        assert!(line.contains(r#"$(stat -c %s -- "$__osrs_d/o" "$__osrs_d/e")"#), "{line}");
     }
 
     /// Many commands go through one shell, each with its own exit code, stdout and
