@@ -326,6 +326,20 @@ pub(crate) mod tests {
         assert!(delete_plan(&fs, &l, &ghost, true).unwrap().is_empty());
     }
 
+    /// Through the job's memory (`CachedFs`, as in the app), a folder that is still there
+    /// after its removal "worked" is reported, not taken for deleted.
+    #[test]
+    fn delete_through_cached_fs_reports_a_folder_still_there() {
+        let (fs, l) = seeded_for_delete();
+        let dir = l.current_copies(&a());
+        fs.keep_dirs_on_remove(&norm(&dir));
+        let cached = crate::cache::CachedFs::new(fs);
+        let rep = delete_account(&cached, &l, &a(), DeleteParts { game: false, copy: true, backups: false }).unwrap();
+        assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
+        assert!(fail_texts(&rep).iter().any(|t| t.contains("it is still there")), "{:#?}", rep.lines);
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Deleted { .. }))), "{:#?}", rep.lines);
+    }
+
     #[test]
     fn delete_removes_game_folder_and_copy_keeps_backups() {
         let (fs, l) = seeded_for_delete();

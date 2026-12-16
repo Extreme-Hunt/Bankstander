@@ -390,6 +390,12 @@ mod mem {
         vanish_on_read: Vec<String>,
         /// What `info` says a file was last modified (see `MemFs::set_modified`).
         modified: BTreeMap<String, std::time::SystemTime>,
+        /// The game starts once this many more writes went through (see
+        /// `MemFs::set_running_after_writes`).
+        running_after_writes: Option<usize>,
+        /// Folders under these stay when removed, although the removal says it worked
+        /// (see `MemFs::keep_dirs_on_remove`).
+        keep_on_remove: Vec<String>,
     }
 
     /// In-memory `Fs` for tests. Paths are normalised to `/` separators.
@@ -491,6 +497,16 @@ mod mem {
         pub fn set_modified(&self, p: &str, t: std::time::SystemTime) {
             self.state.lock().unwrap().modified.insert(norm(p), t);
         }
+        /// Makes the game start (`game_running` says yes) once `n` more writes went
+        /// through: the user starts it during a run.
+        pub fn set_running_after_writes(&self, n: usize) {
+            self.state.lock().unwrap().running_after_writes = Some(n);
+        }
+        /// Makes `remove_dir_all` of a folder under `prefix` say it worked and leave
+        /// everything there (something made it again at once).
+        pub fn keep_dirs_on_remove(&self, prefix: &str) {
+            self.state.lock().unwrap().keep_on_remove.push(norm(prefix));
+        }
         /// Deletes the file `p`, if there (a test's own change, not through `Fs`).
         pub fn remove(&self, p: &str) {
             self.state.lock().unwrap().files.remove(&norm(p));
@@ -527,6 +543,11 @@ mod mem {
                 }
             }
             st.files.insert(p, data.to_vec());
+            if let Some(n) = st.running_after_writes {
+                let n = n.saturating_sub(1);
+                st.running_after_writes = (n > 0).then_some(n);
+                st.running |= n == 0;
+            }
             Ok(())
         }
         fn info(&self, p: &Path) -> io::Result<Option<FileInfo>> {
@@ -627,6 +648,9 @@ mod mem {
             }
             if !st.dirs.contains(&p) {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            if under(&st.keep_on_remove, &p) {
+                return Ok(());
             }
             let gone = |c: &String| under(std::slice::from_ref(&p), c);
             st.files.retain(|c, _| !gone(c));

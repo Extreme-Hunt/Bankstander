@@ -326,11 +326,9 @@ impl<F: Fs> Fs for CachedFs<F> {
 
     fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
         let r = self.inner.remove_dir_all(p);
-        let mut m = self.memo();
-        match &r {
-            Ok(()) => m.removed(p),
-            Err(_) => m.forget(p),
-        }
+        // Forgotten, not taken as gone, either way: "is it gone?" after a removal asks the
+        // inner `Fs` (something may have made the folder again at once).
+        self.memo().forget(p);
         r
     }
 
