@@ -52,10 +52,10 @@ pub fn install_panic_hook() {
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result<()> {
     let start = std::env::args_os().nth(1).map(std::path::PathBuf::from);
-    let cache = std::env::var_os("LOCALAPPDATA")
-        .map(|d| std::path::PathBuf::from(d).join("bankstander").join("cache"))
+    let cache = data_root(std::env::consts::OS, |k| std::env::var_os(k))
+        .map(|d| d.join("bankstander").join("cache"))
         .unwrap_or_else(|| std::env::temp_dir().join("bankstander"));
-    // The log goes beside the drafts folder: %LOCALAPPDATA%\bankstander\log.txt.
+    // The log goes beside the drafts folder: <data folder>/bankstander/log.txt.
     if let Some(base) = drafts::dir_for(&cache).parent() {
         file_log::install(base);
     }
@@ -65,6 +65,56 @@ pub fn run_desktop() -> eframe::Result<()> {
         native_options(),
         Box::new(move |cc| Ok(Box::new(App::new(cc, cache, start)))),
     )
+}
+
+/// The folder the app's own `bankstander` folder (cache, drafts, log) goes in, for the OS
+/// named as in `std::env::consts::OS`; `env` reads an environment variable. Windows:
+/// `%LOCALAPPDATA%`. macOS: `~/Library/Application Support`. Elsewhere: `$XDG_DATA_HOME`
+/// (when rooted, as the XDG spec has it) or else `~/.local/share`. `None` when the
+/// variables it needs are missing (the caller falls back to the temp folder).
+#[cfg(not(target_os = "android"))]
+fn data_root(os: &str, env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    use std::path::PathBuf;
+    let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = || var("HOME");
+    match os {
+        "windows" => var("LOCALAPPDATA"),
+        "macos" => home().map(|h| h.join("Library").join("Application Support")),
+        _ => var("XDG_DATA_HOME").filter(|d| d.has_root()).or_else(|| home().map(|h| h.join(".local").join("share"))),
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod data_root_tests {
+    use super::data_root;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn with<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| OsString::from(v))
+    }
+
+    #[test]
+    fn linux_uses_xdg_data_home_else_the_local_share_folder() {
+        assert_eq!(data_root("linux", with(&[("XDG_DATA_HOME", "/x/data"), ("HOME", "/home/me")])), Some(PathBuf::from("/x/data")));
+        assert_eq!(data_root("linux", with(&[("HOME", "/home/me")])), Some(PathBuf::from("/home/me/.local/share")));
+        // An empty or relative XDG_DATA_HOME is ignored, as the spec says.
+        assert_eq!(data_root("linux", with(&[("XDG_DATA_HOME", ""), ("HOME", "/home/me")])), Some(PathBuf::from("/home/me/.local/share")));
+        assert_eq!(data_root("linux", with(&[("XDG_DATA_HOME", "rel"), ("HOME", "/home/me")])), Some(PathBuf::from("/home/me/.local/share")));
+        assert_eq!(data_root("linux", with(&[])), None);
+    }
+
+    #[test]
+    fn macos_uses_application_support() {
+        assert_eq!(data_root("macos", with(&[("HOME", "/Users/me")])), Some(PathBuf::from("/Users/me/Library/Application Support")));
+        assert_eq!(data_root("macos", with(&[])), None);
+    }
+
+    #[test]
+    fn windows_keeps_localappdata() {
+        assert_eq!(data_root("windows", with(&[("LOCALAPPDATA", r"C:\L"), ("HOME", "/h")])), Some(PathBuf::from(r"C:\L")));
+        assert_eq!(data_root("windows", with(&[("HOME", "/h")])), None);
+    }
 }
 
 /// The desktop window: opens at 1000x720; never narrower than the smallest phone (360)

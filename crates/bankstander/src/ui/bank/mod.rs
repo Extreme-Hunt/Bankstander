@@ -910,7 +910,7 @@ mod tests {
     /// Frame time of the bank screen with one tag of 5000 items (run with
     /// `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
     #[test]
-    #[ignore]
+    #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_bank_grid_5000_items() {
         use crate::bank_state::GRID_COLS;
         let mut s = session();

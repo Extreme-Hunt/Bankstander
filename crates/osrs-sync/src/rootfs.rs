@@ -1080,7 +1080,7 @@ mod tests {
     /// Runs the scripts in a real POSIX `sh` (`/tmp` must exist; on Windows, Git Bash).
     /// Ignored by default: it needs a shell. `cargo test -p osrs-sync -- --ignored sh_`.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_scripts_behave() {
         let sh = |script: &str| {
             let out = std::process::Command::new("sh").arg("-c").arg(script).output().expect("sh");
@@ -1475,7 +1475,7 @@ mod tests {
     /// own, an `exit` in a script ends only that command, and a hang kills the session.
     /// Ignored by default: it needs a shell. `cargo test -p osrs-sync -- --ignored sh_`.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_session_behaves() {
         let (launch, shells) = sh_shells();
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
@@ -1544,7 +1544,7 @@ mod tests {
     /// A real shell that ignores its stdin: the job falls back to one `sh -c` per command,
     /// and files still round-trip. Ignored by default: it needs a shell.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_deaf_shell_falls_back() {
         let (launch, started) = sh_launcher(true);
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
@@ -1635,7 +1635,7 @@ mod tests {
     /// u0, 2 on u10), before (one per call) and now (one per job), through real `sh`
     /// shells. Prints the numbers for the report. Ignored by default: it needs a shell.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_su_spawn_counts() {
         use crate::layout::{AccountId, FileKind, Layout, Place};
         const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
@@ -1987,7 +1987,7 @@ mod tests {
     /// folder; missing is `NotFound`, a file is an error. Ignored by default: it needs a
     /// shell. `cargo test -p osrs-sync -- --ignored sh_`.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_list_entries_behaves() {
         let run = |shell: &str, script: &str| {
             let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
@@ -2065,7 +2065,7 @@ mod tests {
     /// default "keep forever") list well within a few seconds, under `sh` and `dash`.
     /// The script has no per-file shell loop. Ignored by default: it needs a shell.
     #[test]
-    #[ignore]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_list_entries_is_linear() {
         let s = list_entries_script(Path::new("/a/b"));
         assert!(!s.contains("\"$@\" \"$f\"") && !s.contains("for f in"), "{s}");

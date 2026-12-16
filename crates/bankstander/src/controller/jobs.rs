@@ -330,13 +330,12 @@ pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
 /// (`pull_account`), and only if that went through, pushed to `to` (the PC client's
 /// accounts for a PC source). One report for both steps; a refusal or a failure of the
 /// first stops it there.
-pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp) -> Result<Report, Refused> {
+pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<chrono::Utc>) -> Result<Report, Refused> {
     let SyncOp::Copy { from, to } = op;
     // Without root the steps say so themselves.
     if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
         return Err(Refused::GameRunning);
     }
-    let at = now();
     let mut rep = osrs_sync::pull_account(fs, l, &from, at)?;
     if rep.op_failures() > 0 {
         return Ok(rep);

@@ -53,8 +53,9 @@ impl Controller {
                 // A copy writes the source's copy and the targets' game folders: the open
                 // session's files may be among them.
                 let open = OpenAtStart::of(ws);
+                let clock = self.clock.clone();
                 self.start(label, move |fs| {
-                    let result = sync_op(fs, &l, op).map_err(Refusal::from);
+                    let result = sync_op(fs, &l, op, clock.now()).map_err(Refusal::from);
                     let reread = open.and_then(|o| o.after(fs, &result));
                     Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n }
                 });
@@ -216,8 +217,9 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         // The name may come from the restored preferences2.dat.
         self.names_next = true;
+        let clock = self.clock.clone();
         self.start("Restoring…", move |fs| {
-            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, now()).map_err(Refusal::from);
+            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, clock.now()).map_err(Refusal::from);
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);

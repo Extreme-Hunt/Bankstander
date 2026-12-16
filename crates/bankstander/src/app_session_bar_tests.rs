@@ -264,7 +264,7 @@ fn restore_rows(h: &AppHarness) -> Vec<String> {
     h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).collect()
 }
 
-/// Two saves a second apart (so each has its own backup time), then the Backups list.
+/// Two saves in different seconds (so each has its own backup time), then the Backups list.
 fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>) {
     let (fs, l) = accounts_fs();
     // No copies yet: the first save makes the copy of the kind it writes, and nothing else.
@@ -272,7 +272,7 @@ fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>
     open_main_game(&mut h);
     let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
     edit_and_save(&mut h);
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    app(&h).ctl.next_second_for_test();
     edit_and_save(&mut h);
     // The saves' toasts (with their own Restore buttons) fade.
     h.run_steps(50);
@@ -459,8 +459,9 @@ fn toasts_hidden_under_a_dialog() {
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "with its button");
 }
 
-fn wait_a_second() {
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+/// The next operation gets a second of its own (its backups a new name), without waiting.
+fn wait_a_second(h: &AppHarness) {
+    app(h).ctl.next_second_for_test();
 }
 
 /// Opens the main account's Backups list and returns its rows' times, newest first.
@@ -491,11 +492,11 @@ fn backups_list_has_one_row_per_distinct_state() {
     let original = fs.get(&game).unwrap();
     // Copying from Test Main makes its copy first.
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
-    wait_a_second();
+    wait_a_second(&h);
     // The game changes outside the app; the next copy backs up the copy (round 1).
     fs.put(&game, SWAPS_ALT);
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
-    wait_a_second();
+    wait_a_second(&h);
     // A save backs up the game's file and the copy's, which now match.
     open_main_game(&mut h);
     edit_and_save(&mut h);
@@ -506,15 +507,15 @@ fn backups_list_has_one_row_per_distinct_state() {
     assert_eq!(times.len(), 2, "the copy's and the save's: {times:?}");
     assert!(!times.iter().any(|t| t.contains('(')), "no round marks: {times:?}");
     // The oldest holds what the copy had before the second copy: the original.
-    wait_a_second();
+    wait_a_second(&h);
     restore_time(&mut h, &times[1]);
     assert_eq!(fs.get(&game).unwrap(), original, "the copy's backup is in the game");
-    wait_a_second();
+    wait_a_second(&h);
     // The restore backed up the game and the copy as they were: that state is one row.
     let times = backup_times(&mut h);
     assert_eq!(times.len(), 3, "the restore adds one row: {times:?}");
     // ...and restoring it undoes the restore.
-    wait_a_second();
+    wait_a_second(&h);
     press_label(&mut h, &format!("Restore from {}", times[0]));
     h.run_steps(3);
     press_last(&mut h, "Restore");

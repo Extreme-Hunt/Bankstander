@@ -582,7 +582,7 @@ mod tests {
     /// Time of one search over the real item list when this machine has one, else 16k
     /// made-up items (run with `cargo test --release -p osrs-items bench_ -- --ignored --nocapture`).
     #[test]
-    #[ignore]
+    #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_search() {
         let real = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("bankstander/cache/items.json"));
         let db = real.and_then(|p| load_cache(&p).ok()).unwrap_or_else(|| {

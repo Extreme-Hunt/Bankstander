@@ -36,6 +36,12 @@ impl Controller {
         self.set_job("Vanishing…", rx);
     }
 
+    /// Moves the operations' clock two seconds on: the next backups get a second of their
+    /// own, with no waiting.
+    pub(crate) fn next_second_for_test(&self) {
+        self.clock.advance(2);
+    }
+
     /// Starts a job that runs until the returned handle is dropped.
     pub(crate) fn start_held_job_for_test(&mut self) -> Box<dyn std::any::Any> {
         let (tx, rx) = std::sync::mpsc::channel();

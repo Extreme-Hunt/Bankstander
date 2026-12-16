@@ -1748,7 +1748,7 @@ Zaff,Trade,Talk-to
     /// Frame time of the swaps view with 2000 lines (run with
     /// `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
     #[test]
-    #[ignore]
+    #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_swaps_frame_2000_lines() {
         let lines = (0..2000).map(|n| SwapLine { name: format!("Item {n:04}"), options: vec!["Use".into(), "-Drop".into(), "Eat".into()] }).collect();
         let bytes = SwapFile { header: "1".into(), lines }.to_bytes().unwrap();

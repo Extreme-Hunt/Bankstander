@@ -868,6 +868,61 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Renaming onto a read-only file fails on Windows: the error comes back, the old file
+    /// is whole, and no temporary file is left.
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_onto_a_read_only_file_fails_cleanly() {
+        let dir = scratch("readonly");
+        let f = dir.join("preferences2.dat");
+        std::fs::write(&f, b"old bytes").unwrap();
+        let mut perms = std::fs::metadata(&f).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&f, perms.clone()).unwrap();
+        for r in [write_atomic(&f, b"new"), LocalFs.write(&f, b"new")] {
+            assert!(r.is_err(), "the read-only file is not replaced");
+            assert_eq!(std::fs::read(&f).unwrap(), b"old bytes");
+            assert!(!tmp_path(&f).exists(), "the temporary file is cleaned up");
+        }
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&f, perms).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Renaming onto a file another program holds open (without share-delete, as a game
+    /// writing it would) fails on Windows: same guarantees.
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_onto_a_held_open_file_fails_cleanly() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = scratch("held");
+        let f = dir.join("preferences2.dat");
+        std::fs::write(&f, b"old bytes").unwrap();
+        // share_mode 3 = read and write sharing, but not delete (so not rename over it).
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&f).unwrap();
+        let r = write_atomic(&f, b"new");
+        assert!(r.is_err(), "a file held open is not replaced");
+        assert!(!tmp_path(&f).exists(), "the temporary file is cleaned up");
+        drop(held);
+        assert_eq!(std::fs::read(&f).unwrap(), b"old bytes");
+        write_atomic(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new", "once released, the write goes through");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A destination that is a folder cannot be replaced by a file, on any OS.
+    #[test]
+    fn write_atomic_onto_a_folder_fails_cleanly() {
+        let dir = scratch("folder");
+        let f = dir.join("preferences2.dat");
+        std::fs::create_dir_all(&f).unwrap();
+        assert!(write_atomic(&f, b"new").is_err());
+        assert!(f.is_dir(), "the folder is untouched");
+        assert!(!tmp_path(&f).exists(), "the temporary file is cleaned up");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A symlink in place of a file is not followed: reading, writing and `info` refuse it,
     /// and its target is left alone. Unix only: Windows needs a privilege (Developer Mode)
     /// to make a symlink at all.

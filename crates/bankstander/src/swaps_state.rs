@@ -988,7 +988,7 @@ Banker,Deposit-All
     /// Time of one name suggestion query on a 2000-line file with the real item list
     /// when there is one (run with `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
     #[test]
-    #[ignore]
+    #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_name_suggestions_2000_lines() {
         let text: String = (0..2000).map(|n| format!("Bar {n:04},Use,Drop\n")).collect();
         let f = file(&text);

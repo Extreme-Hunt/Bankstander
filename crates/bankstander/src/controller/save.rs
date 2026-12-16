@@ -147,15 +147,15 @@ impl Controller {
         let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (_, next_title, n) = self.op_titles(&next);
-        let drafts = self.drafts.clone();
+        let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         self.start("Saving, then copying…", move |fs| {
-            let (revision, source, at) = (w.session.revision(), w.session.source.clone(), now());
+            let (revision, source, at) = (w.session.revision(), w.session.source.clone(), clock.now());
             let SaveRun { mut run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
             if reloaded.is_none() {
                 run.title.push_str("; nothing copied");
                 return Job::Saved(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written });
             }
-            let result = sync_op(fs, &l, next).map_err(Refusal::from);
+            let result = sync_op(fs, &l, next, clock.now()).map_err(Refusal::from);
             // The copy may write the saved session's files.
             let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
             let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
@@ -169,9 +169,9 @@ impl Controller {
     pub(super) fn start_save(&mut self, ws: &Option<Workspace>, then: Option<Then>) {
         let Some(w) = ws.clone() else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
-        let drafts = self.drafts.clone();
+        let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         self.start("Saving…", move |fs| {
-            let at = now();
+            let at = clock.now();
             let SaveRun { run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
             let source = w.session.source.clone();
             Job::Saved(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written })

@@ -438,7 +438,7 @@ pub(crate) mod tests {
     /// One-off check against a real file that is not in the repo: set
     /// `OSRS_PREFS_CHECK` to its path and run with `--ignored`.
     #[test]
-    #[ignore]
+    #[ignore = "needs OSRS_PREFS_CHECK=<path of a real preferences2.dat>"]
     fn local_file_roundtrips() {
         let path = std::env::var("OSRS_PREFS_CHECK").expect("OSRS_PREFS_CHECK");
         let b = std::fs::read(path).unwrap();

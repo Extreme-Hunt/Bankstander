@@ -32,7 +32,11 @@ impl FileLog {
         if std::fs::metadata(&path).is_ok_and(|m| m.len() >= self.max_bytes) {
             let old = self.dir.join(OLD_NAME);
             let _ = std::fs::remove_file(&old);
-            std::fs::rename(&path, &old)?;
+            // A rename that fails (the old log open elsewhere, say) must not stop the log:
+            // drop the full file instead, and if even that fails go on appending.
+            if std::fs::rename(&path, &old).is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
         }
         std::fs::create_dir_all(&self.dir)?;
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
@@ -105,6 +109,20 @@ mod tests {
         assert!(old.contains("line number 0 ") && old.contains("line number 1 "), "{old}");
         assert_eq!(new.lines().count(), 1, "the new file starts afresh: {new}");
         assert!(new.contains("line number 2 "), "{new}");
+    }
+
+    #[test]
+    fn a_failed_rotation_keeps_logging() {
+        let dir = scratch("rotate-fails");
+        let l = FileLog::new(&dir, 40);
+        write(&l, log::Level::Info, "first line that fills the file");
+        // A folder where the old log goes: nothing can be renamed onto it or removed as a file.
+        std::fs::create_dir_all(dir.join(OLD_NAME)).unwrap();
+        write(&l, log::Level::Info, "second line after the failed rotation");
+        write(&l, log::Level::Info, "third line");
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        // The full file was dropped (no rotation possible), and the newest line is there.
+        assert!(text.contains("third line") && !text.contains("first line"), "{text}");
     }
 
     #[test]

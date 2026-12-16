@@ -73,13 +73,18 @@ cargo run -p bankstander   # starts on the Sync screen
 cargo run -p bankstander -- current/<place>-<id>   # or open a folder
 ```
 
-There is no CI (the repo has no remote): before each commit run the whole suite, the
-root-script tests under bash (which the phone's own shell is not), and the dependency check:
+There is no CI (the repo has no remote): `scripts/check.sh` runs clippy (warnings are
+errors), the tests, `cargo deny check` and, when `ANDROID_NDK_ROOT` is set (see
+"Build (per shell)"), `cargo apk check`. `scripts/install-hooks.sh` makes it the
+pre-commit hook (opt-in). The ignored tests each say what they need (`#[ignore = "needs …"]`):
+the root-script tests under bash (the phone's own shell is not), and the benchmarks and
+screenshot tests:
 
 ```sh
-cargo test --workspace
-cargo test -p osrs-sync -- --ignored sh_
-cargo deny check
+scripts/check.sh
+cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash) and /tmp
+cargo test --release -p bankstander bench_ -- --ignored --nocapture
+OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
 ```
 
 The app starts on the **Sync** screen: every account's game folder and its copy in

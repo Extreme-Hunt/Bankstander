@@ -79,11 +79,29 @@ const CHECKING: &str = "Checking for changes since the last copy…";
 /// The Results title of a change to "Keep backups".
 const KEEP_TITLE: &str = "Keep backups";
 
-/// The instant an operation runs at: backups are named in UTC, to the second, so the
-/// instant is too (a save's `at` finds its own backups again, see `restore_save`).
-fn now() -> chrono::DateTime<chrono::Utc> {
-    use chrono::SubsecRound;
-    chrono::Utc::now().trunc_subsecs(0)
+/// Where an operation gets its instant: backups are named in UTC, to the second, so the
+/// instant is too (a save's `at` finds its own backups again, see `restore_save`). Tests
+/// move it on instead of waiting for the next second.
+#[derive(Clone, Default)]
+struct Clock {
+    #[cfg(test)]
+    skew: Arc<std::sync::atomic::AtomicI64>,
+}
+
+impl Clock {
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        use chrono::SubsecRound;
+        let now = chrono::Utc::now().trunc_subsecs(0);
+        #[cfg(test)]
+        let now = now + chrono::Duration::seconds(self.skew.load(std::sync::atomic::Ordering::SeqCst));
+        now
+    }
+
+    /// Moves the clock `secs` on, so the next operation has a second of its own.
+    #[cfg(test)]
+    fn advance(&self, secs: i64) {
+        self.skew.fetch_add(secs, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// What [`sync_op`] runs, on its own or after a save.
@@ -301,6 +319,7 @@ pub(crate) struct Controller {
     /// Used instead of the platform's layout (the UI tests' in-memory folders).
     #[cfg(test)]
     layout_override: Option<Layout>,
+    clock: Clock,
     jobs: JobSlot,
     results: Results,
     /// The questions asked now (the dialogs open), which the Accounts screen draws.
@@ -359,6 +378,7 @@ impl Controller {
             names_next: true,
             #[cfg(test)]
             layout_override: None,
+            clock: Clock::default(),
             jobs: JobSlot::default(),
             results: Results::default(),
             prompts: Prompts::default(),
