@@ -183,6 +183,10 @@ pub struct App {
     /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
     #[cfg_attr(target_os = "android", allow(dead_code))]
     zoom_set: Option<f32>,
+    /// Desktop: the interface size used while none is picked, decided once from the window
+    /// the app opens in (see [`App::ui_scale`]).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    auto_scale: Option<u16>,
     /// The start's rebuild of fonts saved by an older build, while it runs.
     fonts_rx: Option<Receiver<crate::fonts::Built>>,
     /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
@@ -293,6 +297,7 @@ impl App {
             fonts,
             fonts_ppp: theme::native_ppp(ctx),
             zoom_set: None,
+            auto_scale: None,
             fonts_rx: None,
             fonts_fetch: osrs_fonts::fetch_fonts,
             labels,
@@ -820,10 +825,16 @@ impl App {
         self.typing = ui.ctx().text_edit_focused();
     }
 
-    /// The interface size in use, in percent: the one picked, else the window's default
-    /// (`layout::auto_scale` of its width at 100 %; `width` is in points at the zoom in use).
-    fn ui_scale(&self, ctx: &egui::Context, width: f32) -> u16 {
-        self.labels.ui_scale.unwrap_or_else(|| layout::auto_scale(width * ctx.zoom_factor()))
+    /// The interface size in use, in percent: the one picked, else the default for the
+    /// window the app opened in (`layout::auto_scale` of its first frame's width at 100 %;
+    /// `width` is in points at the zoom in use), kept from then on. Resizing never changes
+    /// it: a zoom changed mid-resize is drawn by egui over the last frame's rect scaled (its
+    /// zoom-change pass), so the window showed a black band past it.
+    fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
+        match self.labels.ui_scale {
+            Some(pct) => pct,
+            None => *self.auto_scale.get_or_insert_with(|| layout::auto_scale(width * ctx.zoom_factor())),
+        }
     }
 
     /// Desktop: zooms the app to its interface size when that changes (Android keeps the

@@ -152,7 +152,8 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 
 /// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
 pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
-/// From this window width (in points at 100 %), the size never picked is 125 %.
+/// From this width (in points at 100 %) of the window the app opens in, the size never
+/// picked is 125 % (decided once: resizing never changes it).
 pub const WIDE_SCALE_FROM: f32 = 2200.0;
 
 /// The interface size of a window `width_at_100` points wide at 100 %, until one is

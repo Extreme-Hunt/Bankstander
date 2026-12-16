@@ -76,7 +76,8 @@ pub struct LabelSettings {
     pub bank_drag_hold: DragHold,
     pub swaps_drag_hold: DragHold,
     /// "Interface size" in percent (one of `layout::UI_SCALES`; desktop), `None` until
-    /// the user picks one (then it follows the window, see `layout::auto_scale`).
+    /// the user picks one (until then the default for the window the app opened in, see
+    /// `layout::auto_scale`).
     pub ui_scale: Option<u16>,
     /// "Font": the RuneScape faces (the default) or Noto Sans.
     pub font: theme::FontChoice,

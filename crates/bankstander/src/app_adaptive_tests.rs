@@ -1724,6 +1724,56 @@ fn base_text_sizes_are_pinned() {
 
 // ---- Large desktops at 100 % and 125 % -------------------------------------------------
 
+/// Bug: on a 2560 px desktop with no Interface size picked, making the window smaller and
+/// then bigger again left the app unresponsive with a black band on the right. The
+/// size never picked is decided once, from the window the app opens in (125 % from
+/// 2200 px), and resizing never changes it: dragging the window across 2200 px in both
+/// directions, a frame at a time as eframe gives them (its points are its pixels over the
+/// zoom), keeps the zoom, the window's points follow its pixels, and once the drag stops
+/// the app stops repainting.
+#[test]
+fn resizing_across_the_wide_threshold_keeps_the_zoom() {
+    for (choice, start, want) in [(theme::FontChoice::RuneScape, 2560.0, 1.25), (theme::FontChoice::NotoSans, 2560.0, 1.25), (theme::FontChoice::RuneScape, 1600.0, 1.0)] {
+        let tag = format!("resize-threshold-{start}-{choice:?}");
+        let mut h = bank_tests::bank_harness(&tag, vec2(start, 1080.0));
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.labels.font = choice;
+        a.install_fonts(&ctx, sweep_rs_fonts());
+        let frame = |h: &mut AppHarness, w: f32| {
+            let z = h.ctx.zoom_factor();
+            h.set_size(vec2(w / z, 1080.0 / z));
+            h.step();
+        };
+        for _ in 0..4 {
+            frame(&mut h, start);
+        }
+        assert_eq!(h.ctx.zoom_factor(), want, "{tag}: the default for the window it opened in");
+        super::layout_tests::screen_tab(&mut h, "Swaps", Screen::Swaps);
+        let drag = (0..=40).map(|i| 2560.0 - i as f32 * 30.0).chain((0..=40).map(|i| 1360.0 + i as f32 * 30.0));
+        for w in drag.chain([2199.0, 2200.0, 2201.0, 1900.0, 2560.0]) {
+            frame(&mut h, w);
+            assert_eq!(h.ctx.zoom_factor(), want, "{tag}: at {w} px");
+        }
+        for _ in 0..3 {
+            frame(&mut h, 2560.0);
+        }
+        let points = h.ctx.content_rect().width();
+        assert!((points * h.ctx.zoom_factor() - 2560.0).abs() < 0.5, "{tag}: {points} pt at {}", h.ctx.zoom_factor());
+        // Background work (the account's sync, icons) asks for frames of its own.
+        bank_tests::wait_sync_idle(&mut h);
+        // Settled: no frame asked for at once (a timed poll, like the phone field's of a
+        // field another test opened, is not a loop).
+        let now = |h: &AppHarness| h.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+        let mut steps = 0;
+        while now(&h) {
+            frame(&mut h, 2560.0);
+            steps += 1;
+            assert!(steps < 10, "{tag}: still repainting after {steps} frames: {:?}", h.ctx.repaint_causes());
+        }
+    }
+}
+
 /// The size classes follow the interface size: 1920 px at 200 % is 960 pt (Medium), at
 /// 125 % 1536 pt (Expanded).
 #[test]
@@ -1954,3 +2004,4 @@ fn fontfix_screenshots() {
         shot(&mut h, "settings");
     }
 }
+
