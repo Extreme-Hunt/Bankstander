@@ -781,7 +781,7 @@ fn session_bar_fits_the_phone() {
     phone_setup(&mut h);
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account, by name");
-    assert!(buttons_on_screen(&h, "session bar", &["Test Main · Personal", "● 1 change", "Save"]).is_empty());
+    assert!(buttons_on_screen(&h, "session bar", &["Test Main · Personal", "• 1 change", "Save"]).is_empty());
     let out = overflows(&h, "session bar");
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
@@ -972,7 +972,7 @@ fn dirty_now(h: &AppHarness) -> bool {
 }
 
 fn change_count_shown(h: &AppHarness) -> bool {
-    h.query_by_label_contains("● ").is_some()
+    h.query_by_label_contains("• ").is_some()
 }
 
 #[test]

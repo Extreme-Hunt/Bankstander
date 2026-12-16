@@ -1584,6 +1584,30 @@ fn undo_remove_reopens_the_session_it_closed() {
     assert!(app(&h).ws.is_none(), "nothing opened");
 }
 
+/// A later remove's Undo opens only what that remove closed: removed while open, brought
+/// back from the list (not by Undo), removed again while not open, its Undo opens nothing.
+#[test]
+fn undo_of_a_later_remove_does_not_reopen_an_old_session() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-remove-undo-stale", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    remove(&mut h, "Test Main · Personal");
+    assert!(app(&h).ws.is_none(), "closed with the remove");
+    dismiss_toasts(&mut h);
+    unfold_removed(&mut h, 1);
+    press_label(&mut h, "Bring back Test Main · Personal");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_none(), "Bring back opens nothing");
+    remove(&mut h, "Test Main · Personal");
+    press_last(&mut h, "Undo Removed Test Main · Personal from the list");
+    for _ in 0..3 {
+        wait_idle(&mut h);
+    }
+    show(&mut h, Screen::Accounts);
+    assert!(h.query_by_label("Open Test Main · Personal").is_some(), "its card is back");
+    assert!(app(&h).ws.is_none(), "the first remove's session is not opened");
+}
+
 #[test]
 fn remove_refused_with_unsaved_edits() {
     let (fs, l) = accounts_fs();

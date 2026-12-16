@@ -86,7 +86,6 @@ struct Open {
 trait Native {
     /// Opens it; false if it could not be opened.
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
-    /// Replaces its rows.
     /// Replaces its rows; `cut`: matches were cut at the limit (see [`limit_note`]).
     fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool);
     /// Closes it without reporting back (its owner is gone). Only Android has one to

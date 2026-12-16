@@ -300,10 +300,15 @@ pub(crate) fn chip_name(text: &str, kind: ChipKind) -> String {
 
 /// A 2 px gold ring just outside a focused widget; returns whether it painted.
 pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
+    focus_ring_rounded(ui, resp, theme::RADIUS)
+}
+
+/// [`focus_ring`] with corners of `radius`, for a control rounder than the rest (a pill).
+fn focus_ring_rounded(ui: &Ui, resp: &Response, radius: u8) -> bool {
     if !resp.has_focus() {
         return false;
     }
-    ui.painter().rect_stroke(resp.rect, theme::RADIUS, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
+    ui.painter().rect_stroke(resp.rect, radius, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
     true
 }
 
@@ -711,16 +716,16 @@ fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
     rows
 }
 
-/// A row of joined segments in the pixel face (screens, and choices); the active one has a gold border, gold ink and the
-/// selected fill. Returns true if the value changed. On a narrow screen the padding
-/// shrinks first; if they still don't fit they wrap onto more rows, each stretched to
-/// the same width.
+/// A row of joined segments in the pixel face (screens, and choices); the active one has
+/// a gold border, gold ink and the selected fill. Returns true if the value changed. On
+/// a narrow screen the padding shrinks first; if they still don't fit they wrap onto
+/// more rows, each stretched to the same width.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     segmented_named(ui, value, options, |l| l.to_owned())
 }
 
-/// [`segmented`] whose segments are read out as `name(label)`: for a row whose words
-/// another row repeats.
+/// [`segmented`] whose segments are read out as `name(label)` instead of the label alone
+/// (when the label alone doesn't say what it picks).
 pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
@@ -866,7 +871,7 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
     }
     // After every pill, so none paints over another's ring.
     for resp in &rings {
-        focus_ring(ui, resp);
+        focus_ring_rounded(ui, resp, radius);
     }
     changed
 }
@@ -1053,6 +1058,20 @@ fn scrolled(body: impl FnOnce(&mut Ui)) -> impl FnOnce(&mut Ui, f32, f32) {
     }
 }
 
+/// [`dialog`] whose action is red but asks again before anything goes, so Cancel stays
+/// a plain button and nothing is the default.
+pub fn red_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    red_label: &str,
+    can_confirm: bool,
+    backdrop: Backdrop,
+    body: impl FnOnce(&mut Ui),
+) -> Option<bool> {
+    dialog_choice(ctx, id, title, &[red_label], can_confirm, false, Some(0), backdrop, scrolled(body)).map(|c| c == Some(0))
+}
+
 /// [`dialog`] for an action that destroys something for good: `danger_label` is a red
 /// button, and Cancel is the default (the primary button, focused when the dialog
 /// opens, so Enter cancels). `backdrop` as for [`dialog`].
@@ -1072,6 +1091,7 @@ pub fn danger_dialog(
 /// `body` gets the dialog's width and the most height it may use (see [`scrolled`]).
 /// With `danger`, `actions[0]` is red and Cancel is the default (see [`danger_dialog`]).
 /// `red` is the index of one more red action (Cancel is not the default for it).
+#[allow(clippy::too_many_arguments)]
 fn dialog_choice(
     ctx: &egui::Context,
     id: &str,
@@ -1106,8 +1126,8 @@ fn dialog_choice(
             for (i, a) in actions.iter().enumerate() {
                 let add = |ui: &mut Ui| match (i, danger) {
                     (0, true) => danger_button(ui, a),
-                    (0, false) => primary_button(ui, a),
                     _ if red == Some(i) => danger_button(ui, a),
+                    (0, false) => primary_button(ui, a),
                     _ => button(ui, a),
                 };
                 if ui.add_enabled(can_confirm, add).clicked() {

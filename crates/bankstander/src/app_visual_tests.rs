@@ -395,7 +395,7 @@ fn controls_use_edge_control() {
     ];
     for (case, rs) in both() {
         for (name, add) in controls {
-            let h = themed(&rs, move |ui| add(ui));
+            let h = themed(&rs, add);
             let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.stroke.width > 0.0).map(|r| r.stroke.color).collect();
             assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: {name} has an EDGE_CONTROL edge: {edges:?}");
             assert!(!edges.contains(&theme::BORDER), "{case}: {name} keeps BORDER: {edges:?}");
@@ -417,7 +417,7 @@ fn unsaved_pill_colours() {
     for (case, rs) in both() {
         let h = bar_harness(&rs, 2, true);
         assert_eq!(stroke_of_fill(&h, theme::UNSAVED_FILL), vec![theme::WARNING], "{case}: amber edge on UNSAVED_FILL");
-        assert_eq!(ink_of(&h, "● 2 changes").0, theme::WARNING, "{case}");
+        assert_eq!(ink_of(&h, "• 2 changes").0, theme::WARNING, "{case}");
         assert!(contrast(theme::WARNING, theme::UNSAVED_FILL) >= 4.5);
     }
 }
@@ -426,7 +426,7 @@ fn unsaved_pill_colours() {
 fn disabled_session_bar_chip_matches_disabled_buttons() {
     for (case, rs) in both() {
         let h = bar_harness(&rs, 0, false);
-        let chip = "Test Main ▾";
+        let chip = "Test Main ⏷";
         assert_eq!(ink_of(&h, chip), (theme::DISABLED_INK, 1.0), "{case}");
         let transparent: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == Color32::TRANSPARENT).map(|r| r.stroke.color).collect();
         assert!(transparent.contains(&theme::EDGE_CONTROL.gamma_multiply(0.5)), "{case}: {transparent:?}");
@@ -451,10 +451,10 @@ fn card_harness(tag: &str, n: usize) -> super::AppHarness {
 #[test]
 fn card_shows_unsaved_pill() {
     let h = card_harness("visual-card-clean", 0);
-    assert!(h.query_by_label_contains("● ").is_none(), "no pill without changes");
+    assert!(h.query_by_label_contains("• ").is_none(), "no pill without changes");
     let h = card_harness("visual-card-dirty", 2);
     // One pill on the open account's card, one in the session bar.
-    let pills = texts(&h, |t| t == "● 2 changes");
+    let pills = texts(&h, |t| t == "• 2 changes");
     assert_eq!(pills.len(), 2, "bar and card");
     let edges = stroke_of_fill(&h, theme::UNSAVED_FILL);
     assert_eq!(edges, vec![theme::WARNING; 2]);
@@ -547,6 +547,68 @@ fn filter_pills_wrap_on_a_narrow_width() {
     let tops: std::collections::BTreeSet<i32> = PILLS.iter().map(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().top() as i32).collect();
     assert!(tops.len() > 1, "pills wrap onto more rows: {tops:?}");
     assert!(PILLS.iter().all(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().right() <= 160.5));
+}
+
+/// A focused pill's ring follows the pill's round ends (its radius is half its height),
+/// not the square-ish control corners; unfocused pills have none.
+#[test]
+fn filter_pill_focus_ring_is_round() {
+    let _phone = widgets::phone_touch_for_test();
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            widgets::filter_pills(ui, &mut 0, &PILLS, |l| format!("Show {l}"));
+        });
+        let rings = |h: &Harness<'_>| -> Vec<RectShape> {
+            rects(h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).collect()
+        };
+        assert!(rings(&h).is_empty(), "{case}: no ring unfocused");
+        h.get_by_label("Show Entry").focus();
+        h.run_steps(2);
+        let pill = h.get_by_label("Show Entry").rect();
+        let ring = rings(&h);
+        assert_eq!(ring.len(), 1, "{case}: one ring when focused");
+        assert_eq!(ring[0].corner_radius.nw as f32, (pill.height() / 2.0).floor(), "{case}: the pill's own radius");
+    }
+}
+
+/// Enter on a focused pill picks it, as a tap does.
+#[test]
+fn filter_pill_enter_picks_it() {
+    let mut value = 0;
+    let mut h = themed(&RsFonts::default(), move |ui| {
+        widgets::filter_pills(ui, &mut value, &PILLS, |l| format!("Show {l}"));
+        ui.label(format!("value {value}"));
+    });
+    h.get_by_label("Show Alt").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.query_by_label("value 2").is_some(), "Enter picked Alt");
+}
+
+/// Every filter the swaps screen shows fits a 360 pt phone: the pills wrap, none passes
+/// the right edge.
+#[test]
+fn swaps_filter_pills_fit_360() {
+    let _phone = widgets::phone_touch_for_test();
+    for (case, rs) in both() {
+        let mut value = crate::ui::swaps::CATEGORIES[0].0;
+        let mut h = Harness::builder().with_size(vec2(360.0, 640.0)).build_ui(move |ui| {
+            if ui.style().text_styles.contains_key(&theme::game_style()) {
+                widgets::filter_pills(ui, &mut value, &crate::ui::swaps::CATEGORIES, |l| format!("Show {l}"));
+            }
+        });
+        theme::apply(&h.ctx);
+        theme::install_fonts(&h.ctx, &rs);
+        h.run_steps(3);
+        let room = h.ctx.content_rect().right();
+        for (_, l) in crate::ui::swaps::CATEGORIES {
+            let r = h.get_by_label(&format!("Show {l}")).rect();
+            assert!(r.right() <= room, "{case}: {l} ends at {} of {room}", r.right());
+        }
+        let tops: std::collections::BTreeSet<i32> = crate::ui::swaps::CATEGORIES.iter().map(|(_, l)| h.get_by_label(&format!("Show {l}")).rect().top() as i32).collect();
+        assert!(tops.len() > 1, "{case}: they wrap: {tops:?}");
+    }
 }
 
 /// A focused sub-tab gets the same gold ring as every other control.

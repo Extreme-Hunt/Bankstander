@@ -359,6 +359,9 @@ fn filled_cell_is_a_drop_target_box() {
     assert_eq!(boxes_on(&h, b.col, b.row), [(theme::HOVER_FILL, theme::HOVER_EDGE)], "the drop target");
     h.drop_at(over);
     h.run_steps(2);
+    let after = &tags(&h)[0].items;
+    let on = |col, row| after.iter().find(|x| (x.col, x.row) == (col, row)).map(|x| x.id);
+    assert_eq!((on(b.col, b.row), on(a.col, a.row)), (Some(a.id), Some(b.id)), "the two traded places");
 }
 
 /// The strip's "+" slot is drawn with a dashed control edge, apart from the tags (the

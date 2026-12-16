@@ -19,7 +19,7 @@ use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::picker::Items;
-use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, Toasts};
+use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
 use crate::ui::accounts::{AccountsScreen, FsMaker, Outcome};
@@ -493,7 +493,8 @@ impl App {
         }
     }
 
-    /// The snack's Undo kept by [`Self::toast_action`], once no job runs.
+    /// The snack's Undo kept by [`Self::toast_action`], once no job runs; a toast says so
+    /// when a save since leaves it nothing to undo.
     fn undo_when_idle(&mut self) {
         if self.accounts.busy() {
             return;
@@ -501,6 +502,8 @@ impl App {
         if let Some(revision) = self.undo_due.take() {
             if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
                 self.undo(false);
+            } else if self.accounts.saved_since(revision) {
+                self.toasts.push(Toast::new("Nothing to undo: saved since".into(), ToastKind::Ok, Vec::new()));
             }
         }
     }

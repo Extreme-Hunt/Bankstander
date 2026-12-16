@@ -642,6 +642,8 @@ pub struct AccountsScreen {
     fonts_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
     toasts: Vec<Toast>,
+    /// The revision of the session the last save went through for (see `saved_since`).
+    saved_at: Option<u64>,
     /// Show the phone's controls (game profiles, root): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
@@ -867,6 +869,7 @@ impl AccountsScreen {
             error: None,
             show_result: false,
             toasts: Vec::new(),
+            saved_at: None,
             fonts_dir,
             phone: cfg!(target_os = "android"),
             no_root: false,
@@ -1151,6 +1154,12 @@ impl AccountsScreen {
             // The open session's: the app does it.
             ToastAction::Undo(_) => {}
         }
+    }
+
+    /// Whether a save went through since the open session was at `revision`: an edit made
+    /// then is saved, and is not undone.
+    pub(crate) fn saved_since(&self, revision: u64) -> bool {
+        self.saved_at.is_some_and(|saved| saved >= revision)
     }
 
     /// Scrolls Results into view the next time this screen is shown (a toast's Details).
@@ -1954,6 +1963,7 @@ impl AccountsScreen {
                     }
                 }
                 if let Some(new) = reloaded {
+                    self.saved_at = Some(revision);
                     match ws.as_mut() {
                         // Edited while it saved (on another screen): the edits stay, and
                         // only the files edited since the snapshot are still unsaved.
@@ -2087,11 +2097,15 @@ impl AccountsScreen {
             }
             Job::Removed(run, a, removed) => {
                 // A clean open session on a removed account is closed; one edited
-                // meanwhile keeps its edits.
-                if removed && Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
-                    let w = ws.take().expect("open");
-                    self.closed_by_remove = Some((a.clone(), w.session.source, w.layout));
-                    out.opened = true;
+                // meanwhile keeps its edits. Each remove notes what it closed (maybe
+                // nothing), so its Undo never opens what an earlier one closed.
+                if removed {
+                    self.closed_by_remove = None;
+                    if Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
+                        let w = ws.take().expect("open");
+                        self.closed_by_remove = Some((a.clone(), w.session.source, w.layout));
+                        out.opened = true;
+                    }
                 }
                 // Put back by the toast's Undo: the session the remove closed opens again
                 // once the read below lists the account.
@@ -2419,7 +2433,7 @@ impl AccountsScreen {
                             let changes = ws.as_ref().map_or(0, |w| w.session.changes());
                             if changes > 0 {
                                 let pill = ui.add(crate::ui::session_bar::unsaved_pill(true, changes, widgets::min_touch()).sense(egui::Sense::hover()));
-                                // Not a second "● n changes" button: the bar's is the one to tap.
+                                // Not a second "• n changes" button: the bar's is the one to tap.
                                 pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
                             }
                         }

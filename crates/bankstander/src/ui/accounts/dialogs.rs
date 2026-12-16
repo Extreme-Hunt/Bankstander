@@ -85,11 +85,12 @@ impl BackupsDialog {
 /// bytes, and are then one state to go back to; when they differ both stay. Sets that
 /// can't be read stay as they are.
 pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
-    let content = |s: &BackupSet| -> Option<Vec<(FileKind, Vec<u8>)>> {
+    type Files = Vec<(FileKind, Vec<u8>)>;
+    let content = |s: &BackupSet| -> Option<Files> {
         s.files.iter().map(|(k, p, _)| fs.read(p).ok().map(|d| (*k, d))).collect()
     };
     // Each kept set with its files' bytes (read only when another set shares its second).
-    let mut kept: Vec<(BackupSet, Option<Vec<(FileKind, Vec<u8>)>>)> = Vec::new();
+    let mut kept: Vec<(BackupSet, Option<Files>)> = Vec::new();
     for s in sets {
         let same_second: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].0.at == s.at).collect();
         if same_second.is_empty() {

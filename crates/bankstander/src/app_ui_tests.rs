@@ -599,10 +599,10 @@ fn press_button(h: &mut AppHarness, label: &str) {
     h.run_steps(1);
 }
 
-/// Opens the change sheet: taps the session bar's change count ("● 1 change").
+/// Opens the change sheet: taps the session bar's change count ("• 1 change").
 fn open_changes(h: &mut AppHarness) {
     let n = h
-        .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("● ")))
+        .query_all_by(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with("• ")))
         .next()
         .expect("the change count");
     let at = points(h, n.rect()).center();

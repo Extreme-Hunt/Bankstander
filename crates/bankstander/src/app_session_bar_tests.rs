@@ -41,11 +41,11 @@ fn bar_shows_account_and_count() {
     let mut h = phone_on("bar-count", fs, l);
     open_main_game(&mut h);
     assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account chip");
-    assert!(h.query_by_label_contains("● ").is_none(), "no count without changes");
+    assert!(h.query_by_label_contains("• ").is_none(), "no count without changes");
     edit(&mut h);
-    assert!(h.query_by_label("● 1 change").is_some());
+    assert!(h.query_by_label("• 1 change").is_some());
     edit(&mut h);
-    assert!(h.query_by_label("● 2 changes").is_some());
+    assert!(h.query_by_label("• 2 changes").is_some());
     // The chip goes to the accounts.
     h.state_mut().as_mut().unwrap().screen = Screen::Bank;
     h.run_steps(2);
@@ -91,7 +91,7 @@ fn save_disabled_reason() {
     s.note_edit(Area::Swaps);
     h.run_steps(2);
     assert!(!button_enabled(&h, "Save"), "can't be written");
-    press_button(&mut h, "● 1 change");
+    press_button(&mut h, "• 1 change");
     h.run_steps(2);
     assert!(h.query_by_label("Swaps: 1").is_some(), "the changes per area");
     assert!(h.query_by_label_contains("Can't save: ").is_some(), "the sheet says why");
@@ -141,7 +141,7 @@ fn change_sheet_discard_is_danger() {
     let mut h = harness("bar-sheet-discard", vec2(412.0, 915.0));
     wait_idle(&mut h);
     edit(&mut h);
-    press_button(&mut h, "● 1 change");
+    press_button(&mut h, "• 1 change");
     h.run_steps(2);
     assert!(h.query_by_label("Swaps: 1").is_some());
     press_button(&mut h, "Discard");
@@ -153,6 +153,24 @@ fn change_sheet_discard_is_danger() {
     h.run_steps(3);
     assert!(h.query_by_label("Cancel").is_none(), "closed");
     assert!(!dirty(&h).is_empty(), "Enter cancelled");
+}
+
+/// The change sheet's Discard sits in its button row beside Cancel (one row, not a
+/// button in the body over another below it), and Cancel stays a plain button: Discard
+/// asks again before anything goes.
+#[test]
+fn change_sheet_discard_beside_cancel() {
+    let mut h = harness("bar-sheet-row", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    edit(&mut h);
+    press_button(&mut h, "• 1 change");
+    h.run_steps(2);
+    let rect = |h: &AppHarness, l: &str| h.query_by_role_and_label(Role::Button, l).expect(l).rect();
+    let (discard, cancel) = (rect(&h, "Discard"), rect(&h, "Cancel"));
+    assert!((discard.center().y - cancel.center().y).abs() < 1.0, "one row: {discard:?} {cancel:?}");
+    assert!(discard.right() < cancel.left(), "Discard first");
+    let cancel = h.query_by_role_and_label(Role::Button, "Cancel").unwrap();
+    assert!(!cancel.accesskit_node().is_focused(), "Cancel is not the sheet's default");
 }
 
 // ---- Restore straight to the game (UX step 2, task 4) ---------------------------------
@@ -931,11 +949,11 @@ fn undo_to_baseline_disables_save() {
     s.note_edit(Area::Swaps);
     h.run_steps(2);
     assert!(button_enabled(&h, "Save"));
-    assert!(h.query_by_label("● 1 change").is_some());
+    assert!(h.query_by_label("• 1 change").is_some());
     assert_eq!(session_mut(&mut h).undo(), Some(FileKind::EntrySwaps));
     h.run_steps(2);
     assert!(!button_enabled(&h, "Save"), "nothing to save");
-    assert!(h.query_by_label_contains("● ").is_none(), "no count");
+    assert!(h.query_by_label_contains("• ").is_none(), "no count");
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty());
 }
 
@@ -1112,7 +1130,8 @@ fn snackbar_lasts_5_s() {
     assert!(h.query_by_label(&snack).is_none(), "gone after 5 s");
 }
 
-/// After a save, the snack's Undo does nothing: what was saved is never taken back.
+/// After a save, the snack's Undo does nothing: what was saved is never taken back. A
+/// toast says why.
 #[test]
 fn snack_undo_after_save_does_nothing() {
     let mut h = harness("undo-snack-saved", vec2(1000.0, 720.0));
@@ -1130,6 +1149,7 @@ fn snack_undo_after_save_does_nothing() {
     press_toast_undo(&mut h, &format!("Removed \"{name}\""));
     assert_eq!(swaps(&h), edited, "nothing undone");
     assert_ne!(edited, saved);
+    assert!(h.query_by_label("Nothing to undo: saved since").is_some(), "says why");
 }
 
 /// A snack's Undo undoes its own edit only: after a later edit it does nothing (the
@@ -1145,6 +1165,7 @@ fn snack_undo_after_a_later_edit_does_nothing() {
     press_toast_undo(&mut h, &format!("Removed \"{name}\""));
     assert_eq!(swaps(&h), edited, "nothing undone");
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_none(), "the toast went");
+    assert!(h.query_by_label("Nothing to undo: saved since").is_none(), "nothing was saved");
 }
 
 // ---- Final review fixes (UX step 3) ---------------------------------------------------

@@ -288,7 +288,7 @@ impl BankView {
         }
         self.renaming = self.renaming.take().and_then(|(i, text)| Some((follow(st, i)?, text)));
         let side = match self.side {
-            Side::Swaps(id) => Some(self.side).filter(|_| st.open_tag().is_some_and(|t| t.items.iter().any(|it| it.id == id))),
+            Side::Swaps(id) => st.open_tag().is_some_and(|t| t.items.iter().any(|it| it.id == id)).then_some(self.side),
             Side::Picker(PickFor::Icon(i)) => follow(st, i).map(|i| Side::Picker(PickFor::Icon(i))),
             Side::Picker(PickFor::NewTag) | Side::None => Some(self.side),
         };

@@ -31,9 +31,9 @@ pub(crate) struct Bar<'a> {
     pub busy: bool,
 }
 
-/// "● 1 change", "● 3 changes".
+/// "• 1 change", "• 3 changes".
 pub(crate) fn change_count(n: usize) -> String {
-    format!("● {}", change_words(n))
+    format!("• {}", change_words(n))
 }
 
 /// "1 change", "3 changes".
@@ -41,7 +41,7 @@ pub(crate) fn change_words(n: usize) -> String {
     format!("{n} change{}", if n == 1 { "" } else { "s" })
 }
 
-/// The one unsaved-changes look: "● n changes" in amber on [`theme::UNSAVED_FILL`], a pill
+/// The one unsaved-changes look: "• n changes" in amber on [`theme::UNSAVED_FILL`], a pill
 /// at least `h` tall (disabled: no fill, a half-strength edge, the disabled ink). The
 /// session bar taps it; the open account's card shows it as a marker (`Sense::hover`, read out as "Unsaved: n changes").
 pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'static> {
@@ -57,7 +57,12 @@ pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'sta
         .min_size(vec2(0.0, h))
 }
 
-/// `[account ▾]  [↶]  ● n changes  [Save]`: Save at the right end, the chip shortened to
+/// The account chip's text: the account and a down arrow.
+fn chip_text(account: &str) -> String {
+    format!("{account} ⏷")
+}
+
+/// `[account ⏷]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
 /// the room left. The count shows only when there are changes, Undo only when there is an
 /// edit to undo.
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
@@ -81,7 +86,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         }
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
             let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-            let text = RichText::new(format!("{} ▾", b.account)).color(ink);
+            let text = RichText::new(chip_text(b.account)).color(ink);
             let chip = ui.add(egui::Button::new(text).truncate().min_size(vec2(0.0, h)));
             // Read by its account, not its arrow.
             chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.account));
@@ -102,11 +107,10 @@ pub(crate) fn no_account(ui: &mut egui::Ui) -> bool {
 }
 
 /// The change sheet: the changes per area, why Save is disabled (if it is), and a red
-/// Discard (enabled with `can_discard`). `Some(true)` when Discard is pressed,
+/// Discard beside Cancel (enabled with `can_discard`). `Some(true)` when Discard is pressed,
 /// `Some(false)` once closed, `None` while open.
 pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Option<&str>, can_discard: bool) -> Option<bool> {
-    let mut discard = false;
-    let closed = widgets::list_dialog(ctx, "session-changes", "Unsaved changes", |ui| {
+    widgets::red_dialog(ctx, "session-changes", "Unsaved changes", "Discard", can_discard, widgets::Backdrop::Cancels, |ui| {
         for l in lines {
             ui.label(RichText::new(l).color(theme::TEXT));
         }
@@ -114,14 +118,7 @@ pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Optio
             ui.add_space(theme::SPACE_XS);
             ui.label(RichText::new(why).color(theme::DANGER));
         }
-        ui.add_space(theme::SPACE_S);
-        discard = ui.add_enabled(can_discard, |ui: &mut egui::Ui| widgets::danger_button(ui, "Discard")).clicked();
-    });
-    if discard {
-        Some(true)
-    } else {
-        closed.then_some(false)
-    }
+    })
 }
 
 /// The job strip: a spinner and what the running job does, on one line (Android adds
@@ -330,6 +327,20 @@ impl Toasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bar's own symbols (the pill's dot, the chip's arrow) are in the sans it is
+    /// written in, so neither shows as an empty box.
+    #[test]
+    fn bar_symbols_have_glyphs() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, &theme::RsFonts::default());
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let body = egui::TextStyle::Body.resolve(&ctx.global_style());
+        for s in [change_count(2), chip_text("Test Main")] {
+            let missing: String = s.chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&body, c))).collect();
+            assert!(missing.is_empty(), "{s:?}: no glyph for {missing:?}");
+        }
+    }
 
     fn toast(text: &str, kind: ToastKind) -> Toast {
         Toast::new(text.into(), kind, Vec::new())

@@ -177,7 +177,7 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     assert_eq!(s.source, main_source());
     assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
     assert!(hides_unsaved(s));
-    assert!(h.query_by_label("● 1 change").is_some(), "the count shows");
+    assert!(h.query_by_label("• 1 change").is_some(), "the count shows");
     assert!(draft(&h).is_some(), "kept until Save or Discard");
     // The restored edits are this run's: Discard removes their draft.
     discard_changes(&mut h);
