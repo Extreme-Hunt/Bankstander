@@ -339,3 +339,21 @@ fn a_saved_large_number_is_shown_as_it_is() {
     assert!(shown(&h, "10000"), "not cut to 4 digits");
     assert!(!apply_enabled(&h), "nothing changed");
 }
+
+/// A stray tap outside the "Keep only the last 5 backups?" confirm keeps it open.
+#[test]
+fn backdrop_tap_keeps_the_retention_confirm() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    seed(&fs, &l, &main, FileKind::EntrySwaps, 8);
+    fs.put(&setting_file(&l), b"last 20\n");
+    let mut h = phone_on("keep-backdrop", fs.clone(), l.clone());
+    set_n(&mut h, "5");
+    apply(&mut h);
+    assert!(shown(&h, "Keep only the last 5 backups?"));
+    super::accounts_tests::tap_backdrop(&mut h);
+    assert!(shown(&h, "Keep only the last 5 backups?"), "still open");
+    super::accounts_tests::back(&mut h);
+    assert!(!shown(&h, "Keep only the last 5 backups?"), "Back cancels it");
+    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 20\n", "the old setting");
+}

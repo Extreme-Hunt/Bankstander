@@ -234,7 +234,7 @@ impl AccountsScreen {
         let (Some(d), accounts) = (&mut self.copy, &self.accounts) else { return };
         let title = format!("Copy {}'s settings", accounts.label(&d.from));
         let any = d.targets.iter().any(|t| t.1);
-        let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, |ui| {
+        let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, widgets::Backdrop::Keeps, |ui| {
             ui.label(RichText::new("Swaps, shift-click swaps, bank tags and ground items (all three files) go to:").color(theme::TEXT));
             if d.targets.is_empty() {
                 widgets::muted(ui, "No other accounts on this device.");
@@ -353,7 +353,7 @@ impl AccountsScreen {
             None => (format!("Keep only the last {n} backups?"), "Backups that will be deleted:".to_string()),
         };
         let back = ask.back.is_some();
-        let choice = widgets::danger_dialog(ctx, "sync-retention", &title, "Delete old backups", true, |ui| {
+        let choice = widgets::danger_dialog(ctx, "sync-retention", &title, "Delete old backups", true, widgets::Backdrop::Keeps, |ui| {
             if back {
                 ui.label(RichText::new(&intro).color(FAIL));
             } else {
@@ -385,7 +385,7 @@ impl AccountsScreen {
         let Some(d) = &mut self.delete else { return };
         let title = format!("Delete {} permanently", self.accounts.label(&d.account));
         let understood = d.understood;
-        let choice = widgets::danger_dialog(ctx, "sync-delete", &title, "Delete for good", understood, |ui| {
+        let choice = widgets::danger_dialog(ctx, "sync-delete", &title, "Delete for good", understood, widgets::Backdrop::Keeps, |ui| {
             for part in [&d.game, &d.copy, &d.backups].into_iter().flatten() {
                 ui.label(RichText::new(&part.path).color(theme::TEXT));
                 match &part.files {
@@ -442,7 +442,7 @@ impl AccountsScreen {
         if !self.force_close {
             return;
         }
-        let choice = widgets::danger_dialog(ctx, "sync-force-close", FORCE_TITLE, "Force close", true, |ui| {
+        let choice = widgets::danger_dialog(ctx, "sync-force-close", FORCE_TITLE, "Force close", true, widgets::Backdrop::Cancels, |ui| {
             ui.label(RichText::new(FORCE_WARNING).color(theme::TEXT));
         });
         let Some(go) = choice else { return };

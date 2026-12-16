@@ -264,6 +264,19 @@ impl SwapsView {
         self.lines.undone(lines_moved);
     }
 
+    /// Back (or Escape): closes the innermost mode, as its own Done or Close would: the
+    /// line's editor, else the "+ New swap" panel. False if neither is open.
+    pub fn back(&mut self) -> bool {
+        if self.lines.back() {
+            return true;
+        }
+        if self.new_swap.open {
+            self.new_swap = NewSwap::default();
+            return true;
+        }
+        false
+    }
+
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
     /// `db`: the item list, for name suggestions in "+ New swap".
     pub fn ui(&mut self, ui: &mut egui::Ui, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
@@ -781,6 +794,15 @@ impl LineEditor {
         }
         self.drag = None;
         self.list.drag = None;
+    }
+
+    /// Back (or Escape): closes the line in edit mode, as its Done does; false if none is.
+    pub fn back(&mut self) -> bool {
+        if self.editing.is_none() {
+            return false;
+        }
+        self.set_editing(None);
+        true
     }
 
     /// The hit area of line `i`'s name, which opens the line's menu.

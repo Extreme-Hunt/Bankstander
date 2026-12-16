@@ -66,8 +66,12 @@ enum Back {
     None,
     /// It closes the dialog, popup or menu open on top.
     Closing,
-    /// Nothing was open: unless a dialog takes it, go to Accounts or the background.
+    /// Nothing was open: unless a dialog takes it, the screen's innermost mode closes,
+    /// else go to Accounts or the background.
     Unclaimed,
+    /// Desktop Escape with nothing open on top: unless something takes it, the screen's
+    /// innermost mode closes; never another screen or the background.
+    Escape,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +196,9 @@ pub struct App {
     menus_source: menus::Source,
     /// How often Back sent the app to the background (see [`App::send_to_background`]).
     backgrounded: u32,
+    /// A text field had the keyboard focus at the end of last frame: this frame's Escape
+    /// only drops it (see [`App::begin_back`]).
+    typing: bool,
     /// The draft of unsaved edits (see `drafts`).
     drafts: Arc<Keeper>,
     /// What finished, shown over every screen (a save's result).
@@ -255,6 +262,7 @@ impl App {
             menus_unchecked: false,
             menus_source: menus::Source::OPENRS2,
             backgrounded: 0,
+            typing: false,
             toasts: Toasts::default(),
             sheet: false,
             focused: None,
@@ -639,9 +647,10 @@ impl App {
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
         self.hold_close(ui.ctx());
-        if back == Back::Unclaimed {
-            self.back_fallback(ui.ctx());
+        if matches!(back, Back::Unclaimed | Back::Escape) {
+            self.back_fallback(ui.ctx(), back == Back::Unclaimed);
         }
+        self.typing = ui.ctx().text_edit_focused();
     }
 
     /// When the window gets the focus back (the app comes back to the foreground; Android
@@ -732,14 +741,21 @@ impl App {
     /// Escape press, which egui's modals and popups close on (a modal only when it is
     /// the topmost one, and never while a popup is open over it). A dialog never
     /// confirms on Escape. While a run is in progress Back does nothing.
+    ///
+    /// A real Escape key press (desktop) with nothing open on top is [`Back::Escape`],
+    /// unless a text field had the focus: egui spends that Escape on dropping the focus.
     fn begin_back(&mut self, ctx: &egui::Context) -> Back {
         let presses = ctx.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
-        if presses == 0 || self.accounts.busy() {
+        if self.accounts.busy() {
             return Back::None;
         }
         // Open last frame: a popup or menu (closes on Escape without consuming it), or
         // a modal (consumes it). Either way the press is spent on closing it.
         let open = egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some());
+        if presses == 0 {
+            let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            return if escape && !open && !self.typing { Back::Escape } else { Back::None };
+        }
         ctx.input_mut(|i| {
             i.events.push(egui::Event::Key {
                 key: egui::Key::Escape,
@@ -756,15 +772,31 @@ impl App {
         }
     }
 
-    /// Back with nothing open to close: the next step, unless something this frame took
-    /// the Escape (e.g. egui cancelling a drag). Any other screen goes to Accounts;
-    /// Accounts sends the app to the background. Never discards anything.
-    fn back_fallback(&mut self, ctx: &egui::Context) {
+    /// Back (`leave`) or Escape with nothing open on top: the next step, unless
+    /// something this frame took the Escape (e.g. egui cancelling a drag). The screen's
+    /// innermost mode closes first (an editor, a panel; see `SwapsView::back`,
+    /// `BankView::back`). With none, Back goes on: any other screen goes to Accounts,
+    /// Accounts sends the app to the background; Escape stops there. Never discards
+    /// anything.
+    fn back_fallback(&mut self, ctx: &egui::Context, leave: bool) {
         let taken = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if taken {
             return;
         }
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let closed = match self.screen {
+            Screen::Swaps => self.swaps_view.back(),
+            Screen::Bank => self.bank.back(),
+            Screen::Ground => self.ground.back(),
+            Screen::Accounts | Screen::Settings => false,
+        };
+        if closed {
+            ctx.request_repaint();
+            return;
+        }
+        if !leave {
+            return;
+        }
         if self.screen != Screen::Accounts {
             self.screen = Screen::Accounts;
             ctx.request_repaint();

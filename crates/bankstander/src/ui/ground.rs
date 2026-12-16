@@ -78,6 +78,12 @@ impl GroundView {
         self.error = None;
     }
 
+    /// Back (or Escape): this screen has no mode of its own to close (its add dialog is
+    /// a modal, closed before this is asked), so always false.
+    pub fn back(&mut self) -> bool {
+        false
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
         let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };

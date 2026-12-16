@@ -473,6 +473,27 @@ impl BankView {
         (op, open)
     }
 
+    /// Back (or Escape): closes the innermost mode, as its own Cancel, Done or Close
+    /// would: the tag rename row, else the "+ New bank swap" chooser, else the bank swaps
+    /// panel's line editor, else the side panel. False if none is open.
+    pub fn back(&mut self) -> bool {
+        if self.renaming.take().is_some() {
+            return true;
+        }
+        if std::mem::take(&mut self.new_swap) {
+            self.swap_text.clear();
+            return true;
+        }
+        if self.lines.back() {
+            return true;
+        }
+        if self.side != Side::None {
+            self.side = Side::None;
+            return true;
+        }
+        false
+    }
+
     fn open_new_tag_picker(&mut self) {
         self.side = Side::Picker(PickFor::NewTag);
         self.new_tag_name.clear();

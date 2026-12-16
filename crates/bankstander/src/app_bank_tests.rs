@@ -1087,3 +1087,42 @@ fn new_tag_error_is_visible_on_the_phone() {
     assert!(screen.contains_rect(at), "on screen: {at:?} in {screen:?}");
     assert!(at.top() > screen.height() * 0.5, "in the bottom panel, not the grid header: {at:?}");
 }
+
+/// Back closes the innermost mode first: the tag rename row, then the "+ New bank swap"
+/// chooser, then the bank swaps panel's open line editor, then the panel; the next Back
+/// goes to Accounts.
+#[test]
+fn back_closes_bank_rename_then_panel() {
+    use super::accounts_tests::back;
+    let mut h = secateurs_panel("bank-back", &["Magic secateurs,Withdraw-1"]);
+    let before = (swaps(&h), tags(&h));
+    tap_on(&mut h, "Withdraw-1, left-click", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Done"), "the line's editor is open");
+    tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
+    h.run_steps(2);
+    let chooser = "Tap the option that should come first:";
+    assert!(h.query_by_label(chooser).is_some(), "the chooser is open");
+    let open = tags(&h)[bank(&h).state().unwrap().open].name.trim_end().to_owned();
+    let at = tag_centre(&h, &open);
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label(&format!("Rename {open}")).click();
+    h.run_steps(2);
+    assert!(has_button(&h, "Rename"), "the rename row is open");
+    back(&mut h);
+    assert!(!has_button(&h, "Rename"), "Back closed the rename row");
+    assert!(h.query_by_label(chooser).is_some(), "and only that");
+    back(&mut h);
+    assert!(h.query_by_label(chooser).is_none(), "then the chooser");
+    assert!(has_button(&h, "Done"), "the editor still open");
+    back(&mut h);
+    assert!(!has_button(&h, "Done"), "then the line's editor");
+    assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS), "the panel still open");
+    back(&mut h);
+    assert_eq!(bank(&h).swaps_open_for_test(), None, "then the panel");
+    assert_eq!(app(&h).screen, Screen::Bank);
+    assert!((swaps(&h), tags(&h)) == before, "nothing changed");
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+}

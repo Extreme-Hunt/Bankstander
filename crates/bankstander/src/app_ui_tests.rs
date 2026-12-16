@@ -251,6 +251,66 @@ fn back_closes_menu_first() {
     assert_eq!(app(&h).screen, Screen::Accounts, "the next press goes to Accounts");
 }
 
+/// Back on the phone with a line's editor open closes the editor and stays on Swaps; the
+/// next Back goes to Accounts.
+#[test]
+fn back_closes_editor_then_leaves() {
+    let mut h = harness("back-editor", vec2(412.0, 915.0));
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    swaps_tests::edit_line(&mut h, 0);
+    assert!(h.query_by_label("Done").is_some(), "the editor is open");
+    accounts_tests::back(&mut h);
+    assert!(h.query_by_label("Done").is_none(), "Back closed the editor");
+    assert_eq!(app(&h).screen, Screen::Swaps, "still on Swaps");
+    assert_eq!(swaps(&h), before, "nothing changed");
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts, "the next press goes to Accounts");
+    assert_eq!(app(&h).backgrounded, 0);
+}
+
+/// Back closes the "+ New swap" panel first.
+#[test]
+fn back_closes_new_swap_panel() {
+    let mut h = swaps_tests::swaps_harness("back-new-swap", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    swaps_tests::guided_add(&mut h, "Ranarr seed");
+    assert!(h.query_by_label("Add swap").is_some(), "the panel is open");
+    accounts_tests::back(&mut h);
+    assert!(h.query_by_label("Add swap").is_none(), "Back closed the panel");
+    assert!(h.query_by_label("+ New swap").is_some(), "its button is back");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    assert!(dirty(&h).is_empty(), "nothing added");
+    accounts_tests::back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+}
+
+/// Desktop Escape closes the innermost mode the same way, but never changes screen nor
+/// backgrounds the app. In a text field Escape first only drops the field's focus.
+#[test]
+fn escape_closes_editor_and_stays() {
+    let escape = |h: &mut AppHarness| {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+    };
+    let mut h = harness("escape-editor", vec2(1000.0, 720.0));
+    to_swaps(&mut h);
+    swaps_tests::edit_line(&mut h, 0);
+    assert!(h.query_by_label("Done").is_some(), "the editor is open");
+    ctrl(&mut h, egui::Key::F);
+    assert!(h.ctx.text_edit_focused(), "the search has the focus");
+    escape(&mut h);
+    assert!(!h.ctx.text_edit_focused(), "Escape dropped the focus");
+    assert!(h.query_by_label("Done").is_some(), "and only that");
+    escape(&mut h);
+    assert!(h.query_by_label("Done").is_none(), "Escape closed the editor");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    escape(&mut h);
+    assert_eq!(app(&h).screen, Screen::Swaps, "Escape never changes screen");
+    accounts_tests::show(&mut h, Screen::Accounts);
+    escape(&mut h);
+    assert_eq!(app(&h).backgrounded, 0, "nor backgrounds the app");
+}
+
 #[test]
 fn secondary_click_on_line_opens_menu_and_deletes_it() {
     let mut h = harness("menu", vec2(1000.0, 720.0));

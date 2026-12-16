@@ -1402,6 +1402,51 @@ fn back_closes_dialog_without_confirming() {
     assert_eq!(app(&h).backgrounded, 0, "one step per press: the app stays");
 }
 
+/// A tap on the dim backdrop, in the screen's top-left corner (outside any dialog).
+pub(super) fn tap_backdrop(h: &mut AppHarness) {
+    click(h, egui::pos2(3.0, 3.0), PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// A stray tap outside the Copy settings dialog keeps it open with its ticks; so too the
+/// Delete dialog and its tick.
+#[test]
+fn backdrop_tap_keeps_copy_ticks() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("backdrop-copy", fs, l);
+    open_copy(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, "Test Alt · Work");
+    tap_backdrop(&mut h);
+    assert!(shown(&h, "Copy Test Main · Personal's settings"), "still open");
+    assert!(checkbox_ticked(&h, "Test Alt · Work"), "the tick kept");
+    press_last(&mut h, "Cancel");
+    assert!(!shown(&h, "Copy Test Main · Personal's settings"), "Cancel still closes it");
+    ask_delete(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, TICK);
+    tap_backdrop(&mut h);
+    assert!(h.query_by_label("Delete for good").is_some(), "the Delete dialog stays");
+    assert!(delete_enabled(&h), "its tick kept");
+    assert!(results(&mut h).is_empty(), "nothing ran");
+}
+
+/// Back (and Escape) still cancel such a dialog.
+#[test]
+fn back_cancels_copy_dialog() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("back-copy", fs, l);
+    open_copy(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, "Test Alt · Work");
+    back(&mut h);
+    assert!(!shown(&h, "Copy Test Main · Personal's settings"), "Back closed it");
+    assert!(results(&mut h).is_empty(), "nothing ran");
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    assert_eq!(app(&h).backgrounded, 0, "one step per press");
+    open_copy(&mut h, "Test Main · Personal");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!shown(&h, "Copy Test Main · Personal's settings"), "Escape closed it");
+}
+
 // ---- Remove an account from the app, and bring it back (Task 12w) -------------------
 
 fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
