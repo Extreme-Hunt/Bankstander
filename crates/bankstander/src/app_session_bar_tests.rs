@@ -6,6 +6,7 @@ use super::accounts_tests::{accounts_fs, copy_to, make_copies, more, phone_on, p
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
+use osrs_sync::SaveTarget;
 use eframe::egui::accesskit::Role;
 
 fn main_id() -> AccountId {
@@ -592,4 +593,55 @@ fn save_reloads_unedited_changed_file_first() {
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "the game's file is kept");
     assert_eq!(open_prefs(&h).as_ref(), Some(&theirs));
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the swaps are saved");
+}
+
+/// The main account open with a bank tags edit, the game's change to its preferences2.dat,
+/// then a tap on Test Alt's card and "Save first": the conflict dialog. Returns the
+/// game's bytes.
+fn save_first_then_open_alt(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>) {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on(tag, fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_bank_tags(&mut h, "mine");
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
+    h.run_steps(2);
+    press_label(&mut h, "Open Test Alt · Work");
+    h.run_steps(2);
+    press_button(&mut h, "Save first");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some(), "Save first asks too");
+    (h, fs, l, theirs)
+}
+
+fn open_source(h: &AppHarness) -> SaveTarget {
+    app(h).ws.as_ref().unwrap().session.source.clone()
+}
+
+#[test]
+fn save_first_then_open_asks_when_the_game_changed_the_file() {
+    let alt = SaveTarget::Game(AccountId::fixture(Place::U10));
+    // Cancel: nothing saved, nothing opened, the edit kept.
+    let (mut h, fs, l, theirs) = save_first_then_open_alt("bar-open-conflict-cancel");
+    press_button(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h));
+    assert_eq!(open_source(&h), SaveTarget::Game(main_id()), "still open");
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    // Use the game's: nothing written, the other account opens.
+    let (mut h, fs, l, theirs) = save_first_then_open_alt("bar-open-conflict-use-game");
+    let backups = prefs_backups(&fs, &l).len();
+    press_button(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert_eq!(open_source(&h), alt, "opened");
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "nothing written");
+    assert_eq!(prefs_backups(&fs, &l).len(), backups, "nothing backed up");
+    // Keep my edits: saved over it (the game's version backed up), then opened.
+    let (mut h, fs, l, theirs) = save_first_then_open_alt("bar-open-conflict-keep");
+    press_button(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    assert_eq!(open_source(&h), alt, "opened after the save");
+    assert_ne!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "saved over it");
+    assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
 }

@@ -159,6 +159,8 @@ struct Resolve {
     left: Vec<FileKind>,
     /// Answered "Use the game's": read again (their edits dropped) before the save.
     use_game: Vec<FileKind>,
+    /// What "Save first" goes on with after the save; Cancel drops it.
+    then: Option<Then>,
 }
 
 /// The accounts this screen knows, and how they are shown.
@@ -438,11 +440,12 @@ enum Job {
     CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
     /// The open session (at `revision` when the job began) checked against its files on
     /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`);
-    /// `conflicts` changed too but have edits. With `save`, a save follows.
-    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, conflicts: Vec<FileKind>, save: bool },
+    /// `conflicts` changed too but have edits. `check` says what follows.
+    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, conflicts: Vec<FileKind>, check: Check },
 }
 
 /// What "Save first" goes on with once the save has gone through.
+#[derive(Debug, Clone)]
 enum Then {
     /// That restore.
     Restore(AccountId, BackupSet),
@@ -450,6 +453,18 @@ enum Then {
     CheckCopy(CopyDialog),
     /// Opening that.
     Open(SaveTarget, Layout),
+    /// That copy ("Save and copy"): saved and copied in one job (see `start_save_then_copy`).
+    Copy(SyncOp),
+}
+
+/// What a check of the open session's files on disk is for (see `check_disk`).
+#[derive(Debug, Clone)]
+enum Check {
+    /// The app came back to the foreground: changed files without edits are read again.
+    Return,
+    /// A save (and what "Save first" goes on with): changed files with edits are asked
+    /// about first.
+    Save(Option<Then>),
 }
 
 /// The start-up question about a draft: the draft, its source as read now, and what
@@ -876,12 +891,20 @@ impl AccountsScreen {
     /// `before_save`, the conflict dialog asks about each, and the save follows. While a
     /// job runs, a check that isn't for a save waits for it to end.
     pub(crate) fn check_disk(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, before_save: bool) {
+        self.check_disk_for(ctx, ws, if before_save { Check::Save(None) } else { Check::Return });
+    }
+
+    /// [`Self::check_disk`], for a save that `Check::Save` may say what follows of.
+    fn check_disk_for(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, check: Check) {
         let Some(mut w) = ws.clone() else { return };
         if self.busy() {
-            self.disk_check_due |= !before_save;
+            self.disk_check_due |= matches!(check, Check::Return);
             return;
         }
-        let label = if before_save { "Saving…" } else { "Checking the game's files…" };
+        let label = match check {
+            Check::Return => "Checking the game's files…",
+            Check::Save(_) => "Saving…",
+        };
         self.start(ctx, label, move |fs| {
             let revision = w.session.revision();
             let dirty = w.session.dirty();
@@ -890,7 +913,7 @@ impl AccountsScreen {
             if !reloaded.is_empty() {
                 w.session.reload_kinds(fs, &w.layout, &reloaded);
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded, conflicts, save: before_save }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded, conflicts, check }
         });
     }
 
@@ -926,18 +949,43 @@ impl AccountsScreen {
             return;
         }
         if resolve.use_game.is_empty() {
-            if self.save_blocker(ws).is_none() {
-                self.start_save(ctx, ws, None);
-            }
+            self.save_then(ctx, ws, resolve.then);
             return;
         }
         let Some(mut w) = ws.clone() else { return };
-        let kinds = resolve.use_game;
+        let (kinds, check) = (resolve.use_game, Check::Save(resolve.then));
         self.start(ctx, "Saving…", move |fs| {
             let revision = w.session.revision();
             w.session.reload_kinds(fs, &w.layout, &kinds);
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), conflicts: Vec::new(), save: true }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), conflicts: Vec::new(), check }
         });
+    }
+
+    /// Saves the open session once its disk check has passed, then goes on with `then`
+    /// ("Save first"). With no edits left (the user chose the game's files) nothing is
+    /// saved, and `then` goes on at once; a plain Save does nothing then.
+    fn save_then(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, then: Option<Then>) {
+        if ws.as_ref().is_none_or(|w| w.session.changes() == 0) {
+            if let Some(t) = then {
+                self.go_on(ctx, ws, t);
+            }
+            return;
+        }
+        match then {
+            Some(Then::Copy(op)) => self.start_save_then_copy(ctx, ws, op),
+            then if then.is_some() || self.save_blocker(ws).is_none() => self.start_save(ctx, ws, then),
+            _ => {}
+        }
+    }
+
+    /// What "Save first" was for, once the save went through (or there was nothing to save).
+    fn go_on(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, then: Then) {
+        match then {
+            Then::Restore(a, set) => self.start_restore(ctx, ws, a, set),
+            Then::CheckCopy(d) => self.check_copy(ctx, d),
+            Then::Open(target, layout) => self.run(ctx, ws, Action::Open(target, layout)),
+            Then::Copy(op) => self.run(ctx, ws, Action::Sync(op)),
+        }
     }
 
     /// "Reloaded bank tags and ground items: the game changed them": the areas of `kinds`.
@@ -1231,33 +1279,15 @@ impl AccountsScreen {
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
-            Action::SaveThenRestore { account, set } => self.start_save(ctx, ws, Some(Then::Restore(account, set))),
-            Action::SaveThenCheckCopy(d) => self.start_save(ctx, ws, Some(Then::CheckCopy(d))),
-            Action::SaveThenOpen(target, layout) => self.start_save(ctx, ws, Some(Then::Open(target, layout))),
+            // "Save first": the save checks the game's files first, as Save does.
+            Action::SaveThenRestore { account, set } => self.check_disk_for(ctx, ws, Check::Save(Some(Then::Restore(account, set)))),
+            Action::SaveThenCheckCopy(d) => self.check_disk_for(ctx, ws, Check::Save(Some(Then::CheckCopy(d)))),
+            Action::SaveThenOpen(target, layout) => self.check_disk_for(ctx, ws, Check::Save(Some(Then::Open(target, layout)))),
+            Action::SaveThen(next) => self.check_disk_for(ctx, ws, Check::Save(Some(Then::Copy(next)))),
             // `confirm_dialog` drops the edits (it has the workspace); then the check.
             Action::DiscardThenCheckCopy(d) => self.check_copy(ctx, d),
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::Conflict { keep, resolve } => self.resolve_conflict(ctx, ws, keep, resolve),
-            Action::SaveThen(next) => {
-                let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
-                let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
-                let (_, next_title, n) = self.op_titles(&next);
-                let drafts = self.drafts.clone();
-                self.start(ctx, "Saving, then copying…", move |fs| {
-                    let (revision, source, at) = (w.session.revision(), w.session.source.clone(), now());
-                    let (mut run, reloaded) = save_run(fs, &w, title, &drafts, at);
-                    if reloaded.is_none() {
-                        run.title.push_str("; nothing copied");
-                        return Job::Saved { run, reloaded: None, copied: None, revision, source, at, then: None };
-                    }
-                    let result = sync_op(fs, &l, next).map_err(Refusal::from);
-                    // The copy may write the saved session's files.
-                    let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
-                    let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
-                    let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-                    Job::Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None }
-                });
-            }
             Action::Sync(op) => {
                 let Some(l) = self.known_layout() else { return };
                 let (label, title, n) = self.op_titles(&op);
@@ -1271,6 +1301,29 @@ impl AccountsScreen {
                 });
             }
         }
+    }
+
+    /// "Save and copy": saves the open session, then (only if every write succeeded) runs
+    /// the copy `next`, in one job.
+    fn start_save_then_copy(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, next: SyncOp) {
+        let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
+        let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+        let (_, next_title, n) = self.op_titles(&next);
+        let drafts = self.drafts.clone();
+        self.start(ctx, "Saving, then copying…", move |fs| {
+            let (revision, source, at) = (w.session.revision(), w.session.source.clone(), now());
+            let (mut run, reloaded) = save_run(fs, &w, title, &drafts, at);
+            if reloaded.is_none() {
+                run.title.push_str("; nothing copied");
+                return Job::Saved { run, reloaded: None, copied: None, revision, source, at, then: None };
+            }
+            let result = sync_op(fs, &l, next).map_err(Refusal::from);
+            // The copy may write the saved session's files.
+            let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
+            let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
+            let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
+            Job::Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None }
+        });
     }
 
     /// Saves the open session in a job; with `then`, "Save first": that follows if the
@@ -1792,11 +1845,7 @@ impl AccountsScreen {
                 // session was edited again meanwhile (those edits are not asked about).
                 if let Some(next) = then.filter(|_| ws.as_ref().is_none_or(|w| w.session.dirty().is_empty())) {
                     refresh = false;
-                    match next {
-                        Then::Restore(a, set) => self.start_restore(ctx, ws, a, set),
-                        Then::CheckCopy(d) => self.check_copy(ctx, d),
-                        Then::Open(target, layout) => self.run(ctx, ws, Action::Open(target, layout)),
-                    }
+                    self.go_on(ctx, ws, next);
                 }
             }
             Job::Opened { ws: new, revision, title } => match ws.as_ref() {
@@ -1914,27 +1963,25 @@ impl AccountsScreen {
                 // The accounts are read once the question is answered.
                 refresh = false;
             }
-            Job::DiskChecked { ws: new, revision, reloaded, conflicts, save } => {
+            Job::DiskChecked { ws: new, revision, reloaded, conflicts, check } => {
                 refresh = false;
-                match ws.as_ref() {
-                    Some(w) if w.session.revision() == revision => {
+                match (ws.as_ref(), check) {
+                    (Some(w), check) if w.session.revision() == revision => {
                         if let Some(note) = self.replace(ws, *new, out) {
                             log::warn!("{note}");
                         } else if !reloaded.is_empty() {
                             out.toasts.push(Self::reloaded_toast(&reloaded));
                         }
-                        if save && conflicts.is_empty() {
+                        match check {
+                            Check::Return => {}
                             // Only if edits remain ("Use the game's" may have dropped them all).
-                            if self.save_blocker(ws).is_none() {
-                                self.start_save(ctx, ws, None);
-                            }
-                        } else if save {
-                            self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new() });
+                            Check::Save(then) if conflicts.is_empty() => self.save_then(ctx, ws, then),
+                            Check::Save(then) => self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new(), then }),
                         }
                     }
                     // Edited while it checked (on another screen): a save checks again; a
                     // check for coming back is dropped (Save checks anyway).
-                    Some(_) if save => self.check_disk(ctx, ws, true),
+                    (Some(_), check @ Check::Save(_)) => self.check_disk_for(ctx, ws, check),
                     _ => {}
                 }
             }

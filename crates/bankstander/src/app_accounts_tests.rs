@@ -497,6 +497,30 @@ fn save_and_copy_saves_then_copies() {
     assert!(h.query_by_label_contains("Saved to the game").is_some());
 }
 
+/// "Save and copy" checks the game's files first, as Save does: a file the game changed
+/// that also has edits is asked about. "Use the game's" drops the edits, saves nothing,
+/// and the copy runs from the game's file.
+#[test]
+fn save_and_copy_asks_when_the_game_changed_an_edited_file() {
+    let (mut h, fs, l) = dirty_main_game("acct-unsaved-conflict");
+    let mut p = Prefs::parse(&main_game(&fs, &l)).unwrap();
+    p.hidden_ground_items_mut().push("From the game".into());
+    let theirs = p.to_bytes().unwrap();
+    fs.put(&game_file(&l, &AccountId::fixture(Place::U0), FileKind::Preferences2), &theirs);
+    main_to_others(&mut h);
+    press_last(&mut h, "Save and copy");
+    wait_idle(&mut h);
+    assert!(shown(&h, "The game changed preferences2.dat since you opened it"), "asked first");
+    press_last(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert_eq!(main_game(&fs, &l), theirs, "nothing saved over the game's file");
+    for (a, name) in other_accounts() {
+        assert_eq!(fs.get(&game_file(&l, &a, FileKind::Preferences2)).unwrap(), pushed_prefs(&theirs, &a, name), "{a:?}");
+    }
+    assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the edits are dropped");
+    assert!(shown(&h, "Copied to 3 accounts"));
+}
+
 #[test]
 fn save_and_copy_copies_nothing_when_the_save_fails() {
     let (mut h, fs, l) = dirty_main_game("acct-unsaved-fail");
