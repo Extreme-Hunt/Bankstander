@@ -3,7 +3,7 @@
 use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
 use osrs_formats::MAX_TAGS;
 
-use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, Pending, PickFor, Side, Source, TagAction, GAP};
+use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
 
 /// Padding between the bank frame's edge and the cells.
 const FRAME: f32 = 5.0;
@@ -17,9 +17,11 @@ use crate::ui::widgets;
 impl BankView {
     // ---- Tag strip ----------------------------------------------------------------
 
-    /// The tag strip; returns the tag to open, if one was tapped.
-    pub(super) fn strip(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<usize> {
+    /// The tag strip; returns the tag to open, if one was tapped, and the edit asked for
+    /// (Delete in a tag's menu deletes at once: its snack's Undo brings it back).
+    pub(super) fn strip(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> (Option<usize>, Option<Op>) {
         let mut open = None;
+        let mut op = None;
         let side = theme::TOUCH;
         let dragged = match self.drag {
             Some(Drag { src: Source::Tag(i), .. }) => Some(i),
@@ -50,7 +52,7 @@ impl BankView {
                             self.side = Side::Picker(PickFor::Icon(i));
                             self.picker.focus = true;
                         }
-                        TagAction::Delete => self.pending = Some(Pending::DeleteTag(i)),
+                        TagAction::Delete => op = Some(Op::DeleteTag(i)),
                     }
                 }
                 let resp = widgets::tooltip(resp, name, &count_label(t.items.len(), "item"));
@@ -73,7 +75,7 @@ impl BankView {
                 }
             }
         });
-        open
+        (open, op)
     }
 
     /// The strip position the dragged tag would drop at.

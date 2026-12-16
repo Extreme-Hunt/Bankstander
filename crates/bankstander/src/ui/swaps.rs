@@ -258,6 +258,12 @@ impl SwapsView {
         self.new_swap.suggested_for = None;
     }
 
+    /// The open file's lines were added or removed by an undo or redo: per-line state
+    /// goes; the search, the tab and "+ New swap" stay.
+    pub fn lines_moved(&mut self) {
+        self.lines.reset();
+    }
+
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
     /// `db`: the item list, for name suggestions in "+ New swap".
     pub fn ui(&mut self, ui: &mut egui::Ui, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {

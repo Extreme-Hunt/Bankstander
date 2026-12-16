@@ -468,6 +468,26 @@ pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
     resp
 }
 
+/// An undo button ("↶"), read out as `name`. The arrow is painted: the fonts have no "↶".
+pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
+    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let c = resp.rect.center() + vec2(0.0, 1.0);
+    let r = 6.0;
+    // An arc over the top from the right, ending at the left in an arrowhead pointing down.
+    let arc = (0..=12)
+        .map(|k| {
+            let a = std::f32::consts::PI * k as f32 / 12.0;
+            c + vec2(r * a.cos(), -r * a.sin())
+        })
+        .collect();
+    let p = ui.painter();
+    p.add(egui::Shape::line(arc, Stroke::new(2.0, ink)));
+    let end = c + vec2(-r, 0.0);
+    p.add(egui::Shape::convex_polygon(vec![end + vec2(-4.0, -1.0), end + vec2(4.0, -1.0), end + vec2(0.0, 5.0)], ink, Stroke::NONE));
+    resp
+}
+
 /// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the
 /// fonts have no "⋯".
 pub fn more_button(ui: &mut Ui, name: &str) -> Response {

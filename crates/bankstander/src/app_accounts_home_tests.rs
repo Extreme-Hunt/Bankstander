@@ -104,9 +104,9 @@ fn more_menu_has_the_four_actions() {
         assert!(h.query_by_label(gone).is_none(), "{gone}");
     }
     press_button(&mut h, "Remove from list…");
-    h.run_steps(2);
-    assert!(shown(&h, "Remove Test Main · Personal?"), "Remove asks first");
-    assert!(shown(&h, "It's hidden here and skipped when copying settings."));
+    wait_idle(&mut h);
+    assert!(!shown(&h, "Remove Test Main · Personal?"), "Remove asks nothing");
+    assert!(shown(&h, "Removed Test Main · Personal from the list"));
 }
 
 #[test]

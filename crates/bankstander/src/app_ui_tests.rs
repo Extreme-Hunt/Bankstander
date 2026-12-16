@@ -1049,6 +1049,25 @@ fn ctrl_f_focuses_search() {
     }
 }
 
+/// Ctrl+F on a screen without a search field (Swaps with no account open) is not kept
+/// for a later visit.
+#[test]
+fn focus_search_cleared_on_screen_change() {
+    use eframe::egui::accesskit::Role;
+    let mut h = harness("ctrl-f-linger", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    let focused = |h: &AppHarness| h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().is_focused());
+    let ws = h.state_mut().as_mut().unwrap().ws.take();
+    ctrl(&mut h, egui::Key::Num2);
+    ctrl(&mut h, egui::Key::F);
+    ctrl(&mut h, egui::Key::Num1);
+    h.state_mut().as_mut().unwrap().ws = ws;
+    ctrl(&mut h, egui::Key::Num2);
+    assert!(!focused(&h), "the old Ctrl+F doesn't land on the next visit");
+    ctrl(&mut h, egui::Key::F);
+    assert!(focused(&h), "a new one does");
+}
+
 #[test]
 fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
     let mut h = harness("ctrl-s-modal", vec2(1000.0, 720.0));

@@ -1,5 +1,5 @@
-//! The session bar under the screen tabs (the open account, its change count and Save),
-//! the change sheet behind the count, the job strip and toasts.
+//! The session bar under the screen tabs (the open account, Undo, its change count and
+//! Save), the change sheet behind the count, the job strip and toasts.
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Id, Margin, RichText, Stroke};
 use osrs_sync::AccountId;
@@ -14,6 +14,7 @@ pub(crate) enum BarTap {
     /// The change count: open the change sheet.
     Changes,
     Save,
+    Undo,
 }
 
 /// What the bar shows.
@@ -24,6 +25,8 @@ pub(crate) struct Bar<'a> {
     pub changes: usize,
     /// Why Save is disabled, if it is.
     pub blocker: Option<&'a str>,
+    /// There is an edit to undo: Undo shows.
+    pub undo: bool,
 }
 
 /// "● 1 change", "● 3 changes".
@@ -31,8 +34,9 @@ pub(crate) fn change_count(n: usize) -> String {
     format!("● {n} change{}", if n == 1 { "" } else { "s" })
 }
 
-/// `[account ▾]  ● n changes  [Save]`: Save at the right end, the chip shortened to the
-/// room left. The count shows only when there are changes.
+/// `[account ▾]  [↶]  ● n changes  [Save]`: Save at the right end, the chip shortened to
+/// the room left. The count shows only when there are changes, Undo only when there is an
+/// edit to undo.
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
     let h = widgets::min_touch();
@@ -55,6 +59,9 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             if ui.add(pill).clicked() {
                 tap = Some(BarTap::Changes);
             }
+        }
+        if b.undo && widgets::undo_button(ui, "Undo").clicked() {
+            tap = Some(BarTap::Undo);
         }
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
             let text = RichText::new(format!("{} ▾", b.account)).color(theme::TEXT);
@@ -127,6 +134,10 @@ pub(crate) enum ToastAction {
     RetrySave,
     /// Show the Results log.
     ShowResults,
+    /// Undo the open session's last edit (the snackbar's).
+    Undo,
+    /// Put an account removed from the list back.
+    PutBack(AccountId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,10 +154,35 @@ pub(crate) struct Toast {
     pub kind: ToastKind,
     /// At most two buttons, after the text.
     pub actions: Vec<(&'static str, ToastAction)>,
+    /// How long an `Ok` toast stays, in seconds; it fades out over the last [`FADE`].
+    pub lasts: f32,
 }
 
-/// How long an `Ok` toast stays, in seconds; it fades out over the last [`FADE`].
-const SHOWN_FOR: f64 = 4.0;
+impl Toast {
+    /// A toast of [`SHOWN_FOR`].
+    pub(crate) fn new(text: String, kind: ToastKind, actions: Vec<(&'static str, ToastAction)>) -> Toast {
+        Toast { text, kind, actions, lasts: SHOWN_FOR }
+    }
+
+    /// `text` and an Undo button doing `undo`, for [`UNDO_FOR`].
+    pub(crate) fn undoable(text: String, undo: ToastAction) -> Toast {
+        Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR }
+    }
+
+    /// The snackbar of a remove or reorder in the open session: `text` and Undo.
+    pub(crate) fn snack(text: String) -> Toast {
+        Toast::undoable(text, ToastAction::Undo)
+    }
+
+    fn is_snack(&self) -> bool {
+        self.actions.iter().any(|(_, a)| *a == ToastAction::Undo)
+    }
+}
+
+/// How long an `Ok` toast stays by default, in seconds.
+const SHOWN_FOR: f32 = 4.0;
+/// How long a toast offering Undo stays.
+const UNDO_FOR: f32 = 5.0;
 const FADE: f64 = 0.5;
 /// Toasts kept at once (the oldest Ok one goes first, a Failed one only if all are).
 const MOST: usize = 3;
@@ -166,8 +202,13 @@ pub(crate) struct Toasts {
 }
 
 impl Toasts {
+    /// Shows `t`; a snack replaces an older one still showing (its Undo would undo the
+    /// newer edit).
     pub(crate) fn push(&mut self, t: Toast) {
         debug_assert!(t.actions.len() <= 2, "a toast has at most two actions");
+        if t.is_snack() {
+            self.shown.retain(|s| !s.toast.is_snack());
+        }
         self.shown.push(Shown { toast: t, since: None });
         if self.shown.len() > MOST {
             // A failure stays until dismissed: the oldest Ok toast goes first.
@@ -184,13 +225,14 @@ impl Toasts {
             s.since.get_or_insert(now);
         }
         let age = |s: &Shown| now - s.since.unwrap_or(now);
-        self.shown.retain(|s| s.toast.kind == ToastKind::Failed || age(s) < SHOWN_FOR);
+        let lasts = |s: &Shown| f64::from(s.toast.lasts);
+        self.shown.retain(|s| s.toast.kind == ToastKind::Failed || age(s) < lasts(s));
         // Frames for the fade, and for the end of the wait before it.
         let next = self
             .shown
             .iter()
             .filter(|s| s.toast.kind == ToastKind::Ok)
-            .map(|s| (SHOWN_FOR - FADE - age(s)).max(1.0 / 30.0))
+            .map(|s| (lasts(s) - FADE - age(s)).max(1.0 / 30.0))
             .fold(f64::INFINITY, f64::min);
         if next.is_finite() {
             ctx.request_repaint_after_secs(next as f32);
@@ -210,7 +252,7 @@ impl Toasts {
                 for (i, s) in self.shown.iter().enumerate() {
                     let t = &s.toast;
                     let opacity = match t.kind {
-                        ToastKind::Ok => ((SHOWN_FOR - age(s)) / FADE).clamp(0.0, 1.0) as f32,
+                        ToastKind::Ok => ((lasts(s) - age(s)) / FADE).clamp(0.0, 1.0) as f32,
                         ToastKind::Failed => 1.0,
                     };
                     let edge = match t.kind {
@@ -257,7 +299,7 @@ mod tests {
     use super::*;
 
     fn toast(text: &str, kind: ToastKind) -> Toast {
-        Toast { text: text.into(), kind, actions: Vec::new() }
+        Toast::new(text.into(), kind, Vec::new())
     }
 
     fn texts(t: &Toasts) -> Vec<&str> {
@@ -278,5 +320,17 @@ mod tests {
         t.push(toast("failed 3", ToastKind::Failed));
         t.push(toast("failed 4", ToastKind::Failed));
         assert_eq!(texts(&t), ["failed 2", "failed 3", "failed 4"], "all Failed: the oldest goes");
+    }
+
+    /// A new snack replaces an older one; other toasts stay.
+    #[test]
+    fn a_new_snack_replaces_the_old() {
+        let mut t = Toasts::default();
+        t.push(Toast::snack("Removed \"A\"".into()));
+        t.push(toast("Saved", ToastKind::Ok));
+        t.push(Toast::snack("Removed \"B\"".into()));
+        assert_eq!(texts(&t), ["Saved", "Removed \"B\""]);
+        assert_eq!(t.shown[1].toast.lasts, 5.0);
+        assert_eq!(t.shown[0].toast.lasts, 4.0);
     }
 }

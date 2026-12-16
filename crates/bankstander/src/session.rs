@@ -483,8 +483,6 @@ impl Session {
 
     /// Puts back the file of the last undo step, with the counts of then; returns its kind.
     /// A new revision, but not an edit: nothing is written.
-    // Until the Undo button and toast (UX step 3, task 2) call it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn undo(&mut self) -> Option<FileKind> {
         let step = self.undo.pop_back()?;
         let kind = step.model.kind();
@@ -494,8 +492,6 @@ impl Session {
     }
 
     /// Makes again the edit the last undo took back; returns its file's kind.
-    // Until the Undo button and toast (UX step 3, task 2) call it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn redo(&mut self) -> Option<FileKind> {
         let step = self.redo.pop()?;
         let kind = step.model.kind();
@@ -504,21 +500,16 @@ impl Session {
         Some(kind)
     }
 
-    // Until the Undo button and toast (UX step 3, task 2) call it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
-    // Until the Undo button and toast (UX step 3, task 2) call it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
     /// The snack of the latest remove or reorder, once.
-    // Until the Undo button and toast (UX step 3, task 2) call it.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn take_snack(&mut self) -> Option<Snack> {
         self.snack.take()
     }
@@ -1382,5 +1373,38 @@ mod tests {
         assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
         s.adopt_saved(&Session::load(&fs, &l, game()));
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
+    }
+
+    /// A bank tag edit as the Bank screen makes it (renames the first tag).
+    fn edit_bank(s: &mut Session, name: &str) {
+        let mut v = crate::ui::bank::BankView::default();
+        v.reload(Some(s));
+        v.commit(s, crate::ui::bank::Op::Rename(0, name.into()), &|id| format!("Item {id}"));
+    }
+
+    #[test]
+    fn adopt_saved_counts_prefs_by_bank_tags_when_only_they_differ() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz saved");
+        let snapshot = s.clone();
+        edit_bank(&mut s, "Zz later");
+        assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
+        s.adopt_saved(&Session::load(&fs, &l, game()));
+        assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1)]);
+    }
+
+    #[test]
+    fn adopt_saved_counts_prefs_by_both_areas_when_both_differ() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz saved");
+        let snapshot = s.clone();
+        edit_bank(&mut s, "Zz later");
+        edit_ground(&mut s, "Zz later");
+        assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
+        s.adopt_saved(&Session::load(&fs, &l, game()));
+        assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1), (Area::GroundItems, 1)]);
+        assert_eq!(s.dirty(), vec![FileKind::Preferences2], "the swaps are saved");
     }
 }

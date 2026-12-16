@@ -1404,19 +1404,13 @@ fn back_closes_dialog_without_confirming() {
 
 // ---- Remove an account from the app, and bring it back (Task 12w) -------------------
 
-const REMOVE_HIDDEN: &str = "It's hidden here and skipped when copying settings.";
-const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
-
 fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
     fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).map(|b| String::from_utf8(b).unwrap())
 }
 
-/// Picks "Remove from list…" in `label`'s ⋯ menu, then "Remove" in its confirm, and waits.
+/// Picks "Remove from list…" in `label`'s ⋯ menu (it asks nothing), and waits.
 fn remove(h: &mut AppHarness, label: &str) {
     more(h, label, "Remove from list…");
-    h.run_steps(1);
-    assert!(shown(h, &format!("Remove {label}?")), "the confirm");
-    press_last(h, "Remove");
     wait_idle(h);
 }
 
@@ -1436,13 +1430,6 @@ fn remove_hides_row_and_copy_targets() {
     open_game(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_some());
     let before = fs.paths();
-    // The confirm says what it does; Cancel does nothing.
-    more(&mut h, "Test Main · Personal", "Remove from list…");
-    h.run_steps(1);
-    assert!(shown(&h, "Remove Test Main · Personal?") && shown(&h, REMOVE_HIDDEN) && shown(&h, REMOVE_BACK));
-    press_last(&mut h, "Cancel");
-    h.run_steps(3);
-    assert!(removed_file(&fs, &l).is_none());
     remove(&mut h, "Test Main · Personal");
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", main.key()));
     assert_eq!(results(&mut h)[0], "Remove Test Main · Personal");
@@ -1503,6 +1490,25 @@ fn bring_back_restores_row() {
     h.run_steps(2);
 }
 
+/// Remove from list removes at once; its toast's Undo puts the account back.
+#[test]
+fn remove_from_list_has_no_confirm_and_can_be_put_back() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-remove-undo", fs.clone(), l.clone());
+    more(&mut h, "Test Alt · Work", "Remove from list…");
+    h.run_steps(1);
+    assert!(!shown(&h, "Remove Test Alt · Work?"), "no confirm");
+    wait_idle(&mut h);
+    assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
+    assert!(h.query_by_label("Open Test Alt · Work").is_none(), "its card is gone");
+    assert!(shown(&h, "Removed Test Alt · Work from the list"), "the toast");
+    press_last(&mut h, "Undo");
+    wait_idle(&mut h);
+    assert_eq!(removed_file(&fs, &l).unwrap(), "", "put back");
+    assert!(h.query_by_label("Open Test Alt · Work").is_some(), "its card is back");
+    assert!(!shown(&h, "Removed Test Alt · Work from the list"), "the toast went");
+}
+
 #[test]
 fn remove_refused_with_unsaved_edits() {
     let (fs, l) = accounts_fs();
@@ -1513,8 +1519,8 @@ fn remove_refused_with_unsaved_edits() {
     h.run_steps(2);
     more(&mut h, "Test Main · Personal", "Remove from list…");
     wait_idle(&mut h);
-    assert!(!shown(&h, "Remove Test Main · Personal?"), "no confirm");
     assert!(shown(&h, "Save or discard Test Main · Personal's changes first."));
+    assert!(!shown(&h, "Removed Test Main · Personal from the list"), "not removed");
     assert_eq!(results(&mut h)[0], "Remove Test Main · Personal");
     assert!(removed_file(&fs, &l).is_none(), "nothing written");
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "still open, edits kept");

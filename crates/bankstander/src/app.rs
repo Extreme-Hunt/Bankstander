@@ -19,7 +19,7 @@ use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::picker::Items;
-use crate::ui::session_bar::{self, BarTap, ToastAction, Toasts};
+use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
 use crate::ui::accounts::{AccountsScreen, FsMaker, Outcome};
@@ -402,6 +402,27 @@ impl App {
         }
     }
 
+    /// Undoes (with `redo`: makes again) the open session's last edit; the views of that
+    /// file read it again, keeping the screen and what is open where it still makes sense.
+    fn undo(&mut self, redo: bool) {
+        let Some(w) = self.ws.as_mut() else { return };
+        // Only the file undone changes, so a change in these is its lines moving.
+        let lines = |s: &crate::session::Session| (s.swaps().ok().map(|f| f.lines.len()), s.swaps_alt().ok().map(|f| f.lines.len()));
+        let before = lines(&w.session);
+        let Some(kind) = (if redo { w.session.redo() } else { w.session.undo() }) else { return };
+        let moved = lines(&w.session) != before;
+        match kind {
+            // The ground items keep nothing of the file between frames.
+            FileKind::Preferences2 => self.bank.refresh(&w.session),
+            FileKind::EntrySwaps if moved => {
+                self.swaps_view.lines_moved();
+                self.bank.swap_lines_moved();
+            }
+            FileKind::EntrySwapsAlt if moved => self.swaps_view.lines_moved(),
+            FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {}
+        }
+    }
+
     /// Takes in what finished in the background: every frame, whichever screen is shown.
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_menus(ctx);
@@ -458,6 +479,10 @@ impl App {
 
     /// Does what a toast's button asks.
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
+        // The open session's: after a save, reload or open there is nothing to undo.
+        if action == ToastAction::Undo {
+            return self.undo(false);
+        }
         if action == ToastAction::ShowResults {
             self.screen = Screen::Settings;
         }
@@ -519,16 +544,18 @@ impl App {
         }
     }
 
-    /// The open account, its change count and Save (on every screen).
+    /// The open account, Undo, its change count and Save (on every screen).
     fn session_bar(&mut self, ui: &mut egui::Ui) {
         let account = self.accounts.open_label(&self.ws);
         let blocker = self.accounts.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
-        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref() };
+        let undo = self.ws.as_ref().is_some_and(|w| w.session.can_undo());
+        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.accounts.save_now(ui.ctx(), &mut self.ws),
+            Some(BarTap::Undo) => self.undo(false),
             None => {}
         }
     }
@@ -585,6 +612,10 @@ impl App {
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
+        // Ctrl+F's request is for this frame's search field: none drawn, it is dropped
+        // (never kept for a later visit).
+        self.swaps_view.focus_search = false;
+        self.ground.focus_search = false;
         self.accounts.dialogs(ui.ctx(), &self.ws);
         let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
@@ -593,6 +624,10 @@ impl App {
         self.apply(ui.ctx(), out);
         self.accounts.backups_dialog(ui.ctx(), &self.ws);
         self.accounts.force_close_dialog(ui.ctx());
+        // A remove or reorder made this frame offers its Undo.
+        if let Some(snack) = self.ws.as_mut().and_then(|w| w.session.take_snack()) {
+            self.toasts.push(Toast::snack(snack.text));
+        }
         if let Some(action) = self.toasts.ui(ui.ctx()) {
             self.toast_action(ui.ctx(), action);
         }
@@ -644,19 +679,33 @@ impl App {
     }
 
     /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
-    /// pick a screen and Ctrl+F focuses the search field of Swaps or Ground items. Nothing
-    /// is saved, no screen switched and the search not focused while a dialog is open.
+    /// pick a screen, Ctrl+F focuses the search field of Swaps or Ground items, Ctrl+Z
+    /// undoes and Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
+    /// focused and nothing undone while a dialog is open; in a text field Ctrl+Z and
+    /// Ctrl+Shift+Z are the field's own.
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, Modifiers};
-        let (save, find, screen) = ctx.input_mut(|i| {
+        let typing = ctx.text_edit_focused();
+        let (save, find, screen, undo) = ctx.input_mut(|i| {
             let save = i.consume_key(Modifiers::COMMAND, Key::S);
             let find = i.consume_key(Modifiers::COMMAND, Key::F);
             let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
             let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k));
-            (save, find, screen)
+            // Ctrl+Shift+Z first: Ctrl+Z's check ignores Shift.
+            let undo = if typing {
+                None
+            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                Some(true)
+            } else {
+                i.consume_key(Modifiers::COMMAND, Key::Z).then_some(false)
+            };
+            (save, find, screen, undo)
         });
         if ctx.memory(|m| m.top_modal_layer().is_some()) {
             return;
+        }
+        if let Some(redo) = undo {
+            self.undo(redo);
         }
         if save {
             self.accounts.save_now(ctx, &mut self.ws);

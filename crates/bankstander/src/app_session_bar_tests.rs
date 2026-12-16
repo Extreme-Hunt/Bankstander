@@ -957,3 +957,163 @@ fn open_another_after_hand_revert_asks_nothing() {
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(AccountId::fixture(Place::U10)), "opened at once");
 }
+
+// ---- Undo in the UI (UX step 3, task 2) ---------------------------------------------
+
+/// The Undo buttons shown (the session bar's, and a toast's), top first.
+fn undo_buttons(h: &AppHarness) -> Vec<Rect> {
+    let mut v: Vec<Rect> = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| points(h, n.rect())).collect();
+    v.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    v
+}
+
+/// Taps the lowest Undo: a toast's (toasts sit at the bottom, the bar at the top).
+fn press_toast_undo(h: &mut AppHarness) {
+    let r = *undo_buttons(h).last().expect("an Undo");
+    click(h, r.center(), PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// The first swap line goes as the line menu's "Delete line" does: through the write point.
+fn delete_first_line(h: &mut AppHarness) -> String {
+    let s = session_mut(h);
+    let name = s.swaps().ok().unwrap().lines[0].name.clone();
+    crate::ui::swaps::apply_edit(s, false, &crate::ui::swaps::Edit::Delete(0));
+    h.run_steps(2);
+    name
+}
+
+#[test]
+fn undo_button_undoes_across_screens() {
+    let mut h = harness("undo-across", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    assert!(undo_buttons(&h).is_empty(), "nothing to undo");
+    ctrl(&mut h, egui::Key::Num3);
+    let before = app(&h).ws.as_ref().unwrap().session.prefs().ok().unwrap().clone();
+    let open = app(&h).bank.state().unwrap().open;
+    let n = app(&h).bank.state().unwrap().tags[open].items.len();
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        a.bank.commit(&mut a.ws.as_mut().unwrap().session, crate::ui::bank::Op::RemoveItem(0), &|id| format!("Item {id}"));
+    }
+    h.run_steps(2);
+    assert_eq!(app(&h).bank.state().unwrap().tags[open].items.len(), n - 1);
+    assert_eq!(undo_buttons(&h).len(), 2, "the bar's and the snack's");
+    h.run_steps(55);
+    assert_eq!(undo_buttons(&h).len(), 1, "the snack is gone; the bar's stays");
+    // On every screen that shows the session bar, touch-sized; not on Settings.
+    for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps] {
+        show(&mut h, screen);
+        let bar = undo_buttons(&h);
+        assert_eq!(bar.len(), 1, "{screen:?}: the bar's Undo");
+        assert!(bar[0].height() >= crate::ui::widgets::min_touch() - 0.5, "{screen:?}: {:?}", bar[0]);
+    }
+    to_settings(&mut h);
+    assert!(undo_buttons(&h).is_empty(), "no session bar on Settings");
+    show(&mut h, Screen::Swaps);
+    let r = undo_buttons(&h)[0];
+    click(&h, r.center(), PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Swaps, "stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.prefs().ok().unwrap(), &before, "the bank edit is gone");
+    assert!(dirty(&h).is_empty());
+    assert!(undo_buttons(&h).is_empty(), "nothing left to undo");
+    assert_eq!(app(&h).bank.state().unwrap().tags[open].items.len(), n, "the bank view read it again");
+}
+
+#[test]
+fn ctrl_z_and_ctrl_shift_z() {
+    let mut h = harness("undo-ctrl-z", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    delete_first_line(&mut h);
+    let after = swaps(&h);
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h), before, "undone");
+    assert!(dirty(&h).is_empty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(swaps(&h), after, "redone");
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+}
+
+#[test]
+fn ctrl_z_ignored_in_text_field() {
+    use eframe::egui::accesskit::Role;
+    let mut h = harness("undo-ctrl-z-text", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    delete_first_line(&mut h);
+    let edited = swaps(&h);
+    ctrl(&mut h, egui::Key::F);
+    assert!(h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().is_focused()), "the search has the focus");
+    h.event(Event::Text("zz".into()));
+    h.run_steps(2);
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h), edited, "Ctrl+Z is the text field's");
+    // Nor under a dialog: the change sheet.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    open_changes(&mut h);
+    assert!(modal_open(&h));
+    ctrl(&mut h, egui::Key::Z);
+    assert_eq!(swaps(&h), edited, "not under a dialog");
+}
+
+/// The snackbar: `Removed "…"` with Undo for 5 s; Undo there puts it back; a newer one
+/// replaces it.
+#[test]
+fn snackbar_undo_restores_deleted_line() {
+    let mut h = harness("undo-snack", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let before = swaps(&h);
+    let name = before.lines[0].name.clone();
+    h.get_all_by_label(&name).next().unwrap().click_secondary();
+    h.run_steps(2);
+    h.get_by_label(&format!("Delete line {name}")).click();
+    h.run_steps(3);
+    assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "the snack");
+    assert_eq!(undo_buttons(&h).len(), 2, "the bar's and the snack's");
+    let second = delete_first_line(&mut h);
+    assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_none(), "replaced");
+    assert!(h.query_by_label(&format!("Removed \"{second}\"")).is_some());
+    press_toast_undo(&mut h);
+    assert!(h.query_by_label(&format!("Removed \"{second}\"")).is_none(), "the snack went");
+    assert_eq!(swaps(&h).lines[0].name, second, "the line is back");
+    // The bar's Undo takes back the first.
+    press_toast_undo(&mut h);
+    assert_eq!(swaps(&h), before);
+    assert!(dirty(&h).is_empty());
+}
+
+#[test]
+fn snackbar_lasts_5_s() {
+    let mut h = harness("undo-snack-5s", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let name = delete_first_line(&mut h);
+    let snack = format!("Removed \"{name}\"");
+    h.run_steps(44);
+    assert!(h.query_by_label(&snack).is_some(), "still there after 4.5 s");
+    h.run_steps(8);
+    assert!(h.query_by_label(&snack).is_none(), "gone after 5 s");
+}
+
+/// After a save, the snack's Undo does nothing: what was saved is never taken back.
+#[test]
+fn snack_undo_after_save_does_nothing() {
+    let mut h = harness("undo-snack-saved", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    let name = delete_first_line(&mut h);
+    ctrl(&mut h, egui::Key::S);
+    wait_idle(&mut h);
+    let saved = swaps(&h);
+    assert!(dirty(&h).is_empty(), "saved");
+    assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "the snack still shows");
+    press_toast_undo(&mut h);
+    assert_eq!(swaps(&h), saved, "nothing undone");
+    assert!(dirty(&h).is_empty());
+}

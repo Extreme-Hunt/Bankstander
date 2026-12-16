@@ -11,7 +11,6 @@ use osrs_formats::BankTag;
 use osrs_sync::FileKind;
 
 use crate::add_dialog::AddDialog;
-use crate::app::count_label;
 use crate::bank_state::{BankState, GRID_COLS};
 use crate::session::{Area, Parsed, Session};
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
@@ -102,12 +101,6 @@ enum Side {
     Picker(PickFor),
     /// The bank swaps of this item id.
     Swaps(i32),
-}
-
-/// A destructive action waiting for confirmation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pending {
-    DeleteTag(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +207,6 @@ pub struct BankView {
     selected: Option<usize>,
     renaming: Option<(usize, String)>,
     new_tag_name: String,
-    pending: Option<Pending>,
     error: Option<String>,
 }
 
@@ -237,7 +229,6 @@ impl Default for BankView {
             selected: None,
             renaming: None,
             new_tag_name: String::new(),
-            pending: None,
             error: None,
         }
     }
@@ -257,7 +248,6 @@ impl BankView {
             None => Err(NO_SESSION.into()),
         };
         self.drag = None;
-        self.pending = None;
         self.renaming = None;
         self.error = None;
         self.selected = None;
@@ -270,6 +260,46 @@ impl BankView {
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
             self.side = Side::None;
         }
+    }
+
+    /// Re-derives the tags after an undo or redo changed the file: the open tag stays
+    /// open (followed if it moved), and the selection, the rename row and the side panel
+    /// stay while what they are of is still there.
+    pub(crate) fn refresh(&mut self, session: &Session) {
+        let was = self.state.as_ref().ok().and_then(|s| Some((s.open, s.open_tag()?.name.clone())));
+        self.drag = None;
+        self.error = None;
+        self.state = state_of(session).map(|mut st| {
+            st.open = match &was {
+                Some((i, name)) if st.tags.get(*i).is_some_and(|t| t.name == *name) => *i,
+                Some((i, name)) => st.tags.iter().position(|t| t.name == *name).unwrap_or(*i),
+                None => 0,
+            };
+            st.open = st.open.min(st.tags.len().saturating_sub(1));
+            st
+        });
+        let Ok(st) = &self.state else { return };
+        let items = st.open_tag().map_or(&[][..], |t| &t.items[..]);
+        if self.selected.is_some_and(|i| i >= items.len()) {
+            self.selected = None;
+        }
+        if self.renaming.as_ref().is_some_and(|(i, _)| *i >= st.tags.len()) {
+            self.renaming = None;
+        }
+        let gone = match self.side {
+            Side::Swaps(id) => !items.iter().any(|it| it.id == id),
+            Side::Picker(PickFor::Icon(i)) => i >= st.tags.len(),
+            Side::Picker(PickFor::NewTag) | Side::None => false,
+        };
+        if gone {
+            self.side = Side::None;
+        }
+    }
+
+    /// The swap lines were added or removed by an undo or redo: the bank swaps panel's
+    /// per-line state goes.
+    pub(crate) fn swap_lines_moved(&mut self) {
+        self.lines.reset();
     }
 
     #[cfg(test)]
@@ -382,9 +412,6 @@ impl BankView {
     fn draw(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
         let mut op = None;
         let mut open = None;
-        if let Some(o) = self.confirm_pending(ui.ctx(), st) {
-            op = Some(o);
-        }
         let can_add = st.open_tag().is_some();
         widgets::action_bar(ui, "bank-actions", |ui| {
             ui.vertical(|ui| {
@@ -427,7 +454,11 @@ impl BankView {
             .resizable(false)
             .exact_size(theme::TOUCH + 12.0)
             .show(ui, |ui| {
-                open = self.strip(ui, items, st);
+                let (tapped, edit) = self.strip(ui, items, st);
+                open = tapped;
+                if edit.is_some() {
+                    op = edit;
+                }
             });
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(8))).show(ui, |ui| {
             if let Some(o) = self.grid(ui, items, st) {
@@ -442,24 +473,6 @@ impl BankView {
         }
         self.drag_overlay(ui.ctx(), items, st);
         (op, open)
-    }
-
-    /// The delete confirmation, while one is pending.
-    fn confirm_pending(&mut self, ctx: &egui::Context, st: &BankState) -> Option<Op> {
-        let Pending::DeleteTag(i) = self.pending?;
-        let t = st.tags.get(i)?;
-        let title = format!("Delete {}?", t.name.trim_end());
-        let lines = [
-            format!("The tag and its list of {} go; the items stay in the bank.", count_label(t.items.len(), "item")),
-            "Saving backs up the file first; if the game rejects the change, restore the backup.".to_owned(),
-        ];
-        let confirmed = widgets::danger_dialog(ctx, "bank-delete-tag", &title, "Delete", true, |ui| {
-            for l in &lines {
-                ui.label(egui::RichText::new(l).color(theme::TEXT));
-            }
-        })?;
-        self.pending = None;
-        confirmed.then_some(Op::DeleteTag(i))
     }
 
     fn open_new_tag_picker(&mut self) {
@@ -574,6 +587,41 @@ mod tests {
         v.side = Side::Picker(PickFor::NewTag);
         v.reload(Some(&s));
         assert_eq!(v.side, Side::Picker(PickFor::NewTag), "the new tag's picker stays");
+    }
+
+    /// After an undo the tags are read again: the open tag (followed when it moved), the
+    /// selection and the bank swaps panel stay while their item is still there.
+    #[test]
+    fn undo_refresh_keeps_the_open_tag_and_panel_where_they_still_are() {
+        let mut s = session();
+        let mut v = BankView::default();
+        v.reload(Some(&s));
+        v.state.as_mut().unwrap().open = 2;
+        let n = v.state().unwrap().tags[2].items.len();
+        let id = v.state().unwrap().tags[2].items[0].id;
+        v.side = Side::Swaps(id);
+        v.selected = Some(0);
+        v.commit(&mut s, Op::RemoveItem(n - 1), &label);
+        s.undo();
+        v.refresh(&s);
+        let st = v.state().unwrap();
+        assert_eq!((st.open, st.tags[2].items.len()), (2, n), "read again, the same tag open");
+        assert_eq!((v.side, v.selected), (Side::Swaps(id), Some(0)), "kept: the item is still there");
+        // A moved tag stays open where it went back to.
+        let name = st.tags[2].name.clone();
+        v.commit(&mut s, Op::MoveTag(2, 0), &label);
+        assert_eq!(v.state().unwrap().open, 0);
+        s.undo();
+        v.refresh(&s);
+        let st = v.state().unwrap();
+        assert_eq!(st.tags[st.open].name, name, "followed");
+        // An added item undone: its panel and selection go.
+        v.commit(&mut s, Op::AddItem(31999), &label);
+        v.side = Side::Swaps(31999);
+        assert_eq!(v.selected, Some(n));
+        s.undo();
+        v.refresh(&s);
+        assert_eq!((v.side, v.selected), (Side::None, None));
     }
 
     #[test]

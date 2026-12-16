@@ -145,8 +145,6 @@ enum Action {
     SaveThenRestore { account: AccountId, set: BackupSet },
     /// Save the open session, then (only if every write succeeded) open that.
     SaveThenOpen(SaveTarget, Layout),
-    /// Remove the account from the app (`removed-accounts.txt`); nothing is deleted.
-    Remove(AccountId),
     /// The conflict dialog's answer for the first file of `resolve`: keep my edits
     /// (`keep`) or use the game's version.
     Conflict { keep: bool, resolve: Resolve },
@@ -285,8 +283,6 @@ const FORCE_BUTTON: &str = "Force close game";
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 const FORCE_WARNING: &str = "This stops the game on every profile (Personal and Work), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
 const DELETE_TICK: &str = "I understand this can't be undone";
-const REMOVE_HIDDEN: &str = "It's hidden here and skipped when copying settings.";
-const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
 
 /// While Copy checks that the game is closed.
 const CHECKING_CLOSED: &str = "Checking that the game is closed…";
@@ -1086,7 +1082,7 @@ impl AccountsScreen {
             Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
             None => String::new(),
         };
-        Toast { text: format!("Reloaded {shown}: the game changed them"), kind: ToastKind::Ok, actions: Vec::new() }
+        Toast::new(format!("Reloaded {shown}: the game changed them"), ToastKind::Ok, Vec::new())
     }
 
     /// The change sheet's Discard: asks first (a danger confirm), if there are changes
@@ -1121,6 +1117,9 @@ impl AccountsScreen {
             ToastAction::ForceClose => self.force_close = true,
             ToastAction::RetrySave => self.save_now(ctx, ws),
             ToastAction::ShowResults => self.show_results(),
+            ToastAction::PutBack(a) => self.start_removal(ctx, ws, a, false, None),
+            // The open session's: the app does it.
+            ToastAction::Undo => {}
         }
     }
 
@@ -1133,7 +1132,7 @@ impl AccountsScreen {
     /// backup's time, and for a game folder a Restore of that backup), or why it failed.
     fn save_toast(&self, run: &Run, source: &SaveTarget, at: chrono::DateTime<chrono::Utc>) -> Toast {
         let label = |a: &AccountId| self.accounts.label(a);
-        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         let rep = match &run.result {
             Err(Refusal::Sync(Refused::GameRunning)) => {
                 let mut actions = vec![("Retry", ToastAction::RetrySave)];
@@ -1168,7 +1167,7 @@ impl AccountsScreen {
                 (format!("{saved} · backup {hhmm}"), actions)
             }
         };
-        Toast { text, kind: ToastKind::Ok, actions }
+        Toast::new(text, ToastKind::Ok, actions)
     }
 
     /// The start: the drafts of unsaved edits are asked about one after another before
@@ -1394,7 +1393,6 @@ impl AccountsScreen {
             Action::SaveThen(next) => self.check_disk_for(ctx, ws, Check::Save(Some(Then::Copy(next)))),
             // `confirm_dialog` drops the edits (it has the workspace); then the check.
             Action::DiscardThenCheckCopy(d) => self.check_copy(ctx, d),
-            Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
             Action::Conflict { keep, resolve } => self.resolve_conflict(ctx, ws, keep, resolve),
             Action::Sync(op) => {
                 let Some(l) = self.known_layout() else { return };
@@ -1578,13 +1576,13 @@ impl AccountsScreen {
 
     /// The toast when Copy's Next finds the game running.
     fn close_game_toast(&self) -> Toast {
-        Toast { text: "Close the game first".into(), kind: ToastKind::Failed, actions: self.force_close_action() }
+        Toast::new("Close the game first".into(), ToastKind::Failed, self.force_close_action())
     }
 
     /// The toast for a finished copy to `n` accounts.
     fn copy_toast(&self, run: &Run, n: usize) -> Toast {
         let label = |a: &AccountId| self.accounts.label(a);
-        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         match &run.result {
             Err(Refusal::Sync(Refused::GameRunning)) => failed("Not copied: the game is running".into(), self.force_close_action()),
             Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
@@ -1594,7 +1592,7 @@ impl AccountsScreen {
             }
             Ok(_) => {
                 let s = if n == 1 { "" } else { "s" };
-                Toast { text: format!("Copied to {n} account{s}"), kind: ToastKind::Ok, actions: Vec::new() }
+                Toast::new(format!("Copied to {n} account{s}"), ToastKind::Ok, Vec::new())
             }
         }
     }
@@ -1649,7 +1647,7 @@ impl AccountsScreen {
             _ => Vec::new(),
         };
         actions.push(("Details", ToastAction::ShowResults));
-        self.toasts.push(Toast { text, kind: ToastKind::Failed, actions });
+        self.toasts.push(Toast::new(text, ToastKind::Failed, actions));
     }
 
     /// "Backups…": lists `a`'s backup sets afresh, then opens the Backups list.
@@ -1691,7 +1689,7 @@ impl AccountsScreen {
     /// The toast for a finished restore of `name`'s backup of `at`.
     fn restore_toast(&self, run: &Run, name: &str, at: &str) -> Toast {
         let label = |a: &AccountId| self.accounts.label(a);
-        let failed = |text: String, actions| Toast { text, kind: ToastKind::Failed, actions };
+        let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         match &run.result {
             Err(Refusal::Sync(Refused::GameRunning)) => {
                 // Only the phone can stop the game (root).
@@ -1703,7 +1701,7 @@ impl AccountsScreen {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(_) => Toast { text: format!("Restored {name} from {at}"), kind: ToastKind::Ok, actions: Vec::new() },
+            Ok(_) => Toast::new(format!("Restored {name} from {at}"), ToastKind::Ok, Vec::new()),
         }
     }
 
@@ -1767,25 +1765,6 @@ impl AccountsScreen {
                 (p, listed)
             });
             Job::DeleteAsk { account: a, plan }
-        });
-    }
-
-    /// "Remove…": refused while `a` is open with unsaved changes; else asks first.
-    fn ask_remove(&mut self, ws: &Option<Workspace>, a: AccountId) {
-        if self.refuse_remove_if_unsaved(ws, &a) {
-            return;
-        }
-        let name = self.accounts.label(&a);
-        self.confirm = Some(Confirm {
-            title: format!("Remove {name}?"),
-            lines: vec![REMOVE_HIDDEN.into(), REMOVE_BACK.into()],
-            folded: Vec::new(),
-            button: "Remove",
-            action: Action::Remove(a),
-            alt: None,
-            can_confirm: true,
-            danger: false,
-            red_alt: false,
         });
     }
 
@@ -1968,7 +1947,7 @@ impl AccountsScreen {
                         if let Ok(rep) = &mut run.result {
                             rep.ok(text.clone());
                         }
-                        out.toasts.push(Toast { text, kind: ToastKind::Failed, actions: Vec::new() });
+                        out.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
                         None
                     }
                     t => t,
@@ -2064,7 +2043,7 @@ impl AccountsScreen {
                 match set {
                     Some(set) => self.ask_restore_to_game(ws, account, set),
                     // Pruned by "Keep backups" since.
-                    None => out.toasts.push(Toast { text: "That backup is no longer kept".into(), kind: ToastKind::Failed, actions: Vec::new() }),
+                    None => out.toasts.push(Toast::new("That backup is no longer kept".into(), ToastKind::Failed, Vec::new())),
                 }
                 refresh = false;
             }
@@ -2074,6 +2053,11 @@ impl AccountsScreen {
                 if removed && Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
                     *ws = None;
                     out.opened = true;
+                }
+                // Removed without asking: it can be put back at once.
+                if removed {
+                    let text = format!("Removed {} from the list", self.accounts.label(&a));
+                    out.toasts.push(Toast::undoable(text, ToastAction::PutBack(a.clone())));
                 }
                 self.toast_failure(&run);
                 self.log.insert(0, run);
@@ -2349,7 +2333,8 @@ impl AccountsScreen {
             }
             Some((a, CardTap::More(More::Copy))) => self.open_copy(a),
             Some((a, CardTap::More(More::Backups))) => self.ask_backups(&ctx, a),
-            Some((a, CardTap::More(More::Remove))) => self.ask_remove(ws, a),
+            // Asks nothing (it can be put back): refused only with unsaved edits.
+            Some((a, CardTap::More(More::Remove))) => self.start_removal(&ctx, ws, a, true, None),
             Some((a, CardTap::More(More::Delete))) => self.ask_delete(&ctx, ws, a),
             None => {}
         }

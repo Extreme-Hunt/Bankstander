@@ -494,36 +494,27 @@ fn adding_a_tag_goes_straight_to_name_and_icon() {
     assert_eq!(bank(&h).state().unwrap().open, 6);
 }
 
+/// Delete tag deletes at once (no confirm); its snack's Undo brings the tag back.
 #[test]
-fn deleting_a_tag_asks_first() {
+fn delete_tag_has_no_confirm() {
     let mut h = bank_harness("bank-delete-tag", vec2(1000.0, 720.0));
     to_bank(&mut h);
+    let before = tags(&h);
     let thieving = tag_centre(&h, "Thieving");
     tap(&mut h, thieving, PointerButton::Secondary);
     h.run_steps(2);
     h.get_by_label("Delete Thieving").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Delete Thieving?").is_some(), "still confirmed: it is destructive");
-    tap_on(&mut h, "Delete", PointerButton::Primary);
-    h.run_steps(2);
+    h.run_steps(3);
+    assert!(h.query_by_label("Delete Thieving?").is_none(), "no confirm");
+    assert!(!h.ctx.memory(|m| m.top_modal_layer().is_some()), "no dialog");
     assert_eq!(tags(&h).len(), 5);
     assert!(tags(&h).iter().all(|t| t.name != "Thieving"));
-}
-
-#[test]
-fn delete_tag_enter_cancels() {
-    let mut h = bank_harness("bank-delete-enter", vec2(1000.0, 720.0));
-    to_bank(&mut h);
-    let thieving = tag_centre(&h, "Thieving");
-    tap(&mut h, thieving, PointerButton::Secondary);
-    h.run_steps(2);
-    h.get_by_label("Delete Thieving").click();
+    assert!(h.query_by_label("Deleted tag \"Thieving\"").is_some(), "the snack");
+    let undo = h.query_all_by_role_and_label(Role::Button, "Undo").map(|n| points(&h, n.rect())).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    click(&h, undo.center(), PointerButton::Primary);
     h.run_steps(3);
-    assert!(h.query_by_label("Delete Thieving?").is_some());
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert!(h.query_by_label("Delete Thieving?").is_none(), "closed");
-    assert_eq!(tags(&h).len(), 6, "Enter cancelled");
+    assert_eq!(tags(&h), before, "the tag is back");
+    assert!(dirty(&h).is_empty());
 }
 
 /// The session's prefs, as edited so far (not saved).

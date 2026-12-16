@@ -286,7 +286,7 @@ fn changed_since_sync_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
 }
 
 /// The four accounts read from an in-memory phone with the long-named u10 one removed:
-/// the remove confirm for another, and the unfolded "Removed accounts (1)" section.
+/// another removed (its Undo toast), and the unfolded "Removed accounts (2)" section.
 fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     let l = Layout::android_default();
     let fs = MemFs::new();
@@ -304,9 +304,14 @@ fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
     let long = format!("{} 6789 · Personal", super::accounts_tests::LONG);
     super::accounts_tests::more(h, &long, "Remove from list…");
+    wait_idle(h);
     h.run_steps(3);
-    confirm_fits(h, "remove confirm", "Remove", out);
-    let at = bring_into_view(h, "Removed accounts (1)");
+    // Removed at once, with an Undo toast.
+    out.extend(overflows(h, "remove toast"));
+    out.extend(buttons_on_screen(h, "remove toast", &["Undo"]));
+    // Gone before the section is unfolded (on a short screen it lies over it).
+    h.run_steps(55);
+    let at = bring_into_view(h, "Removed accounts (2)");
     click(h, at.center(), PointerButton::Primary);
     h.run_steps(3);
     let label = format!("Bring back {} 6543 · Work", super::accounts_tests::LONG);
@@ -456,16 +461,20 @@ fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Bank", Screen::Bank);
     out.extend(overflows(h, "bank"));
     let tag = bank_tag(h, 5);
+    let n = app(h).bank.state().unwrap().tags.len();
     let at = points(h, h.get_all_by_label(&tag).next().unwrap().rect()).center();
     tap(h, at, PointerButton::Secondary);
     h.run_steps(3);
     out.extend(overflows(h, "bank tag menu"));
     press_at(h, h.get_by_label(&format!("Delete {tag}")).rect(), PointerButton::Primary);
     h.run_steps(4);
-    out.extend(overflows(h, "bank delete confirm"));
-    out.extend(buttons_on_screen(h, "bank delete confirm", &["Delete", "Cancel"]));
-    press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    // Deleted at once; its snack's Undo (the lowest Undo) puts it back.
+    out.extend(overflows(h, "bank delete snack"));
+    out.extend(buttons_on_screen(h, "bank delete snack", &["Undo"]));
+    let undo = h.query_all_by_role_and_label(Role::Button, "Undo").max_by(|a, b| a.rect().top().total_cmp(&b.rect().top())).unwrap().rect();
+    press_at(h, undo, PointerButton::Primary);
     h.run_steps(3);
+    assert_eq!(app(h).bank.state().unwrap().tags.len(), n, "put back");
     // With no item list, "+ Add items" says why instead.
     h.state_mut().as_mut().unwrap().db = ItemDb::default();
     tap_on(h, "+ Add items", PointerButton::Primary);

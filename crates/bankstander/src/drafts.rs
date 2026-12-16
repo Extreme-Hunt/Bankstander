@@ -456,6 +456,7 @@ impl Keeper {
     /// kept: its draft goes), and says whether a periodic write is due (`now`: the frame
     /// clock, in seconds).
     pub(crate) fn offer(&self, ws: Option<&Workspace>, shown: impl FnOnce(&Workspace) -> String, now: f64) -> Offer {
+        self.drop_replaced(ws);
         let mut st = self.state();
         let since = *st.since.get_or_insert(now);
         let kept = |w: &Workspace, st: &State| st.pending.as_ref().is_some_and(|p| p.ws.session.source == w.session.source);
@@ -475,6 +476,29 @@ impl Keeper {
         }
         st.since = Some(now);
         Offer::Due
+    }
+
+    /// The kept session was edited back to the files as opened, and is no longer open
+    /// (another account was opened, asking nothing, or it was closed): its draft goes now,
+    /// before another session's edits take its place unwritten.
+    fn drop_replaced(&self, ws: Option<&Workspace>) {
+        let open = ws.map(|w| &w.session.source);
+        let gone = |st: &State| {
+            st.pending
+                .as_ref()
+                .filter(|p| Some(&p.ws.session.source) != open && p.ws.session.dirty().is_empty())
+                .map(|p| p.ws.session.source.clone())
+        };
+        if gone(&self.state()).is_none() {
+            return;
+        }
+        // After a running write (the order `flush` takes the locks in), checked again.
+        let _w = self.writing();
+        let mut st = self.state();
+        if let Some(source) = gone(&st) {
+            st.pending = None;
+            self.remove_own(&mut st, &source);
+        }
     }
 
     /// Writes the kept session's draft if it is newer than the last one; true if a draft
@@ -765,6 +789,39 @@ pub(crate) mod tests {
         k.offer(Some(&w), shown, 100.0);
         k.flush();
         assert!(k.load().is_empty(), "back as opened: no draft");
+    }
+
+    /// Edited back to the files as opened, then another account opened (nothing asked:
+    /// nothing is unsaved) and edited before the next write: the first one's draft goes,
+    /// never offered at the next start.
+    #[test]
+    fn edited_back_then_replaced_removes_the_draft() {
+        let k = Keeper::new(scratch("edited-back-replaced"));
+        let mut x = open();
+        x.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
+        edit(&mut x, "Zz one");
+        k.offer(Some(&x), shown, 0.0);
+        assert!(k.flush());
+        x.session.undo();
+        k.offer(Some(&x), shown, 1.0);
+        let mut y = open();
+        y.session.source = other_source();
+        k.offer(Some(&y), shown, 2.0);
+        edit(&mut y, "Zz two");
+        k.offer(Some(&y), shown, 3.0);
+        assert!(k.flush());
+        assert_eq!(only(&k).source, other_source(), "only the edited account's draft");
+        // Closed instead of replaced: the same.
+        let mut z = open();
+        z.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
+        edit(&mut z, "Zz three");
+        k.offer(Some(&z), shown, 200.0);
+        assert!(k.flush());
+        assert_eq!(k.load().len(), 2);
+        z.session.undo();
+        k.offer(Some(&z), shown, 201.0);
+        k.offer(None, shown, 202.0);
+        assert_eq!(only(&k).source, other_source());
     }
 
     #[test]
