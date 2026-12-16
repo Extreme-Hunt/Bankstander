@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 
 use crate::icons::Icons;
-use crate::ui::theme::{self, game_style, label_style, overlay_style};
+use crate::ui::theme::{self, game_style, label_style};
 use osrs_items::ItemDb;
 
 /// The smallest tappable size: [`theme::TOUCH`] on Android, 28 on desktop.
@@ -166,15 +166,15 @@ pub fn paint_slot(painter: &Painter, rect: Rect, hovered: bool, selected: bool) 
     painter.rect(rect, 0.0, fill, edge(border), StrokeKind::Inside);
 }
 
-/// An item slot: an inset square (at least [`min_touch`]) with an optional small-caps
-/// label at the top; `paint` draws the content into the rest. Only tests place one
-/// this way; the app's slots go through [`paint_item_slot`].
+/// An item slot: an inset square (at least [`min_touch`]); `paint` draws the content
+/// into it. Only tests place one this way; the app's slots go through
+/// [`paint_item_slot`].
 #[cfg(test)]
-pub fn item_slot(ui: &mut Ui, size: f32, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response {
+pub fn item_slot(ui: &mut Ui, size: f32, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> Response {
     let side = size.max(min_touch());
     let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label.unwrap_or("")));
-    paint_item_slot(ui, rect, resp.hovered(), label, selected, paint);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), ""));
+    paint_item_slot(ui, rect, resp.hovered(), selected, paint);
     resp
 }
 
@@ -184,21 +184,13 @@ const SLOT_INSET: f32 = 3.0;
 
 /// Paints an [`item_slot`] into `rect` (for slots placed by the caller, such as the
 /// cells of a grid whose hit areas touch, so each may be under [`min_touch`]).
-pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
+pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
     if !ui.is_rect_visible(rect) {
         return;
     }
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     paint_slot(&painter, rect, hovered, selected);
-    let mut inner = rect.shrink(SLOT_INSET);
-    if let Some(l) = label {
-        let ink = if selected { theme::GOLD_INK } else { theme::LABEL };
-        let g = galley(ui, &l.to_uppercase(), font(ui, overlay_style()), 1.0);
-        let pos = pos2(rect.center().x - g.size().x / 2.0, rect.top() + SLOT_INSET);
-        inner.min.y = pos.y + g.size().y + theme::SPACE_XS;
-        painter.galley(pos, g, ink);
-    }
-    paint(&painter, inner);
+    paint(&painter, rect.shrink(SLOT_INSET));
 }
 
 /// A bank cell's item, bare as in the game's bank: a box only while `hovered` (or the
@@ -480,10 +472,15 @@ enum Look {
 
 /// The ui's painter, but without the fade `Ui::disable` puts on everything: a disabled
 /// widget paints its own disabled colours (see [`disabled_look`]), and a faded copy of
-/// them would be darker than the palette says.
+/// them would be darker than the palette says. An enabled ui's painter is kept as it
+/// is, so a fading toast fades its buttons with it. (A disabled ui may be faded more
+/// than once, so its fade can't be divided out: it goes whole; toasts hold no disabled
+/// buttons.)
 fn paint_as_is(ui: &Ui) -> egui::Painter {
     let mut p = ui.painter().clone();
-    p.set_opacity(1.0);
+    if !ui.is_enabled() {
+        p.set_opacity(1.0);
+    }
     p
 }
 
@@ -521,15 +518,16 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
     use theme::*;
     let primary = look == Look::Primary;
     let enabled = ui.is_enabled();
-    let normal_edge = match look {
-        Look::Plain => EDGE_CONTROL,
-        Look::Primary => PRIMARY_EDGE,
+    // A disabled button's edge at full strength: a primary's gold is for selection and
+    // focus only, so a disabled primary gets the plain control edge.
+    let disabled_edge = match look {
+        Look::Plain | Look::Primary => EDGE_CONTROL,
         Look::Danger => DANGER,
     };
     let (fill, border, ink) = match (enabled, look) {
-        // Disabled, whatever the look: no fill, the look's edge at half strength, the
-        // disabled ink.
-        (false, _) => (Color32::TRANSPARENT, normal_edge.gamma_multiply(0.5), DISABLED_INK),
+        // Disabled, whatever the look: no fill, the edge at half strength, the disabled
+        // ink.
+        (false, _) => (Color32::TRANSPARENT, disabled_edge.gamma_multiply(0.5), DISABLED_INK),
         (true, Look::Danger) if pressed => (INSET, DANGER, DANGER),
         (true, Look::Danger) if hovered => (DANGER_HOVER, DANGER, HEADING),
         (true, Look::Danger) => (DANGER_FILL, DANGER, HEADING),
@@ -721,12 +719,6 @@ fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
 /// a narrow screen the padding shrinks first; if they still don't fit they wrap onto
 /// more rows, each stretched to the same width.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
-    segmented_named(ui, value, options, |l| l.to_owned())
-}
-
-/// [`segmented`] whose segments are read out as `name(label)` instead of the label alone
-/// (when the label alone doesn't say what it picks).
-pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -758,7 +750,7 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
     let mut rings = Vec::with_capacity(cells.len());
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -2033,7 +2025,7 @@ mod tests {
         let mut h = Harness::new();
         let mut heights = Vec::new();
         h.run(vec![], 0.1, |ui| {
-            heights.push(item_slot(ui, 10.0, None, false, |_, _| {}).rect.height());
+            heights.push(item_slot(ui, 10.0, false, |_, _| {}).rect.height());
             heights.push(chip(ui, "x", ChipKind::Normal, false).rect.height());
             heights.push(chip(ui, "x", ChipKind::Deprioritised, true).rect.height());
         });

@@ -213,7 +213,7 @@ fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
         if hovered {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
-        widgets::paint_item_slot(ui, slot, hovered, None, false, |p, r| items.paint(ui.ctx(), p, r, id));
+        widgets::paint_item_slot(ui, slot, hovered, false, |p, r| items.paint(ui.ctx(), p, r, id));
         paint_row_text(ui, rect, slot.right() + theme::SPACE_M, &name, &id.to_string(), false, hovered);
     }
     resp.clicked()

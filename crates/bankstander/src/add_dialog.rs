@@ -313,7 +313,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
     let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(picker::ICON_INSET);
     if r.id.is_some() {
         let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));
-        widgets::paint_item_slot(ui, slot, hovered, None, false, |p, s| {
+        widgets::paint_item_slot(ui, slot, hovered, false, |p, s| {
             if let Some(tex) = tex {
                 // The sprite's 36x32 box, at whole-pixel scale when it fits.
                 let at = picker::sprite_rect(s, tex.size_vec2(), ui.ctx().pixels_per_point());

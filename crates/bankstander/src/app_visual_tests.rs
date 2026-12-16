@@ -337,7 +337,8 @@ fn disabled_button_is_transparent_with_disabled_ink() {
     type Add = fn(&mut egui::Ui, &str);
     let looks: [(&str, Add, Color32); 3] = [
         ("Plain", |ui, t| { widgets::button(ui, t); }, theme::EDGE_CONTROL),
-        ("Primary", |ui, t| { widgets::primary_button(ui, t); }, theme::PRIMARY_EDGE),
+        // Gold is for selection and focus: a disabled primary has the plain control edge.
+        ("Primary", |ui, t| { widgets::primary_button(ui, t); }, theme::EDGE_CONTROL),
         ("Danger", |ui, t| { widgets::danger_button(ui, t); }, theme::DANGER),
     ];
     for (case, rs) in both() {
@@ -352,6 +353,22 @@ fn disabled_button_is_transparent_with_disabled_ink() {
             let shapes: Vec<_> = h.output().shapes.iter().map(|s| format!("{:?}", s.shape)).collect();
             assert!(shapes.iter().all(|s| !s.contains(&format!("{:?}", theme::PRIMARY_TOP))), "{case}: {text}: no top highlight");
         }
+    }
+}
+
+/// A fading toast fades its buttons with it: only a disabled ui's fade is undone.
+#[test]
+fn buttons_fade_with_a_faded_ui() {
+    for (case, rs) in both() {
+        let h = themed(&rs, |ui| {
+            ui.scope(|ui| {
+                ui.multiply_opacity(0.5);
+                widgets::button(ui, "Undo");
+            });
+        });
+        assert_eq!(ink_of(&h, "Undo").0, theme::LABEL.gamma_multiply(0.5), "{case}: an enabled button fades with its ui");
+        let edges: Vec<_> = rects(&h).iter().filter(|r| r.stroke.width > 0.0).map(|r| r.stroke.color).collect();
+        assert_eq!(edges, vec![theme::EDGE_CONTROL.gamma_multiply(0.5)], "{case}: its box fades too");
     }
 }
 

@@ -38,7 +38,7 @@ impl BankView {
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
                 rects.push(rect);
                 let hovered = resp.hovered() || (target == Some(i) && dragged != Some(i));
-                widgets::paint_item_slot(ui, rect, hovered, None, i == st.open, |p, r| {
+                widgets::paint_item_slot(ui, rect, hovered, i == st.open, |p, r| {
                     if dragged != Some(i) {
                         items.paint(ui.ctx(), p, r, t.icon);
                     }
