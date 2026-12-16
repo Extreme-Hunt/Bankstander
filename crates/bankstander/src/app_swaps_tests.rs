@@ -73,7 +73,7 @@ fn edit_row_remove_removes_that_option() {
             .find(|r| r.contains(x.center()));
         let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
         assert!(row.height() >= widgets::min_touch(), "{o}: {row:?}");
-        assert!(has_button(&h, &format!("Move {o}")) && has_button(&h, &format!("Deprioritise {o}")));
+        assert!(has_button(&h, &format!("Move {o}")) && has_button(&h, &format!("Move to bottom {o}")));
     }
     let at = button(&h, &format!("Remove {}", before[2])).center();
     tap(&mut h, at, PointerButton::Primary);
@@ -82,8 +82,8 @@ fn edit_row_remove_removes_that_option() {
     want.remove(2);
     assert_eq!(swaps(&h).lines[i].options, want);
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
-    // The deprioritise toggle sits in the row too.
-    let at = button(&h, &format!("Deprioritise {}", want[0])).center();
+    // The move-to-bottom toggle sits in the row too.
+    let at = button(&h, &format!("Move to bottom {}", want[0])).center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[i].options[0], format!("-{}", want[0]));
@@ -269,7 +269,7 @@ fn add_swap_menu_follows_menus_that_arrive_later() {
     assert_eq!(rows(&h), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
 }
 
-/// The add dialog's suggestions come from the file on show: switching to Alt swaps
+/// The add dialog's suggestions come from the file on show: switching to Shift-click swaps
 /// forgets the kept ones (the dialog opens empty, so a stale list could only come back
 /// for the same query, line count and item list), and the alt file's names are
 /// suggested.
@@ -292,7 +292,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
     assert!(app(&h).swaps_view.suggestions_cached_for_test());
-    tap_on(&mut h, "Alt swaps", PointerButton::Primary);
+    tap_on(&mut h, "Shift-click swaps", PointerButton::Primary);
     h.run_steps(2);
     assert!(!app(&h).swaps_view.suggestions_cached_for_test(), "forgotten on the switch");
     pick(&mut h);
@@ -305,7 +305,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
 fn add_swap_worn_menu_starts_with_remove() {
     let mut h = swaps_harness("swaps-guided-worn", vec2(412.0, 915.0), Some(sample_menus(2778)));
     guided_add(&mut h, "Banker");
-    assert!(h.query_by_label("Worn").is_none(), "no worn menu for an NPC");
+    assert_eq!(h.query_all_by_label("Worn").count(), 1, "only the filter: no worn tab for an NPC");
     guided_add(&mut h, "Ardougne cloak 3");
     tap_on(&mut h, "Worn", PointerButton::Primary);
     h.run_steps(2);
@@ -434,14 +434,14 @@ fn added_line_lands_sorted() {
     assert_ne!(i, f.lines.len() - 1, "not appended at the end");
 }
 
-/// The "Shop" filter tab lists the shop lines (the user's `Battlestaff,Buy 50,...`).
+/// The "Buy" filter tab lists the shop's stock lines (the user's `Battlestaff,Buy 50,...`).
 #[test]
 fn shop_filter_tab_lists_shop_lines() {
     let mut h = swaps_harness("swaps-shop-filter", vec2(360.0, 800.0), None);
     let f = swaps(&h);
-    let shop: Vec<_> = f.lines.iter().filter(|l| l.category() == osrs_formats::Category::Shop).collect();
+    let shop: Vec<_> = f.lines.iter().filter(|l| crate::swaps_state::LineFilter::Buy.matches(l, None)).collect();
     assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
-    tap_on(&mut h, "Shop", PointerButton::Primary);
+    tap_on(&mut h, "Buy", PointerButton::Primary);
     h.run_steps(2);
     let count = format!("{} of {} lines.", shop.len(), f.lines.len());
     assert!(h.query_by_label_contains(&count).is_some(), "{count}");
@@ -592,4 +592,53 @@ fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(has_button(&h, "+ New swap"), "back once the panel closes");
+}
+
+/// A line says where it applies, after its name.
+#[test]
+fn lines_show_context() {
+    let mut h = swaps_harness("swaps-context", vec2(412.0, 915.0), None);
+    let f = swaps(&h);
+    let dep = f.lines.iter().find(|l| l.category() == osrs_formats::Category::BankDeposit).unwrap().clone();
+    search(&mut h, &dep.name);
+    let name = points(&h, h.get_all_by_label(&dep.name).next().unwrap().rect());
+    let label = points(&h, h.get_all_by_label("Bank \u{b7} Deposit").next().expect("the deposit line's context").rect());
+    assert!(label.left() >= name.right() - 0.5 && (label.center().y - name.center().y).abs() < 1.0, "{label:?} after {name:?}");
+}
+
+#[test]
+fn context_labels_by_data() {
+    use crate::swaps_state::{context_label, OptionsKind as K};
+    use osrs_formats::Category as C;
+    assert_eq!(context_label(C::BankWithdraw, Some(K::BankWithdraw)), "Bank \u{b7} Withdraw");
+    assert_eq!(context_label(C::BankDeposit, None), "Bank \u{b7} Deposit");
+    assert_eq!(context_label(C::Shop, Some(K::ShopBuy)), "Shop \u{b7} Buy");
+    assert_eq!(context_label(C::Shop, Some(K::ShopSell)), "Shop \u{b7} Sell");
+    assert_eq!(context_label(C::Shop, None), "Shop");
+    assert_eq!(context_label(C::Item, Some(K::Worn)), "Worn");
+    assert_eq!(context_label(C::Item, Some(K::Any)), "Item");
+    assert_eq!(context_label(C::NpcObject, Some(K::Any)), "NPC/object");
+}
+
+/// The Swaps filters and the New swap tabs are the same words (All aside), in one order.
+#[test]
+fn filters_and_new_swap_share_words() {
+    let filters: Vec<_> = crate::ui::swaps::CATEGORIES.iter().map(|(_, l)| *l).filter(|l| *l != "All").collect();
+    let tabs: Vec<_> = crate::ui::swaps::KINDS.iter().map(|(_, l)| *l).collect();
+    assert_eq!(filters, tabs);
+    assert_eq!(filters, ["Item", "Worn", "Withdraw", "Deposit", "Buy", "Sell", "NPC/object"]);
+}
+
+#[test]
+fn move_to_bottom_wording() {
+    let mut h = swaps_harness("swaps-move-bottom", vec2(412.0, 915.0), None);
+    assert!(h.query_by_label_contains("to move it to the bottom, drag to reorder; hold or right-click for more.").is_some());
+    assert!(h.query_by_label_contains("deprioritise").is_none());
+    let name = swaps(&h).lines[0].name.clone();
+    let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    let first = swaps(&h).lines[0].options[0].clone();
+    assert!(h.query_all_by_label(&format!("Move to bottom {first}")).next().is_some(), "menu entry");
+    assert!(h.query_all_by_label_contains("Deprioritise").next().is_none());
 }

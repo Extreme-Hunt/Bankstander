@@ -69,16 +69,6 @@ fn bare(o: &str) -> &str {
 }
 
 impl OptionsKind {
-    /// The menu a line of category `c` reorders (a shop line: the stock menu first).
-    pub fn of(c: Category) -> OptionsKind {
-        match c {
-            Category::BankWithdraw => OptionsKind::BankWithdraw,
-            Category::BankDeposit => OptionsKind::BankDeposit,
-            Category::Shop => OptionsKind::ShopBuy,
-            Category::Item | Category::NpcObject => OptionsKind::Any,
-        }
-    }
-
     /// The menu line `l` reorders:
     /// - a line naming a bank amount (`Withdraw-14`, `Deposit-All`) is a bank line, also
     ///   when some options are deprioritised (which makes its category NPC/object);
@@ -338,19 +328,61 @@ pub fn name_suggestions(f: &SwapFile, db: &osrs_items::ItemDb, q: &str, limit: u
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SwapsState {
     pub filter: String,
-    pub category: Option<Category>,
+    pub category: Option<LineFilter>,
+}
+
+/// What the Swaps screen's filter picks: the menu a line is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineFilter {
+    Item,
+    Worn,
+    Withdraw,
+    Deposit,
+    Buy,
+    Sell,
+    NpcObject,
+}
+
+impl LineFilter {
+    /// Whether line `l` is one of these (by its category and menu, as [`context_label`] says).
+    pub fn matches(self, l: &SwapLine, index: Option<&MenuIndex>) -> bool {
+        let (c, kind) = (l.category(), OptionsKind::of_line(l, index));
+        match self {
+            LineFilter::Item => c == Category::Item && kind != OptionsKind::Worn,
+            LineFilter::Worn => c == Category::Item && kind == OptionsKind::Worn,
+            LineFilter::Withdraw => c == Category::BankWithdraw,
+            LineFilter::Deposit => c == Category::BankDeposit,
+            LineFilter::Buy => c == Category::Shop && kind != OptionsKind::ShopSell,
+            LineFilter::Sell => c == Category::Shop && kind == OptionsKind::ShopSell,
+            LineFilter::NpcObject => c == Category::NpcObject,
+        }
+    }
+}
+
+/// Where a line applies, shown after its name.
+pub fn context_label(c: Category, kind: Option<OptionsKind>) -> &'static str {
+    match (c, kind) {
+        (Category::BankWithdraw, _) => "Bank \u{b7} Withdraw",
+        (Category::BankDeposit, _) => "Bank \u{b7} Deposit",
+        (Category::Shop, Some(OptionsKind::ShopSell)) => "Shop \u{b7} Sell",
+        (Category::Shop, Some(OptionsKind::ShopBuy)) => "Shop \u{b7} Buy",
+        (Category::Shop, _) => "Shop",
+        (Category::NpcObject, _) => "NPC/object",
+        (Category::Item, Some(OptionsKind::Worn)) => "Worn",
+        (Category::Item, _) => "Item",
+    }
 }
 
 impl SwapsState {
     /// Indices of the lines matching the name filter (case-insensitive substring) and
     /// the category, in file order.
-    pub fn visible(&self, f: &SwapFile) -> Vec<usize> {
+    pub fn visible(&self, f: &SwapFile, index: Option<&MenuIndex>) -> Vec<usize> {
         let needle = self.filter.trim().to_lowercase();
         (0..f.lines.len())
             .filter(|&i| {
                 let l = &f.lines[i];
                 (needle.is_empty() || l.name.to_lowercase().contains(&needle))
-                    && self.category.is_none_or(|c| l.category() == c)
+                    && self.category.is_none_or(|c| c.matches(l, index))
             })
             .collect()
     }
@@ -464,15 +496,15 @@ mod tests {
     #[test]
     fn filter_by_name_and_category() {
         let f = SwapFile::parse(include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat")).unwrap();
-        let st = SwapsState { filter: "grimy".into(), category: Some(Category::Item) };
-        let v = st.visible(&f);
+        let st = SwapsState { filter: "grimy".into(), category: Some(LineFilter::Item) };
+        let v = st.visible(&f, None);
         assert!(!v.is_empty());
         for i in &v {
             let l = &f.lines[*i];
             assert!(l.name.starts_with("Grimy"));
             assert_eq!(l.options, ["Clean", "Use", "Drop"]);
         }
-        let all = SwapsState { filter: "grimy".into(), category: None }.visible(&f);
+        let all = SwapsState { filter: "grimy".into(), category: None }.visible(&f, None);
         assert!(all.len() > v.len(), "Deposit-All lines only show without the category");
     }
 
@@ -813,10 +845,6 @@ Banker,Deposit-All
 
     #[test]
     fn options_kind_of_category() {
-        assert_eq!(OptionsKind::of(Category::BankWithdraw), OptionsKind::BankWithdraw);
-        assert_eq!(OptionsKind::of(Category::BankDeposit), OptionsKind::BankDeposit);
-        assert_eq!(OptionsKind::of(Category::NpcObject), OptionsKind::Any);
-        assert_eq!(OptionsKind::of(Category::Item), OptionsKind::Any);
         let ix = menus();
         let l = |s: &str| OptionsKind::of_line(&SwapLine::from_csv(s), Some(&ix));
         assert_eq!(l("Coal,-Withdraw-1,Withdraw-All"), OptionsKind::BankWithdraw);
@@ -884,7 +912,6 @@ Banker,Deposit-All
         assert_eq!(l("Battlestaff,-Buy 1,Value"), OptionsKind::ShopBuy, "deprioritised");
         assert_eq!(l("Battlestaff,Buy X"), OptionsKind::ShopBuy);
         assert_eq!(l("Battlestaff,Value"), OptionsKind::Any);
-        assert_eq!(OptionsKind::of(Category::Shop), OptionsKind::ShopBuy);
         let d = |kind| default_menu(None, "Battlestaff", kind).unwrap();
         assert_eq!(d(OptionsKind::ShopBuy), ["Value", "Buy 1", "Buy 5", "Buy 10", "Buy 50"]);
         assert_eq!(d(OptionsKind::ShopSell), ["Value", "Sell 1", "Sell 5", "Sell 10", "Sell 50"]);

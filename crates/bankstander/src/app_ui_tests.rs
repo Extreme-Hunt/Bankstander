@@ -137,7 +137,7 @@ fn first_line_with_options(h: &AppHarness, n: usize) -> usize {
 fn screen_tabs_switch_screens() {
     let mut h = harness("tabs", vec2(1000.0, 720.0));
     to_swaps(&mut h);
-    assert!(h.query_by_label("Entry swaps").is_some());
+    assert!(h.query_by_label("Shift-click swaps").is_some());
     h.get_by_label("Accounts").click();
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Accounts);
@@ -877,23 +877,27 @@ mod retention_tests;
 #[path = "app_session_bar_tests.rs"]
 mod session_bar_tests;
 
-/// A line's "Edit" button is on its own row below the option chips, left-aligned.
+/// A line's edit button is a pencil on the name's row, with no separate Edit row.
 #[test]
-fn edit_button_on_its_own_row() {
-    let mut h = harness("edit-own-row", vec2(412.0, 915.0));
+fn edit_is_inline_pencil() {
+    let mut h = harness("edit-inline-pencil", vec2(412.0, 915.0));
     to_swaps(&mut h);
     let i = first_line_with_options(&h, 3);
     let (name, chips) = line_rects(&h, i);
     let line_name = swaps(&h).lines[i].name.clone();
-    let chips_bottom = chips.iter().map(|r| r.bottom()).fold(f32::MIN, f32::max);
+    let role = eframe::egui::accesskit::Role::Button;
+    assert!(h.query_all_by_role_and_label(role, "Edit").next().is_none(), "no bare Edit");
     let edit = h
-        .query_all_by_role_and_label(eframe::egui::accesskit::Role::Button, &format!("Edit {line_name}"))
+        .query_all_by_role_and_label(role, &format!("Edit {line_name}"))
         .map(|n| points(&h, n.rect()))
-        .filter(|r| r.top() >= name.bottom() - 1.0)
+        .filter(|r| r.top() >= name.top() - crate::ui::widgets::min_touch())
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap();
-    assert!(edit.top() >= chips_bottom - 0.5, "Edit {edit:?} is in the chips' row (chips end at {chips_bottom})");
-    assert!(edit.left() <= chips[0].left() + 1.0, "Edit {edit:?} is left-aligned with the chips");
+    assert!((edit.center().y - name.center().y).abs() < 1.0, "the pencil {edit:?} is on the name row {name:?}");
+    assert!(edit.left() >= name.right(), "after the name");
+    assert!(edit.height() >= crate::ui::widgets::min_touch() - 0.5, "a touch target: {edit:?}");
+    let chips_top = chips.iter().map(|r| r.top()).fold(f32::MAX, f32::min);
+    assert!(edit.bottom() <= chips_top + 0.5, "above the chips, not a row of its own below them");
 }
 
 #[test]

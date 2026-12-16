@@ -188,7 +188,7 @@ impl BankView {
             let hint = if rows.is_empty() {
                 format!("No bank swaps for {name} yet.")
             } else {
-                "The first option is the left-click. Drag to reorder, tap to deprioritise; hold or right-click for more.".to_owned()
+                "The first option is the left-click. Drag to reorder, tap to move to the bottom; hold or right-click for more.".to_owned()
             };
             widgets::muted(ui, hint);
             ui.separator();

@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, vec2, Align2, Margin, Pos2, Rect, RichText, Sense, Stroke};
-use osrs_formats::{Category, SwapFile, SwapLine};
+use osrs_formats::{SwapFile, SwapLine};
 use osrs_items::ItemDb;
 use osrs_menus::MenuIndex;
 use osrs_sync::FileKind;
@@ -18,7 +18,7 @@ use osrs_sync::FileKind;
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
-use crate::swaps_state::{self as st, OptionsKind, SwapsState};
+use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
 use crate::ui::picker::LIMIT;
 use crate::ui::theme;
@@ -77,26 +77,67 @@ impl OptEdit {
     }
 }
 
-const CATEGORIES: [(Option<Category>, &str); 6] = [
+pub(crate) const CATEGORIES: [(Option<LineFilter>, &str); 8] = [
     (None, "All"),
-    (Some(Category::BankWithdraw), "Withdraw"),
-    (Some(Category::BankDeposit), "Deposit"),
-    (Some(Category::Shop), "Shop"),
-    (Some(Category::NpcObject), "NPC/object"),
-    (Some(Category::Item), "Item"),
+    (Some(LineFilter::Item), "Item"),
+    (Some(LineFilter::Worn), "Worn"),
+    (Some(LineFilter::Withdraw), "Withdraw"),
+    (Some(LineFilter::Deposit), "Deposit"),
+    (Some(LineFilter::Buy), "Buy"),
+    (Some(LineFilter::Sell), "Sell"),
+    (Some(LineFilter::NpcObject), "NPC/object"),
 ];
 
-const TABS: [(bool, &str); 2] = [(false, "Entry swaps"), (true, "Alt swaps")];
+const TABS: [(bool, &str); 2] = [(false, "Swaps"), (true, "Shift-click swaps")];
+
+/// The tabs of the "+ New swap" form: the filters' words, in their order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum NewKind {
+    #[default]
+    Item,
+    Worn,
+    Withdraw,
+    Deposit,
+    Buy,
+    Sell,
+    NpcObject,
+}
+
+impl NewKind {
+    fn options_kind(self) -> OptionsKind {
+        match self {
+            NewKind::Item | NewKind::NpcObject => OptionsKind::Any,
+            NewKind::Worn => OptionsKind::Worn,
+            NewKind::Withdraw => OptionsKind::BankWithdraw,
+            NewKind::Deposit => OptionsKind::BankDeposit,
+            NewKind::Buy => OptionsKind::ShopBuy,
+            NewKind::Sell => OptionsKind::ShopSell,
+        }
+    }
+
+    fn of(f: LineFilter) -> NewKind {
+        match f {
+            LineFilter::Item => NewKind::Item,
+            LineFilter::Worn => NewKind::Worn,
+            LineFilter::Withdraw => NewKind::Withdraw,
+            LineFilter::Deposit => NewKind::Deposit,
+            LineFilter::Buy => NewKind::Buy,
+            LineFilter::Sell => NewKind::Sell,
+            LineFilter::NpcObject => NewKind::NpcObject,
+        }
+    }
+}
 
 /// The menus "+ New swap" makes a line for.
 /// "Worn" is only offered for an item with worn options.
-const KINDS: [(OptionsKind, &str); 6] = [
-    (OptionsKind::Any, "Item/NPC"),
-    (OptionsKind::Worn, "Worn"),
-    (OptionsKind::BankWithdraw, "Withdraw"),
-    (OptionsKind::BankDeposit, "Deposit"),
-    (OptionsKind::ShopBuy, "Buy"),
-    (OptionsKind::ShopSell, "Sell"),
+pub(crate) const KINDS: [(NewKind, &str); 7] = [
+    (NewKind::Item, "Item"),
+    (NewKind::Worn, "Worn"),
+    (NewKind::Withdraw, "Withdraw"),
+    (NewKind::Deposit, "Deposit"),
+    (NewKind::Buy, "Buy"),
+    (NewKind::Sell, "Sell"),
+    (NewKind::NpcObject, "NPC/object"),
 ];
 
 /// From this width the search field and the category filter share a row.
@@ -115,7 +156,7 @@ enum LineAction {
     Delete,
 }
 
-/// The Choose Option entries of a line: Edit, one deprioritise toggle per option,
+/// The Choose Option entries of a line: Edit, one move-to-bottom toggle per option,
 /// Delete line.
 fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
     let name = Some(l.name.as_str());
@@ -123,7 +164,7 @@ fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
     for (o, text) in l.options.iter().enumerate() {
         let entry = match text.strip_prefix('-') {
             Some(shown) => MenuEntry::new("Restore", Some(shown)),
-            None => MenuEntry::new("Deprioritise", Some(text)),
+            None => MenuEntry::new("Move to bottom", Some(text)),
         };
         out.push((LineAction::Dash(o), entry));
     }
@@ -257,9 +298,9 @@ impl SwapsView {
         let short = ui.available_height() < SHORT_VIEW;
         let margin = Margin { left: 10, right: 10, top: 4, bottom: 0 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-            let mut visible = (!short).then(|| self.header(ui, f));
+            let mut visible = (!short).then(|| self.header(ui, f, menus));
             let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let visible = visible.take().unwrap_or_else(|| self.header(ui, f));
+                let visible = visible.take().unwrap_or_else(|| self.header(ui, f, menus));
                 if self.new_swap.open {
                     if let Some(e) = self.new_swap.ui(ui, f, menus) {
                         edit = Some(e);
@@ -282,7 +323,7 @@ impl SwapsView {
     }
 
     /// The Entry/Alt tabs, search, category filter and hint; returns the lines to show.
-    fn header(&mut self, ui: &mut egui::Ui, f: &SwapFile) -> Vec<usize> {
+    fn header(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Vec<usize> {
         self.tabs(ui);
         ui.add_space(4.0);
         // Side by side when there is room (landscape), saving a row for the lines.
@@ -302,10 +343,10 @@ impl SwapsView {
             ui.add_space(2.0);
             widgets::segmented(ui, &mut self.state.category, &CATEGORIES);
         }
-        let visible = self.state.visible(f);
+        let visible = self.state.visible(f, menus);
         ui.label(
             RichText::new(format!(
-                "{} of {} lines. Tap an option to deprioritise it, drag to reorder; hold or right-click for more.",
+                "{} of {} lines. Tap an option to move it to the bottom, drag to reorder; hold or right-click for more.",
                 visible.len(),
                 f.lines.len()
             ))
@@ -354,7 +395,7 @@ struct NewSwap {
     /// count they were found for.
     suggested: Vec<(String, Option<i32>)>,
     suggested_for: Option<(String, usize, usize)>,
-    kind: OptionsKind,
+    kind: NewKind,
     /// The name (as the index keys it), menu and game menus (their cache, `None`
     /// without them) that `menu` and `order` are for: menus that arrive later (they load
     /// in the background) or change make them again.
@@ -369,13 +410,10 @@ struct NewSwap {
 impl NewSwap {
     /// "+ New swap": opens the add dialog. With the panel closed, the menu the list is
     /// filtered to is the one preselected.
-    fn begin(&mut self, category: Option<Category>) {
+    fn begin(&mut self, category: Option<LineFilter>) {
         self.add.open("swaps-add", ADD_TITLE, ADD_HINT);
         if !self.open {
-            self.kind = match category {
-                Some(c @ (Category::BankWithdraw | Category::BankDeposit | Category::Shop)) => OptionsKind::of(c),
-                _ => OptionsKind::Any,
-            };
+            self.kind = category.map_or(NewKind::Item, NewKind::of);
         }
     }
 
@@ -396,20 +434,21 @@ impl NewSwap {
             ui.add_space(4.0);
             let name = self.name.trim().to_owned();
             let worn = st::default_menu(menus, &name, OptionsKind::Worn).is_some();
-            if self.kind == OptionsKind::Worn && !worn {
-                self.kind = OptionsKind::Any;
+            if self.kind == NewKind::Worn && !worn {
+                self.kind = NewKind::Item;
             }
-            let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != OptionsKind::Worn || worn).collect();
+            let kinds: Vec<_> = KINDS.into_iter().filter(|(k, _)| *k != NewKind::Worn || worn).collect();
             widgets::segmented(ui, &mut self.kind, &kinds);
             if name.is_empty() {
                 return;
             }
-            let key = (st::name_key(&name), self.kind, menus.map(|m| m.cache_id));
+            let kind = self.kind.options_kind();
+            let key = (st::name_key(&name), kind, menus.map(|m| m.cache_id));
             if self.made_for.as_ref() != Some(&key) {
-                self.menu = st::options_for(menus, f, &name, self.kind);
+                self.menu = st::options_for(menus, f, &name, kind);
                 // Only the game's own menu, when known. Examine, sub-options and the
                 // file's extras stay available, not preselected.
-                self.order = st::default_menu(menus, &name, self.kind).unwrap_or_default();
+                self.order = st::default_menu(menus, &name, kind).unwrap_or_default();
                 self.made_for = Some(key);
                 self.list.reset();
             }
@@ -801,6 +840,12 @@ impl LineEditor {
             if let Some(e) = self.menu(&resp, l, i) {
                 edit = Some(e);
             }
+            // Where the line applies, as the filters and "+ New swap" word it.
+            let kind = OptionsKind::of_line(l, menus);
+            widgets::muted(ui, st::context_label(l.category(), Some(kind)));
+            if !editing && widgets::pencil_button(ui, &format!("Edit {}", l.name)).clicked() {
+                self.set_editing(Some(i));
+            }
             if editing {
                 if widgets::button_named(ui, "Delete line", &format!("Delete line {}", l.name)).clicked() {
                     edit = Some(Edit::Delete(i));
@@ -861,13 +906,6 @@ impl LineEditor {
                 } else if widgets::tapped(&resp) {
                     edit = Some(Edit::Dash { line: i, opt: o });
                 }
-            }
-        });
-        // Edit mode (the options as a list, with the menu's other options to add) has
-        // its own row, never wrapped in with the chips.
-        ui.horizontal(|ui| {
-            if widgets::button_named(ui, "Edit", &format!("Edit {}", l.name)).clicked() {
-                self.set_editing(Some(i));
             }
         });
         edit

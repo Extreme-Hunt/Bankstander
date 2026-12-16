@@ -301,7 +301,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
     let restore = kind == ChipKind::Deprioritised;
     handle.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Move {text}")));
-    let dash_label = if restore { format!("Restore {text}") } else { format!("Deprioritise {text}") };
+    let dash_label = if restore { format!("Restore {text}") } else { format!("Move to bottom {text}") };
     dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, restore, &dash_label));
     remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove {text}")));
     if !ui.is_rect_visible(rect) {
@@ -453,6 +453,19 @@ pub fn primary_button_wide(ui: &mut Ui, text: &str, width: f32) -> Response {
 /// as "Open Test Main · u0 game folder" in a list of accounts.
 pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
     any_button(ui, text, name, Look::Plain, 0.0)
+}
+
+/// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".
+pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
+    let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let c = resp.rect.center();
+    let p = ui.painter();
+    // The body runs from the lower left to the upper right; a short stroke is the tip's base.
+    p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], Stroke::new(3.0, ink));
+    p.line_segment([c + vec2(-6.5, 6.5), c + vec2(-5.0, 5.0)], Stroke::new(1.5, ink));
+    p.line_segment([c + vec2(-7.0, 7.0), c + vec2(-3.0, 7.0)], Stroke::new(1.0, ink));
+    resp
 }
 
 /// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the
