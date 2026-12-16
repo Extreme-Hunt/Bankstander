@@ -4,11 +4,11 @@
 //! crate doesn't understand is `Locked` and left exactly as it is; a copy to other
 //! accounts still moves it, since it copies bytes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Prefs, SwapFile};
@@ -96,6 +96,40 @@ impl<T> Parsed<T> {
     }
 }
 
+/// The most undo steps a session keeps; the oldest goes first.
+pub const UNDO_STEPS: usize = 50;
+
+/// A remove or reorder just made, for an Undo toast: `Removed "Bucket"`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snack {
+    pub text: String,
+}
+
+/// One file's parsed model, as kept by an undo step.
+#[derive(Debug, Clone)]
+enum Model {
+    Swaps(Parsed<SwapFile>),
+    SwapsAlt(Parsed<SwapFile>),
+    Prefs(Parsed<Prefs>),
+}
+
+impl Model {
+    fn kind(&self) -> FileKind {
+        match self {
+            Model::Swaps(_) => FileKind::EntrySwaps,
+            Model::SwapsAlt(_) => FileKind::EntrySwapsAlt,
+            Model::Prefs(_) => FileKind::Preferences2,
+        }
+    }
+}
+
+/// What undo (or redo) puts back: one file's model and the edit counts of that moment.
+#[derive(Debug, Clone)]
+struct Step {
+    model: Model,
+    counts: HashMap<Area, usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Session {
     pub source: SaveTarget,
@@ -108,14 +142,22 @@ pub struct Session {
     /// lines and a missing final newline, so this (not `original`) is what "unchanged"
     /// means: an unedited file is never dirty and never written.
     baseline: HashMap<FileKind, Vec<u8>>,
-    /// Files edited since load; see `mark_changed`.
-    changed: HashSet<FileKind>,
+    /// [`Session::dirty`] as of this revision; emptied whenever the revision or a
+    /// baseline changes.
+    dirty: OnceLock<Vec<FileKind>>,
     /// See [`Session::revision`].
     revision: u64,
     /// Files whose read failed (not "missing": su refused, say).
     unread: HashSet<FileKind>,
     /// Edits made since load, by area; see `note_edit`.
     counts: HashMap<Area, usize>,
+    /// Undo steps, oldest first (at most [`UNDO_STEPS`]), and the steps undone, latest
+    /// last. Both only ever hold states of this reading of the files: a load, save,
+    /// discard or reload empties them.
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
+    /// The latest remove or reorder, until taken.
+    snack: Option<Snack>,
 }
 
 /// An open session and the layout its save uses (where `current/` and the backups are).
@@ -179,6 +221,23 @@ fn encode_sorted(f: &SwapFile) -> Result<Vec<u8>, FormatError> {
     f.to_bytes()
 }
 
+/// The areas in which `mine` differs from `theirs`: hidden ground items, bank tags (any
+/// other difference), or both. Bank tags if they don't differ at all.
+fn prefs_areas(mine: &Prefs, theirs: &Prefs) -> Vec<Area> {
+    let without_ground = |p: &Prefs| {
+        let mut p = p.clone();
+        p.hidden_ground_items_mut().clear();
+        p
+    };
+    let ground = mine.hidden_ground_items() != theirs.hidden_ground_items();
+    let bank = without_ground(mine) != without_ground(theirs);
+    match (bank, ground) {
+        (false, true) => vec![Area::GroundItems],
+        (true, true) => vec![Area::BankTags, Area::GroundItems],
+        _ => vec![Area::BankTags],
+    }
+}
+
 impl Session {
     pub fn load(fs: &dyn Fs, l: &Layout, source: SaveTarget) -> Session {
         let reads: HashMap<FileKind, Result<Option<Vec<u8>>, String>> =
@@ -198,10 +257,13 @@ impl Session {
             source,
             original,
             baseline: HashMap::new(),
-            changed: HashSet::new(),
+            dirty: OnceLock::new(),
             revision: next_revision(),
             unread,
             counts: HashMap::new(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            snack: None,
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -236,21 +298,26 @@ impl Session {
     /// left as it was.
     pub fn adopt_saved(&mut self, saved: &Session) {
         for k in FileKind::ALL {
-            let (Some(Ok(mine)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
-            if mine == *theirs {
-                self.changed.remove(&k);
-            }
+            let (Some(Ok(_)), Some(theirs)) = (self.encoded(k), saved.baseline.get(&k)) else { continue };
             self.baseline.insert(k, theirs.clone());
             match saved.original.get(&k) {
                 Some(b) => self.original.insert(k, b.clone()),
                 None => self.original.remove(&k),
             };
         }
+        self.dirty = OnceLock::new();
+        self.clear_undo();
         // What was counted is saved now. A file edited since is still unsaved, but the
-        // edits since can't be told apart: it counts as one.
+        // edits since can't be told apart: each area it differs in counts as one.
         self.counts.clear();
         for k in self.dirty() {
-            self.counts.insert(Area::of_file(k), 1);
+            let areas = match (k, self.prefs.ok(), saved.prefs.ok()) {
+                (FileKind::Preferences2, Some(mine), Some(theirs)) => prefs_areas(mine, theirs),
+                _ => vec![Area::of_file(k)],
+            };
+            for a in areas {
+                self.counts.insert(a, 1);
+            }
         }
     }
 
@@ -267,12 +334,12 @@ impl Session {
     /// Edits not yet saved, per area (non-zero areas only, in `Area::ALL` order). An area
     /// whose file encodes to its loaded bytes counts 0: edited back is not an edit.
     pub fn changes_by_area(&self) -> Vec<(Area, usize)> {
-        let same = |k: FileKind| matches!(self.encoded(k), Some(Ok(b)) if self.baseline.get(&k) == Some(&b));
+        let dirty = self.dirty();
         Area::ALL
             .into_iter()
             .filter_map(|a| {
                 let n = self.counts.get(&a).copied().unwrap_or(0);
-                (n > 0 && !same(a.file())).then_some((a, n))
+                (n > 0 && dirty.contains(&a.file())).then_some((a, n))
             })
             .collect()
     }
@@ -281,8 +348,8 @@ impl Session {
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
     /// never makes a reload. A file without edits that looks mid-write (cut short, say:
     /// the game or a restore is writing it) counts as unchanged too, so the next check
-    /// reads it again once written; one with edits counts whatever it holds, so Save asks
-    /// before writing over it.
+    /// reads it again once written; one with unsaved edits (see `dirty`) counts whatever
+    /// it holds, so Save asks before writing over it.
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
         let dirty = self.dirty();
         FileKind::ALL
@@ -324,25 +391,29 @@ impl Session {
                 Some(Ok(b)) => self.baseline.insert(k, b),
                 _ => self.baseline.remove(&k),
             };
-            self.changed.remove(&k);
             self.counts.retain(|a, _| a.file() != k);
         }
-        self.revision = next_revision();
+        self.clear_undo();
+        self.bump();
     }
 
-    /// Records that `kind`'s parsed model was edited. This is the one way to mark a
-    /// file changed: `dirty()` is a cheap lookup of these marks (it runs every frame),
-    /// so anything that mutates a model must go through `swaps_mut` / `swaps_alt_mut` /
-    /// `prefs_mut` (which call this) or call this itself. Saving or reloading builds a
-    /// new `Session`, which clears the marks.
-    pub fn mark_changed(&mut self, kind: FileKind) {
-        self.changed.insert(kind);
-        self.revision = next_revision();
+    /// Records that `kind`'s parsed model is being edited: a new revision. Anything that
+    /// mutates a model must go through `swaps_mut` / `swaps_alt_mut` / `prefs_mut`
+    /// (which call this) or call this itself, since `dirty()` is worked out once per
+    /// revision (it runs every frame).
+    pub fn mark_changed(&mut self, _kind: FileKind) {
+        self.bump();
     }
 
-    /// Changes on every load, edit and discard, and is unique in this run: a session
-    /// with the revision of an earlier snapshot (its clone) is that same session with
-    /// no edit since. A job that started from a snapshot checks it before replacing the
+    /// A new revision: the models (or what they are measured against) changed.
+    fn bump(&mut self) {
+        self.revision = next_revision();
+        self.dirty = OnceLock::new();
+    }
+
+    /// Changes on every load, edit, undo, redo and discard, and is unique in this run: a
+    /// session with the revision of an earlier snapshot (its clone) is that same session
+    /// with no edit since. A job that started from a snapshot checks it before replacing the
     /// session, so edits made meanwhile (on another screen) are never lost.
     pub fn revision(&self) -> u64 {
         self.revision
@@ -361,9 +432,9 @@ impl Session {
                 FileKind::Preferences2 => self.prefs = parse(&Ok(Some(b.clone())), Prefs::parse),
             }
         }
-        self.changed.clear();
         self.counts.clear();
-        self.revision = next_revision();
+        self.clear_undo();
+        self.bump();
     }
 
     /// Applies a draft's edited bytes as unsaved edits (see `drafts`), counting one per
@@ -373,6 +444,8 @@ impl Session {
     /// left out; their kinds are returned. The caller decides whether a missing file may
     /// take a draft (`drafts::check`).
     pub fn apply_edits<'a>(&mut self, files: impl IntoIterator<Item = (FileKind, &'a [u8])>) -> Vec<FileKind> {
+        // A draft put back is not a step to undo.
+        self.clear_undo();
         let mut bad = Vec::new();
         for (kind, b) in files {
             if self.locked_reason(kind).is_some() {
@@ -394,6 +467,90 @@ impl Session {
         bad
     }
 
+    /// Keeps `kind`'s model and the edit counts as they are now, as an undo step; a write
+    /// point calls it right before it edits `kind` (in `area`). The steps undone can't be
+    /// redone after a new edit. `snack`: the text of the Undo toast a remove or reorder
+    /// offers (see `take_snack`).
+    pub fn push_undo(&mut self, kind: FileKind, area: Area, snack: Option<String>) {
+        debug_assert_eq!(area.file(), kind, "{area:?} is not an edit to {kind:?}");
+        self.undo.push_back(Step { model: self.model(kind), counts: self.counts.clone() });
+        if self.undo.len() > UNDO_STEPS {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        self.snack = snack.map(|text| Snack { text });
+    }
+
+    /// Puts back the file of the last undo step, with the counts of then; returns its kind.
+    /// A new revision, but not an edit: nothing is written.
+    // Until the Undo button and toast (UX step 3, task 2) call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn undo(&mut self) -> Option<FileKind> {
+        let step = self.undo.pop_back()?;
+        let kind = step.model.kind();
+        let back = self.restore(step);
+        self.redo.push(back);
+        Some(kind)
+    }
+
+    /// Makes again the edit the last undo took back; returns its file's kind.
+    // Until the Undo button and toast (UX step 3, task 2) call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn redo(&mut self) -> Option<FileKind> {
+        let step = self.redo.pop()?;
+        let kind = step.model.kind();
+        let back = self.restore(step);
+        self.undo.push_back(back);
+        Some(kind)
+    }
+
+    // Until the Undo button and toast (UX step 3, task 2) call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    // Until the Undo button and toast (UX step 3, task 2) call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The snack of the latest remove or reorder, once.
+    // Until the Undo button and toast (UX step 3, task 2) call it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn take_snack(&mut self) -> Option<Snack> {
+        self.snack.take()
+    }
+
+    /// `kind`'s model as it is now.
+    fn model(&self, kind: FileKind) -> Model {
+        match kind {
+            FileKind::EntrySwaps => Model::Swaps(self.swaps.clone()),
+            FileKind::EntrySwapsAlt => Model::SwapsAlt(self.swaps_alt.clone()),
+            FileKind::Preferences2 => Model::Prefs(self.prefs.clone()),
+        }
+    }
+
+    /// Puts `step` in place, a new revision; returns the state it replaced.
+    fn restore(&mut self, step: Step) -> Step {
+        let back = Step { model: self.model(step.model.kind()), counts: std::mem::replace(&mut self.counts, step.counts) };
+        match step.model {
+            Model::Swaps(m) => self.swaps = m,
+            Model::SwapsAlt(m) => self.swaps_alt = m,
+            Model::Prefs(m) => self.prefs = m,
+        }
+        self.snack = None;
+        self.bump();
+        back
+    }
+
+    fn clear_undo(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.snack = None;
+    }
+
     pub fn swaps(&self) -> &Parsed<SwapFile> {
         &self.swaps
     }
@@ -410,6 +567,7 @@ impl Session {
     #[cfg(test)]
     pub(crate) fn set_prefs_for_test(&mut self, p: Parsed<Prefs>) {
         self.prefs = p;
+        self.dirty = OnceLock::new();
     }
 
     // The `*_mut` accessors are the only way outside this module to get `&mut` to a
@@ -453,23 +611,22 @@ impl Session {
         }
     }
 
-    /// Parsed files marked changed since load. A cheap lookup, safe to call every
-    /// frame; `encode`/`save` still compare real bytes, so a marked file that was
-    /// edited back to its loaded state is not written.
+    /// The files with unsaved edits: parsed files that encode differently from the
+    /// baseline (or can't be encoded). Edited back to how it was opened, by hand or by
+    /// undo, a file is not unsaved. Worked out once per revision, so safe every frame.
     pub fn dirty(&self) -> Vec<FileKind> {
-        FileKind::ALL
-            .into_iter()
-            .filter(|k| self.changed.contains(k) && self.parsed(*k))
-            .collect()
-    }
-
-    /// Whether `kind` parsed (so it can be encoded); cheap, unlike `encoded`.
-    fn parsed(&self, kind: FileKind) -> bool {
-        match kind {
-            FileKind::EntrySwaps => self.swaps.ok().is_some(),
-            FileKind::EntrySwapsAlt => self.swaps_alt.ok().is_some(),
-            FileKind::Preferences2 => self.prefs.ok().is_some(),
-        }
+        self.dirty
+            .get_or_init(|| {
+                FileKind::ALL
+                    .into_iter()
+                    .filter(|&k| match self.encoded(k) {
+                        Some(Ok(b)) => self.baseline.get(&k) != Some(&b),
+                        Some(Err(_)) => true,
+                        None => false,
+                    })
+                    .collect()
+            })
+            .clone()
     }
 
     /// The bytes to write: parsed and changed files only.
@@ -856,7 +1013,7 @@ mod tests {
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         s.mark_changed(FileKind::Preferences2);
-        assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+        assert!(s.dirty().is_empty(), "taken for editing but not changed: nothing unsaved");
         assert!(s.encode().unwrap().is_empty());
     }
 
@@ -1000,5 +1157,230 @@ mod tests {
         assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
         assert!(s.prefs().ok().unwrap().hidden_ground_items().contains(&"Zz game wrote".to_string()));
         assert!(s.changed_on_disk(&fs, &l).is_empty());
+    }
+
+    // ---- One notion of "unsaved"; undo (UX step 3, task 1) ---------------------------
+
+    fn bytes(s: &Session, k: FileKind) -> Vec<u8> {
+        s.encoded(k).unwrap().unwrap()
+    }
+
+    fn hidden(s: &Session) -> Vec<String> {
+        s.prefs().ok().unwrap().hidden_ground_items().to_vec()
+    }
+
+    /// A ground edit as the Ground screen makes it: undoable, then counted.
+    fn undoable_ground(s: &mut Session, name: &str) {
+        s.push_undo(FileKind::Preferences2, Area::GroundItems, None);
+        edit_ground(s, name);
+    }
+
+    /// Edited back by hand, a file is not unsaved: nothing to save, nothing to ask about.
+    #[test]
+    fn edit_then_revert_by_hand_is_not_dirty() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz ground");
+        assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+        s.prefs_mut().unwrap().hidden_ground_items_mut().pop();
+        s.note_edit(Area::GroundItems);
+        assert!(s.dirty().is_empty(), "{:?}", s.dirty());
+        assert_eq!(s.changes(), 0);
+        // Edited back before the disk check: the game's mid-write file is skipped, as for an
+        // unedited one.
+        fs.put(&game_file(&l, FileKind::Preferences2), &PREFS[..PREFS.len() / 2]);
+        assert!(s.changed_on_disk(&fs, &l).is_empty());
+    }
+
+    #[test]
+    fn undo_restores_the_file_and_count() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let before = bytes(&s, FileKind::Preferences2);
+        assert!(!s.can_undo() && s.undo().is_none(), "nothing to undo after a load");
+        undoable_ground(&mut s, "Zz one");
+        undoable_ground(&mut s, "Zz two");
+        assert_eq!(s.changes(), 2);
+        assert!(s.can_undo() && !s.can_redo());
+        let rev = s.revision();
+        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_ne!(s.revision(), rev, "views and drafts see the change");
+        assert_eq!(s.changes(), 1, "the count as it was");
+        assert!(hidden(&s).contains(&"Zz one".to_string()) && !hidden(&s).contains(&"Zz two".to_string()));
+        assert!(s.can_redo());
+        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(bytes(&s, FileKind::Preferences2), before);
+        assert!(s.dirty().is_empty(), "back to the file as opened");
+        assert_eq!(s.changes(), 0);
+        assert!(!s.can_undo());
+        assert_eq!(s.undo(), None);
+    }
+
+    /// Every write point pushes an undo step before it writes; undo gives back that file.
+    #[test]
+    fn undo_each_write_point() {
+        use crate::ui::{bank, ground, swaps};
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        for alt in [false, true] {
+            let kind = if alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
+            let before = bytes(&s, kind);
+            swaps::apply_edit(&mut s, alt, &swaps::Edit::Delete(0));
+            assert_ne!(bytes(&s, kind), before);
+            assert_eq!(s.undo(), Some(kind), "alt: {alt}");
+            assert_eq!(bytes(&s, kind), before, "alt: {alt}");
+        }
+        let before = bytes(&s, FileKind::Preferences2);
+        let mut v = bank::BankView::default();
+        v.reload(Some(&s));
+        v.commit(&mut s, bank::Op::RemoveItem(0), &|id| format!("Item {id}"));
+        assert_ne!(bytes(&s, FileKind::Preferences2), before);
+        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(bytes(&s, FileKind::Preferences2), before);
+        let mut g = ground::GroundView::default();
+        g.commit(&mut s, ground::Op::Add("Zz hidden".into()));
+        assert_ne!(bytes(&s, FileKind::Preferences2), before);
+        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert_eq!(bytes(&s, FileKind::Preferences2), before);
+        assert!(s.dirty().is_empty() && s.changes() == 0);
+    }
+
+    #[test]
+    fn redo_after_undo() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        undoable_ground(&mut s, "Zz one");
+        let after = bytes(&s, FileKind::Preferences2);
+        assert!(s.redo().is_none(), "nothing undone yet");
+        s.undo();
+        let rev = s.revision();
+        assert_eq!(s.redo(), Some(FileKind::Preferences2));
+        assert_ne!(s.revision(), rev);
+        assert_eq!(bytes(&s, FileKind::Preferences2), after);
+        assert_eq!(s.changes(), 1, "the count from before the undo");
+        assert!(!s.can_redo() && s.can_undo());
+        s.undo();
+        assert!(s.dirty().is_empty());
+    }
+
+    #[test]
+    fn new_edit_clears_redo() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        undoable_ground(&mut s, "Zz one");
+        s.undo();
+        assert!(s.can_redo());
+        undoable_ground(&mut s, "Zz two");
+        assert!(!s.can_redo());
+        assert_eq!(s.redo(), None);
+    }
+
+    #[test]
+    fn undo_stack_caps_at_50() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        for i in 0..51 {
+            undoable_ground(&mut s, &format!("Zz {i}"));
+        }
+        for i in 0..50 {
+            assert!(s.undo().is_some(), "undo {i}");
+        }
+        assert!(!s.can_undo() && s.undo().is_none(), "the oldest step was dropped");
+        assert_eq!(hidden(&s).last().map(String::as_str), Some("Zz 0"), "so the first edit stays");
+    }
+
+    /// Undo never reaches back past a load, save, discard or reload.
+    #[test]
+    fn save_discard_reload_clear_undo() {
+        let (fs, l) = seeded(PREFS);
+        let both = |s: &Session| s.can_undo() || s.can_redo();
+        let mut s = Session::load(&fs, &l, game());
+        let dirty_both = |s: &mut Session| {
+            undoable_ground(s, "Zz one");
+            undoable_ground(s, "Zz two");
+            s.undo();
+            assert!(s.can_undo() && s.can_redo());
+        };
+        dirty_both(&mut s);
+        s.discard();
+        assert!(!both(&s), "discard");
+        dirty_both(&mut s);
+        s.reload_kinds(&fs, &l, &[FileKind::EntrySwaps]);
+        assert!(!both(&s), "reload of any file");
+        dirty_both(&mut s);
+        assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
+        s.adopt_saved(&Session::load(&fs, &l, game()));
+        assert!(!both(&s), "save");
+        assert!(!both(&Session::load(&fs, &l, game())), "load");
+    }
+
+    /// Removing and reordering offer a snack (an Undo toast) naming the thing; adding
+    /// doesn't. Each is taken once.
+    #[test]
+    fn remove_snack_is_offered() {
+        use crate::ui::swaps::{apply_edit, Edit};
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let name = s.swaps().ok().unwrap().lines[0].name.clone();
+        apply_edit(&mut s, false, &Edit::Delete(0));
+        assert_eq!(s.take_snack(), Some(Snack { text: format!("Removed \"{name}\"") }));
+        assert_eq!(s.take_snack(), None, "taken once");
+        apply_edit(&mut s, false, &Edit::AddLine { name: "Zz new".into(), options: vec!["Drop".into()] });
+        assert!(s.can_undo());
+        assert_eq!(s.take_snack(), None, "an add has none");
+    }
+
+    /// The snack names what went or moved, as the screens show it.
+    #[test]
+    fn snack_texts_name_the_thing() {
+        use crate::ui::swaps::{apply_edit, Edit};
+        use crate::ui::{bank, ground};
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        s.swaps_mut().unwrap().lines.insert(0, SwapLine::from_csv("Aa bucket,Fill,Empty,-Drop"));
+        let snack = |s: &mut Session, e: Edit| {
+            apply_edit(s, false, &e);
+            s.take_snack().map(|n| n.text)
+        };
+        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Moved \"Fill\" to the bottom"));
+        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }), None, "putting it back moves nothing to the bottom");
+        assert_eq!(snack(&mut s, Edit::Move { line: 0, from: 2, to: 0 }).as_deref(), Some("Moved \"Drop\""));
+        assert_eq!(snack(&mut s, Edit::Remove { line: 0, opt: 1 }).as_deref(), Some("Removed \"Fill\""));
+        assert_eq!(snack(&mut s, Edit::Add { line: 0, opt: "Use".into() }), None);
+        let mut v = bank::BankView::default();
+        v.reload(Some(&s));
+        let st = v.state().unwrap().clone();
+        let (tag0, tag1) = (st.tags[0].name.trim_end().to_owned(), st.tags[1].name.trim_end().to_owned());
+        let item = st.tags[0].items[0].id;
+        let label = |id: i32| format!("Item {id}");
+        let mut commit = |s: &mut Session, op: bank::Op| {
+            v.commit(s, op, &label);
+            s.take_snack().map(|n| n.text)
+        };
+        assert_eq!(commit(&mut s, bank::Op::Place(0, 7, 9)), Some(format!("Moved \"Item {item}\"")));
+        assert_eq!(commit(&mut s, bank::Op::RemoveItem(0)), Some(format!("Removed \"Item {item}\"")));
+        assert_eq!(commit(&mut s, bank::Op::MoveTag(1, 0)), Some(format!("Moved \"{tag1}\"")));
+        assert_eq!(commit(&mut s, bank::Op::AddTag("Zz tag".into(), 257)), None);
+        assert_eq!(commit(&mut s, bank::Op::DeleteTag(1)), Some(format!("Deleted tag \"{tag0}\"")));
+        let mut g = ground::GroundView::default();
+        g.commit(&mut s, ground::Op::Add("Zz hidden".into()));
+        assert_eq!(s.take_snack(), None);
+        let i = hidden(&s).iter().position(|n| n == "Zz hidden").unwrap();
+        g.commit(&mut s, ground::Op::Remove(i));
+        assert_eq!(s.take_snack().map(|n| n.text).as_deref(), Some("Removed \"Zz hidden\""));
+    }
+
+    /// After a save while edited further, a still-unsaved preferences2 is counted by the
+    /// areas that really differ from the saved file.
+    #[test]
+    fn adopt_saved_counts_prefs_by_the_area_that_differs() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz saved");
+        let snapshot = s.clone();
+        edit_ground(&mut s, "Zz later");
+        assert_eq!(snapshot.save(&fs, &l, now()).unwrap().failures, 0);
+        s.adopt_saved(&Session::load(&fs, &l, game()));
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
     }
 }

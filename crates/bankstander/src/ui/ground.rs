@@ -66,7 +66,7 @@ pub struct GroundView {
     pub(crate) focus_search: bool,
 }
 
-enum Op {
+pub(crate) enum Op {
     Add(String),
     Remove(usize),
 }
@@ -178,7 +178,7 @@ impl GroundView {
     }
 
     /// Applies `op` to a copy of the prefs; only a real change is written to the session.
-    fn commit(&mut self, session: &mut Session, op: Op) {
+    pub(crate) fn commit(&mut self, session: &mut Session, op: Op) {
         let Some(p) = session.prefs().ok() else { return };
         let mut trial = p.clone();
         match &op {
@@ -192,6 +192,11 @@ impl GroundView {
         }
         self.error = None;
         if &trial != p {
+            let snack = match op {
+                Op::Remove(i) => p.hidden_ground_items().get(i).map(|n| format!("Removed \"{n}\"")),
+                Op::Add(_) => None,
+            };
+            session.push_undo(FileKind::Preferences2, Area::GroundItems, snack);
             if let Some(m) = session.prefs_mut() {
                 *m = trial;
             }

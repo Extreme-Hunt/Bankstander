@@ -46,6 +46,20 @@ impl Edit {
             Edit::AddLine { name, options } => st::add_short_line(f, name, options.clone()),
         }
     }
+
+    /// The Undo toast's text for this edit to `f` (before it is made): a remove or a
+    /// reorder names what went or moved; an add, or putting an option back, has none.
+    fn snack(&self, f: &SwapFile) -> Option<String> {
+        let opt = |line: usize, o: usize| f.lines.get(line)?.options.get(o).cloned();
+        let bare = |o: String| o.strip_prefix('-').map(str::to_owned).unwrap_or(o);
+        match self {
+            Edit::Delete(line) => f.lines.get(*line).map(|l| format!("Removed \"{}\"", l.name)),
+            Edit::Remove { line, opt: o } => opt(*line, *o).map(|o| format!("Removed \"{}\"", bare(o))),
+            Edit::Dash { line, opt: o } => opt(*line, *o).filter(|o| !o.starts_with('-')).map(|o| format!("Moved \"{o}\" to the bottom")),
+            Edit::Move { line, from, .. } => opt(*line, *from).map(|o| format!("Moved \"{}\"", bare(o))),
+            Edit::Add { .. } | Edit::AddLine { .. } => None,
+        }
+    }
 }
 
 /// One change to a list of options: a line's in edit mode, or the new swap's.
@@ -210,11 +224,14 @@ pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
         return false;
     }
     let shifted = trial.lines.len() != file.lines.len();
+    let (kind, area) = if alt { (FileKind::EntrySwapsAlt, Area::ShiftSwaps) } else { (FileKind::EntrySwaps, Area::Swaps) };
+    let snack = e.snack(file);
+    session.push_undo(kind, area, snack);
     let target = if alt { session.swaps_alt_mut() } else { session.swaps_mut() };
     if let Some(f) = target {
         *f = trial;
     }
-    session.note_edit(if alt { Area::ShiftSwaps } else { Area::Swaps });
+    session.note_edit(area);
     shifted
 }
 

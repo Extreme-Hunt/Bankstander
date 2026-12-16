@@ -72,6 +72,20 @@ impl Op {
         }
         Ok(())
     }
+
+    /// The Undo toast's text for this op on `s` (before it is made): a remove or a move
+    /// names what went or moved; the other ops have none.
+    fn snack(&self, s: &BankState, label: &dyn Fn(i32) -> String) -> Option<String> {
+        let tag = |i: usize| s.tags.get(i).map(|t| t.name.trim_end().to_owned());
+        let item = |i: usize| s.open_tag()?.items.get(i).map(|it| label(it.id));
+        match *self {
+            Op::RemoveItem(i) => item(i).map(|n| format!("Removed \"{n}\"")),
+            Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
+            Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
+            Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
+            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
+        }
+    }
 }
 
 /// What the picker is picking for.
@@ -289,14 +303,16 @@ impl BankView {
             }
         }
         if let Some(op) = op {
-            self.commit(session, op);
+            self.commit(session, op, &|id| items.label(id));
         }
     }
 
     /// Applies `op` to a copy of the tags and writes them to a copy of the prefs; only
     /// if both work and the file really changes is it written to the session.
-    fn commit(&mut self, session: &mut Session, op: Op) {
+    /// `label`: an item's name, for the Undo toast.
+    pub(crate) fn commit(&mut self, session: &mut Session, op: Op, label: &dyn Fn(i32) -> String) {
         let Ok(cur) = &self.state else { return };
+        let snack = op.snack(cur, label);
         let mut next = cur.clone();
         let added = match op {
             Op::AddItem(id) => Some(id),
@@ -329,6 +345,7 @@ impl BankView {
             return;
         }
         if &trial != p {
+            session.push_undo(FileKind::Preferences2, Area::BankTags, snack);
             if let Some(m) = session.prefs_mut() {
                 *m = trial.clone();
             }
@@ -490,18 +507,22 @@ mod tests {
         session_with(&[(FileKind::Preferences2, PREFS)])
     }
 
+    fn label(id: i32) -> String {
+        format!("Item {id}")
+    }
+
     #[test]
     fn edits_that_fail_or_change_nothing_leave_the_file_unmarked() {
         let mut s = session();
         let mut v = BankView::default();
         v.reload(Some(&s));
-        v.commit(&mut s, Op::Place(0, 0, 2)); // item 0 is already there
+        v.commit(&mut s, Op::Place(0, 0, 2), &label); // item 0 is already there
         assert!(s.dirty().is_empty() && v.error.is_none());
-        v.commit(&mut s, Op::Rename(0, "farm \u{1f331}".into()));
+        v.commit(&mut s, Op::Rename(0, "farm \u{1f331}".into()), &label);
         assert!(s.dirty().is_empty(), "unencodable name");
         assert!(v.error.as_deref().unwrap().contains("Windows-1252"), "{:?}", v.error);
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
-        v.commit(&mut s, Op::Rename(0, "farming  ".into()));
+        v.commit(&mut s, Op::Rename(0, "farming  ".into()), &label);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);
         assert!(v.error.is_none());
         assert_eq!(v.state().unwrap().tags[0].name, "farming  ");
@@ -512,12 +533,12 @@ mod tests {
         let mut s = session();
         let mut v = BankView::default();
         v.reload(Some(&s));
-        v.commit(&mut s, Op::AddTag("herbs".into(), 257));
+        v.commit(&mut s, Op::AddTag("herbs".into(), 257), &label);
         let st = v.state().unwrap();
         assert_eq!((st.open, st.tags[6].slot), (6, Some(6)), "read back from the written prefs");
-        v.commit(&mut s, Op::AddItem(257));
+        v.commit(&mut s, Op::AddItem(257), &label);
         assert_eq!(v.selected, Some(0));
-        v.commit(&mut s, Op::DeleteTag(6));
+        v.commit(&mut s, Op::DeleteTag(6), &label);
         assert_eq!(v.state().unwrap().tags.len(), 6);
         assert_eq!(v.selected, None);
     }
@@ -528,16 +549,16 @@ mod tests {
         let mut v = BankView::default();
         v.reload(Some(&s));
         v.renaming = Some((1, "x \u{1f331}".into()));
-        v.commit(&mut s, Op::Rename(1, "x \u{1f331}".into()));
+        v.commit(&mut s, Op::Rename(1, "x \u{1f331}".into()), &label);
         assert_eq!(v.renaming, Some((1, "x \u{1f331}".into())), "row kept with its text");
-        v.commit(&mut s, Op::Rename(1, "x".into()));
+        v.commit(&mut s, Op::Rename(1, "x".into()), &label);
         assert_eq!(v.renaming, None, "closed once accepted");
         v.side = Side::Picker(PickFor::NewTag);
         v.new_tag_name = "y \u{1f331}".into();
-        v.commit(&mut s, Op::AddTag("y \u{1f331}".into(), 257));
+        v.commit(&mut s, Op::AddTag("y \u{1f331}".into(), 257), &label);
         assert_eq!((v.side, v.new_tag_name.as_str()), (Side::Picker(PickFor::NewTag), "y \u{1f331}"));
         assert!(v.error.is_some());
-        v.commit(&mut s, Op::AddTag("y".into(), 257));
+        v.commit(&mut s, Op::AddTag("y".into(), 257), &label);
         assert_eq!((v.side, v.new_tag_name.as_str()), (Side::None, ""));
     }
 
@@ -562,7 +583,7 @@ mod tests {
         let mut v = BankView::default();
         v.reload(Some(&s));
         assert!(v.state().unwrap_err().contains("version"));
-        v.commit(&mut s, Op::RemoveItem(0));
+        v.commit(&mut s, Op::RemoveItem(0), &label);
         assert!(s.dirty().is_empty());
     }
 
@@ -573,7 +594,7 @@ mod tests {
         v.reload(Some(&s));
         let n = v.state().unwrap().tags[0].items.len();
         let free = v.state().unwrap().first_free_cell();
-        v.commit(&mut s, Op::AddItem(7409));
+        v.commit(&mut s, Op::AddItem(7409), &label);
         assert!(v.error.is_none(), "{:?}", v.error);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);
         let items = &v.state().unwrap().tags[0].items;

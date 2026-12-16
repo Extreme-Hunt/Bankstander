@@ -452,12 +452,14 @@ impl Keeper {
     }
 
     /// Called every frame with the open session: keeps it if it has unsaved edits newer
-    /// than the last draft, and says whether a periodic write is due (`now`: the frame
+    /// than the last draft (or, edited back to the files as opened, if its edits were
+    /// kept: its draft goes), and says whether a periodic write is due (`now`: the frame
     /// clock, in seconds).
     pub(crate) fn offer(&self, ws: Option<&Workspace>, shown: impl FnOnce(&Workspace) -> String, now: f64) -> Offer {
         let mut st = self.state();
         let since = *st.since.get_or_insert(now);
-        if let Some(w) = ws.filter(|w| !w.session.dirty().is_empty() && w.session.revision() > st.floor) {
+        let kept = |w: &Workspace, st: &State| st.pending.as_ref().is_some_and(|p| p.ws.session.source == w.session.source);
+        if let Some(w) = ws.filter(|w| (!w.session.dirty().is_empty() || kept(w, &st)) && w.session.revision() > st.floor) {
             let rev = w.session.revision();
             if st.pending.as_ref().map(|p| p.ws.session.revision()) != Some(rev) {
                 st.pending = Some(Snapshot { ws: w.clone(), shown: shown(w) });
@@ -746,6 +748,23 @@ pub(crate) mod tests {
         assert_eq!(d.files[0].kind, FileKind::EntrySwaps);
         assert_eq!(d.files[0].bytes, w.session.encode().unwrap()[0].1);
         assert_eq!(d.files[0].base, Some(hash(SWAPS)));
+    }
+
+    /// Edits undone (or edited back by hand) to the files as opened: the draft goes.
+    #[test]
+    fn edited_back_removes_the_draft() {
+        let k = Keeper::new(scratch("edited-back"));
+        let mut w = open();
+        w.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        assert_eq!(k.load().len(), 1);
+        w.session.undo();
+        assert!(w.session.dirty().is_empty());
+        k.offer(Some(&w), shown, 100.0);
+        k.flush();
+        assert!(k.load().is_empty(), "back as opened: no draft");
     }
 
     #[test]

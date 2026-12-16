@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, copy_to, dismiss_toasts, more, phone_on, press_last, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, dismiss_toasts, more, phone_on, press_last, show, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -909,4 +909,51 @@ fn toast_restore_with_a_backup_already_there() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&swaps).unwrap(), old_swaps);
     assert_eq!(fs.get(&prefs).unwrap(), old_prefs);
+}
+
+// ---- One notion of "unsaved" (UX step 3, task 1) -------------------------------------
+
+fn session_mut(h: &mut AppHarness) -> &mut crate::session::Session {
+    &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session
+}
+
+/// Undone back to the files as opened: Save has nothing to do and the count goes.
+#[test]
+fn undo_to_baseline_disables_save() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-undo-baseline", fs, l);
+    open_main_game(&mut h);
+    let s = session_mut(&mut h);
+    s.push_undo(FileKind::EntrySwaps, Area::Swaps, None);
+    s.swaps_mut().unwrap().lines.remove(0);
+    s.note_edit(Area::Swaps);
+    h.run_steps(2);
+    assert!(button_enabled(&h, "Save"));
+    assert!(h.query_by_label("● 1 change").is_some());
+    assert_eq!(session_mut(&mut h).undo(), Some(FileKind::EntrySwaps));
+    h.run_steps(2);
+    assert!(!button_enabled(&h, "Save"), "nothing to save");
+    assert!(h.query_by_label_contains("● ").is_none(), "no count");
+    assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty());
+}
+
+/// An edit undone by hand is not an unsaved edit: opening another account asks nothing.
+#[test]
+fn open_another_after_hand_revert_asks_nothing() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-open-after-revert", fs, l);
+    open_main_game(&mut h);
+    let s = session_mut(&mut h);
+    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    s.note_edit(Area::GroundItems);
+    h.run_steps(2);
+    let s = session_mut(&mut h);
+    s.prefs_mut().unwrap().hidden_ground_items_mut().pop();
+    s.note_edit(Area::GroundItems);
+    show(&mut h, Screen::Accounts);
+    press_label(&mut h, "Open Test Alt · Work");
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_none(), "nothing asked");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(AccountId::fixture(Place::U10)), "opened at once");
 }
