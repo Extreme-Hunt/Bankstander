@@ -505,6 +505,33 @@ fn expanded_has_list_and_editor_panes() {
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
 
+/// A wide desktop window (2560 pt): the editor pane stops at `READABLE_W`, left-aligned
+/// beside the list, and its ⋯ and Done sit at the cap's right edge next to the options,
+/// not at the window's.
+#[test]
+fn expanded_editor_pane_is_capped_beside_the_list() {
+    use crate::ui::layout::READABLE_W;
+    let mut h = swaps_at("adaptive-swaps-pane-cap", (2560.0, 1440.0));
+    let name = swaps(&h).lines[2].name.clone();
+    tap_first(&mut h, &format!("Edit {name}"));
+    assert_eq!(editing(&h), Some(2));
+    let list = app(&h).swaps_view.list_pane_for_test();
+    let pane = app(&h).swaps_view.pane_rect_for_test().expect("the pane");
+    assert!(pane.width() <= READABLE_W + 0.5, "capped: {pane:?}");
+    assert!(pane.left() >= list.right() && pane.left() - list.right() <= theme::SPACE_M + 1.0, "left-aligned beside the list: {pane:?} {list:?}");
+    let done = points(&h, h.get_by_role_and_label(Role::Button, "Done").rect());
+    let more = points(&h, h.get_by_label(&format!("More for {name}")).rect());
+    assert!(done.right() <= pane.right() + 0.5 && done.right() >= pane.right() - theme::SPACE_M, "Done at the cap's edge: {done:?} in {pane:?}");
+    assert!(more.right() <= done.left(), "⋯ then Done: {more:?} {done:?}");
+    let removes: Vec<Rect> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+    assert!(!removes.is_empty(), "the option rows");
+    for r in removes {
+        assert!(r.right() <= pane.right() + 0.5, "the option rows stay in the cap: {r:?}");
+    }
+    let out = overflows(&h, "capped pane");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
 #[test]
 fn expanded_new_swap_opens_in_the_pane() {
     let mut h = swaps_harness("adaptive-swaps-expanded-new", vec2(DESKTOP.0, DESKTOP.1), Some(super::sample_menus(2778)));

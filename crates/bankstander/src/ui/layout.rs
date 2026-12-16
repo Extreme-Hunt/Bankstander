@@ -147,6 +147,15 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add).inner
 }
 
+/// `add` in a column at most `max_w` wide at the left of the available width: a detail
+/// pane beside a list keeps its content (and its header's buttons) next to the list,
+/// and the room past it stays plain background.
+pub fn left_column<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let room = ui.available_rect_before_wrap();
+    let rect = Rect::from_min_size(room.min, vec2(room.width().min(max_w), room.height()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add).inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +239,23 @@ mod tests {
         let (outer, inner, narrow) = got.unwrap();
         assert_eq!(inner.width(), READABLE_W);
         assert!((inner.center().x - outer.center().x).abs() < 0.5, "centred: {inner:?} in {outer:?}");
+        assert_eq!(narrow, outer.width(), "never wider than the room");
+    }
+
+    #[test]
+    fn left_column_is_a_capped_column_at_the_left() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), ..Default::default() };
+        let mut got = None;
+        let _ = ctx.run_ui(input, |ui| {
+            let outer = ui.available_rect_before_wrap();
+            let inner = left_column(ui, READABLE_W, |ui| ui.available_rect_before_wrap());
+            let narrow = left_column(ui, 2000.0, |ui| ui.available_width());
+            got = Some((outer, inner, narrow));
+        });
+        let (outer, inner, narrow) = got.unwrap();
+        assert_eq!(inner.width(), READABLE_W);
+        assert_eq!(inner.left(), outer.left(), "at the left: {inner:?} in {outer:?}");
         assert_eq!(narrow, outer.width(), "never wider than the room");
     }
 }

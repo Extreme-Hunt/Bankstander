@@ -22,7 +22,7 @@ use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
-use crate::ui::layout::Room;
+use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::picker::{first_matches, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
@@ -657,19 +657,23 @@ impl SwapsView {
             self.list_pane = Some(_list.response.rect);
         }
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(theme::SPACE_M as i8));
-        let _r = egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            if self.lines.editing().is_none() && !self.new_swap.open {
-                widgets::muted(ui, "Pick a line, or + New swap");
-                return;
-            }
-            if let Some(e) = self.pane(ui, f, menus, "swaps-pane") {
-                edit = Some(e);
-            }
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            // At most a readable column, beside the list: on a wide window its header's
+            // ⋯ and Done stay next to what they act on.
+            layout::left_column(ui, READABLE_W, |ui| {
+                #[cfg(test)]
+                {
+                    self.pane_rect = Some(ui.max_rect());
+                }
+                if self.lines.editing().is_none() && !self.new_swap.open {
+                    widgets::muted(ui, "Pick a line, or + New swap");
+                    return;
+                }
+                if let Some(e) = self.pane(ui, f, menus, "swaps-pane") {
+                    edit = Some(e);
+                }
+            });
         });
-        #[cfg(test)]
-        {
-            self.pane_rect = Some(_r.response.rect);
-        }
         edit
     }
 
