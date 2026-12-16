@@ -73,6 +73,9 @@ pub const TOUCH: f32 = 48.0;
 /// Seconds a touch is held still before it counts as a long-press (menu or tooltip).
 /// Detected by `widgets` itself; egui's click timing is left at its default.
 pub const LONG_PRESS: f64 = 0.5;
+/// Seconds a touch is held still before it may drag what it is on (see
+/// `widgets::drag_gesture`); a move before that scrolls.
+pub const DRAG_HOLD: f64 = 0.25;
 
 // Text sizes (points). The fallback fonts use these as they are; the RuneScape faces are
 // snapped to the nearest crisp size (see `crisp_size`).

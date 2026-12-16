@@ -12,7 +12,7 @@ use crate::bank_state::{placements, rows_of, BankState, GRID_COLS};
 use crate::text_input;
 use crate::ui::picker::Items;
 use crate::ui::theme::{self, label_style};
-use crate::ui::widgets;
+use crate::ui::widgets::{self, DragGesture};
 
 impl BankView {
     // ---- Tag strip ----------------------------------------------------------------
@@ -32,7 +32,7 @@ impl BankView {
             ui.spacing_mut().item_spacing.y = 4.0;
             let mut rects = Vec::with_capacity(st.tags.len());
             for (i, t) in st.tags.iter().enumerate() {
-                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), widgets::drag_sense(ui, Sense::click_and_drag()));
                 let name = t.name.trim_end();
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
                 rects.push(rect);
@@ -56,7 +56,7 @@ impl BankView {
                     }
                 }
                 let resp = widgets::tooltip(resp, name, &count_label(t.items.len(), "item"));
-                if resp.drag_started() && !widgets::menu_open(&resp) {
+                if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::Tag(i), pos: resp.interact_pointer_pos() });
                 } else if widgets::tapped(&resp) {
                     open = Some(i);
@@ -155,7 +155,7 @@ impl BankView {
                 if dragged != Some(idx) && !ui.is_rect_visible(hit) {
                     continue;
                 }
-                let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), Sense::click_and_drag());
+                let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), widgets::drag_sense(ui, Sense::click_and_drag()));
                 let label = items.label(it.id);
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
                 let hovered = resp.hovered() || drop_cell == Some((c, r));
@@ -181,7 +181,7 @@ impl BankView {
                 }
                 let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
                 let resp = widgets::tooltip(resp, &label, &body);
-                if resp.drag_started() && !widgets::menu_open(&resp) {
+                if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
                 } else if widgets::tapped(&resp) {
                     self.open_swaps(idx, it.id);

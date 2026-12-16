@@ -707,3 +707,58 @@ fn move_to_bottom_wording() {
     assert!(h.query_all_by_label(&format!("Move to bottom {first}")).next().is_some(), "menu entry");
     assert!(h.query_all_by_label_contains("Deprioritise").next().is_none());
 }
+
+/// The swaps list on a phone, too long for its view (so it scrolls).
+fn scrolling_swaps(tag: &str) -> AppHarness {
+    swaps_harness(tag, vec2(412.0, 800.0), None)
+}
+
+/// Line 3 of the fixture: `Banker,Bank,Talk-to,Collect`.
+const BANKER: usize = 3;
+
+/// A swipe that starts on a chip scrolls the list; nothing reorders.
+#[test]
+fn flick_on_chip_scrolls() {
+    let mut h = scrolling_swaps("swaps-chip-flick");
+    let before = swaps(&h);
+    assert_eq!(before.lines[BANKER].name, "Banker");
+    let from = line_rects(&h, BANKER).1[2].center();
+    flick(&mut h, from, from - vec2(0.0, 150.0));
+    let after = line_rects(&h, BANKER).1[2].center();
+    assert!(after.y < from.y - 50.0, "the list scrolled: {from:?} -> {after:?}");
+    assert!(swaps(&h) == before, "nothing moved");
+    assert!(dirty(&h).is_empty());
+}
+
+/// Held still for 0.25 s, a chip is picked up and dropped on another.
+#[test]
+fn hold_then_drag_chip_reorders() {
+    let mut h = scrolling_swaps("swaps-chip-hold-drag");
+    let chips = line_rects(&h, BANKER).1;
+    finger_drag(&mut h, chips[2].center(), chips[0].center(), 3);
+    assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"]);
+    assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
+}
+
+/// In edit mode, a swipe that starts on a row's drag handle scrolls; nothing reorders.
+#[test]
+fn flick_on_handle_scrolls() {
+    let mut h = scrolling_swaps("swaps-handle-flick");
+    edit_line(&mut h, BANKER);
+    let before = swaps(&h);
+    let from = button(&h, "Move Collect").center();
+    flick(&mut h, from, from - vec2(0.0, 150.0));
+    let after = button(&h, "Move Collect").center();
+    assert!(after.y < from.y - 50.0, "the list scrolled: {from:?} -> {after:?}");
+    assert!(swaps(&h) == before, "nothing moved");
+}
+
+/// In edit mode, a held handle drags its row.
+#[test]
+fn hold_then_drag_handle_reorders() {
+    let mut h = scrolling_swaps("swaps-handle-hold-drag");
+    edit_line(&mut h, BANKER);
+    let (from, to) = (button(&h, "Move Collect").center(), button(&h, "Move Bank").center());
+    finger_drag(&mut h, from, to, 3);
+    assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"]);
+}

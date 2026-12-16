@@ -22,7 +22,7 @@ use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
 use crate::ui::picker::LIMIT;
 use crate::ui::theme;
-use crate::ui::widgets::{self, ChipKind, MenuEntry};
+use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
 
 /// One change the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -639,10 +639,11 @@ impl OptionList {
                 if vis.is_positive() {
                     shown.push(vis);
                 }
-                if r.handle.drag_started() {
+                let g = widgets::drag_gesture(ui, &r.handle);
+                if g == DragGesture::Started {
                     self.drag = Some(ListDrag { opt: o, pos: r.handle.interact_pointer_pos() });
                 }
-                if r.handle.drag_stopped() && lifted {
+                if g == DragGesture::Released && lifted {
                     let to = self.drop_target(ui);
                     self.drag = None;
                     if let Some(to) = to.filter(|&t| t != o) {
@@ -935,10 +936,11 @@ impl LineEditor {
                     ChipKind::Deprioritised => widgets::tooltip(resp, "Deprioritised", "Listed after the other options."),
                     ChipKind::Normal => resp,
                 };
-                if resp.drag_started() {
+                let g = widgets::drag_gesture(ui, &resp);
+                if g == DragGesture::Started {
                     self.drag = Some(Dragging { line: i, opt: o, pos: resp.interact_pointer_pos() });
                 }
-                if resp.drag_stopped() && self.is_dragging(i, o) {
+                if g == DragGesture::Released && self.is_dragging(i, o) {
                     let to = self.drop_target(ui, i);
                     self.drag = None;
                     if let Some(to) = to.filter(|&t| t != o) {

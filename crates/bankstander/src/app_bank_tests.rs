@@ -379,7 +379,7 @@ fn touch_drag_drops_where_the_finger_was_last_seen() {
     h.event(touch(TouchPhase::Start, from));
     h.event(Event::PointerMoved(from));
     h.event(button(true, from));
-    h.run_steps(1);
+    h.run_steps(3); // held 0.3 s: past the hold that arms a touch drag
     for p in [from + vec2(10.0, 0.0), (from + to.to_vec2()) / 2.0, to] {
         h.event(touch(TouchPhase::Move, p));
         h.event(Event::PointerMoved(p));
@@ -392,6 +392,73 @@ fn touch_drag_drops_where_the_finger_was_last_seen() {
     let it = &tags(&h)[0].items[0];
     assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
+}
+
+/// A phone-sized bank whose grid is taller than its view, so it scrolls.
+fn scrolling_bank(tag: &str) -> AppHarness {
+    let mut h = bank_harness(tag, vec2(420.0, 560.0));
+    to_bank(&mut h);
+    h
+}
+
+/// A swipe that starts on an item scrolls the grid; the item stays where it is.
+#[test]
+fn flick_on_bank_item_scrolls_and_moves_nothing() {
+    let mut h = scrolling_bank("bank-flick");
+    let before = tags(&h);
+    let from = bank(&h).cell_center_for_test(0, 2);
+    flick(&mut h, from, from - vec2(0.0, 150.0));
+    let after = bank(&h).cell_center_for_test(0, 2);
+    assert!(after.y < from.y - 50.0, "the grid scrolled: {from:?} -> {after:?}");
+    assert_eq!(tags(&h), before, "nothing moved");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label("Choose Option").is_none());
+}
+
+/// Held still for 0.25 s, a touch picks the item up: moving then drags it, and the grid
+/// stays put under the finger.
+#[test]
+fn hold_250_then_move_drags_bank_item() {
+    let mut h = scrolling_bank("bank-hold-drag");
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    finger_drag(&mut h, from, to, 3);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
+    assert_eq!(bank(&h).cell_center_for_test(0, 2), from, "the grid did not scroll");
+    assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
+}
+
+/// Held still for 0.5 s, a touch opens the item's menu; moving after that drags nothing.
+#[test]
+fn hold_500_still_opens_menu_and_drags_nothing() {
+    let mut h = scrolling_bank("bank-hold-menu");
+    let before = tags(&h);
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    finger_drag(&mut h, from, to, 6);
+    assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    assert_eq!(tags(&h), before, "nothing moved");
+    assert!(dirty(&h).is_empty());
+}
+
+/// With a mouse a drag starts at once, no hold needed.
+#[test]
+fn mouse_drag_starts_immediately() {
+    let mut h = scrolling_bank("bank-mouse-drag");
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(2);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
 }
 
 #[test]

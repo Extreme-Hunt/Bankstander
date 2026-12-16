@@ -228,13 +228,13 @@ pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
     true
 }
 
-/// A swap option (click and drag).
+/// A swap option (click, and drag with [`drag_gesture`]).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
     let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
     let pad = vec2(12.0, 6.0);
     let bar = if kind == ChipKind::LeftClick { 4.0 } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(size, drag_sense(ui, Sense::click_and_drag()));
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, chip_name(text, kind)));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -268,7 +268,7 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
 /// The parts of an [`option_row`] the user can act on.
 pub struct OptionRow {
     pub rect: Rect,
-    /// Drag to reorder.
+    /// Drag to reorder (with [`drag_gesture`]).
     pub handle: Response,
     /// Deprioritise / restore.
     pub dash: Response,
@@ -296,7 +296,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let handle_r = Rect::from_min_size(rect.min, vec2(t, rect.height()));
     let remove_r = Rect::from_min_max(pos2(rect.right() - t, rect.top()), rect.max);
     let dash_r = remove_r.translate(vec2(-t, 0.0));
-    let handle = ui.interact(handle_r, id.with("handle"), Sense::drag());
+    let handle = ui.interact(handle_r, id.with("handle"), drag_sense(ui, Sense::drag()));
     let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
     let restore = kind == ChipKind::Deprioritised;
@@ -1069,6 +1069,122 @@ fn held_still(resp: &Response) -> bool {
     true
 }
 
+/// Is the pointer here a finger? On the phone always (so the first touch counts too),
+/// elsewhere once a touch screen has been used.
+fn touch_screen(ctx: &egui::Context) -> bool {
+    ctx.os() == egui::os::OperatingSystem::Android || ctx.input(|i| i.has_touch_screen())
+}
+
+/// The sense of something [`drag_gesture`] drags: `mouse` (its drag sense) with a mouse;
+/// click only on a touch screen, so a swipe that starts on it goes to the enclosing
+/// `ScrollArea` until a hold hands the drag over.
+pub fn drag_sense(ui: &Ui, mouse: Sense) -> Sense {
+    if touch_screen(ui.ctx()) {
+        Sense::click()
+    } else {
+        mouse
+    }
+}
+
+/// What a draggable's press is doing this frame (see [`drag_gesture`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragGesture {
+    None,
+    /// Held long enough: a move now drags it (painted lifted).
+    Armed,
+    /// The drag begins (one frame).
+    Started,
+    Dragging,
+    /// The drag ends: drop it (one frame).
+    Released,
+}
+
+/// Where a press on a draggable is, kept between frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hold {
+    Waiting,
+    Armed,
+    Dragging,
+    /// Moved too soon, or its menu opened: no drag this press.
+    Off,
+}
+
+/// The one drag gesture for everything that can be dragged (sensed with [`drag_sense`]).
+/// With a mouse it is egui's own drag. On a touch screen a press must be held still for
+/// [`theme::DRAG_HOLD`] first: then it is `Armed` (taking the drag from the scroll area)
+/// and the first move beyond the touch slop starts the drag. A move before that leaves
+/// the touch to the scroll area, and the [`choose_option`] menu opening (a still hold of
+/// [`theme::LONG_PRESS`]) disarms it. Call it after the widget's [`choose_option`].
+pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
+    let ctx = ui.ctx();
+    if !touch_screen(ctx) {
+        // A drag after a right-click opened the menu is no drag.
+        return if resp.drag_started() && !menu_open(resp) {
+            DragGesture::Started
+        } else if resp.drag_stopped() {
+            DragGesture::Released
+        } else if resp.dragged() {
+            DragGesture::Dragging
+        } else {
+            DragGesture::None
+        };
+    }
+    let key = resp.id.with("drag-hold");
+    let slop = ctx.options(|o| o.input_options.max_click_dist);
+    let (pressed, touch, held, moved) = ctx.input(|i| {
+        let p = &i.pointer;
+        let held = p.press_start_time().map_or(0.0, |t| i.time - t);
+        let moved = match (p.press_origin(), p.latest_pos()) {
+            (Some(a), Some(b)) => a.distance(b) > slop,
+            _ => false,
+        };
+        (p.any_pressed(), i.any_touches(), held, moved)
+    });
+    // A new press starts over (state from an earlier one may linger).
+    let hold = if pressed { None } else { ctx.data(|d| d.get_temp::<Hold>(key)) };
+    if resp.drag_stopped() {
+        ctx.data_mut(|d| d.remove::<Hold>(key));
+        return if hold == Some(Hold::Dragging) { DragGesture::Released } else { DragGesture::None };
+    }
+    if !resp.is_pointer_button_down_on() {
+        ctx.data_mut(|d| d.remove::<Hold>(key));
+        return DragGesture::None;
+    }
+    let (next, gesture) = match hold.unwrap_or(Hold::Waiting) {
+        Hold::Off => (Hold::Off, DragGesture::None),
+        Hold::Dragging => (Hold::Dragging, DragGesture::Dragging),
+        _ if menu_open(resp) => {
+            if ctx.dragged_id() == Some(resp.id) {
+                ctx.stop_dragging();
+            }
+            (Hold::Off, DragGesture::None)
+        }
+        Hold::Armed if moved => (Hold::Dragging, DragGesture::Started),
+        Hold::Armed => (Hold::Armed, DragGesture::Armed),
+        Hold::Waiting if moved => (Hold::Off, DragGesture::None),
+        Hold::Waiting => {
+            // A mouse on a touch screen needs no hold.
+            let wait = if touch { theme::DRAG_HOLD } else { 0.0 };
+            if held >= wait {
+                // From the scroll area, which has had the press so far.
+                ctx.set_dragged_id(resp.id);
+                (Hold::Armed, DragGesture::Armed)
+            } else {
+                ctx.request_repaint_after_secs((wait - held) as f32);
+                (Hold::Waiting, DragGesture::None)
+            }
+        }
+    };
+    ctx.data_mut(|d| d.insert_temp(key, next));
+    if gesture == DragGesture::Armed {
+        // Lifted: a gold ring says a move now drags it.
+        ui.painter().rect_stroke(resp.rect, theme::RADIUS, Stroke::new(2.0, theme::GOLD), StrokeKind::Inside);
+        // Painted lifted until the menu's hold time, when it may disarm.
+        ctx.request_repaint_after_secs((theme::LONG_PRESS - held).max(0.0) as f32);
+    }
+    gesture
+}
+
 /// Is `resp`'s [`choose_option`] menu open? (A hold that opened it may turn into a
 /// drag later; callers ignore that drag.)
 pub fn menu_open(resp: &Response) -> bool {
@@ -1465,6 +1581,60 @@ mod tests {
         }
         h.run(vec![touch_at(pos, TouchPhase::End), button_at(pos, false), Event::PointerGone], 0.05, &mut f);
         h.run(vec![], 0.1, &mut f);
+    }
+
+    /// A draggable square on a touch phone; records its id and each frame's gesture.
+    fn drag_frame<'a>(id: &'a mut egui::Id, seen: &'a mut Vec<DragGesture>) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            ui.ctx().set_os(egui::os::OperatingSystem::Android);
+            ui.add_space(40.0);
+            let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+            *id = r.id;
+            choose_option(&r, entries);
+            seen.push(drag_gesture(ui, &r));
+        }
+    }
+
+    /// Touches the square, holds it still for `hold` s (frames of 0.05 s), then moves
+    /// 30 points over two frames; returns the gestures seen from the touch on.
+    fn touch_drag_gestures(hold: f64) -> Vec<DragGesture> {
+        let mut h = Harness::new();
+        let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, drag_frame(&mut id, &mut seen));
+        let pos = h.rect(id).center();
+        seen.clear();
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), button_at(pos, true)], 0.05, drag_frame(&mut id, &mut seen));
+        for _ in 0..(hold / 0.05).round() as usize {
+            h.run(vec![], 0.05, drag_frame(&mut id, &mut seen));
+        }
+        for dy in [15.0, 30.0] {
+            let p = pos + vec2(0.0, dy);
+            h.run(vec![touch_at(p, TouchPhase::Move), Event::PointerMoved(p)], 0.05, drag_frame(&mut id, &mut seen));
+        }
+        let end = pos + vec2(0.0, 30.0);
+        h.run(vec![touch_at(end, TouchPhase::End), button_at(end, false), Event::PointerGone], 0.05, drag_frame(&mut id, &mut seen));
+        seen
+    }
+
+    #[test]
+    fn touch_drag_arms_after_a_250_ms_hold() {
+        use DragGesture::*;
+        let seen = touch_drag_gestures(0.3);
+        // seen[k]: held k × 0.05 s, then two moves and the release.
+        assert_eq!(seen[..5], [None; 5], "not armed before 0.25 s: {seen:?}");
+        assert_eq!(seen[6..], [Armed, Started, Dragging, Released], "{seen:?}");
+    }
+
+    #[test]
+    fn touch_moved_before_250_ms_is_no_drag() {
+        let seen = touch_drag_gestures(0.1);
+        assert!(seen.iter().all(|g| *g == DragGesture::None), "{seen:?}");
+    }
+
+    #[test]
+    fn touch_held_500_ms_opens_no_drag() {
+        let seen = touch_drag_gestures(0.6);
+        assert!(!seen.contains(&DragGesture::Started), "{seen:?}");
     }
 
     #[test]

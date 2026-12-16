@@ -133,6 +133,43 @@ fn first_line_with_options(h: &AppHarness, n: usize) -> usize {
     swaps(h).lines.iter().position(|l| l.options.len() >= n && l.options.iter().all(|o| !o.starts_with('-'))).unwrap()
 }
 
+/// A finger event at `pos` with the pointer events egui-winit sends alongside it. A
+/// finger means the phone: the OS is set to Android, as on the device.
+fn finger(h: &AppHarness, phase: TouchPhase, pos: egui::Pos2) {
+    h.ctx.set_os(egui::os::OperatingSystem::Android);
+    h.event(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None });
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    match phase {
+        TouchPhase::Start => {
+            h.event(Event::PointerMoved(pos));
+            h.event(button(true));
+        }
+        TouchPhase::Move => h.event(Event::PointerMoved(pos)),
+        TouchPhase::End | TouchPhase::Cancel => {
+            h.event(button(false));
+            h.event(Event::PointerGone);
+        }
+    }
+}
+
+/// A finger put on `from`, held still for `hold` steps (0.1 s each), moved to `to` over
+/// three steps and lifted there.
+fn finger_drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2, hold: usize) {
+    finger(h, TouchPhase::Start, from);
+    h.run_steps(hold);
+    for k in 1..=3 {
+        finger(h, TouchPhase::Move, from + (to - from) * (k as f32 / 3.0));
+        h.run_steps(1);
+    }
+    finger(h, TouchPhase::End, to);
+    h.run_steps(2);
+}
+
+/// A quick swipe: [`finger_drag`] that moves after 0.1 s, before a drag can arm.
+fn flick(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
+    finger_drag(h, from, to, 1);
+}
+
 #[test]
 fn screen_tabs_switch_screens() {
     let mut h = harness("tabs", vec2(1000.0, 720.0));
