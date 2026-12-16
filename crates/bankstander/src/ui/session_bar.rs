@@ -63,6 +63,52 @@ fn chip_text(account: &str) -> String {
     format!("{account} ⏷")
 }
 
+/// The session bar's unsaved pill: the [`unsaved_pill`] look, painted [`theme::CONTROL_S`]
+/// tall in a touch-sized slot, read out as [`change_count`].
+pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let (ink, fill, edge) = if enabled {
+        (theme::WARNING, theme::UNSAVED_FILL, theme::WARNING)
+    } else {
+        (theme::DISABLED_INK, egui::Color32::TRANSPARENT, theme::WARNING.gamma_multiply(0.5))
+    };
+    let name = change_count(n);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let g = ui.painter().layout_no_wrap(name.clone(), font, ink);
+    let size = vec2(g.size().x + 2.0 * theme::SPACE_M, widgets::painted_h(theme::CONTROL_S, g.size().y));
+    let (rect, resp) = widgets::touch_slot(ui, size, egui::Sense::click());
+    widgets::note_painted(ui, &name, rect);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, &name));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        p.rect(rect, rect.height() / 2.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        p.galley(rect.center() - g.size() / 2.0, g, ink);
+        widgets::focus_ring_rounded(ui, &resp, rect, (rect.height() / 2.0) as u8);
+    }
+    resp
+}
+
+/// The account as unboxed text and a down arrow, cut with "…" to the room there is, in a
+/// touch-sized slot (a hover fill, a focus ring). Read out as `account`.
+fn account_chip(ui: &mut egui::Ui, account: &str, ink: egui::Color32) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let job = egui::text::LayoutJob::simple_singleline(chip_text(account), font, ink);
+    let room = (ui.available_width() - 2.0 * theme::SPACE_S).max(0.0);
+    let (g, _) = widgets::one_row(ui, job, room);
+    let visual = vec2(g.size().x + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, g.size().y));
+    let (rect, resp) = widgets::touch_slot(ui, visual, egui::Sense::click());
+    // Read by its account, not its arrow.
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), account));
+    if ui.is_rect_visible(rect) {
+        if resp.hovered() && ui.is_enabled() {
+            ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+        }
+        ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+        widgets::focus_ring(ui, &resp, rect);
+    }
+    resp
+}
+
 /// `[account ⏷]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
 /// the room left. The count shows only when there are changes, Undo only when there is an
 /// edit to undo.
@@ -79,23 +125,20 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         if save.clicked() {
             tap = Some(BarTap::Save);
         }
-        if b.changes > 0 && ui.add(unsaved_pill(ui.is_enabled(), b.changes, h)).clicked() {
+        if b.changes > 0 && changes_pill(ui, b.changes).clicked() {
             tap = Some(BarTap::Changes);
         }
         if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
             tap = Some(BarTap::Undo);
         }
         let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-        let text = RichText::new(chip_text(b.account)).color(ink);
-        // What the top bar fits beside its tabs: these buttons, and the chip uncut.
-        let whole = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-        let chip_w = whole.size().x + 2.0 * ui.spacing().button_padding.x;
+        // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let whole = ui.painter().layout_no_wrap(chip_text(b.account), font, ink);
+        let chip_w = (whole.size().x + 2.0 * theme::SPACE_S).max(widgets::min_touch());
         crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w);
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            let chip = ui.add(egui::Button::new(text).truncate().min_size(vec2(0.0, h)));
-            // Read by its account, not its arrow.
-            chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.account));
-            if chip.clicked() {
+            if account_chip(ui, b.account, ink).clicked() {
                 tap = Some(BarTap::Account);
             }
         });

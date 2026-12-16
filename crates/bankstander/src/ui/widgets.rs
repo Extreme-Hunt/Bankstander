@@ -95,7 +95,7 @@ fn painted_id() -> Id {
 /// Tests: files the painted box of the compact control read out as `name` (see
 /// [`painted_for_test`]). Does nothing outside tests.
 #[cfg_attr(not(test), allow(unused_variables))]
-fn note_painted(ui: &Ui, name: &str, visual: Rect) {
+pub(crate) fn note_painted(ui: &Ui, name: &str, visual: Rect) {
     #[cfg(test)]
     {
         let pass = ui.ctx().cumulative_pass_nr();
@@ -372,7 +372,7 @@ pub(crate) fn focus_ring(ui: &Ui, resp: &Response, visual: Rect) -> bool {
 }
 
 /// [`focus_ring`] with corners of `radius`, for a control rounder than the rest (a pill).
-fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius: u8) -> bool {
+pub(crate) fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius: u8) -> bool {
     if !resp.has_focus() {
         return false;
     }
@@ -944,7 +944,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
     let mut changed = false;
     let mut x = rect.left();
     for (i, ((v, _), g)) in options.iter().zip(galleys).enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 2.0 * theme::SPACE_M, h));
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2((g.size().x + 2.0 * theme::SPACE_M).max(min_touch()), h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));

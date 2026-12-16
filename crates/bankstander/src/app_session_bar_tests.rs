@@ -1583,3 +1583,63 @@ fn ctrl_z_ignored_while_a_menu_is_open() {
     ctrl(&mut h, egui::Key::Z);
     assert!(swaps(&h) == before, "undone once it closed");
 }
+
+// ---- A compact session bar (UX step 6, task 2) ----------------------------------------
+
+/// An open account with 3 changes and an edit to undo, on the phone at 412 x 915 with the
+/// phone's touch size.
+fn compact_bar(tag: &str) -> AppHarness {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on(tag, fs, l);
+    open_main_game(&mut h);
+    for _ in 0..3 {
+        edit(&mut h);
+    }
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn session_bar_is_one_compact_row() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = compact_bar("bar-compact");
+    let names = ["Test Main · Personal", "Undo", "• 3 changes", "Save"];
+    let rects: Vec<Rect> = names.iter().map(|n| button_rect(&h, n)).collect();
+    for (n, r) in names.iter().zip(&rects) {
+        assert!(r.height() >= 48.0 - 0.5, "{n} hit slot {r:?}");
+        assert!((r.center().y - rects[0].center().y).abs() < 1.0, "{n} shares the row: {rects:?}");
+    }
+    let painted = crate::ui::widgets::painted_for_test(&h.ctx);
+    let tall = |n: &str| painted.iter().find(|(p, _)| p == n).unwrap_or_else(|| panic!("{n} painted: {painted:?}")).1.height();
+    assert!((tall("• 3 changes") - 28.0).abs() < 0.5, "pill {}", tall("• 3 changes"));
+    assert!((tall("Save") - 36.0).abs() < 0.5, "Save {}", tall("Save"));
+    assert!((tall("Undo") - 32.0).abs() < 0.5, "Undo {}", tall("Undo"));
+}
+
+#[test]
+fn account_chip_has_no_frame() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = compact_bar("bar-chip-frame");
+    h.remove_cursor();
+    h.run_steps(2);
+    let chip = button_rect(&h, "Test Main · Personal");
+    let framed: Vec<_> = h
+        .output()
+        .shapes
+        .iter()
+        .flat_map(|cs| {
+            fn walk(s: &egui::epaint::Shape, out: &mut Vec<egui::epaint::RectShape>) {
+                match s {
+                    egui::epaint::Shape::Rect(r) => out.push(r.clone()),
+                    egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            walk(&cs.shape, &mut out);
+            out
+        })
+        .filter(|r| r.stroke.width > 0.0 && r.stroke.color != egui::Color32::TRANSPARENT && chip.contains_rect(egui::Rect::from_min_max(r.rect.min, r.rect.max).shrink(0.5)))
+        .collect();
+    assert!(framed.is_empty(), "no stroked rect inside the chip's slot: {framed:?}");
+}
