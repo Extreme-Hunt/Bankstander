@@ -809,21 +809,28 @@ fn hold_then_drag_chip_reorders() {
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
 }
 
-/// "Swaps: hold before dragging: Off": a swipe on a chip drags it at once; with the
-/// bank's set to Off instead, it still scrolls.
+/// "Swaps: hold before dragging (ms)" at 0: a swipe on a chip drags it at once, and one
+/// that starts off the chips (on the line's name) still scrolls; with the bank's at 0
+/// instead, a swipe on a chip still scrolls.
 #[test]
-fn swaps_hold_off_drags_chips_at_once() {
+fn swaps_hold_zero_drags_chips_at_once() {
     use crate::ui::widgets::DragHold;
     let mut h = scrolling_swaps("swaps-hold-off-bank");
-    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::Off;
+    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = swaps(&h);
     let chips = line_rects(&h, BANKER).1;
     finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
     assert!(swaps(&h) == before, "the bank's setting leaves the chips alone");
     let mut h = scrolling_swaps("swaps-hold-off");
-    h.state_mut().as_mut().unwrap().labels.swaps_drag_hold = DragHold::Off;
+    h.state_mut().as_mut().unwrap().labels.swaps_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
+    let before = swaps(&h);
+    let from = line_rects(&h, BANKER).0.center();
+    flick(&mut h, from, from - vec2(0.0, 150.0));
+    let after = line_rects(&h, BANKER).0.center();
+    assert!(after.y < from.y - 50.0, "a swipe off the chips scrolls: {from:?} -> {after:?}");
+    assert!(swaps(&h) == before, "nothing moved");
     let chips = line_rects(&h, BANKER).1;
     finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
     assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"], "dragged at once");

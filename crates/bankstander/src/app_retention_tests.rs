@@ -53,9 +53,17 @@ fn selected(h: &AppHarness, label: &str) -> bool {
 }
 
 /// Retypes Custom's number as `n` (the field is shown once "Custom" is chosen).
+/// Custom's number field: the text field between "Forever" and Apply (Settings has
+/// others).
+fn keep_field(h: &AppHarness) -> Option<egui_kittest::Node<'_>> {
+    let top = points(h, h.get_by_label("Forever").rect()).top();
+    let bottom = points(h, h.get_by_label("Apply").rect()).top();
+    h.query_all_by_role(Role::TextInput).find(|n| (top..bottom).contains(&points(h, n.rect()).top()))
+}
+
 fn set_n(h: &mut AppHarness, n: &str) {
     bring_into_view(h, "Apply");
-    let field = points(h, h.get_by_role(Role::TextInput).rect()).center();
+    let field = points(h, keep_field(h).unwrap().rect()).center();
     retype(h, field, n);
     h.run_steps(2);
 }
@@ -79,11 +87,11 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Forever") && !selected(&h, "Custom"));
     assert!(!apply_enabled(&h), "nothing changed");
-    assert!(h.query_by_role(Role::TextInput).is_none(), "no number for Forever");
+    assert!(keep_field(&h).is_none(), "no number for Forever");
     assert!(!shown(&h, "The last N"), "the old label is gone");
     press_label(&mut h, "Custom");
     h.run_steps(2);
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"), "the default");
+    assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some("20"), "the default");
     assert!(!shown(&h, "N"), "no N label");
     assert!(apply_enabled(&h));
     for low in ["4", "0"] {
@@ -95,8 +103,8 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     // can't be applied either.
     press_label(&mut h, "Clear 5 or more");
     h.run_steps(2);
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some(""));
-    assert_eq!(h.get_by_role(Role::TextInput).accesskit_node().placeholder(), Some("5 or more"), "the hint");
+    assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some(""));
+    assert_eq!(keep_field(&h).unwrap().accesskit_node().placeholder(), Some("5 or more"), "the hint");
     assert!(shown(&h, "Keep at least 5 backups.") && !apply_enabled(&h));
     set_n(&mut h, "5");
     assert!(!shown(&h, "Keep at least 5 backups.") && apply_enabled(&h));
@@ -145,7 +153,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Custom"), "a saved number shows as Custom on load");
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"));
+    assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some("20"));
     set_n(&mut h, "5");
     apply(&mut h);
     assert!(shown(&h, "Keep only the last 5 backups?"));
@@ -165,7 +173,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 20\n", "the old setting");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
-    assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"), "shown as before");
+    assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some("20"), "shown as before");
     assert!(app(&h).ctl.log_len_for_test() == 0 || !newest_run(&h).iter().any(|x| x.starts_with("Keep backups")));
     // Again, and confirm.
     set_n(&mut h, "5");
@@ -339,7 +347,7 @@ fn custom_number_takes_digits_only() {
     bring_into_view(&mut h, "Apply");
     press_label(&mut h, "Custom");
     h.run_steps(2);
-    let value = |h: &AppHarness| h.get_by_role(Role::TextInput).value().unwrap_or_default();
+    let value = |h: &AppHarness| keep_field(h).unwrap().value().unwrap_or_default();
     set_n(&mut h, "1a2");
     assert_eq!(value(&h), "12", "typed: the letter is dropped");
     // A paste of no digits changes nothing.

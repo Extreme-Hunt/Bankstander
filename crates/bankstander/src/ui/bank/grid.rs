@@ -141,8 +141,7 @@ impl BankView {
         // Fills the width on a phone; on a wide window cells stop at 77 pt, room for a
         // sprite at 2x.
         let hold = crate::herb_labels::current(ui.ctx()).bank_drag_hold;
-        let room = ui.available_width() - widgets::lane_width(ui.ctx(), hold);
-        let step = ((room - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
+        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
             Some(Drag { src: Source::Item(_) | Source::New(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),

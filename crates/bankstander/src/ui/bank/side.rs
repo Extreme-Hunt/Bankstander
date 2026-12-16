@@ -151,7 +151,7 @@ impl BankView {
                     self.drag = Some(Drag { src: Source::New(id), pos: resp.interact_pointer_pos() });
                 }
                 if resp.clicked() {
-                    // With no hold ("Off") a tap in place is a tap.
+                    // With a hold of 0 a tap in place is a tap.
                     let wait = hold.secs();
                     let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| wait > 0.0 && now - t >= wait);
                     if !held && !row.ticked {

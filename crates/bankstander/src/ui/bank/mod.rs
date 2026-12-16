@@ -499,14 +499,10 @@ impl BankView {
                 }
             }
         }
-        // With "Off", room beside the tags (which fill the strip, past its margin) for
-        // the strip's scroll bar.
-        let lane = widgets::lane_width(ui.ctx(), crate::herb_labels::current(ui.ctx()).bank_drag_hold);
-        let strip_lane = if lane > 0.0 { lane + theme::SPACE_S } else { 0.0 };
         egui::Panel::left("bank-tags")
             .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(theme::SPACE_S as i8)))
             .resizable(false)
-            .exact_size(theme::TOUCH + theme::SPACE_M + strip_lane)
+            .exact_size(theme::TOUCH + theme::SPACE_M)
             .show(ui, |ui| {
                 let (tapped, edit) = self.strip(ui, items, st);
                 open = tapped;

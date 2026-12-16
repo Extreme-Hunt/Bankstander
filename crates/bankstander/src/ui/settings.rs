@@ -330,23 +330,37 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
     });
 }
 
-/// "{which}: hold before dragging": Off, Short (the default) or Long, a help line, and a
-/// "Reset to default" (disabled at the default) read out with the setting's name.
+/// "{which}: hold before dragging (ms)": a number field (digits only, the phone's number
+/// keyboard) put in use as it is typed if 0 to 1000 (otherwise a note says so and the
+/// setting is kept), a help line, and a "Reset to default" (disabled at the default)
+/// read out with the setting's name. What is typed is kept while it isn't the setting.
 fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold) {
-    let title = format!("{which}: hold before dragging");
+    let title = format!("{which}: hold before dragging (ms)");
+    let typed_id = egui::Id::new(("hold-setting-typed", which));
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new(&title).color(theme::TEXT));
     widgets::muted(ui, help);
-    let holds = [(DragHold::Off, "Off"), (DragHold::Short, "Short (0.25 s)"), (DragHold::Long, "Long (0.5 s)")];
-    widgets::segmented_named(ui, hold, &holds, |l| format!("{which}: {l}"));
-    // A mouse never waits, so Off only changes a touch screen.
-    if *hold == DragHold::Off && widgets::touch_screen(ui.ctx()) {
-        widgets::muted(ui, "Off: swipes on items move them; scroll with the scrollbar");
+    let mut text = ui.data(|d| d.get_temp::<String>(typed_id)).unwrap_or_else(|| hold.ms().to_string());
+    crate::text_input::number_field(ui, &format!("hold-ms-{which}"), &mut text, "0 to 1000", 90.0, 4);
+    match text.parse::<u16>().ok().and_then(DragHold::from_ms) {
+        Some(h) => *hold = h,
+        None => {
+            ui.label(RichText::new(format!("0 to {} ms.", DragHold::MAX_MS)).color(FAIL));
+        }
     }
+    widgets::muted(ui, "0 = drag at once; swipe on empty space to scroll.");
     let reset = ui.add_enabled(*hold != DragHold::default(), |ui: &mut egui::Ui| widgets::button_named(ui, "Reset to default", &format!("Reset {title} to default")));
     if reset.clicked() {
         *hold = DragHold::default();
+        text = hold.ms().to_string();
     }
+    ui.data_mut(|d| {
+        if text == hold.ms().to_string() {
+            d.remove::<String>(typed_id);
+        } else {
+            d.insert_temp(typed_id, text);
+        }
+    });
 }
 
 /// "Display": the herb labels on item slots.

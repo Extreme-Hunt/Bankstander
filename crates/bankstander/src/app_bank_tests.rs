@@ -514,59 +514,87 @@ fn display_switches_save_and_apply() {
     assert_eq!(crate::herb_labels::load(&dir).length, crate::herb_labels::LabelLength::Medium);
 }
 
-/// "Bank: hold before dragging" and "Swaps: hold before dragging": Short at first, each
-/// saved and put in use on its own; Off says how to scroll (on a touch screen); "Reset to default" (disabled
-/// at the default) puts one back to Short.
+/// "Bank: hold before dragging (ms)" and "Swaps: hold before dragging (ms)": number
+/// fields, 250 at first, each saved and put in use on its own as it is typed; digits
+/// only, 0 to 1000 (anything else is refused with a note); "Reset to default" (disabled
+/// at the default) puts one back to 250.
 #[test]
 fn drag_hold_settings_save_apply_and_reset() {
-    use crate::ui::widgets::DragHold;
     let mut h = bank_harness("bank-drag-hold", vec2(1000.0, 1800.0));
     wait_sync_idle(&mut h);
     to_settings(&mut h);
     let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    let holds = |h: &AppHarness| (app(h).labels.bank_drag_hold, app(h).labels.swaps_drag_hold);
+    let holds = |h: &AppHarness| (app(h).labels.bank_drag_hold.ms(), app(h).labels.swaps_drag_hold.ms());
     let saved = |dir: &std::path::Path| {
         let s = crate::herb_labels::load(dir);
-        (s.bank_drag_hold, s.swaps_drag_hold)
+        (s.bank_drag_hold.ms(), s.swaps_drag_hold.ms())
     };
-    assert_eq!(holds(&h), (DragHold::Short, DragHold::Short));
+    // Each setting's field: the first below its title.
+    let fields = |h: &AppHarness| -> Vec<(String, egui::Pos2)> {
+        ["Bank", "Swaps"]
+            .iter()
+            .map(|which| {
+                let title = points(h, h.get_by_label(&format!("{which}: hold before dragging (ms)")).rect());
+                let n = h
+                    .query_all_by_role(Role::TextInput)
+                    .filter(|n| points(h, n.rect()).top() >= title.bottom())
+                    .min_by(|a, b| points(h, a.rect()).top().total_cmp(&points(h, b.rect()).top()))
+                    .unwrap();
+                (n.value().unwrap_or_default(), points(h, n.rect()).center())
+            })
+            .collect()
+    };
+    let set = |h: &mut AppHarness, i: usize, text: &str| {
+        let at = fields(h)[i].1;
+        retype(h, at, text);
+        h.run_steps(2);
+    };
+    let values = |h: &AppHarness| fields(h).into_iter().map(|(v, _)| v).collect::<Vec<_>>();
+    assert_eq!(holds(&h), (250, 250));
+    assert_eq!(values(&h), ["250", "250"]);
     for which in ["Bank", "Swaps"] {
-        assert!(h.query_by_label(&format!("{which}: hold before dragging")).is_some(), "{which}");
-        let name = format!("Reset {which}: hold before dragging to default");
+        assert!(h.query_by_label(&format!("{which}: hold before dragging (ms)")).is_some(), "{which}");
+        let name = format!("Reset {which}: hold before dragging (ms) to default");
         assert!(h.get_by_role_and_label(Role::Button, &name).accesskit_node().is_disabled(), "{which}: at the default");
     }
-    let help = "Off: swipes on items move them; scroll with the scrollbar";
-    assert!(h.query_by_label(help).is_none(), "the help shows with Off");
-    tap_on(&mut h, "Bank: Off", PointerButton::Primary);
+    let help = "0 = drag at once; swipe on empty space to scroll.";
+    assert_eq!(h.query_all_by_label(help).count(), 2, "the help line under each");
+    let refused = "0 to 1000 ms.";
+    set(&mut h, 0, "0");
+    assert_eq!(holds(&h), (0, 250), "the bank's alone");
+    assert_eq!(saved(&dir), (0, 250), "saved");
+    set(&mut h, 1, "5x00");
+    assert_eq!(values(&h)[1], "500", "digits only");
+    assert_eq!(holds(&h), (0, 500), "the swaps' alone");
+    assert_eq!(saved(&dir), (0, 500));
+    assert!(h.query_by_label(refused).is_none());
+    set(&mut h, 0, "1500");
+    assert_eq!(values(&h)[0], "1500");
+    assert_eq!(h.query_all_by_label(refused).count(), 1, "past the range: refused, with a note");
+    assert_eq!(holds(&h), (0, 500), "kept");
+    set(&mut h, 0, "");
+    assert_eq!(h.query_all_by_label(refused).count(), 1, "empty: refused too");
+    assert_eq!(holds(&h), (0, 500));
+    set(&mut h, 0, "1000");
+    assert!(h.query_by_label(refused).is_none());
+    assert_eq!(holds(&h), (1000, 500), "the most there is");
+    tap_on(&mut h, "Reset Bank: hold before dragging (ms) to default", PointerButton::Primary);
     h.run_steps(2);
-    assert_eq!(holds(&h), (DragHold::Off, DragHold::Short), "the bank's alone");
-    assert_eq!(saved(&dir), (DragHold::Off, DragHold::Short), "saved");
-    assert_eq!(h.query_all_by_label(help).count(), 0, "a mouse never waits: no help on the desktop");
-    h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.run_steps(2);
-    assert_eq!(h.query_all_by_label(help).count(), 1, "on a touch screen");
-    tap_on(&mut h, "Swaps: Long (0.5 s)", PointerButton::Primary);
-    h.run_steps(2);
-    assert_eq!(holds(&h), (DragHold::Off, DragHold::Long), "the swaps' alone");
-    assert_eq!(saved(&dir), (DragHold::Off, DragHold::Long));
-    tap_on(&mut h, "Reset Bank: hold before dragging to default", PointerButton::Primary);
-    h.run_steps(2);
-    assert_eq!(holds(&h), (DragHold::Short, DragHold::Long), "reset the bank's only");
-    assert_eq!(saved(&dir), (DragHold::Short, DragHold::Long));
-    assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging to default").accesskit_node().is_disabled());
-    assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging to default").accesskit_node().is_disabled());
+    assert_eq!(holds(&h), (250, 500), "reset the bank's only");
+    assert_eq!(saved(&dir), (250, 500));
+    assert_eq!(values(&h), ["250", "500"]);
+    assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging (ms) to default").accesskit_node().is_disabled());
+    assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging (ms) to default").accesskit_node().is_disabled());
 }
 
-/// "Bank: hold before dragging: Off": a swipe on an item drags it at once; the swaps
-/// chips still wait for their own (Short) hold.
+/// "Bank: hold before dragging (ms)" at 0: a swipe on an item drags it at once; the swaps
+/// chips still wait for their own (250 ms) hold.
 #[test]
-fn bank_hold_off_drags_items_at_once_and_leaves_swaps_alone() {
+fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
     use crate::ui::widgets::DragHold;
     let mut h = scrolling_bank("bank-hold-off");
-    // The phone: its scroll-bar lanes are there from the start (elsewhere they come
-    // with the first touch, and the cells move under the finger).
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::Off;
+    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let target = bank(&h).state().unwrap().first_free_cell();
     let from = bank(&h).cell_center_for_test(0, 2);
@@ -574,7 +602,25 @@ fn bank_hold_off_drags_items_at_once_and_leaves_swaps_alone() {
     finger_drag(&mut h, from, to, 0);
     let it = &tags(&h)[0].items[0];
     assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1), "dragged at once");
-    assert_eq!(crate::herb_labels::current(&h.ctx).swaps_drag_hold, DragHold::Short);
+    assert_eq!(crate::herb_labels::current(&h.ctx).swaps_drag_hold.ms(), 250);
+}
+
+/// At 0, a swipe that starts on an empty slot (or the grid's padding) scrolls the grid;
+/// nothing moves.
+#[test]
+fn bank_hold_zero_swipe_on_an_empty_slot_scrolls() {
+    use crate::ui::widgets::DragHold;
+    let mut h = scrolling_bank("bank-hold-zero-empty");
+    h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
+    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.run_steps(2);
+    let before = tags(&h);
+    let free = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(free.0, free.1);
+    flick(&mut h, from, from - vec2(0.0, 150.0));
+    let after = bank(&h).cell_center_for_test(free.0, free.1);
+    assert!(after.y < from.y - 50.0, "the grid scrolled: {from:?} -> {after:?}");
+    assert_eq!(tags(&h), before, "nothing moved");
 }
 
 #[test]
