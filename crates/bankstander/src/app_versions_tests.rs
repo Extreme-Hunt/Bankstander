@@ -221,11 +221,9 @@ fn versions_screenshots() {
             a.labels.font = choice;
             let rs = a.fonts.clone();
             a.install_fonts(&ctx, rs);
-            let w0 = a.ws.as_ref().unwrap();
-            let (source, layout) = (w0.session.source.clone(), w0.layout.clone());
-            let SaveTarget::Folder { dir: folder, .. } = &source else { panic!("a folder") };
-            std::fs::write(folder.join("entryswaps.dat"), SWAPS_V2).unwrap();
-            a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, source), layout });
+            use crate::test_support::{session_with, PREFS, SWAPS_ALT};
+            let session = session_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]);
+            a.ws = Some(Workspace { session, layout: Layout::android_default() });
             a.session_changed();
             a.screen = Screen::Swaps;
             let shot = |h: &mut AppHarness, what: &str| {
