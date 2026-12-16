@@ -28,10 +28,21 @@ fn result_lines(h: &AppHarness) -> Vec<String> {
     (0..s.log_len_for_test()).flat_map(|i| s.run_lines_for_test(i)).collect()
 }
 
-/// A full path on disk (a folder or file shown as it is), or a row of one wrapped
-/// (slashes, no spaces): its folder names are not wording.
+/// A full path on disk (a folder or file shown as it is), or a folder shown from the
+/// sync folder (no spaces, ending in "/", as "sync/osrs_backups/u0-…/"; not a label such
+/// as "NPC/object"): its folder names are not wording.
 fn is_path(t: &str) -> bool {
-    t.starts_with('/') || t.get(1..3) == Some(":\\") || (t.contains('/') && !t.contains(' '))
+    t.starts_with('/') || t.get(1..3) == Some(":\\") || (t.ends_with('/') && !t.contains(' '))
+}
+
+#[test]
+fn paths_are_paths_and_labels_are_not() {
+    for t in ["/tmp/x/sync/", "C:\\Users\\x", "sync/osrs_backups/u0-5555555555555555555/"] {
+        assert!(is_path(t), "{t}");
+    }
+    for t in ["NPC/object", "Bank/Withdraw", "u0/u10 moved"] {
+        assert!(!is_path(t), "{t}");
+    }
 }
 
 /// What the last frame shows of the old words, as "scene: word in text".

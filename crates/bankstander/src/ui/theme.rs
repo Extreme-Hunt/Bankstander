@@ -158,6 +158,7 @@ pub struct RsFonts {
 
 impl RsFonts {
     /// How many of the four faces are present.
+    #[cfg(test)]
     pub fn count(&self) -> usize {
         [&self.plain11, &self.plain12, &self.bold12, &self.quill8].iter().filter(|f| f.is_some()).count()
     }

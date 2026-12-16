@@ -75,10 +75,8 @@ pub struct ItemsInfo<'a> {
     pub count: usize,
     pub busy: bool,
     pub error: Option<&'a str>,
-    /// RuneScape faces in use (of 4).
-    pub fonts: usize,
-    /// The faces the text roles use are all there (see `RsFonts::usable`).
-    pub fonts_usable: bool,
+    /// The RuneScape faces built.
+    pub fonts: &'a theme::RsFonts,
     /// The start's rebuild of fonts saved by an older build runs (see `App::rebuild_old_fonts`).
     pub fonts_rebuilding: bool,
     pub menus: MenusInfo,
@@ -104,7 +102,7 @@ impl SettingsScreen {
                 error_line(ui, ctl);
                 items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
-                display_section(ui, items.labels, items.fonts_usable, &mut out);
+                display_section(ui, items.labels, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
                 log_section(ui, ctl);
@@ -289,12 +287,7 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
             if let Some(e) = items.error {
                 ui.label(RichText::new(format!("Item list: {e}")).color(theme::DANGER));
             }
-            let fonts = match items.fonts {
-                _ if items.fonts_rebuilding => "Updating the RuneScape fonts…".to_string(),
-                4 => "RuneScape fonts in use".to_string(),
-                0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, Noto Sans is used)".to_string(),
-                n => format!("{n} of 4 RuneScape fonts in use"),
-            };
+            let fonts = fonts_status(items.fonts, items.labels.font, items.fonts_rebuilding);
             ui.label(RichText::new(fonts).color(theme::TEXT));
             ui.horizontal_wrapped(|ui| match items.menus.busy {
                 Some(label) => {
@@ -380,6 +373,20 @@ fn interface_size(ui: &mut egui::Ui, s: &mut LabelSettings) {
     ui.add_space(theme::SPACE_S);
 }
 
+/// The fonts line: whether the text is in the RuneScape faces (chosen and usable), else
+/// how many of the three faces the text uses are built (Quill 8 isn't one of them).
+fn fonts_status(rs: &theme::RsFonts, choice: FontChoice, rebuilding: bool) -> String {
+    let built = [&rs.plain11, &rs.plain12, &rs.bold12].iter().filter(|f| f.is_some()).count();
+    match built {
+        _ if rebuilding => "Updating the RuneScape fonts…".to_string(),
+        _ if theme::rs_in_use(rs, choice) => "RuneScape fonts in use".to_string(),
+        _ if rs.usable() => "RuneScape fonts built; Font is Noto Sans".to_string(),
+        3 => "The RuneScape fonts can't be read; Refresh fonts builds them again (until then, Noto Sans is used)".to_string(),
+        0 => "RuneScape fonts not built yet; Refresh fonts builds them (until then, Noto Sans is used)".to_string(),
+        n => format!("{n} of 3 RuneScape fonts built; Refresh fonts builds the rest (until then, Noto Sans is used)"),
+    }
+}
+
 /// "Font": the RuneScape faces or Noto Sans for every text; RuneScape not built yet (or
 /// not all of it) says Noto Sans is used meanwhile.
 fn font_choice(ui: &mut egui::Ui, s: &mut LabelSettings, rs_usable: bool) {
@@ -413,4 +420,29 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, rs_usable: bool, ou
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme::RsFonts;
+
+    /// The fonts line says what the text is in: the RuneScape faces only while they are
+    /// used (chosen and usable), counting the three the text uses (not Quill 8).
+    #[test]
+    fn fonts_status_says_what_the_text_is_in() {
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        let all = RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
+        let no_quill = RsFonts { quill8: None, ..all.clone() };
+        let no_plain11 = RsFonts { plain11: None, ..all.clone() };
+        let (rs, noto) = (FontChoice::RuneScape, FontChoice::NotoSans);
+        assert_eq!(fonts_status(&all, rs, false), "RuneScape fonts in use");
+        assert_eq!(fonts_status(&no_quill, rs, false), "RuneScape fonts in use", "Quill 8 isn't used");
+        assert_eq!(fonts_status(&all, noto, false), "RuneScape fonts built; Font is Noto Sans");
+        assert_eq!(fonts_status(&no_plain11, rs, false), "2 of 3 RuneScape fonts built; Refresh fonts builds the rest (until then, Noto Sans is used)");
+        assert_eq!(fonts_status(&RsFonts::default(), rs, false), "RuneScape fonts not built yet; Refresh fonts builds them (until then, Noto Sans is used)");
+        let broken = RsFonts { plain12: Some(vec![1, 2, 3]), ..all.clone() };
+        assert_eq!(fonts_status(&broken, rs, false), "The RuneScape fonts can't be read; Refresh fonts builds them again (until then, Noto Sans is used)");
+        assert_eq!(fonts_status(&all, rs, true), "Updating the RuneScape fonts…");
+    }
 }

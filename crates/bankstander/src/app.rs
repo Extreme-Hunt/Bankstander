@@ -1089,8 +1089,7 @@ impl App {
                             count: self.db.len(),
                             busy: self.items_busy(),
                             error: self.db_error.as_deref(),
-                            fonts: self.fonts.count(),
-                            fonts_usable: self.fonts.usable(),
+                            fonts: &self.fonts,
                             fonts_rebuilding: self.fonts_rx.is_some(),
                             labels: self.labels,
                             menus: MenusInfo {
