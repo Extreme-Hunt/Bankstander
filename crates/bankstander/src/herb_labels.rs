@@ -198,10 +198,10 @@ pub fn current(ctx: &egui::Context) -> LabelSettings {
 }
 
 /// Draws the herb label for `item_name` (if any) at the bottom-left of `rect`, in the
-/// small font with a 1 px shadow.
+/// overlay face (RuneScape Small, or Pixelify) with a 1 px shadow.
 pub fn paint(ctx: &egui::Context, painter: &Painter, rect: Rect, item_name: &str) {
     let Some((text, kind)) = label(item_name, &current(ctx)) else { return };
-    let font = egui::TextStyle::Small.resolve(&ctx.global_style());
+    let font = theme::overlay_style().resolve(&ctx.global_style());
     // Two layouts: a galley's own colour wins over the colour given to `galley`.
     let shadow = painter.layout_no_wrap(text.to_owned(), font.clone(), theme::SHADOW);
     let g = painter.layout_no_wrap(text.to_owned(), font, ink(kind));

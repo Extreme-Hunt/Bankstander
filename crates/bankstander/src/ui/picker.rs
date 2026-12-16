@@ -56,7 +56,7 @@ impl Items<'_> {
             None => {
                 let r = rect.shrink(2.0);
                 painter.rect_stroke(r, theme::RADIUS, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
-                let font = egui::TextStyle::Small.resolve(&ctx.global_style());
+                let font = theme::overlay_style().resolve(&ctx.global_style());
                 painter.text(r.center(), Align2::CENTER_CENTER, id.to_string(), font, theme::MUTED);
             }
         }

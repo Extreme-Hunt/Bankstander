@@ -134,12 +134,30 @@ pub(super) fn painted_families(h: &AppHarness, text: &str) -> Vec<egui::FontFami
     out
 }
 
-/// Every painted `text` uses the plain body face (RuneScape Plain 12), none the bold one.
+/// Every painted `text` uses the body face (the readable sans), none of the pixel ones.
 pub(super) fn assert_plain(h: &AppHarness, text: &str) {
     let fams = painted_families(h, text);
     assert!(!fams.is_empty(), "{text:?} is painted");
     let body = egui::FontFamily::Name("body".into());
     assert!(fams.iter().all(|f| *f == body), "{text:?} in {fams:?}");
+}
+
+/// Tag names are game words: the plain pixel face over the grid and in the strip's
+/// tooltips (with or without the RuneScape fonts the family is "game").
+#[test]
+fn tag_names_use_the_game_face() {
+    let mut h = bank_harness("bank-tag-face", vec2(1000.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    let game = egui::FontFamily::Name("game".into());
+    let open = tags(&h)[0].name.trim_end().to_string();
+    let fams = painted_families(&h, &open);
+    assert!(!fams.is_empty() && fams.iter().all(|f| *f == game), "header {open:?} in {fams:?}");
+    let other = tags(&h)[1].name.trim_end().to_string();
+    h.hover_at(centre_of(&h, &other));
+    h.run_steps(8);
+    let fams = painted_families(&h, &other);
+    assert!(!fams.is_empty() && fams.iter().all(|f| *f == game), "tooltip {other:?} in {fams:?}");
 }
 
 /// Opens the add dialog with "+ Add items" and types `text` into it.

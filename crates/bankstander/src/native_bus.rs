@@ -153,7 +153,7 @@ pub struct DialogLook {
     pub px_per_point: f32,
     /// The title's text size (the app's label size, RuneScape Bold 12).
     pub title_px: f32,
-    /// The field's and buttons' text size (the app's body size, RuneScape Plain 12).
+    /// The field's and buttons' text size (the app's game-word size, RuneScape Plain 12).
     pub text_px: f32,
     /// The panel's width: the screen less the app's side margin.
     pub width_px: i32,
@@ -199,7 +199,8 @@ pub fn set_fonts_dir(dir: &std::path::Path) {
 pub(crate) fn look_of(ctx: &egui::Context, fonts_dir: &str) -> DialogLook {
     let size = |s: egui::TextStyle| ctx.global_style().text_styles.get(&s).map(|f| f.size);
     let title = size(crate::ui::theme::label_style()).unwrap_or(crate::ui::theme::LABEL_SIZE);
-    let text = size(egui::TextStyle::Body).unwrap_or(crate::ui::theme::BODY_SIZE);
+    // The native dialogs draw their text in RuneScape Plain 12: the game face's (crisp) size.
+    let text = size(crate::ui::theme::game_style()).unwrap_or(crate::ui::theme::BODY_SIZE);
     DialogLook::new(fonts_dir, ctx.pixels_per_point(), ctx.content_rect().width(), title, text)
 }
 

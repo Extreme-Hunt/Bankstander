@@ -515,7 +515,7 @@ fn successful_font_refresh_installs_the_fonts() {
     assert!(h.query_by_label(&line).is_some(), "{line} in Results");
     assert_eq!(app(&h).fonts.count(), 1);
     let fams = h.ctx.fonts(|f| f.definitions().families.clone());
-    assert_eq!(fams[&egui::FontFamily::Name("body".into())][0], "rs_plain12");
+    assert_eq!(fams[&egui::FontFamily::Name("game".into())][0], "rs_plain12");
 }
 
 // ---- Game menus ------------------------------------------------------------------
@@ -1184,3 +1184,6 @@ mod accounts_home_tests;
 
 #[path = "app_wording_tests.rs"]
 mod wording_tests;
+
+#[path = "app_visual_tests.rs"]
+mod visual_tests;

@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 
 use crate::icons::Icons;
-use crate::ui::theme::{self, label_style};
+use crate::ui::theme::{self, game_style, label_style, overlay_style};
 use osrs_items::ItemDb;
 
 /// The smallest tappable size: [`theme::TOUCH`] on Android, 28 on desktop.
@@ -81,24 +81,18 @@ fn place_popup(safe: Rect, anchor: Rect, gap: f32, size: Option<egui::Vec2>) -> 
     (anchor.translate(vec2(dx, dy)), align)
 }
 
-/// Text with the hard `1px 1px 0 #000` shadow under it.
-fn shadowed(painter: &Painter, pos: Pos2, g: Arc<Galley>, color: Color32) {
-    painter.galley_with_override_text_color(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
-    painter.galley(pos, g, color);
-}
-
 fn centred(rect: Rect, g: &Galley) -> Pos2 {
     rect.center() - g.size() / 2.0
 }
 
-/// An upper-case `label`-style heading.
-fn caps_title(ui: &mut Ui, text: &str, color: Color32) {
-    let g = galley(ui, &text.to_uppercase(), font(ui, label_style()), 0.5);
+/// A section title: `label` style, as written (sentence case).
+fn section_title(ui: &mut Ui, text: &str, color: Color32) {
+    let g = galley(ui, text, font(ui, label_style()), 0.0);
     let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-    shadowed(ui.painter(), rect.min, g, color);
+    ui.painter().galley(rect.min, g, color);
 }
 
-/// A framed section: PANEL fill, 1px BORDER, optional upper-case title.
+/// A framed section: PANEL fill, 1px BORDER, optional title.
 pub fn panel(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui)) -> Response {
     Frame::new()
         .fill(theme::PANEL)
@@ -108,7 +102,7 @@ pub fn panel(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui)) -> Res
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
-                caps_title(ui, t, theme::LABEL);
+                section_title(ui, t, theme::LABEL);
                 ui.add_space(2.0);
             }
             add(ui);
@@ -154,7 +148,7 @@ pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, 
     let mut inner = rect.shrink(3.0);
     if let Some(l) = label {
         let ink = if selected { theme::GOLD_INK } else { theme::LABEL };
-        let g = galley(ui, &l.to_uppercase(), font(ui, TextStyle::Small), 1.0);
+        let g = galley(ui, &l.to_uppercase(), font(ui, overlay_style()), 1.0);
         let pos = pos2(rect.center().x - g.size().x / 2.0, rect.top() + 3.0);
         inner.min.y = pos.y + g.size().y + 2.0;
         painter.galley(pos, g, ink);
@@ -230,7 +224,7 @@ pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
 
 /// A swap option (click, and drag with [`drag_gesture`]).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
-    let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
+    let g = galley(ui, text, font(ui, game_style()), 0.0);
     let pad = vec2(12.0, 6.0);
     let bar = if kind == ChipKind::LeftClick { 4.0 } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
@@ -282,7 +276,7 @@ pub struct OptionRow {
 /// [`min_touch`] tall, each control a touch target.
 pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
     let t = min_touch();
-    let format = TextFormat { font_id: font(ui, TextStyle::Body), color: Color32::PLACEHOLDER, ..Default::default() };
+    let format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     // Capped on a wide screen, so the controls stay close to the name.
     let w = ui.available_width().min(560.0);
@@ -426,12 +420,7 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
     if primary && ui.is_enabled() && !pressed {
         p.hline(rect.x_range().shrink(1.0), rect.top() + 0.5, edge(PRIMARY_TOP));
     }
-    let pos = centred(rect, &g);
-    if primary {
-        p.galley(pos, g, ink);
-    } else {
-        shadowed(p, pos, g, ink);
-    }
+    p.galley(centred(rect, &g), g, ink);
     resp
 }
 
@@ -532,7 +521,7 @@ pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) ->
 /// room left; the whole row is the tap target. Paints the mark's state with `mark`.
 fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOnce(&Painter, Rect, bool)) -> Response {
     let gap = 8.0;
-    let g = wrapped_galley(ui, text, font(ui, label_style()), ui.available_width() - 16.0 - gap);
+    let g = wrapped_galley(ui, text, font(ui, TextStyle::Body), ui.available_width() - 16.0 - gap);
     let size = vec2(16.0 + gap + g.size().x, g.size().y.max(min_touch()));
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(kind, ui.is_enabled(), on, text));
@@ -544,7 +533,7 @@ fn tick_row(ui: &mut Ui, on: bool, text: &str, kind: WidgetType, mark: impl FnOn
     let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(16.0, 16.0));
     mark(ui.painter(), b, hovered);
     let ink = if hovered { theme::TEXT } else { theme::LABEL };
-    shadowed(ui.painter(), pos2(b.right() + gap, rect.center().y - g.size().y / 2.0), g, ink);
+    ui.painter().galley(pos2(b.right() + gap, rect.center().y - g.size().y / 2.0), g, ink);
     resp
 }
 
@@ -692,7 +681,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
             let line = Rect::from_min_max(pos2(r.left() + 6.0, r.bottom() - 2.0), pos2(r.right() - 6.0, r.bottom()));
             p.rect_filled(line, 0.0, theme::GOLD);
         }
-        shadowed(p, centred(r, &g), g, ink);
+        p.galley(centred(r, &g), g, ink);
     }
     changed
 }
@@ -716,7 +705,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
         (false, true) => (theme::LABEL, theme::GOLD_INK),
         (false, false) => (theme::MUTED, theme::LABEL),
     };
-    let g = galley(ui, &title.to_uppercase(), font(ui, label_style()), 0.5);
+    let g = galley(ui, title, font(ui, label_style()), 0.0);
     let p = ui.painter();
     if hovered {
         p.rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
@@ -730,7 +719,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
         vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)]
     };
     p.add(Shape::line(pts, Stroke::new(2.0, chevron)));
-    shadowed(p, pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+    p.galley(pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
     if open {
         ui.add_space(6.0);
         add(ui);
@@ -1014,7 +1003,7 @@ pub(crate) fn dialog_title(ui: &mut Ui, title: &str, width: f32) -> f32 {
     let (r, resp) = ui.allocate_exact_size(g.size(), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
     let h = g.size().y;
-    shadowed(ui.painter(), r.min, g, theme::HEADING);
+    ui.painter().galley(r.min, g, theme::HEADING);
     h
 }
 
@@ -1069,6 +1058,11 @@ fn menu_pos_id(popup: Id) -> Id {
 /// being released, so that release is not also a click.
 fn hold_id(resp: &Response) -> Id {
     resp.id.with("held")
+}
+
+/// The pass in which a click on `resp` closed its open menu (that click is no tap).
+fn closed_by_click_id(resp: &Response) -> Id {
+    resp.id.with("menu-closed-by-click")
 }
 
 /// Is a touch on `resp` being held still for at least [`theme::LONG_PRESS`]? Asks
@@ -1233,9 +1227,13 @@ pub fn menu_open(resp: &Response) -> bool {
 }
 
 /// Was `resp` tapped/clicked, not counting the release of a hold that opened its
-/// menu? Use it for the primary action of anything that has a [`choose_option`].
+/// menu, nor a click that closed its open menu? Use it for the primary action of
+/// anything that has a [`choose_option`] (call that first).
 pub fn tapped(resp: &Response) -> bool {
-    resp.clicked() && !resp.ctx.data(|d| d.get_temp::<bool>(hold_id(resp))).unwrap_or(false)
+    let pass = resp.ctx.cumulative_pass_nr();
+    resp.clicked()
+        && !resp.ctx.data(|d| d.get_temp::<bool>(hold_id(resp))).unwrap_or(false)
+        && resp.ctx.data(|d| d.get_temp::<u64>(closed_by_click_id(resp))) != Some(pass)
 }
 
 /// The "Choose Option" menu of `resp`: opens at the pointer on a secondary click
@@ -1276,6 +1274,10 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
         }
         cmd = Some(SetOpenCommand::Bool(true));
     } else if resp.clicked() && !holding {
+        if Popup::is_id_open(ctx, popup) {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(closed_by_click_id(resp), pass));
+        }
         if tap_opens {
             open_at = resp.interact_pointer_pos();
         }
@@ -1306,7 +1308,7 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
         let mut rows = entries();
         let n = rows.len();
         rows.push(MenuEntry::new("Cancel", None));
-        let f = font(ui, label_style());
+        let f = font(ui, game_style());
         let pad = 8.0;
         // A long entry wraps rather than running off the screen (4 = the box's margin).
         let text_max = popup_max_width(ctx) - 2.0 * (pad + 4.0);
@@ -1323,11 +1325,11 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
                 ui.painter().layout_job(job)
             })
             .collect();
-        let head = galley(ui, "Choose Option", f.clone(), 0.0);
+        let head = galley(ui, "Choose Option", font(ui, label_style()), 0.0);
         let width = galleys.iter().map(|g| g.size().x).fold(head.size().x, f32::max) + pad * 2.0;
         let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + 10.0), Sense::hover());
         hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Choose Option"));
-        shadowed(ui.painter(), pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
+        ui.painter().galley(pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
         ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, edge(theme::BORDER));
         for (i, g) in galleys.into_iter().enumerate() {
             let h = min_touch().max(30.0).max(g.size().y + 8.0);
@@ -1338,7 +1340,6 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
                 ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
             }
             let pos = pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
-            ui.painter().galley_with_override_text_color(pos + vec2(1.0, 1.0), g.clone(), theme::SHADOW);
             ui.painter().galley(pos, g, theme::TEXT);
             if row.clicked() && i < n {
                 picked = Some(i);
@@ -1364,6 +1365,15 @@ pub fn muted(ui: &mut Ui, text: impl Into<String>) {
 /// hover with a mouse, and on press-and-hold on touch unless the hold opened a
 /// menu (call [`choose_option`] for `resp` first). On touch `resp` must sense clicks.
 pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
+    any_tooltip(resp, title, label_style(), body)
+}
+
+/// A [`tooltip`] whose title is a game word (a tag name): the game face.
+pub fn game_tooltip(resp: Response, title: &str, body: &str) -> Response {
+    any_tooltip(resp, title, game_style(), body)
+}
+
+fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) -> Response {
     let ctx = resp.ctx.clone();
     let show = |t: egui::Tooltip| {
         let mut t = t;
@@ -1377,10 +1387,10 @@ pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
         t.show(|ui| {
             // Wraps within the screen (and stays compact on a wide one).
             let max = popup_max_width(ui.ctx()).min(360.0) - 16.0;
-            let g = wrapped_galley(ui, title, font(ui, label_style()), max);
+            let g = wrapped_galley(ui, title, font(ui, title_style.clone()), max);
             let (r, t) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());
             t.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));
-            shadowed(ui.painter(), r.min + vec2(4.0, 1.0), g, theme::GOLD_INK);
+            ui.painter().galley(r.min + vec2(4.0, 1.0), g, theme::GOLD_INK);
             if !body.is_empty() {
                 let g = wrapped_galley(ui, body, font(ui, TextStyle::Body), max);
                 let (r, _) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());

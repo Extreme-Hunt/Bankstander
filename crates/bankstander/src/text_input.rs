@@ -149,7 +149,8 @@ impl FieldLook {
     pub fn of(ui: &egui::Ui) -> FieldLook {
         let ppp = ui.ctx().pixels_per_point();
         let v = ui.visuals();
-        let size = ui.style().text_styles.get(&egui::TextStyle::Button).map_or(crate::ui::theme::BODY_SIZE, |f| f.size);
+        // The native field draws RuneScape Plain 12: the game face's (crisp) size.
+        let size = ui.style().text_styles.get(&crate::ui::theme::game_style()).map_or(crate::ui::theme::BODY_SIZE, |f| f.size);
         FieldLook {
             fonts_dir: fonts_dir(),
             px_per_point: ppp,

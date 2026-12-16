@@ -11,7 +11,7 @@ use crate::app::count_label;
 use crate::bank_state::{placements, rows_of, BankState, GRID_COLS};
 use crate::text_input;
 use crate::ui::picker::Items;
-use crate::ui::theme::{self, label_style};
+use crate::ui::theme;
 use crate::ui::widgets::{self, DragGesture};
 
 impl BankView {
@@ -55,7 +55,7 @@ impl BankView {
                         TagAction::Delete => op = Some(Op::DeleteTag(i)),
                     }
                 }
-                let resp = widgets::tooltip(resp, name, &count_label(t.items.len(), "item"));
+                let resp = widgets::game_tooltip(resp, name, &count_label(t.items.len(), "item"));
                 if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::Tag(i), pos: resp.interact_pointer_pos() });
                 } else if widgets::tapped(&resp) {
@@ -99,7 +99,7 @@ impl BankView {
             return None;
         };
         ui.horizontal(|ui| {
-            let name = egui::Label::new(RichText::new(tag.name.trim_end()).text_style(label_style()).color(theme::HEADING));
+            let name = egui::Label::new(RichText::new(tag.name.trim_end()).text_style(theme::game_style()).color(theme::HEADING));
             ui.add(name.wrap_mode(egui::TextWrapMode::Truncate));
             ui.add(egui::Label::new(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED)).wrap_mode(egui::TextWrapMode::Extend));
         });

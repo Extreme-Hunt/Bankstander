@@ -738,6 +738,8 @@ fn tap_on_chip_with_open_menu_only_closes_it() {
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    // The menu opens at `at`: tap the chip's other end, clear of the menu's edge.
+    let at = line_rects(&h, BANKER).1[1].left_center() + vec2(4.0, 0.0);
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label("Choose Option").is_none(), "menu closed");

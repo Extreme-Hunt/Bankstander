@@ -14,7 +14,11 @@ pub const PANEL: Color32 = Color32::from_rgb(0x22, 0x1c, 0x14);
 pub const BAR: Color32 = Color32::from_rgb(0x2a, 0x22, 0x1a);
 pub const INSET: Color32 = Color32::from_rgb(0x0c, 0x0a, 0x06);
 // Edges and hover.
+/// Passive frames (panels, cards, dividers).
 pub const BORDER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x28);
+/// Edges of controls (buttons, inputs, chips): 3:1 or better on BG and PANEL.
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const EDGE_CONTROL: Color32 = Color32::from_rgb(0x7a, 0x6a, 0x52);
 pub const HOVER_FILL: Color32 = Color32::from_rgb(0x3e, 0x38, 0x28);
 pub const HOVER_EDGE: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
 // Ink.
@@ -28,9 +32,9 @@ pub const GOLD: Color32 = Color32::from_rgb(0xcf, 0x8a, 0x3e);
 pub const GOLD_INK: Color32 = Color32::from_rgb(0xe0, 0xa3, 0x5c);
 pub const SELECTED_FILL: Color32 = Color32::from_rgb(0x35, 0x2c, 0x21);
 // Primary button (one per view).
-pub const PRIMARY_FILL: Color32 = Color32::from_rgb(0x31, 0x29, 0x20);
+pub const PRIMARY_FILL: Color32 = Color32::from_rgb(0x5a, 0x3d, 0x1c);
 pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x25);
-pub const PRIMARY_EDGE: Color32 = Color32::from_rgb(0x9a, 0x85, 0x62);
+pub const PRIMARY_EDGE: Color32 = GOLD;
 pub const PRIMARY_TOP: Color32 = Color32::from_rgb(0xb7, 0x9d, 0x70);
 // Status.
 /// Error and refusal ink, and a destructive button's edge. It reads at 4.5:1 or better on
@@ -41,6 +45,9 @@ pub const DANGER: Color32 = Color32::from_rgb(0xcf, 0x71, 0x5f);
 /// A destructive button's fill, and when hovered.
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0x3a, 0x1d, 0x16);
 pub const DANGER_HOVER: Color32 = Color32::from_rgb(0x4d, 0x25, 0x1c);
+/// A disabled control's ink (about 2.9:1, on purpose: it reads as unavailable).
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const DISABLED_INK: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xb4, 0x6e);
 
 /// Muted ink for text on a row that may be `hot` (hovered or selected): MUTED reads at
@@ -55,14 +62,18 @@ pub fn muted_on(hot: bool) -> Color32 {
 }
 /// Grimy herb labels (a leafy green that reads on the dark slots; RuneLite has none).
 pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
+/// Warnings, and the unsaved-changes pill's ink.
 pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x4a);
+/// The unsaved-changes pill's fill (WARNING on it reads at AA).
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const UNSAVED_FILL: Color32 = Color32::from_rgb(0x3a, 0x2e, 0x12);
 /// Choose Option menu and tooltips: a near-black box.
 pub const MENU_FILL: Color32 = Color32::from_rgb(0x14, 0x11, 0x0c);
 /// Verb ink in the Choose Option menu.
 pub const MENU_VERB: Color32 = Color32::WHITE;
 /// Modal backdrop, `rgba(8,6,4,.72)`.
 pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(6, 4, 3, 184);
-/// The hard text shadow under labels, buttons and titles.
+/// The hard 1 px text shadow, on imagery only (herb labels, grid overlays).
 pub const SHADOW: Color32 = Color32::BLACK;
 /// Soft glow around a selected slot (`0 0 10px` gold).
 pub const GLOW: Color32 = Color32::from_rgba_premultiplied(48, 32, 14, 60);
@@ -77,12 +88,29 @@ pub const LONG_PRESS: f64 = 0.5;
 /// `widgets::drag_gesture`); a move before that scrolls.
 pub const DRAG_HOLD: f64 = 0.25;
 
+// Spacing: a 4-point scale.
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_XS: f32 = 4.0;
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_S: f32 = 8.0;
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_M: f32 = 12.0;
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_L: f32 = 16.0;
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_XL: f32 = 24.0;
+#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
+pub const SPACE_XXL: f32 = 32.0;
+
 // Text sizes (points). The fallback fonts use these as they are; the RuneScape faces are
 // snapped to the nearest crisp size (see `crisp_size`).
 pub const TITLE_SIZE: f32 = 22.0;
 pub const LABEL_SIZE: f32 = 16.0;
 pub const BODY_SIZE: f32 = 15.0;
-pub const SMALL_SIZE: f32 = 12.0;
+/// Meta text (counts, timestamps, hints): at least 13 pt.
+pub const SMALL_SIZE: f32 = 13.0;
+/// Text painted over item sprites (herb labels, overlays).
+pub const OVERLAY_SIZE: f32 = 12.0;
 
 const PIXELIFY: &[u8] = include_bytes!("../../assets/fonts/PixelifySans-Regular.ttf");
 
@@ -119,27 +147,41 @@ pub fn crisp_size(target_pt: f32, pixels_per_point: f32) -> f32 {
     RS_EM_UNITS * k / pixels_per_point
 }
 
+/// Chrome: buttons, tabs, screen and section titles (the bold pixel face).
 pub fn label_style() -> TextStyle {
     TextStyle::Name("label".into())
+}
+
+/// Game words: swap chips and option rows, tag names, the Choose Option menu (the
+/// plain pixel face).
+pub fn game_style() -> TextStyle {
+    TextStyle::Name("game".into())
+}
+
+/// Text over item sprites: herb labels and overlays (the small pixel face).
+pub fn overlay_style() -> TextStyle {
+    TextStyle::Name("overlay".into())
 }
 
 fn family(name: &str) -> FontFamily {
     FontFamily::Name(name.into())
 }
 
-/// Font definitions: four named families, each RuneScape font first (if built), then
-/// Pixelify Sans for titles and labels, then egui's default proportional chain.
+/// Font definitions: named families by role. The pixel ones (title, label, game,
+/// overlay) lead with their RuneScape face (if built), then Pixelify Sans; body and small
+/// are egui's default proportional chain (the readable sans). Every family ends in the
+/// default chain, for glyphs the pixel faces lack.
 fn definitions(rs: &RsFonts) -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     defs.font_data.insert("pixelify".into(), Arc::new(FontData::from_static(PIXELIFY)));
     let fallback = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    let chains: [(&str, &str, &Option<Vec<u8>>, bool); 4] = [
-        ("title", "rs_quill8", &rs.quill8, true),
-        ("label", "rs_bold12", &rs.bold12, true),
-        ("body", "rs_plain12", &rs.plain12, false),
-        ("small", "rs_plain11", &rs.plain11, false),
+    let pixel: [(&str, &str, &Option<Vec<u8>>); 4] = [
+        ("title", "rs_quill8", &rs.quill8),
+        ("label", "rs_bold12", &rs.bold12),
+        ("game", "rs_plain12", &rs.plain12),
+        ("overlay", "rs_plain11", &rs.plain11),
     ];
-    for (fam, key, bytes, pixel) in chains {
+    for (fam, key, bytes) in pixel {
         let mut chain = Vec::new();
         if let Some(b) = bytes {
             // No hinting and no subpixel shifts: the outlines are already on the pixel grid.
@@ -147,11 +189,12 @@ fn definitions(rs: &RsFonts) -> FontDefinitions {
             defs.font_data.insert(key.into(), Arc::new(FontData::from_owned(b.clone()).tweak(tweak)));
             chain.push(key.to_string());
         }
-        if pixel {
-            chain.push("pixelify".to_string());
-        }
+        chain.push("pixelify".to_string());
         chain.extend(fallback.iter().cloned());
         defs.families.insert(family(fam), chain);
+    }
+    for fam in ["body", "small"] {
+        defs.families.insert(family(fam), fallback.clone());
     }
     defs
 }
@@ -169,13 +212,15 @@ pub fn text_styles(rs: &RsFonts, pixels_per_point: f32) -> std::collections::BTr
         Some(_) => crisp_size(target, pixels_per_point),
         None => target,
     };
-    let body = FontId::new(size(BODY_SIZE, &rs.plain12), family("body"));
+    let body = FontId::new(BODY_SIZE, family("body"));
     [
         (TextStyle::Heading, FontId::new(size(TITLE_SIZE, &rs.quill8), family("title"))),
         (label_style(), FontId::new(size(LABEL_SIZE, &rs.bold12), family("label"))),
+        (game_style(), FontId::new(size(BODY_SIZE, &rs.plain12), family("game"))),
+        (overlay_style(), FontId::new(size(OVERLAY_SIZE, &rs.plain11), family("overlay"))),
         (TextStyle::Body, body.clone()),
         (TextStyle::Button, body),
-        (TextStyle::Small, FontId::new(size(SMALL_SIZE, &rs.plain11), family("small"))),
+        (TextStyle::Small, FontId::new(SMALL_SIZE, family("small"))),
         (TextStyle::Monospace, FontId::monospace(13.0)),
     ]
     .into()
@@ -314,31 +359,66 @@ mod tests {
         assert_eq!(v.selection.stroke.color, GOLD);
     }
 
+    /// Without the RuneScape fonts the pixel families lead with Pixelify; body and small
+    /// are the default sans chain itself; every family ends in the default chain.
     #[test]
     fn install_fonts_without_rs_uses_fallbacks() {
         let ctx = egui::Context::default();
         install_fonts(&ctx, &RsFonts::default());
         let fams = families(&ctx);
-        for name in ["title", "label", "body", "small"] {
-            assert!(fams.contains_key(&family(name)), "missing family {name}");
+        let prop = fams[&FontFamily::Proportional].clone();
+        for name in ["title", "label", "game", "overlay"] {
+            assert_eq!(fams[&family(name)][0], "pixelify", "{name}");
+            assert!(fams[&family(name)].ends_with(&prop), "{name} falls back to the default");
         }
-        assert_eq!(fams[&family("label")][0], "pixelify");
-        assert_eq!(fams[&family("title")][0], "pixelify");
-        let prop = &fams[&FontFamily::Proportional];
-        assert_eq!(&fams[&family("body")], prop, "body falls straight back to the default");
-        assert_eq!(ctx.global_style().text_styles[&label_style()].family, family("label"));
-        assert_eq!(ctx.global_style().text_styles[&TextStyle::Heading].family, family("title"));
+        for name in ["body", "small"] {
+            assert_eq!(fams[&family(name)], prop, "{name} is the readable sans");
+        }
+        let st = ctx.global_style().text_styles.clone();
+        assert_eq!(st[&label_style()].family, family("label"));
+        assert_eq!(st[&game_style()].family, family("game"));
+        assert_eq!(st[&overlay_style()].family, family("overlay"));
+        assert_eq!(st[&TextStyle::Heading].family, family("title"));
+        assert_eq!(st[&TextStyle::Body].family, family("body"));
+        assert_eq!(st[&TextStyle::Small].family, family("small"));
     }
 
+    /// With the RuneScape fonts each pixel family leads with its face; body and small
+    /// stay sans.
     #[test]
     fn install_fonts_with_rs_puts_rs_first() {
         let ctx = egui::Context::default();
-        let rs = RsFonts { bold12: Some(PIXELIFY.to_vec()), plain12: Some(PIXELIFY.to_vec()), ..Default::default() };
+        let f = || Some(PIXELIFY.to_vec());
+        let rs = RsFonts { bold12: f(), plain12: f(), plain11: f(), quill8: None };
         install_fonts(&ctx, &rs);
         let fams = families(&ctx);
+        let prop = fams[&FontFamily::Proportional].clone();
         assert_eq!(fams[&family("label")][..2], ["rs_bold12", "pixelify"]);
-        assert_eq!(fams[&family("body")][0], "rs_plain12");
+        assert_eq!(fams[&family("game")][..2], ["rs_plain12", "pixelify"]);
+        assert_eq!(fams[&family("overlay")][..2], ["rs_plain11", "pixelify"]);
         assert_eq!(fams[&family("title")][0], "pixelify", "no Quill 8: Pixelify first");
+        assert_eq!(fams[&family("body")], prop, "body stays the readable sans");
+        assert_eq!(fams[&family("small")], prop, "small stays the readable sans");
+        for name in ["title", "label", "game", "overlay"] {
+            assert!(fams[&family(name)].ends_with(&prop), "{name} falls back to the default");
+        }
+    }
+
+    /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.
+    #[test]
+    fn step4_tokens() {
+        assert_eq!(PRIMARY_FILL, Color32::from_rgb(0x5a, 0x3d, 0x1c));
+        assert_eq!(PRIMARY_EDGE, GOLD);
+        assert_eq!(EDGE_CONTROL, Color32::from_rgb(0x7a, 0x6a, 0x52));
+        assert_eq!(DISABLED_INK, Color32::from_rgb(0x6a, 0x5e, 0x4e));
+        assert_eq!(UNSAVED_FILL, Color32::from_rgb(0x3a, 0x2e, 0x12));
+        assert_eq!([SPACE_XS, SPACE_S, SPACE_M, SPACE_L, SPACE_XL, SPACE_XXL], [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]);
+        assert_eq!(SMALL_SIZE, 13.0, "meta text at least 13 pt");
+        assert!(contrast(HEADING, PRIMARY_FILL) >= 4.5, "primary label");
+        assert!(contrast(WARNING, UNSAVED_FILL) >= 4.5, "unsaved pill");
+        for fill in [BG, PANEL] {
+            assert!(contrast(EDGE_CONTROL, fill) >= 3.0, "control edges are 3:1 on {fill:?}");
+        }
     }
 
     #[test]
@@ -360,7 +440,8 @@ mod tests {
     fn rs_faces_get_crisp_sizes_and_fallbacks_keep_theirs() {
         let rs = RsFonts { plain12: Some(Vec::new()), ..Default::default() };
         let st = text_styles(&rs, 2.0);
-        assert_eq!(st[&TextStyle::Body].size, crisp_size(BODY_SIZE, 2.0));
+        assert_eq!(st[&game_style()].size, crisp_size(BODY_SIZE, 2.0));
+        assert_eq!(st[&TextStyle::Body].size, BODY_SIZE, "the sans keeps its size");
         assert_eq!(st[&TextStyle::Heading].size, TITLE_SIZE, "Pixelify title keeps its size");
         assert_eq!(st[&label_style()].size, LABEL_SIZE);
     }
