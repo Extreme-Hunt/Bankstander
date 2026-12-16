@@ -995,7 +995,14 @@ impl Fs for RootFs {
             let flush = shell.flush;
             let out = shell.run_ok(&write_script_with(&tmp, p, flush))?;
             if flush.is_none() {
-                shell.flush = Some(parse_flush(&out.stdout));
+                let found = parse_flush(&out.stdout);
+                // For checking on a device which flush its root writes use.
+                let how = match found {
+                    Flush::File(i) => flush_cmd(i, "FILE").unwrap_or_default(),
+                    Flush::Global => "sync (no per-file flush found)".into(),
+                };
+                log::info!("root writes flush with {how}");
+                shell.flush = Some(found);
             }
             Ok(())
         });
