@@ -859,3 +859,54 @@ fn a_partly_failed_save_is_not_taken_for_a_game_change() {
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("The game changed entryswaps.dat").is_none(), "its own write is not the game's");
 }
+
+/// Save with edits to a settings file the game has half written since (it is exiting and
+/// writing, say): that is a game change like any other, asked about before writing.
+#[test]
+fn save_over_a_half_written_edited_file_asks_first() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-half-written", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
+        s.note_edit(Area::GroundItems);
+    }
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let whole = fs.get(&prefs).unwrap();
+    let half = whole[..whole.len() / 2].to_vec();
+    assert!(osrs_sync::looks_damaged(FileKind::Preferences2, &half).is_some());
+    fs.put(&prefs, &half);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some(), "asked first");
+    assert_eq!(fs.get(&prefs).unwrap(), half, "nothing written until answered");
+}
+
+/// A save of two files, one of which already had a backup of the game's bytes ("already
+/// there"): the toast's Restore restores both, from wherever each backup is.
+#[test]
+fn toast_restore_with_a_backup_already_there() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-already-there", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let (swaps, prefs) = (game_file(&l, FileKind::EntrySwaps), game_file(&l, FileKind::Preferences2));
+    let (old_swaps, old_prefs) = (fs.get(&swaps).unwrap(), fs.get(&prefs).unwrap());
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    fs.put(&format!("{dir}/preferences2_20260101_000000Z.dat"), &old_prefs);
+    {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
+        s.note_edit(Area::GroundItems);
+    }
+    edit_and_save(&mut h);
+    assert_ne!(fs.get(&prefs).unwrap(), old_prefs, "saved");
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label("That backup is no longer kept").is_none(), "both backups are there");
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&swaps).unwrap(), old_swaps);
+    assert_eq!(fs.get(&prefs).unwrap(), old_prefs);
+}

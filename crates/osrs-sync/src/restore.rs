@@ -7,8 +7,9 @@ use chrono::{DateTime, Utc};
 use std::path::PathBuf;
 
 /// Checks that `set` is a set of `a`'s own backups: each file directly in
-/// `osrs_backups/<key>/`, named `<stem>_<timestamp>[_N].dat` for its kind and the set's
-/// time and round, one per kind, at least one.
+/// `osrs_backups/<key>/`, named `<stem>_<timestamp>[_N].dat` for its kind, one per kind,
+/// at least one. The files may be of different times: a save's restore point mixes the
+/// backups it made with one already there (older) for a file whose bytes it held.
 fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
     let dir = l.backup_dir_for(a);
     if set.files.is_empty() {
@@ -18,7 +19,7 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let parsed = crate::backup::parse_backup_name(&name);
         let ok = path.parent() == Some(dir.as_path())
-            && parsed == Some((*kind, set.at, set.round))
+            && parsed.is_some_and(|(k, _, _)| k == *kind)
             && !set.files[..i].iter().any(|f| f.0 == *kind);
         if !ok {
             return Err(Refused::BadPath(path.clone()));
@@ -219,9 +220,8 @@ pub(crate) mod tests {
         let other = l.backup_dir_for(&c()).join("entryswaps_20261201_120000.dat");
         let renamed = l.backup_dir_for(&a()).join("notes.dat");
         let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000.dat");
-        let wrong_time = l.backup_dir_for(&a()).join("entryswaps_20261202_120000.dat");
         let game_path = PathBuf::from(game_file(&l, &a(), FileKind::EntrySwaps));
-        for bad in [other, renamed, wrong_kind, wrong_time, game_path] {
+        for bad in [other, renamed, wrong_kind, game_path] {
             assert_eq!(restore_to_game(&fs, &l, &a(), &with(bad.clone()), now()), Err(Refused::BadPath(bad.clone())), "{bad:?}");
         }
         let mut twice = good.clone();
@@ -278,5 +278,24 @@ pub(crate) mod tests {
         let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
         assert!(rep.op_failures() > 0, "{:#?}", rep.lines);
         assert_eq!(game(&fs), before, "the game is untouched");
+    }
+
+    /// A save's restore point can mix times: a file the save backed up anew, and one whose
+    /// newest backup (older) already held the game's bytes. Each file is restored from its
+    /// own backup.
+    #[test]
+    fn restore_to_game_takes_each_file_from_its_own_backup() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "older");
+        put_set(&fs, &a(), "20261202_120000Z", "newer");
+        let mut set = set_at(&fs, &l, &a(), "20261202_120000Z");
+        let older = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let prefs = set.files.iter().position(|f| f.0 == FileKind::Preferences2).unwrap();
+        set.files[prefs] = older.files.iter().find(|f| f.0 == FileKind::Preferences2).unwrap().clone();
+        let rep = restore_to_game(&fs, &l, &a(), &set, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("newer", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("older", &a(), FileKind::Preferences2));
     }
 }

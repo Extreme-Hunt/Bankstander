@@ -2052,10 +2052,13 @@ impl AccountsScreen {
                 self.log.insert(0, run);
             }
             Job::SaveBackupListed { account, backups, sets } => {
-                // The set holding them, cut down to them (a backup already there may be of
-                // an earlier run that backed up more kinds).
-                let set = sets.into_iter().find(|s| backups.iter().all(|p| s.files.iter().any(|f| f.1 == *p))).map(|mut s| {
-                    s.files.retain(|f| backups.contains(&f.1));
+                // Each backup from whichever set holds it (one "already there" is older than
+                // those the save made), as one set named by the newest of them.
+                let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.1 == *p).cloned()).collect();
+                let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.1))).max_by_key(|s| (s.at, s.round));
+                let set = newest.filter(|_| files.len() == backups.len()).map(|mut s| {
+                    s.files = files;
+                    s.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
                     s
                 });
                 match set {

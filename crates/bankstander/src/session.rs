@@ -279,13 +279,16 @@ impl Session {
 
     /// The files whose bytes on disk now differ from what this session read (or that
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
-    /// never makes a reload; so does one that looks mid-write (cut short, say: the game
-    /// or a restore is writing it), so the next check reads it again once written.
+    /// never makes a reload. A file without edits that looks mid-write (cut short, say:
+    /// the game or a restore is writing it) counts as unchanged too, so the next check
+    /// reads it again once written; one with edits counts whatever it holds, so Save asks
+    /// before writing over it.
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
+        let dirty = self.dirty();
         FileKind::ALL
             .into_iter()
             .filter(|&k| match read(fs, l, &self.source, k) {
-                Ok(Some(now)) => Some(&now) != self.original.get(&k) && osrs_sync::looks_damaged(k, &now).is_none(),
+                Ok(Some(now)) => Some(&now) != self.original.get(&k) && (dirty.contains(&k) || osrs_sync::looks_damaged(k, &now).is_none()),
                 Ok(None) => self.original.contains_key(&k),
                 Err(_) => false,
             })
@@ -583,6 +586,18 @@ mod tests {
         whole.extend_from_slice(b"Zz new,Drop,Use\n");
         fs.put(&swaps, &whole);
         assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::EntrySwaps]);
+    }
+
+    /// A file with edits is another matter: any difference from what was read, mid-write
+    /// or not, is a change (Save then asks before writing over it).
+    #[test]
+    fn changed_on_disk_counts_a_mid_write_file_that_has_edits() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        edit_ground(&mut s, "Zz mine");
+        fs.put(&game_file(&l, FileKind::Preferences2), &PREFS[..PREFS.len() / 2]);
+        fs.put(&game_file(&l, FileKind::EntrySwaps), &SWAPS[..SWAPS.len() - 1]);
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::Preferences2], "the edited one counts; the other is skipped");
     }
 
     fn new_line() -> SwapLine {
