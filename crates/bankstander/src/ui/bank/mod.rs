@@ -5,8 +5,8 @@
 //! a cell, its "Bank swaps" tab shows the tapped item's.
 //!
 //! `BankState` is view state derived from the session's prefs (see [`BankView::reload`]).
-//! Drawing works out at most one [`Op`]; it is tried on copies and only written through
-//! `Session::prefs_mut` (which marks the file changed) when it really changes the file.
+//! Drawing works out at most one [`Op`]; it is tried on copies and only applied through
+//! `Session::commit` (the one edit path) when it really changes the file.
 
 use eframe::egui::{self, vec2, Frame, Id, Margin, Pos2, Rect, RichText, Ui};
 use osrs_formats::{BankTag, Prefs};

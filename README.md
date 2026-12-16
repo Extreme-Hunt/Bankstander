@@ -79,15 +79,17 @@ cargo run -p bankstander -- <folder>   # or open a folder of game files
 There is no CI (the repo has no remote): `scripts/check.sh` runs clippy (warnings are
 errors), the tests, `cargo deny check` and, when `ANDROID_NDK_ROOT` is set (see
 "Build (per shell)"), `cargo apk check`. `scripts/install-hooks.sh` makes it the
-pre-commit hook (opt-in). The ignored tests each say what they need (`#[ignore = "needs …"]`):
-the root-script tests under bash (the phone's own shell is not), and the benchmarks and
-screenshot tests:
+pre-commit hook (opt-in). Each ignored test says in its `#[ignore = "…"]` why it is left
+out of the usual run: the root-script tests under bash (the phone's own shell is not), the
+benchmarks, a check against a real file, the screenshot tests (see "Settings" below), and
+two that download from archive.openrs2.org:
 
 ```sh
 scripts/check.sh
 cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash) and /tmp
 cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
+cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from archive.openrs2.org
 ```
 
 ## Using the app
@@ -130,8 +132,10 @@ A card's menu (the three dots):
   accounts you tick (none are ticked at first). It refreshes the source's snapshot from its
   game files first, backs up what it replaces, refuses while the game runs, and warns before
   replacing a game file that changed since the last copy (each Save and Copy records, per
-  account, a hash of every file in `current/<place>-<id>/synced.txt`). If the open account
-  has unsaved edits, it asks to save or discard them first.
+  account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
+  copies from is open with unsaved edits, it offers "Save and copy" or "Copy without them"
+  (the edits stay open, unsaved); if a ticked account is open with unsaved edits, it asks "Save
+  first" or "Discard" before copying over them.
 - **Backups…**: the account's backup sets, newest first. Tapping one restores it into the
   game (the current game files are backed up first, so a restore can itself be restored),
   and refuses while the game runs. A backup is skipped when the newest one already holds the

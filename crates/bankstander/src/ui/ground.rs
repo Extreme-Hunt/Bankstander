@@ -4,8 +4,8 @@
 //!
 //! The game matches these by name (wildcards such as `*` included), so a typed name is
 //! never checked against the item list; the list only offers suggestions. Edits are
-//! tried on a copy of the prefs and only written through `Session::prefs_mut` (which
-//! marks the file changed) when the file really changes.
+//! tried on a copy of the prefs and only applied through `Session::commit` (which
+//! is the one edit path) when the file really changes.
 
 use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Ui, UiBuilder, WidgetInfo, WidgetType};
 use osrs_formats::Prefs;

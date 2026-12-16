@@ -1262,11 +1262,11 @@ mod tests {
     }
 
     #[test]
-    fn marked_but_unchanged_file_is_not_written() {
+    fn new_revision_alone_is_not_unsaved() {
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         s.bump();
-        assert!(s.dirty().is_empty(), "taken for editing but not changed: nothing unsaved");
+        assert!(s.dirty().is_empty(), "a new revision without a change: nothing unsaved");
         assert!(s.encode().unwrap().is_empty());
     }
 

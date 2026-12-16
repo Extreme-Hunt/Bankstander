@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 hook="$(git rev-parse --git-path hooks)/pre-commit"
-if [ -e "$hook" ] && ! grep -q 'scripts/check.sh' "$hook"; then
+if [ -e "$hook" ] && ! grep -qxF '# Installed by scripts/install-hooks.sh' "$hook"; then
     echo "$hook already exists and is not ours; not overwriting it." >&2
     exit 1
 fi

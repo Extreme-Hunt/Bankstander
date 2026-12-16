@@ -53,7 +53,14 @@ pub fn install_panic_hook() {
 /// The log line for a panic: its location, and in debug builds its message too.
 fn panic_line(info: &std::panic::PanicHookInfo<'_>) -> String {
     let at = info.location().map_or_else(|| "unknown location".to_string(), |l| l.to_string());
-    panic_text(&at, &info.to_string(), cfg!(debug_assertions))
+    panic_text(&at, panic_message(info.payload()), cfg!(debug_assertions))
+}
+
+/// A panic's message, from its payload alone (`PanicHookInfo`'s Display would repeat
+/// "panicked at <location>:").
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    let text = payload.downcast_ref::<&str>().copied();
+    text.or_else(|| payload.downcast_ref::<String>().map(String::as_str)).unwrap_or("Box<dyn Any>")
 }
 
 /// `panic at <at>`, then the message only when `with_message`.
@@ -281,5 +288,8 @@ mod tests {
     fn panic_line_leaves_out_the_message_in_release() {
         assert_eq!(super::panic_text("src/x.rs:1:2", "secret", false), "panic at src/x.rs:1:2");
         assert_eq!(super::panic_text("src/x.rs:1:2", "secret", true), "panic at src/x.rs:1:2: secret");
+        assert_eq!(super::panic_message(&"literal"), "literal");
+        assert_eq!(super::panic_message(&format!("formatted {}", 1)), "formatted 1");
+        assert_eq!(super::panic_message(&1u8), "Box<dyn Any>");
     }
 }

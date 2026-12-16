@@ -535,7 +535,7 @@ mod tests {
     /// No names, no line; names none of which is a backup's, only the count; else the
     /// count and the oldest and newest times.
     #[test]
-    pub(super) fn backups_summary_wording() {
+    fn backups_summary_wording() {
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(backups_summary("f/", &[]), None);
         assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 backup files"));
@@ -549,7 +549,7 @@ mod tests {
     /// Sets of one second with the same files are one row (the lowest round); different
     /// bytes, another second or another kind of file keep them apart.
     #[test]
-    pub(super) fn same_second_same_files_collapse() {
+    fn same_second_same_files_collapse() {
         let (l, a) = (Layout::android_default(), AccountId::fixture(osrs_sync::Place::U0));
         let fs = osrs_sync::MemFs::new();
         let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");

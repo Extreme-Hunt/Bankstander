@@ -878,16 +878,27 @@ mod tests {
         std::fs::write(&f, b"old bytes").unwrap();
         let mut perms = std::fs::metadata(&f).unwrap().permissions();
         perms.set_readonly(true);
-        std::fs::set_permissions(&f, perms.clone()).unwrap();
+        std::fs::set_permissions(&f, perms).unwrap();
+        /// Makes the file writable and removes the scratch folder, even when an assert
+        /// fails (a read-only file would stay behind).
+        struct Cleanup(std::path::PathBuf, std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(m) = std::fs::metadata(&self.1) {
+                    let mut perms = m.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&self.1, perms);
+                }
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(dir.clone(), f.clone());
         for r in [write_atomic(&f, b"new"), LocalFs.write(&f, b"new")] {
             assert!(r.is_err(), "the read-only file is not replaced");
             assert_eq!(std::fs::read(&f).unwrap(), b"old bytes");
             assert!(!tmp_path(&f).exists(), "the temporary file is cleaned up");
         }
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        std::fs::set_permissions(&f, perms).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Renaming onto a file another program holds open (without share-delete, as a game
