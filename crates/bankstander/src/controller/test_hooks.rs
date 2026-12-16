@@ -70,6 +70,16 @@ impl Controller {
         self.start_save(ws, Some(Then::Open(target, layout)));
     }
 
+    /// Runs a copy of `from` to `to` as its confirm does.
+    pub(crate) fn copy_for_test(&mut self, ws: &Option<Workspace>, from: AccountId, to: Vec<AccountId>) {
+        self.run(ws, Action::Sync(SyncOp::Copy { from, to }));
+    }
+
+    /// Starts restoring `set` into `a`'s game files as its confirm does.
+    pub(crate) fn restore_for_test(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+        self.start_restore(ws, a, set);
+    }
+
     /// Starts opening `target` as an Open button does (with no unsaved changes to ask about).
     pub(crate) fn open_for_test(&mut self, ws: &Option<Workspace>, target: SaveTarget, layout: Layout) {
         self.run(ws, Action::Open(target, layout));

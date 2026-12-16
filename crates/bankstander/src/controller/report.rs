@@ -25,6 +25,7 @@ pub(super) fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) ->
         Refusal::EditedMeanwhile(name) => {
             format!("{name} was edited meanwhile; its edits are kept. Save or Discard them, then try again")
         }
+        Refusal::ReadOnly { name, file, version } => format!("{name} is open read only: {file} is version {version}. Choose Edit anyway first")
     }
 }
 

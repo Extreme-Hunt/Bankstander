@@ -159,6 +159,9 @@ impl Controller {
         let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (_, next_title, n) = self.op_titles(&next);
+        if let Some(why) = self.read_only_refusal(ws, &next.accounts()) {
+            return self.refuse(next_title, why);
+        }
         let next_accounts = next.accounts();
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         self.start("Saving, then copying…", move |fs| {

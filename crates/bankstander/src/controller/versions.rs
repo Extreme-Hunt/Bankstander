@@ -1,6 +1,7 @@
 //! Files in a version bankstander doesn't know (see `crate::versions`): the question to
-//! edit them anyway, and its answers. The session itself refuses every edit of a
-//! read-only file and never writes one.
+//! edit them anyway, its answers, and what a read-only file stops. The session itself
+//! refuses every edit of a read-only file and never writes one; here a copy or a restore
+//! of its account is refused too, whatever button started it.
 
 use super::*;
 use crate::versions::Format;
@@ -77,5 +78,14 @@ impl Controller {
             let text = format!("Read only: {} is version {version}; Bankstander knows version {}.", k.file_name(), format.known());
             Some(ReadOnly { text, ask: VersionAsk { format, version } })
         })
+    }
+
+    /// Why a run on `accounts` can't go on while the open session is read only (one of
+    /// them is its account, and one of its files is read only).
+    pub(super) fn read_only_refusal(&self, ws: &Option<Workspace>, accounts: &[AccountId]) -> Option<Refusal> {
+        let w = ws.as_ref()?;
+        let a = accounts.iter().find(|a| Self::open_for(ws, a).is_some() || Self::is_game_of(w, a))?;
+        let (kind, version) = FileKind::ALL.into_iter().find_map(|k| Some((k, w.session.read_only(k)?)))?;
+        Some(Refusal::ReadOnly { name: self.accounts.label(a), file: kind.file_name(), version })
     }
 }

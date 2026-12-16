@@ -365,6 +365,9 @@ impl Controller {
     /// restore" or Cancel.
     pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
         let name = self.accounts.label(&a);
+        if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
+            return self.refuse(format!("Restore {name}"), why);
+        }
         let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
         lines.push(BACKS_UP.into());
         let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));

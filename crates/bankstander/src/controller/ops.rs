@@ -50,6 +50,9 @@ impl Controller {
             Action::Sync(op) => {
                 let Some(l) = self.known_layout() else { return };
                 let (label, title, n) = self.op_titles(&op);
+                if let Some(why) = self.read_only_refusal(ws, &op.accounts()) {
+                    return self.refuse(title, why);
+                }
                 // A copy writes the source's copy and the targets' game folders: the open
                 // session's files may be among them.
                 let open = OpenAtStart::of(ws);
@@ -232,6 +235,9 @@ impl Controller {
     /// any (the confirm asked), are discarded with it.
     pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
         let title = format!("Restore {}", self.accounts.label(&a));
+        if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
+            return self.refuse(title, why);
+        }
         let (at, open) = (set_time(&set), Self::open_for(ws, &a));
         let revision = open.map(|w| w.session.revision()).unwrap_or_default();
         let reload = open.map(|w| (w.session.source.clone(), w.layout.clone()));

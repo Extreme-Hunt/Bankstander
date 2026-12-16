@@ -93,6 +93,9 @@ pub(crate) enum Refusal {
     UnsavedRemove(String),
     /// The open session (named so) was edited while an open ran, so it was kept.
     EditedMeanwhile(String),
+    /// The account (named so) is open with a file read only: it is in a version
+    /// bankstander doesn't know, not accepted (see `crate::versions`).
+    ReadOnly { name: String, file: &'static str, version: String },
 }
 
 impl From<Refused> for Refusal {

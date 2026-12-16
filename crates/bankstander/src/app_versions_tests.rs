@@ -1,13 +1,14 @@
 //! Files in a version bankstander doesn't know: the question to edit them anyway
-//! ("Continue" / "Not now"), the answer kept, and the read-only state. Driven headless with egui_kittest:
+//! ("Continue" / "Not now"), the answer kept, and the read-only state, which the
+//! controller enforces whatever the screens offer. Driven headless with egui_kittest:
 //! on an in-memory phone layout, and on a scratch folder at the phone's and the
 //! desktop's size.
 
-use super::accounts_tests::{accounts_fs, open_game, phone_on};
+use super::accounts_tests::{accounts_fs, open_game, phone_on, show};
 use super::layout_tests::overflows;
 use super::*;
 use eframe::egui::accesskit::Role;
-use osrs_sync::SaveTarget;
+use osrs_sync::{BackupSet, SaveTarget};
 use std::sync::Arc;
 
 /// A menu swap file in version 2 that reads cleanly with the known layout (lines A-Z, as
@@ -52,6 +53,18 @@ fn try_edit(h: &mut AppHarness) -> bool {
     .unwrap()
 }
 
+/// Every file in `fs` and its bytes.
+fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
+    let mut paths = fs.paths();
+    paths.sort();
+    paths.into_iter().map(|p| (p.clone(), fs.get(&p))).collect()
+}
+
+fn results(h: &AppHarness) -> Vec<String> {
+    let c = &app(h).ctl;
+    (0..c.log_len_for_test()).flat_map(|i| c.run_lines_for_test(i)).collect()
+}
+
 /// Opening an account whose swap file is in another version that reads cleanly asks once
 /// whether to edit it; "Continue" is kept for that version (in later runs too), and the
 /// file is edited and saved in its own version.
@@ -78,6 +91,49 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     open_game(&mut h, "Test Main · Personal");
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
+}
+
+/// "Not now" opens it read only: everything shows, the strip says why, and nothing writes
+/// it: the session refuses the edit, a save leaves it alone, and a copy or a restore of
+/// the account is refused by the controller (whatever button started it).
+#[test]
+fn not_now_is_read_only_and_the_controller_refuses_writes() {
+    let (mut h, fs, l) = opened_v2("versions-not-now");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    assert!(!asked(&h), "not asked again in this run");
+    show(&mut h, Screen::Swaps);
+    assert!(h.query_by_label(STRIP).is_some(), "the strip says why");
+    assert!(h.query_by_label("Banker").is_some(), "its lines show");
+    let new_swap = h.query_all_by_role_and_label(Role::Button, "+ New swap").next().expect("+ New swap");
+    assert!(new_swap.accesskit_node().is_disabled(), "+ New swap is off");
+    assert!(!try_edit(&mut h), "the edit is refused");
+    let before = snapshot(&fs);
+    // A save forced past the session bar's own check writes nothing of it.
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_for_test(&a.ws);
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_path(&l, &main_account(), FileKind::EntrySwaps)).unwrap(), SWAPS_V2.to_vec());
+    // A copy from it, or to it, and a restore into it are refused, and write nothing.
+    let others = vec![AccountId::fixture(Place::U10)];
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.copy_for_test(&a.ws, main_account(), others.clone());
+    wait_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.copy_for_test(&a.ws, AccountId::fixture(Place::U10), vec![main_account()]);
+    wait_idle(&mut h);
+    let set = BackupSet { at: chrono::Utc::now(), round: 1, files: Vec::new() };
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.restore_for_test(&a.ws, main_account(), set);
+    wait_idle(&mut h);
+    let refused = "Refused: Test Main · Personal is open read only: entryswaps.dat is version 2. Choose Edit anyway first";
+    assert_eq!(results(&h).iter().filter(|t| *t == refused).count(), 3, "{:#?}", results(&h));
+    assert_eq!(snapshot(&fs), before, "nothing written");
+    // "Edit anyway…" asks again.
+    show(&mut h, Screen::Swaps);
+    press_button(&mut h, "Edit anyway…");
+    h.run_steps(2);
+    assert!(asked(&h));
 }
 
 /// The scratch folder's entryswaps.dat in version 2, opened as the app opens it, at
