@@ -117,10 +117,10 @@ fn with_bridge<T>(what: &str, f: impl FnOnce(&mut JNIEnv, &Bridge, &JClass) -> j
 }
 
 /// The look's arguments as Java takes them after the fonts folder: `ppp, titlePx,
-/// textPx, widthPx, padPx, touchPx, dim` (`None`: zeros, so Java picks its defaults).
-fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, 'static>; 7] {
-    let (ppp, title_px, text_px, width, pad, touch, dim) = look.map_or((0.0, 0.0, 0.0, 0, 0, 0, 0.0), |l| {
-        (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px, l.dim)
+/// textPx, widthPx, padPx, touchPx, dim, edgeControl, primaryFill` (`None`: zeros, so Java picks its defaults).
+fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, 'static>; 9] {
+    let (ppp, title_px, text_px, width, pad, touch, dim, edge_control, primary_fill) = look.map_or((0.0, 0.0, 0.0, 0, 0, 0, 0.0, 0, 0), |l| {
+        (l.px_per_point, l.title_px, l.text_px, l.width_px, l.pad_px, l.touch_px, l.dim, l.edge_control, l.primary_fill)
     });
     [
         JValue::Float(ppp),
@@ -130,11 +130,13 @@ fn look_args(look: Option<&crate::native_bus::DialogLook>) -> [JValue<'static, '
         JValue::Int(pad),
         JValue::Int(touch),
         JValue::Float(dim),
+        JValue::Int(edge_control),
+        JValue::Int(primary_fill),
     ]
 }
 
 /// The JNI signature of the look's arguments (see [`look_args`]).
-const LOOK_SIG: &str = "FFFIIIF";
+const LOOK_SIG: &str = "FFFIIIFII";
 
 /// The rects as Java takes them: the window's `l, t, r, b`, then the field's.
 fn rect_args(at: crate::text_input::InlineRects) -> [JValue<'static, 'static>; 8] {

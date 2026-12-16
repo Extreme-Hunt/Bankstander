@@ -253,3 +253,166 @@ fn item_tooltip_title_uses_sans() {
         assert_sans(&h, &format!("Item {id}"), case);
     }
 }
+
+// ---- One primary, one disabled and one unsaved look (UX step 4, task 2) ----
+
+use eframe::egui::epaint::RectShape;
+use eframe::egui::Stroke;
+
+/// The last frame's painted rects.
+fn rects<S>(h: &Harness<'_, S>) -> Vec<RectShape> {
+    fn walk(s: &Shape, out: &mut Vec<RectShape>) {
+        match s {
+            Shape::Rect(r) => out.push(r.clone()),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for cs in &h.output().shapes {
+        walk(&cs.shape, &mut out);
+    }
+    out
+}
+
+/// The edge colour of the rect painted with `fill`.
+fn stroke_of_fill<S>(h: &Harness<'_, S>, fill: Color32) -> Vec<Color32> {
+    rects(h).iter().filter(|r| r.fill == fill).map(|r| r.stroke.color).collect()
+}
+
+/// Text painted as `text`, with its ink and the opacity it is faded by.
+fn ink_of<S>(h: &Harness<'_, S>, text: &str) -> (Color32, f32) {
+    let t = texts(h, |t| t == text);
+    assert_eq!(t.len(), 1, "{text:?} painted once");
+    // Rich text carries its colour in the section; painted galleys take the shape's.
+    let own = t[0].galley.job.sections[0].format.color;
+    (if own == Color32::PLACEHOLDER { t[0].fallback_color } else { own }, t[0].opacity_factor)
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+#[test]
+fn primary_button_colours() {
+    for (case, rs) in both() {
+        let h = themed(&rs, |ui| {
+            widgets::primary_button(ui, "Save");
+        });
+        assert_eq!(stroke_of_fill(&h, theme::PRIMARY_FILL), vec![theme::GOLD], "{case}: filled, gold edge");
+        assert_eq!(ink_of(&h, "Save").0, theme::HEADING, "{case}");
+        assert!(contrast(theme::HEADING, theme::PRIMARY_FILL) >= 4.5);
+    }
+}
+
+#[test]
+fn disabled_button_is_transparent_with_disabled_ink() {
+    for (case, rs) in both() {
+        let h = themed(&rs, |ui| {
+            ui.add_enabled_ui(false, |ui| {
+                widgets::button(ui, "Plain");
+                widgets::primary_button(ui, "Primary");
+                widgets::danger_button(ui, "Danger");
+            });
+        });
+        let edges = [("Plain", theme::EDGE_CONTROL), ("Primary", theme::PRIMARY_EDGE), ("Danger", theme::DANGER)];
+        let transparent: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == Color32::TRANSPARENT).map(|r| r.stroke.color).collect();
+        for (text, normal) in edges {
+            assert_eq!(ink_of(&h, text), (theme::DISABLED_INK, 1.0), "{case}: {text} ink, unfaded");
+            assert!(transparent.contains(&normal.gamma_multiply(0.5)), "{case}: {text} edge at half alpha, got {transparent:?}");
+        }
+        assert_eq!(transparent.len(), 3, "{case}: no fill on any disabled button");
+        for r in rects(&h) {
+            assert_ne!(r.fill, theme::PRIMARY_FILL, "{case}");
+        }
+        let lines: Vec<_> = h.output().shapes.iter().map(|s| format!("{:?}", s.shape)).collect();
+        assert!(lines.iter().all(|s| !s.contains(&format!("{:?}", theme::PRIMARY_TOP))), "{case}: no top highlight");
+    }
+}
+
+#[test]
+fn controls_use_edge_control() {
+    for (case, rs) in both() {
+        let mut text = String::new();
+        let mut sel = 0;
+        let h = themed(&rs, move |ui| {
+            widgets::button(ui, "Refresh");
+            widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
+            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false, false);
+            widgets::segmented(ui, &mut sel, &[(0, "One"), (1, "Two")]);
+            crate::text_input::field_in(ui, false, "f", &mut text, "Name", 200.0);
+            crate::text_input::field_in(ui, true, "g", &mut text, "Name", 200.0);
+        });
+        let edge = |r: &RectShape| r.stroke == Stroke::new(1.0, theme::EDGE_CONTROL);
+        let n = rects(&h).iter().filter(|r| edge(r)).count();
+        // button, chip, option row, segmented box, desktop field, phone field.
+        assert!(n >= 6, "{case}: {n} control edges in EDGE_CONTROL");
+        assert!(rects(&h).iter().all(|r| r.stroke.color != theme::BORDER || r.fill == theme::PANEL || r.fill == Color32::TRANSPARENT), "{case}: no control left on BORDER");
+    }
+}
+
+/// The session bar's pill and its Save, with `changes` edits.
+fn bar_harness<'a>(rs: &RsFonts, changes: usize, enabled: bool) -> Harness<'a> {
+    themed(rs, move |ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: "Test Main", changes, blocker: None, undo: false });
+        });
+    })
+}
+
+#[test]
+fn unsaved_pill_colours() {
+    for (case, rs) in both() {
+        let h = bar_harness(&rs, 2, true);
+        assert_eq!(stroke_of_fill(&h, theme::UNSAVED_FILL), vec![theme::WARNING], "{case}: amber edge on UNSAVED_FILL");
+        assert_eq!(ink_of(&h, "● 2 changes").0, theme::WARNING, "{case}");
+        assert!(contrast(theme::WARNING, theme::UNSAVED_FILL) >= 4.5);
+    }
+}
+
+#[test]
+fn disabled_session_bar_chip_matches_disabled_buttons() {
+    for (case, rs) in both() {
+        let h = bar_harness(&rs, 0, false);
+        let chip = "Test Main ▾";
+        assert_eq!(ink_of(&h, chip), (theme::DISABLED_INK, 1.0), "{case}");
+        let transparent: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == Color32::TRANSPARENT).map(|r| r.stroke.color).collect();
+        assert!(transparent.contains(&theme::EDGE_CONTROL.gamma_multiply(0.5)), "{case}: {transparent:?}");
+    }
+}
+
+/// An open account with `n` edits, on the Accounts screen.
+fn card_harness(tag: &str, n: usize) -> super::AppHarness {
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    let mut h = super::accounts_tests::phone_on(tag, fs, l);
+    super::accounts_tests::open_game(&mut h, "Test Main · Personal");
+    for _ in 0..n {
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        s.swaps_mut().unwrap().lines.remove(0);
+        s.note_edit(crate::session::Area::Swaps);
+    }
+    h.state_mut().as_mut().unwrap().screen = super::Screen::Accounts;
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn card_shows_unsaved_pill() {
+    let h = card_harness("visual-card-clean", 0);
+    assert!(h.query_by_label_contains("● ").is_none(), "no pill without changes");
+    let h = card_harness("visual-card-dirty", 2);
+    // One pill on the open account's card, one in the session bar.
+    let pills = texts(&h, |t| t == "● 2 changes");
+    assert_eq!(pills.len(), 2, "bar and card");
+    let edges = stroke_of_fill(&h, theme::UNSAVED_FILL);
+    assert_eq!(edges, vec![theme::WARNING; 2]);
+    assert!(stroke_of_fill(&h, theme::PANEL).contains(&theme::GOLD), "the card keeps its gold selection edge");
+}

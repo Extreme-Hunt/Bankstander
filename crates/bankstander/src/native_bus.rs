@@ -163,6 +163,10 @@ pub struct DialogLook {
     pub touch_px: i32,
     /// How strongly the app behind is dimmed, 0 to 1: the backdrop's opacity.
     pub dim: f32,
+    /// The border of buttons and fields (the app's EDGE_CONTROL), as `0xAARRGGBB`.
+    pub edge_control: i32,
+    /// The primary button's fill (the app's PRIMARY_FILL), as `0xAARRGGBB`.
+    pub primary_fill: i32,
 }
 
 impl DialogLook {
@@ -179,6 +183,8 @@ impl DialogLook {
             pad_px: px(crate::ui::widgets::DIALOG_PAD),
             touch_px: px(crate::ui::widgets::min_touch()),
             dim: crate::ui::theme::BACKDROP.a() as f32 / 255.0,
+            edge_control: crate::text_input::argb(crate::ui::theme::EDGE_CONTROL),
+            primary_fill: crate::text_input::argb(crate::ui::theme::PRIMARY_FILL),
         }
     }
 }
@@ -285,6 +291,13 @@ mod tests {
         assert!(b.r().max(b.g()).max(b.b()) <= 8, "the backdrop is near black: {b:?}");
         // Wide screens cap it like the app's dialogs.
         assert_eq!(DialogLook::new("", 1.0, 915.0, 16.0, 16.0).width_px, 528 + 32);
+    }
+
+    #[test]
+    fn look_carries_the_control_edge_and_primary_fill() {
+        let l = DialogLook::new("", 1.0, 412.0, 16.0, 16.0);
+        assert_eq!(l.edge_control as u32, 0xff7a6a52);
+        assert_eq!(l.primary_fill as u32, 0xff5a3d1c);
     }
 
     #[test]

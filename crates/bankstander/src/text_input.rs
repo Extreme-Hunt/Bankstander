@@ -139,7 +139,7 @@ pub struct FieldLook {
 }
 
 /// `c` as Android's `0xAARRGGBB`.
-fn argb(c: egui::Color32) -> i32 {
+pub(crate) fn argb(c: egui::Color32) -> i32 {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     i32::from_be_bytes([a, r, g, b])
 }

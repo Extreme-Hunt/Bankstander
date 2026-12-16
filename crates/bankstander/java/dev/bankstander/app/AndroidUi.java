@@ -86,8 +86,10 @@ public final class AndroidUi {
     private static final int LABEL = 0xffc3a777;
     private static final int HOVER_FILL = 0xff3e3828;
     private static final int SUCCESS = 0xff86b46e;
-    /** The primary button's fill (the app's PRIMARY_FILL). */
-    private static final int PRIMARY_FILL = 0xff312920;
+    /** The border of buttons and fields (the app's EDGE_CONTROL); Rust sends it with the look. */
+    private static final int EDGE_CONTROL = 0xff7a6a52;
+    /** The primary button's fill (the app's PRIMARY_FILL); Rust sends it with the look. */
+    private static final int PRIMARY_FILL = 0xff5a3d1c;
     /** The selection: the accent, see-through so the selected text stays readable. */
     private static final int SELECTION = 0x66cf8a3e;
     /** The dim when Rust sent none: the app's backdrop opacity (184 of 255). */
@@ -199,7 +201,7 @@ public final class AndroidUi {
                     INLINE.end();
                 }
                 final Inline st = new Inline(act, id);
-                final Look look = new Look(act, fontsDir, ppp, 0, textPx, 0, 0);
+                final Look look = new Look(act, fontsDir, ppp, 0, textPx, 0, 0, 0, 0);
                 // The window: watches for taps outside it, ends typing on Back.
                 st.root = new FrameLayout(act) {
                     @Override
@@ -623,13 +625,15 @@ public final class AndroidUi {
      *
      * Sizes are in pixels, worked out by Rust from the app's scale: {@code ppp} is one
      * point, the text sizes are the app's, {@code widthPx} is the screen less the app's
-     * side margin, {@code dim} is the backdrop's opacity. A zero picks a default.
+     * side margin, {@code dim} is the backdrop's opacity, {@code edgeControl} and
+     * {@code primaryFill} are the app's button border and primary fill (ARGB). A zero picks a default.
      * {@code fontsDir} holds the RuneScape fonts; empty, or a missing file, uses the
      * default typeface.
      */
     public static void showAddDialog(final Activity act, final long id, final String title, final String hintText,
             final String query, final String fontsDir, final float ppp, final float titlePx, final float textPx,
-            final int widthPx, final int padPx, final int touchPx, final float dim) {
+            final int widthPx, final int padPx, final int touchPx, final float dim, final int edgeControl,
+            final int primaryFill) {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -637,7 +641,7 @@ public final class AndroidUi {
                 if (INLINE != null) {
                     INLINE.end();
                 }
-                final Look look = new Look(act, fontsDir, ppp, titlePx, textPx, padPx, touchPx);
+                final Look look = new Look(act, fontsDir, ppp, titlePx, textPx, padPx, touchPx, edgeControl, primaryFill);
                 final AddDialog st = new AddDialog(act, look, id);
                 final LinearLayout panel = look.panel(act);
                 final Dialog dialog = new Dialog(act) {
@@ -1031,8 +1035,15 @@ public final class AndroidUi {
         final float smallSize;
         final Typeface bold;
         final Typeface plain;
+        /** The border of buttons and fields. */
+        final int edgeControl;
+        /** The primary button's fill. */
+        final int primaryFill;
 
-        Look(Activity act, String fontsDir, float ppp, float titlePx, float textPx, int padPx, int touchPx) {
+        Look(Activity act, String fontsDir, float ppp, float titlePx, float textPx, int padPx, int touchPx,
+                int edgeControlArgb, int primaryFillArgb) {
+            edgeControl = edgeControlArgb != 0 ? edgeControlArgb : EDGE_CONTROL;
+            primaryFill = primaryFillArgb != 0 ? primaryFillArgb : PRIMARY_FILL;
             pt = ppp > 0 ? ppp : act.getResources().getDisplayMetrics().density;
             line = Math.max(1, Math.round(pt));
             corner = 2 * pt;
@@ -1086,7 +1097,7 @@ public final class AndroidUi {
             edit.setPadding(inner, 0, inner, 0);
             StateListDrawable well = new StateListDrawable();
             well.addState(new int[] {android.R.attr.state_focused}, box(INSET, ACCENT, line, corner));
-            well.addState(new int[] {}, box(INSET, BORDER, line, corner));
+            well.addState(new int[] {}, box(INSET, edgeControl, line, corner));
             edit.setBackground(well);
             cursor(edit);
             return edit;
@@ -1105,8 +1116,8 @@ public final class AndroidUi {
         /** A button: plain, or {@code primary} (the accent border and ink). */
         TextView button(Activity act, String text, boolean primary) {
             return primary
-                    ? AndroidUi.button(act, text, PRIMARY_FILL, ACCENT, ACCENT_INK, plain, bodySize, line, corner, touch, pt)
-                    : AndroidUi.button(act, text, SURFACE, BORDER, LABEL, plain, bodySize, line, corner, touch, pt);
+                    ? AndroidUi.button(act, text, primaryFill, ACCENT, ACCENT_INK, plain, bodySize, line, corner, touch, pt)
+                    : AndroidUi.button(act, text, SURFACE, edgeControl, LABEL, plain, bodySize, line, corner, touch, pt);
         }
     }
 

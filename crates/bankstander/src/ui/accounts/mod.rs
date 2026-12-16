@@ -2369,6 +2369,13 @@ impl AccountsScreen {
                         picked = widgets::more_menu(&b, entries).map(|i| more[i].0);
                         if open {
                             text(ui, RichText::new("editing").color(theme::GOLD_INK));
+                            // The same pill as the session bar's, as a marker: the tap is the card's.
+                            let changes = ws.as_ref().map_or(0, |w| w.session.changes());
+                            if changes > 0 {
+                                let pill = ui.add(crate::ui::session_bar::unsaved_pill(true, changes, widgets::min_touch()).sense(egui::Sense::hover()));
+                                // Not a second "● n changes" button: the bar's is the one to tap.
+                                pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
+                            }
                         }
                         text(ui, RichText::new(place_label(a.place)).color(theme::MUTED));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {

@@ -17,7 +17,6 @@ pub const INSET: Color32 = Color32::from_rgb(0x0c, 0x0a, 0x06);
 /// Passive frames (panels, cards, dividers).
 pub const BORDER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x28);
 /// Edges of controls (buttons, inputs, chips): 3:1 or better on BG and PANEL.
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const EDGE_CONTROL: Color32 = Color32::from_rgb(0x7a, 0x6a, 0x52);
 pub const HOVER_FILL: Color32 = Color32::from_rgb(0x3e, 0x38, 0x28);
 pub const HOVER_EDGE: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
@@ -46,7 +45,6 @@ pub const DANGER: Color32 = Color32::from_rgb(0xcf, 0x71, 0x5f);
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0x3a, 0x1d, 0x16);
 pub const DANGER_HOVER: Color32 = Color32::from_rgb(0x4d, 0x25, 0x1c);
 /// A disabled control's ink (about 2.9:1, on purpose: it reads as unavailable).
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const DISABLED_INK: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xb4, 0x6e);
 
@@ -65,7 +63,6 @@ pub const GRIMY: Color32 = Color32::from_rgb(0x7f, 0xd0, 0x5c);
 /// Warnings, and the unsaved-changes pill's ink.
 pub const WARNING: Color32 = Color32::from_rgb(0xe0, 0xb0, 0x4a);
 /// The unsaved-changes pill's fill (WARNING on it reads at AA).
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const UNSAVED_FILL: Color32 = Color32::from_rgb(0x3a, 0x2e, 0x12);
 /// Choose Option menu and tooltips: a near-black box.
 pub const MENU_FILL: Color32 = Color32::from_rgb(0x14, 0x11, 0x0c);
@@ -261,7 +258,7 @@ pub fn apply(ctx: &egui::Context) {
     w.noninteractive.fg_stroke = edge(TEXT);
     w.inactive.bg_fill = BG;
     w.inactive.weak_bg_fill = BG;
-    w.inactive.bg_stroke = edge(BORDER);
+    w.inactive.bg_stroke = edge(EDGE_CONTROL);
     w.inactive.fg_stroke = edge(LABEL);
     w.hovered.bg_fill = HOVER_FILL;
     w.hovered.weak_bg_fill = HOVER_FILL;

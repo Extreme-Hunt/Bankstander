@@ -238,9 +238,9 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let (fill, border, ink) = match kind {
         _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
         _ if hovered => (theme::HOVER_FILL, theme::HOVER_EDGE, theme::TEXT),
-        ChipKind::LeftClick => (theme::BG, theme::BORDER, theme::GOLD_INK),
+        ChipKind::LeftClick => (theme::BG, theme::EDGE_CONTROL, theme::GOLD_INK),
         ChipKind::Deprioritised => (theme::INSET, theme::HOVER_EDGE, theme::MUTED),
-        ChipKind::Normal => (theme::BG, theme::BORDER, theme::LABEL),
+        ChipKind::Normal => (theme::BG, theme::EDGE_CONTROL, theme::LABEL),
     };
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS, fill);
@@ -306,7 +306,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
         _ if target => (SELECTED_FILL, GOLD),
         _ if lifted => (INSET, BORDER),
         ChipKind::Deprioritised => (INSET, HOVER_EDGE),
-        _ => (BG, BORDER),
+        _ => (BG, EDGE_CONTROL),
     };
     let p = ui.painter();
     p.rect(rect, RADIUS, fill, edge(border), StrokeKind::Inside);
@@ -392,6 +392,34 @@ enum Look {
 
 /// Plain, primary and danger buttons; `min_width` widens it (text stays centred). `name`
 /// is what assistive tech (and the UI tests) read; usually `text`.
+/// The ui's painter, but without the fade `Ui::disable` puts on everything: a disabled
+/// widget paints its own disabled colours (see [`disabled_look`]), and a faded copy of
+/// them would be darker than the palette says.
+fn paint_as_is(ui: &Ui) -> egui::Painter {
+    let mut p = ui.painter().clone();
+    p.set_opacity(1.0);
+    p
+}
+
+/// Makes the egui widgets added to a disabled `ui` look like a disabled [`button`]: no
+/// fill, the control edge at half strength, the disabled ink, and no fade on top. egui
+/// disables a ui by halving the opacity of everything and still draws its widgets in
+/// their usual (`inactive`) colours, so those are set here, and the fade is switched
+/// off. Does nothing in an enabled ui.
+pub fn disabled_look(ui: &mut Ui) {
+    if ui.is_enabled() {
+        return;
+    }
+    ui.set_opacity(1.0);
+    let w = &mut ui.visuals_mut().widgets;
+    for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
+        v.bg_fill = Color32::TRANSPARENT;
+        v.weak_bg_fill = Color32::TRANSPARENT;
+        v.bg_stroke = edge(theme::EDGE_CONTROL.gamma_multiply(0.5));
+        v.fg_stroke = edge(theme::DISABLED_INK);
+    }
+}
+
 fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -> Response {
     let g = galley(ui, text, font(ui, label_style()), 0.0);
     let (rect, resp) = ui.allocate_exact_size(button_size(&g, min_width), Sense::click());
@@ -404,8 +432,16 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
     focus_ring(ui, &resp);
     use theme::*;
     let primary = look == Look::Primary;
-    let (fill, border, ink) = match (ui.is_enabled(), look) {
-        (false, _) => (BAR, BORDER, MUTED),
+    let enabled = ui.is_enabled();
+    let normal_edge = match look {
+        Look::Plain => EDGE_CONTROL,
+        Look::Primary => PRIMARY_EDGE,
+        Look::Danger => DANGER,
+    };
+    let (fill, border, ink) = match (enabled, look) {
+        // Disabled, whatever the look: no fill, the look's edge at half strength, the
+        // disabled ink.
+        (false, _) => (Color32::TRANSPARENT, normal_edge.gamma_multiply(0.5), DISABLED_INK),
         (true, Look::Danger) if pressed => (INSET, DANGER, DANGER),
         (true, Look::Danger) if hovered => (DANGER_HOVER, DANGER, HEADING),
         (true, Look::Danger) => (DANGER_FILL, DANGER, HEADING),
@@ -413,11 +449,11 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
         (true, Look::Primary) if hovered => (PRIMARY_HOVER, LABEL, HEADING),
         (true, Look::Primary) => (PRIMARY_FILL, PRIMARY_EDGE, HEADING),
         (true, Look::Plain) if hovered => (HOVER_FILL, HOVER_EDGE, GOLD_INK),
-        (true, Look::Plain) => (BG, BORDER, LABEL),
+        (true, Look::Plain) => (BG, EDGE_CONTROL, LABEL),
     };
-    let p = ui.painter();
+    let p = paint_as_is(ui);
     p.rect(rect, RADIUS, fill, edge(border), StrokeKind::Inside);
-    if primary && ui.is_enabled() && !pressed {
+    if primary && enabled && !pressed {
         p.hline(rect.x_range().shrink(1.0), rect.top() + 0.5, edge(PRIMARY_TOP));
     }
     p.galley(centred(rect, &g), g, ink);
@@ -447,9 +483,9 @@ pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
 /// A pencil button (edit), read out as `name`. The pencil is painted: not every font has "\u{270e}".
 pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
     let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
-    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
     let c = resp.rect.center();
-    let p = ui.painter();
+    let p = paint_as_is(ui);
     // The body runs from the lower left to the upper right; a short stroke is the tip's base.
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], Stroke::new(3.0, ink));
     p.line_segment([c + vec2(-6.5, 6.5), c + vec2(-5.0, 5.0)], Stroke::new(1.5, ink));
@@ -460,7 +496,7 @@ pub fn pencil_button(ui: &mut Ui, name: &str) -> Response {
 /// An undo button ("↶"), read out as `name`. The arrow is painted: the fonts have no "↶".
 pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
     let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
-    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
     let c = resp.rect.center() + vec2(0.0, 1.0);
     let r = 6.0;
     // An arc over the top from the right, ending at the left in an arrowhead pointing down.
@@ -470,7 +506,7 @@ pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
             c + vec2(r * a.cos(), -r * a.sin())
         })
         .collect();
-    let p = ui.painter();
+    let p = paint_as_is(ui);
     p.add(egui::Shape::line(arc, Stroke::new(2.0, ink)));
     let end = c + vec2(-r, 0.0);
     p.add(egui::Shape::convex_polygon(vec![end + vec2(-4.0, -1.0), end + vec2(4.0, -1.0), end + vec2(0.0, 5.0)], ink, Stroke::NONE));
@@ -481,10 +517,10 @@ pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
 /// fonts have no "⋯".
 pub fn more_button(ui: &mut Ui, name: &str) -> Response {
     let resp = any_button(ui, "    ", name, Look::Plain, 0.0);
-    let ink = if ui.is_enabled() { theme::TEXT } else { theme::MUTED };
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
     let c = resp.rect.center();
     for dx in [-6.0, 0.0, 6.0] {
-        ui.painter().circle_filled(c + vec2(dx, 0.0), 1.8, ink);
+        paint_as_is(ui).circle_filled(c + vec2(dx, 0.0), 1.8, ink);
     }
     resp
 }
@@ -608,7 +644,7 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
     let row_w = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f32>();
     let total = rows.iter().map(row_w).fold(0.0, f32::max);
     let (rect, _) = ui.allocate_exact_size(vec2(total, h * rows.len() as f32), Sense::hover());
-    ui.painter().rect(rect, theme::RADIUS, theme::BG, edge(theme::BORDER), StrokeKind::Inside);
+    ui.painter().rect(rect, theme::RADIUS, theme::BG, edge(theme::EDGE_CONTROL), StrokeKind::Inside);
     let mut cells = Vec::with_capacity(options.len());
     for (k, r) in rows.iter().enumerate() {
         let extra = (total - row_w(r)) / r.len().max(1) as f32;

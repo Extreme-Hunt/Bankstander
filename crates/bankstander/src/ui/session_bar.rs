@@ -31,7 +31,28 @@ pub(crate) struct Bar<'a> {
 
 /// "● 1 change", "● 3 changes".
 pub(crate) fn change_count(n: usize) -> String {
-    format!("● {n} change{}", if n == 1 { "" } else { "s" })
+    format!("● {}", change_words(n))
+}
+
+/// "1 change", "3 changes".
+pub(crate) fn change_words(n: usize) -> String {
+    format!("{n} change{}", if n == 1 { "" } else { "s" })
+}
+
+/// The one unsaved-changes look: "● n changes" in amber on [`theme::UNSAVED_FILL`], a pill
+/// at least `h` tall (disabled: no fill, a half-strength edge, the disabled ink). The
+/// session bar taps it; the open account's card shows it as a marker (`Sense::hover`, read out as "Unsaved: n changes").
+pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'static> {
+    let (ink, fill, edge) = if enabled {
+        (theme::WARNING, theme::UNSAVED_FILL, theme::WARNING)
+    } else {
+        (theme::DISABLED_INK, egui::Color32::TRANSPARENT, theme::WARNING.gamma_multiply(0.5))
+    };
+    egui::Button::new(RichText::new(change_count(n)).color(ink))
+        .fill(fill)
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(h / 2.0)
+        .min_size(vec2(0.0, h))
 }
 
 /// `[account ▾]  [↶]  ● n changes  [Save]`: Save at the right end, the chip shortened to
@@ -40,6 +61,7 @@ pub(crate) fn change_count(n: usize) -> String {
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
     let h = widgets::min_touch();
+    widgets::disabled_look(ui);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
         let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
         let save = match b.blocker {
@@ -49,22 +71,15 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         if save.clicked() {
             tap = Some(BarTap::Save);
         }
-        if b.changes > 0 {
-            let text = RichText::new(change_count(b.changes)).color(theme::WARNING);
-            let pill = egui::Button::new(text)
-                .fill(theme::BG)
-                .stroke(Stroke::new(1.0, theme::WARNING))
-                .corner_radius(h / 2.0)
-                .min_size(vec2(0.0, h));
-            if ui.add(pill).clicked() {
-                tap = Some(BarTap::Changes);
-            }
+        if b.changes > 0 && ui.add(unsaved_pill(ui.is_enabled(), b.changes, h)).clicked() {
+            tap = Some(BarTap::Changes);
         }
         if b.undo && widgets::undo_button(ui, "Undo").clicked() {
             tap = Some(BarTap::Undo);
         }
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            let text = RichText::new(format!("{} ▾", b.account)).color(theme::TEXT);
+            let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
+            let text = RichText::new(format!("{} ▾", b.account)).color(ink);
             let chip = ui.add(egui::Button::new(text).truncate().min_size(vec2(0.0, h)));
             // Read by its account, not its arrow.
             chip.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, b.account));
