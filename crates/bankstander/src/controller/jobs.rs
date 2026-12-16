@@ -389,7 +389,7 @@ pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
 /// `osrs_sync::Versions::check`).
 pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<chrono::Utc>, ok: &osrs_sync::Versions) -> Result<Report, Refused> {
     let SyncOp::Copy { from, to } = op;
-    // Without root the steps say so themselves.
+    // Without root the steps refuse themselves (`NoRoot`).
     if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
         return Err(Refused::GameRunning);
     }
@@ -398,11 +398,8 @@ pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<
         return Ok(rep);
     }
     let src = PushSource::From(from.clone());
-    let pushed = if from.place == Place::Pc { osrs_sync::push_pc(fs, l, &src, &to, at, ok) } else { osrs_sync::push(fs, l, &src, &to, at, ok) }?;
-    rep.lines.extend(pushed.lines);
-    rep.failures += pushed.failures;
-    rep.prune_failures += pushed.prune_failures;
-    rep.record_failures += pushed.record_failures;
+    let pushed = if from.place == Place::Pc { osrs_sync::push_pc(fs, l, &src, &to, &FileKind::ALL, at, ok) } else { osrs_sync::push(fs, l, &src, &to, &FileKind::ALL, at, ok) }?;
+    rep.append(pushed);
     Ok(rep)
 }
 

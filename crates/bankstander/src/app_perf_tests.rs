@@ -27,7 +27,7 @@ fn perf_fs() -> (Arc<Counting<MemFs>>, Layout) {
             }
         }
     }
-    let rep = retention::apply(&fs, &l, retention::Keep::Last(10), &[]);
+    let rep = retention::apply(&fs, &l, retention::Keep::Last(10), &[]).unwrap();
     assert_eq!(rep.op_failures(), 0, "{rep:?}");
     (Arc::new(Counting::new(fs)), l)
 }

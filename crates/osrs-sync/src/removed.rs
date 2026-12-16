@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
-use crate::report::{why, Report, ReportLine, Subject, NO_ROOT};
+use crate::report::{why, Refused, Report, ReportLine, Subject};
 use crate::retention::{self, Backup, Keep, Scope};
 
 /// Where the removed keys are kept, or `None` when no sync folder is known (the desktop
@@ -89,18 +89,19 @@ pub fn set_removed(fs: &dyn Fs, l: &Layout, a: &AccountId, removed: bool) -> io:
 }
 
 /// Removes `a` from the app: adds it to `removed-accounts.txt` and nothing else (no file
-/// of its own is deleted). Without root access, or if the list can't be read or
-/// written, a failed line says so and nothing changes.
-pub fn remove(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Report {
-    let mut r = Report::default();
+/// of its own is deleted). If the list can't be read or written, a failed line says so
+/// and nothing changes. Refused without root (`NoRoot`).
+pub fn remove(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Report, Refused> {
     if !fs.root_ok() {
-        r.fail(NO_ROOT.into());
-    } else if let Err(e) = set_removed(fs, l, a, true) {
+        return Err(Refused::NoRoot);
+    }
+    let mut r = Report::default();
+    if let Err(e) = set_removed(fs, l, a, true) {
         r.fail(unwritten(&e));
     } else {
         r.lines.push(ReportLine::about(true, Subject::Removed { account: a.clone() }, &l.sync_dir));
     }
-    r
+    Ok(r)
 }
 
 /// What bringing back a removed account came to.
@@ -124,17 +125,16 @@ pub enum BringBack {
 /// `None`), the account's backups are checked first: if the setting would delete some,
 /// it [`BringBack::Ask`]s, and a check that fails leaves `a` removed too. Confirmed, it
 /// deletes only those of `confirmed` (what the confirm showed) that the setting still
-/// deletes now. Without root access a failed line says so and nothing changes.
-pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[PathBuf]>) -> BringBack {
+/// deletes now. Refused without root (`NoRoot`), with nothing changed.
+pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[PathBuf]>) -> Result<BringBack, Refused> {
     let mut r = Report::default();
     let still_removed = |why: String| {
         let mut r = Report::default();
         r.fail_about(Subject::StillRemoved { account: a.clone(), why }, &l.sync_dir);
-        BringBack::Done(r)
+        Ok(BringBack::Done(r))
     };
     if !fs.root_ok() {
-        r.fail(NO_ROOT.into());
-        return BringBack::Done(r);
+        return Err(Refused::NoRoot);
     }
     let keep = match retention::try_read(fs, l) {
         Ok(keep) => keep,
@@ -143,17 +143,17 @@ pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[Pa
     if confirmed.is_none() {
         match retention::preview_in(fs, l, keep, Scope::Account(a)) {
             Ok(doomed) if doomed.is_empty() => {}
-            Ok(doomed) => return BringBack::Ask { keep, doomed },
+            Ok(doomed) => return Ok(BringBack::Ask { keep, doomed }),
             Err(e) => return still_removed(e),
         }
     }
     if let Err(e) = set_removed(fs, l, a, false) {
         r.fail(unwritten(&e));
-        return BringBack::Done(r);
+        return Ok(BringBack::Done(r));
     }
     r.lines.push(ReportLine::about(true, Subject::BroughtBack { account: a.clone() }, &l.sync_dir));
     retention::delete_listed(fs, l, keep, Scope::Account(a), confirmed.unwrap_or_default(), &mut r);
-    BringBack::Done(r)
+    Ok(BringBack::Done(r))
 }
 
 /// The line for a removed list that couldn't be read: "Could not read
@@ -291,8 +291,8 @@ mod tests {
         r.lines.iter().map(|x| x.subject.as_ref().map_or(x.text.clone(), |s| s.text(&l.sync_dir, &|_| "X".into()))).collect()
     }
 
-    fn done(b: BringBack) -> Report {
-        match b {
+    fn done(b: Result<BringBack, Refused>) -> Report {
+        match b.unwrap() {
             BringBack::Done(r) => r,
             BringBack::Ask { doomed, .. } => panic!("asked about {doomed:?}"),
         }
@@ -317,30 +317,27 @@ mod tests {
         let l = layout();
         let own = seed(&fs, &l, &b(), 9);
         put_setting(&fs, &l, "last 5\n");
-        let r = remove(&fs, &l, &b());
+        let r = remove(&fs, &l, &b()).unwrap();
         assert_eq!(shown(&r, &l), ["X is removed. Nothing was deleted."]);
         assert_eq!(r.failures, 0);
         assert_eq!(read(&fs, &l), BTreeSet::from([b()]));
         assert_eq!(kept(&fs, &own), 9);
         // A list that can't be written: a failed line, nothing removed.
         fs.fail_writes_under(&norm(&l.sync_dir));
-        let r = remove(&fs, &l, &a());
+        let r = remove(&fs, &l, &a()).unwrap();
         assert_eq!(r.failures, 1);
         assert!(shown(&r, &l)[0].starts_with("Could not write removed-accounts.txt: "), "{:?}", shown(&r, &l));
         assert_eq!(read(&fs, &l), BTreeSet::from([b()]));
     }
 
-    /// Without root, Remove and Bring back write nothing and say so in a failed line.
+    /// Without root, Remove and Bring back write nothing and are refused (`NoRoot`).
     #[test]
-    fn no_root_is_a_failed_line() {
+    fn no_root_is_refused() {
         let (fs, l, own, _) = removed_with_backups();
         fs.set_root(false);
-        let r = remove(&fs, &l, &a());
-        assert_eq!((shown(&r, &l), r.failures), (vec![crate::NO_ROOT.to_string()], 1));
-        let r = done(bring_back(&fs, &l, &b(), None));
-        assert_eq!((shown(&r, &l), r.failures), (vec![crate::NO_ROOT.to_string()], 1));
-        let r = done(bring_back(&fs, &l, &b(), Some(&own)));
-        assert_eq!((shown(&r, &l), r.failures), (vec![crate::NO_ROOT.to_string()], 1));
+        assert_eq!(remove(&fs, &l, &a()), Err(Refused::NoRoot));
+        assert!(matches!(bring_back(&fs, &l, &b(), None), Err(Refused::NoRoot)));
+        assert!(matches!(bring_back(&fs, &l, &b(), Some(&own)), Err(Refused::NoRoot)));
         fs.set_root(true);
         assert_eq!(read(&fs, &l), BTreeSet::from([b()]));
         assert_eq!(kept(&fs, &own), 9);
@@ -385,7 +382,7 @@ mod tests {
     #[test]
     fn the_confirm_deletes_only_what_it_showed() {
         let (fs, l, own, other) = removed_with_backups();
-        let BringBack::Ask { keep, doomed } = bring_back(&fs, &l, &b(), None) else { panic!("no ask") };
+        let Ok(BringBack::Ask { keep, doomed }) = bring_back(&fs, &l, &b(), None) else { panic!("no ask") };
         assert_eq!(keep, Keep::Last(5));
         let mut asked: Vec<PathBuf> = doomed.into_iter().map(|d| d.path).collect();
         asked.sort();

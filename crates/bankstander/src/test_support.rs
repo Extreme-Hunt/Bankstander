@@ -26,9 +26,7 @@ pub fn session_with(files: &[(FileKind, &[u8])]) -> Session {
 pub fn pull_every(fs: &dyn Fs, l: &Layout, at: chrono::DateTime<chrono::Utc>) -> Report {
     let mut rep = Report::default();
     for a in osrs_sync::discover(fs, l).accounts.into_iter().filter(|a| a.place.is_phone()) {
-        let r = osrs_sync::pull_account(fs, l, &a, at).expect("a discovered account");
-        rep.lines.extend(r.lines);
-        rep.failures += r.failures;
+        rep.append(osrs_sync::pull_account(fs, l, &a, at).expect("a discovered account"));
     }
     rep
 }

@@ -257,8 +257,9 @@ pub fn list_backups_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Vec
 
 /// The backups among `entries`, the listing of `dir`, in sets (see [`list_backups`]).
 fn grouped(dir: &Path, entries: Vec<crate::fs::Entry>) -> Vec<BackupSet> {
-    // Keyed by instant, round and whether the name is UTC: newest last.
-    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32, bool), Vec<(FileKind, PathBuf, u64)>> = Default::default();
+    // Each set's files, keyed by instant, round and whether the name is UTC: newest last.
+    type Files = Vec<(FileKind, PathBuf, u64)>;
+    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32, bool), Files> = Default::default();
     for e in entries {
         if e.kind != EntryKind::File {
             continue;

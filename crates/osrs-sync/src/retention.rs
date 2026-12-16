@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 use crate::fs::{Entry, EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
-use crate::report::{log_safe, why, Report, ReportLine, Subject};
+use crate::report::{log_safe, why, Refused, Report, ReportLine, Subject};
 
 /// The fewest backups "The last N" keeps.
 pub const MIN_KEEP: u32 = 5;
@@ -458,23 +458,23 @@ pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &
 
 /// Saves `keep` and then deletes the backups it no longer keeps, but only those in
 /// `shown` (what the confirm listed) that it still would delete now: never one the user
-/// wasn't shown. Nothing is deleted if the setting can't be saved.
-pub fn apply(fs: &dyn Fs, l: &Layout, keep: Keep, shown: &[PathBuf]) -> Report {
+/// wasn't shown. Nothing is deleted if the setting can't be saved. Refused without root
+/// (`NoRoot`).
+pub fn apply(fs: &dyn Fs, l: &Layout, keep: Keep, shown: &[PathBuf]) -> Result<Report, Refused> {
     let mut rep = Report::default();
     if !fs.root_ok() {
-        rep.fail(crate::report::NO_ROOT.into());
-        return rep;
+        return Err(Refused::NoRoot);
     }
     if let Err(e) = write(fs, l, keep) {
         rep.fail(format!("Could not save the setting: {}; nothing deleted", why(&e)));
-        return rep;
+        return Ok(rep);
     }
     rep.ok(match keep {
         Keep::Forever => "Keep backups: Forever".into(),
         Keep::Last(n) => format!("Keep backups: the last {n}"),
     });
     delete_listed(fs, l, keep, Scope::All, shown, &mut rep);
-    rep
+    Ok(rep)
 }
 
 #[cfg(test)]
@@ -719,7 +719,7 @@ mod tests {
         put_setting(&fs, &l, "last 5");
         let shown: Vec<PathBuf> = preview(&fs, &l, Keep::Last(5)).unwrap().into_iter().map(|b| b.path).collect();
         assert_eq!(shown, vec![swaps[0].path.clone()], "6 parsed files: only the oldest");
-        let rep = apply(&fs, &l, Keep::Last(5), &shown);
+        let rep = apply(&fs, &l, Keep::Last(5), &shown).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(fs.get(&norm(&swaps[0].path)).is_none());
         for o in &others {
@@ -747,7 +747,7 @@ mod tests {
         assert_eq!(doomed, vec![a_swaps[2].clone(), a_swaps[1].clone(), a_swaps[0].clone()], "removed account not counted");
         // Only two of them were shown.
         let shown = vec![a_swaps[2].path.clone(), a_swaps[1].path.clone()];
-        let rep = apply(&fs, &l, Keep::Last(5), &shown);
+        let rep = apply(&fs, &l, Keep::Last(5), &shown).unwrap();
         assert_eq!(read(&fs, &l), Keep::Last(5));
         assert!(fs.get(&norm(&a_swaps[0].path)).is_some(), "not shown: kept");
         assert!(fs.get(&norm(&a_swaps[1].path)).is_none() && fs.get(&norm(&a_swaps[2].path)).is_none());
@@ -758,13 +758,13 @@ mod tests {
         );
         // The setting can't be saved: nothing deleted.
         fs.fail_writes_under(&norm(&l.sync_dir.join(FILE)));
-        let rep = apply(&fs, &l, Keep::Last(6), &[a_swaps[0].path.clone()]);
+        let rep = apply(&fs, &l, Keep::Last(6), &[a_swaps[0].path.clone()]).unwrap();
         assert_eq!(rep.failures, 1);
         assert!(rep.lines[0].text.starts_with("Could not save the setting: "), "{:?}", rep.lines);
         assert!(fs.get(&norm(&a_swaps[0].path)).is_some());
         // Without root nothing is done.
         fs.set_root(false);
-        assert_eq!(apply(&fs, &l, Keep::Forever, &[]).lines[0].text, crate::report::NO_ROOT);
+        assert_eq!(apply(&fs, &l, Keep::Forever, &[]), Err(Refused::NoRoot));
     }
 
     /// A file that won't go is a failed line; the others still go.
@@ -879,7 +879,7 @@ mod tests {
         let fs = RootLike { fs: MemFs::new(), flaky: None };
         assert!(fs.list_dir(&l.backups_root()).is_err_and(|e| e.kind() != io::ErrorKind::NotFound), "as RootFs");
         assert_eq!(preview(&fs, &l, Keep::Last(5)), Ok(Vec::new()));
-        let rep = apply(&fs, &l, Keep::Last(5), &[]);
+        let rep = apply(&fs, &l, Keep::Last(5), &[]).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert_eq!(read(&fs, &l), Keep::Last(5));
         assert_eq!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&a())), Ok(Vec::new()));
@@ -899,7 +899,7 @@ mod tests {
         assert!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&c())).is_err(), "bring-back too");
         // The account checked fine still previews alone.
         assert_eq!(preview_in(&fs, &l, Keep::Last(5), Scope::Account(&a())).unwrap().len(), 3);
-        let rep = apply(&fs, &l, Keep::Last(5), &[a_swaps[0].path.clone()]);
+        let rep = apply(&fs, &l, Keep::Last(5), &[a_swaps[0].path.clone()]).unwrap();
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.ends_with("; no old backups deleted")), "{:?}", rep.lines);
         assert!(fs.fs.get(&norm(&a_swaps[0].path)).is_some(), "nothing deleted");
     }
@@ -926,7 +926,7 @@ mod tests {
         assert!(fs.total() <= 4, "{:?}", fs.calls());
         fs.reset();
         let shown: Vec<PathBuf> = doomed.iter().map(|b| b.path.clone()).collect();
-        let rep = apply(&fs, &l, Keep::Last(20), &shown);
+        let rep = apply(&fs, &l, Keep::Last(20), &shown).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert_eq!(fs.of("remove_file"), shown.len());
         // The setting (folder and file), the preview again, and the deletes.

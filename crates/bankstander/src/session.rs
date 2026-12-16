@@ -494,13 +494,20 @@ impl Session {
     /// never makes a reload. A file without edits that looks mid-write (cut short, say:
     /// the game or a restore is writing it) counts as unchanged too, so the next check
     /// reads it again once written; one with unsaved edits (see `dirty`) counts whatever
-    /// it holds, so Save asks before writing over it.
+    /// it holds, so Save asks before writing over it. A swap file whose only flaw is a
+    /// missing final newline (saved by Notepad) is mid-write only while the game runs:
+    /// the game is asked then, and only then (a failed check counts as running).
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
         let dirty = self.dirty();
+        let mut running = None;
+        let mut whole = |k: FileKind, now: &[u8]| {
+            osrs_sync::looks_damaged(k, now).is_none()
+                || (osrs_sync::looks_damaged_at_rest(k, now).is_none() && !*running.get_or_insert_with(|| fs.game_running().unwrap_or(true)))
+        };
         FileKind::ALL
             .into_iter()
             .filter(|&k| match read(fs, l, &self.source, k) {
-                Ok(Some(now)) => Some(&now) != self.original.get(&k) && (dirty.contains(&k) || osrs_sync::looks_damaged(k, &now).is_none()),
+                Ok(Some(now)) => Some(&now) != self.original.get(&k) && (dirty.contains(&k) || whole(k, &now)),
                 Ok(None) => self.original.contains_key(&k),
                 Err(_) => false,
             })
@@ -1030,7 +1037,7 @@ impl Session {
                 return Ok(rep);
             }
         };
-        let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now)? };
+        let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now, self.accepted.versions())? };
         for kind in FileKind::ALL {
             let name = kind.file_name();
             let text = if files.iter().any(|(k, _)| *k == kind) {
@@ -1100,11 +1107,12 @@ mod tests {
         (fs, l)
     }
 
-    /// A game file that looks mid-write (cut short) is not a change: nothing is reloaded
-    /// from it, and the next check reads it again.
+    /// A game file that looks mid-write (cut short) is not a change while the game may be
+    /// writing it: nothing is reloaded from it, and the next check reads it again.
     #[test]
     fn changed_on_disk_skips_a_file_that_looks_mid_write() {
         let (fs, l) = seeded(PREFS);
+        fs.set_running(true);
         let s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         let swaps = game_file(&l, FileKind::EntrySwaps);
         let cut = &SWAPS[..SWAPS.len() - 1];
@@ -1120,11 +1128,25 @@ mod tests {
         assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::EntrySwaps]);
     }
 
+    /// A swap file that only lacks its final newline (saved by Notepad) is whole once the
+    /// game is closed: it is a change, and reloads. One damaged otherwise never is.
+    #[test]
+    fn changed_on_disk_takes_a_file_without_a_final_newline_with_the_game_closed() {
+        let (fs, l) = seeded(PREFS);
+        let s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+        let mut notepad = SWAPS.to_vec();
+        notepad.extend_from_slice(b"Zz new,Drop,Use");
+        fs.put(&game_file(&l, FileKind::EntrySwaps), &notepad);
+        fs.put(&game_file(&l, FileKind::Preferences2), &PREFS[..PREFS.len() / 2]);
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::EntrySwaps]);
+    }
+
     /// A file with edits is another matter: any difference from what was read, mid-write
     /// or not, is a change (Save then asks before writing over it).
     #[test]
     fn changed_on_disk_counts_a_mid_write_file_that_has_edits() {
         let (fs, l) = seeded(PREFS);
+        fs.set_running(true);
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         edit_ground(&mut s, "Zz mine");
         fs.put(&game_file(&l, FileKind::Preferences2), &PREFS[..PREFS.len() / 2]);

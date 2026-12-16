@@ -253,15 +253,10 @@ impl Report {
 pub enum Refused {
     GameRunning,
     /// Root access (`su`) is missing, refused or failed: on the phone nothing can be
-    /// checked or written ([`NO_ROOT`]).
-    ///
-    /// Missing root is reported in two forms, not (yet) one:
-    /// - `Err(Refused::NoRoot)`: `save_profile` to a game folder, `restore_to_game`,
-    ///   `delete_plan`, `delete_account` and `copy_conflicts`;
-    /// - `Ok` with one failed [`NO_ROOT`] line: `pull_account`, `push`, `push_pc` and
-    ///   `retention::apply`, so Results shows the run under its own title.
-    ///
-    /// A caller that needs to know must check both.
+    /// checked or written ([`NO_ROOT`]). Every operation that needs root says so this one
+    /// way: `save_profile` to a game folder, `restore_to_game`, `delete_plan`,
+    /// `delete_account`, `copy_conflicts`, `pull_account`, `push`, `push_pc`,
+    /// `retention::apply`, `removed::remove` and `removed::bring_back`.
     NoRoot,
     NoPcClient,
     /// A push target that isn't a discovered account folder (its key).
@@ -289,7 +284,7 @@ impl fmt::Display for Refused {
     }
 }
 
-/// The failure line of a pull or push when `su` is missing, refused or fails.
+/// What [`Refused::NoRoot`] says.
 pub const NO_ROOT: &str = "No root access";
 
 /// `text` as a log gets it: each account key (`u0-<id>`, `u10-<id>`, `pc-<id>`) and each

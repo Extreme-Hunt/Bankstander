@@ -2111,7 +2111,7 @@ mod tests {
         });
         let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
         let save_one = job(&|fs| {
-            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"1\nedited\n".to_vec())], now).unwrap();
+            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[0].clone()), &[(FileKind::EntrySwaps, b"1\nedited\n".to_vec())], now, &crate::Versions::default()).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
         let mut p = osrs_formats::Prefs::parse(PREFS).unwrap();
@@ -2123,7 +2123,7 @@ mod tests {
                 (FileKind::EntrySwapsAlt, b"1\nedited alt\n".to_vec()),
                 (FileKind::Preferences2, edited_prefs.clone()),
             ];
-            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[1].clone()), &files, now + chrono::Duration::seconds(1)).unwrap();
+            let rep = crate::save_profile(fs, &l, &crate::SaveTarget::Game(accts[1].clone()), &files, now + chrono::Duration::seconds(1), &crate::Versions::default()).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
         let pull = job(&|fs| {

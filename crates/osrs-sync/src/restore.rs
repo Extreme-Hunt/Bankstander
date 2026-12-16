@@ -1,7 +1,7 @@
 use crate::backup::BackupSet;
 use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
-use crate::ops::{check_closed, looks_damaged, unusable_text, write_to_game, GameFile};
+use crate::ops::{check_closed, discovered_or_why, looks_damaged_at_rest, unusable_text, write_to_game, GameFile};
 use crate::versions::Versions;
 use crate::report::{shown, why, End, Refused, Report};
 use chrono::{DateTime, Utc};
@@ -36,9 +36,11 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// the copy mirrors only the kinds last written through it, so it is never pushed.
 ///
 /// Refused before anything is written while the game runs (or without root), for an
-/// account with no game folder (`UnknownAccount`: there is nothing to restore into), and
+/// account with no game folder (`UnknownAccount`: there is nothing to restore into; a
+/// failed line when its place couldn't be listed), and
 /// when `set` isn't `a`'s own backups (see `check_set`). Every backup in the set is read,
-/// and checked to look whole (see `ops::looks_damaged`), before anything is written: a failed
+/// and checked to look whole (see `ops::looks_damaged_at_rest`: nothing writes a backup,
+/// and the game is closed), before anything is written: a failed
 /// read or a damaged backup writes nothing. So does a backup, or a game file it would
 /// write over, in a version `ok` doesn't allow (see `Versions::check`); a backup in
 /// another version than its game file is restored (it is the account's own earlier
@@ -46,15 +48,16 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// old.
 pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
     check_closed(fs)?;
-    if !crate::accounts::discover(fs, l).accounts.contains(a) {
-        return Err(Refused::UnknownAccount(a.key()));
+    let mut rep = Report::default();
+    if let Err(why) = discovered_or_why(&crate::accounts::discover(fs, l), a, "restored")? {
+        rep.fail(why);
+        return Ok(rep);
     }
     check_set(l, a, set)?;
-    let mut rep = Report::default();
     let mut read = Vec::new();
     for (kind, src, _) in &set.files {
         match fs.read(src) {
-            Ok(d) => match looks_damaged(*kind, &d) {
+            Ok(d) => match looks_damaged_at_rest(*kind, &d) {
                 Some(how) => {
                     rep.fail(format!("{} looks damaged ({how}); nothing restored", shown(src)));
                     return Ok(rep);
@@ -78,7 +81,7 @@ pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, 
         for (kind, _, _) in &read {
             let game = base.join(kind.file_name());
             let Ok(d) = fs.read(&game) else { continue };
-            if looks_damaged(*kind, &d).is_some() {
+            if looks_damaged_at_rest(*kind, &d).is_some() {
                 continue;
             }
             if let Err(u) = ok.check(*kind, &d) {
@@ -88,7 +91,7 @@ pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, 
         }
     }
     let files: Vec<GameFile> = read.iter().map(|(k, src, d)| (*k, End::File(src.to_path_buf()), d.as_slice())).collect();
-    write_to_game(fs, l, a, &files, now, &mut rep)?;
+    write_to_game(fs, l, a, &files, now, crate::versions::VersionRule::MayChange, &mut rep)?;
     let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
     crate::retention::after_keeping(fs, l, &mut rep, &source);
     Ok(rep)
@@ -161,7 +164,7 @@ pub(crate) mod tests {
         let before = game(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
         let p = shown(&set.files.iter().find(|f| f.0 == k).unwrap().1);
-        assert_eq!(fail_texts(&rep), [format!("{p} is version 6, not accepted yet (open the account and choose Continue); nothing restored")]);
+        assert_eq!(fail_texts(&rep), [format!("{p} is version 6, not accepted for editing yet; nothing restored")]);
         assert_eq!(game(&fs), before, "nothing restored");
         // Accepted: restored over the game's version 5.
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &six).unwrap();
@@ -172,11 +175,43 @@ pub(crate) mod tests {
         let before = game(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::minutes(1), &Versions::default()).unwrap();
         let g = shown(&a().base(&l).unwrap().join(k.file_name()));
-        assert_eq!(fail_texts(&rep), [format!("The game's {g} is version 6, not accepted yet (open the account and choose Continue); nothing restored")]);
+        assert_eq!(fail_texts(&rep), [format!("The game's {g} is version 6, not accepted for editing yet; nothing restored")]);
         assert_eq!(game(&fs), before, "nothing restored");
         let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::minutes(1), &six).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
+    }
+
+    /// A restore may change a file's version: it writes the account's own earlier file
+    /// (here a version-1 swap file over the game's accepted version 2).
+    #[test]
+    fn restore_may_change_the_version() {
+        let k = FileKind::EntrySwaps;
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        fs.put(&game_file(&l, &a(), k), b"2\nBank,Withdraw-1\n");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let mut two = Versions::default();
+        two.insert(crate::Format::Swaps, "2");
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &two).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
+    }
+
+    /// A restore whose account listing failed says so: logging in is not the problem.
+    #[test]
+    fn restore_reports_a_failed_listing() {
+        let (fs, l) = seeded();
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let before = snapshot(&fs);
+        fs.fail_reads_under(&crate::accounts::tests::norm(&l.u0_users));
+        let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
+        let bad = fail_texts(&rep);
+        assert_eq!(bad.len(), 1, "{bad:#?}");
+        assert!(bad[0].starts_with("Could not read the accounts on") && bad[0].contains("nothing was restored") && !bad[0].contains("log in"), "{bad:#?}");
+        assert_eq!(snapshot(&fs), before);
     }
 
     #[test]

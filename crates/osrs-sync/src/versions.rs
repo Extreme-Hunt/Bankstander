@@ -89,6 +89,17 @@ pub struct Unusable {
     pub clean: bool,
 }
 
+/// What a write may do to a file's version (see `ops::write_to_game`).
+#[derive(Debug, Clone, Copy)]
+pub enum VersionRule<'a> {
+    /// Never change it: a file on disk that isn't damaged is written over only with bytes
+    /// of its own version, and only bytes these versions allow (see [`Versions::check`])
+    /// are written. Save and push.
+    Keep(&'a Versions),
+    /// The version may change: a restore writes the account's own earlier file.
+    MayChange,
+}
+
 /// The versions the user said to edit anyway ("Continue"), per format, beyond the ones
 /// Bankstander knows. None by default: then only known versions are used.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -123,6 +134,23 @@ impl Versions {
         }
         Err(Unusable { version, clean })
     }
+}
+
+/// Whether `rule` lets `new`, a `kind` file, be written over `disk` (`None`: missing).
+/// Under [`VersionRule::Keep`] it is refused when `disk` isn't damaged (see
+/// `ops::looks_damaged_at_rest`: a write runs with the game closed) and is in another
+/// version than `new`, or when `new` is in a version the answers don't allow. `Err` is
+/// the line's text, naming the file.
+pub(crate) fn version_guard(rule: VersionRule, kind: FileKind, disk: Option<&[u8]>, new: &[u8]) -> Result<(), String> {
+    let VersionRule::Keep(ok) = rule else { return Ok(()) };
+    let name = kind.file_name();
+    if let Some(disk) = disk.filter(|d| crate::ops::looks_damaged_at_rest(kind, d).is_none()) {
+        let (disk_v, new_v) = (version_of(kind, disk), version_of(kind, new));
+        if !same_version(&disk_v, &new_v) {
+            return Err(format!("{name} is version {disk_v} on disk and the edits are version {new_v}; it was not written over"));
+        }
+    }
+    ok.check(kind, new).map_err(|u| format!("{name} {}; it was not written", crate::ops::unusable_text(&u)))
 }
 
 #[cfg(test)]

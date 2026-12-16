@@ -265,7 +265,7 @@ fn a_copy_needs_the_version_accepted_whichever_account_is_open() {
     a.ctl.copy_for_test(&a.ws, main_account(), vec![alt.clone()]);
     wait_idle(&mut h);
     let refused = results(&h).into_iter().find(|t| t.contains("nothing copied")).expect("refused");
-    assert!(refused.contains("preferences2.dat is version 6, not accepted yet"), "{refused}");
+    assert!(refused.contains("preferences2.dat is version 6, not accepted for editing yet"), "{refused}");
     assert_eq!(alt_files(&fs), before, "nothing of Test Alt's written");
     // Accepted: Test Alt's version 5 file stays; its swaps are copied.
     open_game(&mut h, "Test Main · Personal");

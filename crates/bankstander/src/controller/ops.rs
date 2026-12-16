@@ -351,15 +351,16 @@ impl Controller {
         let title = format!("{verb} {name}");
         self.names_next = false;
         self.start(busy, move |fs| {
-            let run = |report: Report| Run { title, at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
+            let run = |result: Result<Report, Refused>| Run { title, at: stamp(), base: l.sync_dir.clone(), result: result.map_err(Refusal::from) };
             if remove {
-                let report = removed::remove(fs, &l, &a);
-                let now_removed = report.op_failures() == 0;
-                return Job::Removed(run(report), a, now_removed);
+                let result = removed::remove(fs, &l, &a);
+                let now_removed = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
+                return Job::Removed(run(result), a, now_removed);
             }
             match removed::bring_back(fs, &l, &a, confirmed.as_deref()) {
-                BringBack::Ask { keep, doomed } => Job::RetentionAsk { keep, doomed, back: Some(a) },
-                BringBack::Done(report) => Job::Removed(run(report), a, false),
+                Ok(BringBack::Ask { keep, doomed }) => Job::RetentionAsk { keep, doomed, back: Some(a) },
+                Ok(BringBack::Done(report)) => Job::Removed(run(Ok(report)), a, false),
+                Err(r) => Job::Removed(run(Err(r)), a, false),
             }
         });
     }
@@ -371,18 +372,17 @@ impl Controller {
         let Some(l) = self.known_layout() else { return false };
         self.names_next = false;
         self.start("Checking the backups…", move |fs| {
-            let run = |result: Report| Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result: Ok(result) }, None);
-            let mut rep = Report::default();
+            let run = |result: Result<Report, Refused>| Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result: result.map_err(Refusal::from) }, None);
             if !fs.root_ok() {
-                rep.fail(osrs_sync::NO_ROOT.into());
-                return run(rep);
+                return run(Err(Refused::NoRoot));
             }
             match retention::preview(fs, &l, keep) {
                 Ok(doomed) if doomed.is_empty() => run(retention::apply(fs, &l, keep, &[])),
                 Ok(doomed) => Job::RetentionAsk { keep, doomed, back: None },
                 Err(e) => {
+                    let mut rep = Report::default();
                     rep.fail(format!("{e}; the setting is not changed"));
-                    run(rep)
+                    run(Ok(rep))
                 }
             }
         });
@@ -394,7 +394,7 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         self.names_next = false;
         self.start("Deleting old backups…", move |fs| {
-            let result = Ok(retention::apply(fs, &l, keep, &shown));
+            let result = retention::apply(fs, &l, keep, &shown).map_err(Refusal::from);
             Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result }, None)
         });
     }
