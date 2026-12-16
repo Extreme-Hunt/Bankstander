@@ -808,6 +808,26 @@ fn hold_then_drag_chip_reorders() {
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
 }
 
+/// "Swaps: hold before dragging: Off": a swipe on a chip drags it at once; with the
+/// bank's set to Off instead, it still scrolls.
+#[test]
+fn swaps_hold_off_drags_chips_at_once() {
+    use crate::ui::widgets::DragHold;
+    let mut h = scrolling_swaps("swaps-hold-off-bank");
+    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::Off;
+    h.run_steps(2);
+    let before = swaps(&h);
+    let chips = line_rects(&h, BANKER).1;
+    finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
+    assert!(swaps(&h) == before, "the bank's setting leaves the chips alone");
+    let mut h = scrolling_swaps("swaps-hold-off");
+    h.state_mut().as_mut().unwrap().labels.swaps_drag_hold = DragHold::Off;
+    h.run_steps(2);
+    let chips = line_rects(&h, BANKER).1;
+    finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
+    assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"], "dragged at once");
+}
+
 /// Held for 0.8 s (past the menu's 0.5 s), then moved: the chip is still dragged, and
 /// no menu opens.
 #[test]

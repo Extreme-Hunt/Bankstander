@@ -133,6 +133,7 @@ impl BankView {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
                 let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
                 let resp = add_dialog::result_row(ui, &mut self.find_sprites, &row, widgets::drag_sense(ui, Sense::click_and_drag()));
+                let hold = crate::herb_labels::current(ui.ctx()).bank_drag_hold;
                 // A finger held long enough to arm a drag, then lifted in place, is no
                 // tap. (A mouse on a touch screen arms at once: its click still adds.)
                 let touch_press = resp.id.with("touch-press");
@@ -146,11 +147,13 @@ impl BankView {
                         }
                     });
                 }
-                if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
+                if widgets::drag_gesture_held(ui, &resp, hold) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::New(id), pos: resp.interact_pointer_pos() });
                 }
                 if resp.clicked() {
-                    let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| now - t >= theme::DRAG_HOLD);
+                    // With no hold ("Off") a tap in place is a tap.
+                    let wait = hold.secs();
+                    let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| wait > 0.0 && now - t >= wait);
                     if !held && !row.ticked {
                         op = Some(Op::AddItem(id));
                     }

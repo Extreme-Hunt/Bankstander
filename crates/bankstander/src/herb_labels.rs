@@ -71,13 +71,15 @@ pub struct LabelSettings {
     pub grimy: bool,
     pub plants: bool,
     pub length: LabelLength,
-    /// "Hold before dragging" (kept with the display settings; a file without it: Short).
-    pub drag_hold: DragHold,
+    /// "Bank: hold before dragging" (bank items and tags), and "Swaps: …" (the swap
+    /// chips). Kept with the display settings; a file without them: Short.
+    pub bank_drag_hold: DragHold,
+    pub swaps_drag_hold: DragHold,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, drag_hold: DragHold::Short }
+        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::Short, swaps_drag_hold: DragHold::Short }
     }
 }
 
@@ -229,12 +231,20 @@ pub fn save(dir: &Path, s: &LabelSettings) -> io::Result<()> {
 
 fn render(s: &LabelSettings) -> String {
     let length = if s.length == LabelLength::Short { "short" } else { "medium" };
-    let hold = match s.drag_hold {
+    let hold = |h: DragHold| match h {
         DragHold::Off => "off",
         DragHold::Short => "short",
         DragHold::Long => "long",
     };
-    format!("seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\ndrag_hold={hold}\n", s.seeds, s.herbs, s.grimy, s.plants)
+    format!(
+        "seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\nbank_drag_hold={}\nswaps_drag_hold={}\n",
+        s.seeds,
+        s.herbs,
+        s.grimy,
+        s.plants,
+        hold(s.bank_drag_hold),
+        hold(s.swaps_drag_hold)
+    )
 }
 
 fn parse(text: &str) -> Option<LabelSettings> {
@@ -255,18 +265,23 @@ fn parse(text: &str) -> Option<LabelSettings> {
                     _ => return None,
                 }
             }
-            "drag_hold" => {
-                s.drag_hold = match v.trim() {
+            "bank_drag_hold" | "swaps_drag_hold" => {
+                let h = match v.trim() {
                     "off" => DragHold::Off,
                     "short" => DragHold::Short,
                     "long" => DragHold::Long,
                     _ => return None,
+                };
+                if k.trim() == "bank_drag_hold" {
+                    s.bank_drag_hold = h;
+                } else {
+                    s.swaps_drag_hold = h;
                 }
             }
             _ => return None,
         }
         // Keys added later may be missing from an older file.
-        if !matches!(k.trim(), "plants" | "drag_hold") {
+        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold") {
             seen += 1;
         }
     }
@@ -350,15 +365,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bankstander-herb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(load(&dir), LabelSettings::default(), "missing");
-        for drag_hold in [DragHold::Off, DragHold::Short, DragHold::Long] {
-            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, drag_hold };
+        let holds = [DragHold::Off, DragHold::Short, DragHold::Long];
+        for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
+            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold };
             save(&dir, &s).unwrap();
-            assert_eq!(load(&dir), s);
+            assert_eq!(load(&dir), s, "each kept on its own");
         }
-        // A file from before "Hold before dragging": its own values, and Short.
+        // A file from before the hold settings: its own values, and both Short.
         std::fs::write(dir.join("display.txt"), "seeds=false\nherbs=true\ngrimy=true\nplants=true\nlength=medium\n").unwrap();
         let old = load(&dir);
-        assert_eq!((old.seeds, old.length, old.drag_hold), (false, LabelLength::Medium, DragHold::Short));
+        assert_eq!((old.seeds, old.length, old.bank_drag_hold, old.swaps_drag_hold), (false, LabelLength::Medium, DragHold::Short, DragHold::Short));
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["display.txt"], "no temporary file is left");
         std::fs::write(dir.join("display.txt"), "seeds=maybe\n").unwrap();

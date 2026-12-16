@@ -330,6 +330,24 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
     });
 }
 
+/// "{which}: hold before dragging": Off, Short (the default) or Long, a help line, and a
+/// "Reset to default" (disabled at the default) read out with the setting's name.
+fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold) {
+    let title = format!("{which}: hold before dragging");
+    ui.add_space(theme::SPACE_S);
+    ui.label(RichText::new(&title).color(theme::TEXT));
+    widgets::muted(ui, help);
+    let holds = [(DragHold::Off, "Off"), (DragHold::Short, "Short (0.25 s)"), (DragHold::Long, "Long (0.5 s)")];
+    widgets::segmented_named(ui, hold, &holds, |l| format!("{which}: {l}"));
+    if *hold == DragHold::Off {
+        widgets::muted(ui, "Off: swipes on items move them; scroll with the scrollbar");
+    }
+    let reset = ui.add_enabled(*hold != DragHold::default(), |ui: &mut egui::Ui| widgets::button_named(ui, "Reset to default", &format!("Reset {title} to default")));
+    if reset.clicked() {
+        *hold = DragHold::default();
+    }
+}
+
 /// "Display": the herb labels on item slots.
 fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
@@ -341,14 +359,8 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) 
             widgets::checkbox(ui, &mut s.grimy, "Grimy herbs");
             widgets::checkbox(ui, &mut s.plants, "Tree seedlings and saplings");
             widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
-            ui.add_space(theme::SPACE_S);
-            ui.label(RichText::new("Hold before dragging").color(theme::TEXT));
-            widgets::muted(ui, "How long to hold an item, tag or swap option still before moving it drags it.");
-            let holds = [(DragHold::Off, "Off"), (DragHold::Short, "Short (0.25 s)"), (DragHold::Long, "Long (0.5 s)")];
-            widgets::segmented(ui, &mut s.drag_hold, &holds);
-            if s.drag_hold == DragHold::Off {
-                widgets::muted(ui, "Off: swipes on items move them; scroll with the scrollbar");
-            }
+            hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
+            hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
             if s != labels {
                 out.labels = Some(s);
             }

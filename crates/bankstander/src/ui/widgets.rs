@@ -976,6 +976,11 @@ fn segment_rows(widths: &[f32], room: f32) -> Vec<std::ops::Range<usize>> {
 /// a narrow screen the padding shrinks first; if they still don't fit they wrap onto
 /// more rows, each stretched to the same width.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    segmented_named(ui, value, options, str::to_owned)
+}
+
+/// [`segmented`] whose segments are read out as `name(label)`.
+pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -1007,7 +1012,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     let mut rings = Vec::with_capacity(cells.len());
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
-        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, options[i].1));
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
         if resp.clicked() && *value != *v {
             *value = *v;
             changed = true;
@@ -1735,11 +1740,11 @@ impl DragHold {
     }
 }
 
-/// The scroll bars for the "Hold before dragging" setting in use: with "Off" on a touch
-/// screen a swipe on an item drags it, so the bars are shown at rest and a finger wide
-/// (dragging one scrolls); otherwise egui's own floating ones.
-pub fn touch_scroll_bars(ctx: &egui::Context) {
-    let scroll = if touch_screen(ctx) && crate::herb_labels::current(ctx).drag_hold == DragHold::Off {
+/// The scroll bars for `hold`, the screen's "hold before dragging" setting: with "Off" on
+/// a touch screen a swipe on an item drags it, so the bars are shown at rest and a finger
+/// wide (dragging one scrolls); otherwise egui's own floating ones.
+pub fn touch_scroll_bars(ctx: &egui::Context, hold: DragHold) {
+    let scroll = if touch_screen(ctx) && hold == DragHold::Off {
         egui::style::ScrollStyle { bar_width: 16.0, handle_min_length: 32.0, floating_allocated_width: 8.0, ..egui::style::ScrollStyle::thin() }
     } else {
         egui::style::ScrollStyle::default()
@@ -1756,15 +1761,21 @@ pub fn escape_cancels_drag(ctx: &egui::Context, dragging: bool) -> bool {
     dragging && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
+/// [`drag_gesture_held`] with the default hold ([`theme::DRAG_HOLD`]): for what no
+/// setting covers (the editor's ≡ handles).
+pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
+    drag_gesture_held(ui, resp, DragHold::Short)
+}
+
 /// The one drag gesture for everything that can be dragged (sensed with [`drag_sense`]).
 /// With a mouse it is egui's own drag. On a touch screen a press must be held still for
-/// the "Hold before dragging" time ([`DragHold`], 0.25 s unless set) first: then it is `Armed` (taking the drag from the scroll area)
+/// `hold` (the screen's "hold before dragging" setting) first: then it is `Armed` (taking the drag from the scroll area)
 /// and the first move beyond the touch slop starts the drag. A move before that leaves
 /// the touch to the scroll area. Armed, it stays armed until the release: a
 /// [`choose_option_on_release`] menu opens only then, if it never moved. (A
 /// [`choose_option`] menu opening while held, at [`theme::LONG_PRESS`], disarms it.)
 /// Call it after the widget's menu.
-pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
+pub fn drag_gesture_held(ui: &Ui, resp: &Response, hold_for: DragHold) -> DragGesture {
     let ctx = ui.ctx();
     if !touch_screen(ctx) {
         // A drag after a right-click opened the menu is no drag.
@@ -1819,7 +1830,7 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
         Hold::Waiting if moved => (Hold::Off, DragGesture::None),
         Hold::Waiting => {
             // A mouse on a touch screen needs no hold.
-            let wait = if touch { crate::herb_labels::current(ctx).drag_hold.secs() } else { 0.0 };
+            let wait = if touch { hold_for.secs() } else { 0.0 };
             if !primary {
                 // Only the primary button drags (a hybrid device's secondary press is a menu's).
                 (Hold::Off, DragGesture::None)
@@ -2435,7 +2446,7 @@ mod tests {
             let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
             *id = r.id;
             let picked = menu(&r, entries);
-            let gesture = drag_gesture(ui, &r);
+            let gesture = drag_gesture_held(ui, &r, test_hold(ui.ctx()));
             let tapped = tapped(&r);
             seen.push(DragSeen { gesture, tapped, picked, open: menu_open(&r) });
         }
@@ -2450,7 +2461,7 @@ mod tests {
             let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
             *id = r.id;
             choose_option_on_release(&r, entries);
-            seen.push(drag_gesture(ui, &r));
+            seen.push(drag_gesture_held(ui, &r, test_hold(ui.ctx())));
         }
     }
 
@@ -2461,9 +2472,14 @@ mod tests {
         touch_sequence_with(DragHold::Short, menu, hold, moves)
     }
 
-    /// Makes `hold` the "Hold before dragging" setting of `h`'s context.
+    /// Makes `hold` the hold the test squares of `h`'s context drag with.
     fn set_hold(h: &Harness, hold: DragHold) {
-        crate::herb_labels::install(&h.ctx, crate::herb_labels::LabelSettings { drag_hold: hold, ..Default::default() });
+        h.ctx.data_mut(|d| d.insert_temp(egui::Id::new("test-hold"), hold));
+    }
+
+    /// The hold [`set_hold`] gave (Short unless set).
+    fn test_hold(ctx: &egui::Context) -> DragHold {
+        ctx.data(|d| d.get_temp(egui::Id::new("test-hold"))).unwrap_or_default()
     }
 
     /// [`touch_sequence`] with "Hold before dragging" set to `setting`.
@@ -2531,7 +2547,7 @@ mod tests {
             ui.add_space(40.0);
             let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
             *id = r.id;
-            seen.push(drag_gesture(ui, &r));
+            seen.push(drag_gesture_held(ui, &r, test_hold(ui.ctx())));
         }
     }
 
@@ -2606,11 +2622,11 @@ mod tests {
         let offset = Cell::new(0.0);
         let frame = |ui: &mut Ui| {
             ui.ctx().set_os(egui::os::OperatingSystem::Android);
-            touch_scroll_bars(ui.ctx());
+            touch_scroll_bars(ui.ctx(), test_hold(ui.ctx()));
             let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for _ in 0..40 {
                     let (_, r) = ui.allocate_exact_size(vec2(300.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
-                    drag_gesture(ui, &r);
+                    drag_gesture_held(ui, &r, test_hold(ui.ctx()));
                 }
             });
             offset.set(out.state.offset.y);
@@ -2729,7 +2745,7 @@ mod tests {
             id.set(r.id);
             choose_option_on_release(&r, entries);
             let r = tooltip(r, "Left-click", "A left-click picks this option.");
-            drag_gesture(ui, &r);
+            drag_gesture_held(ui, &r, test_hold(ui.ctx()));
         };
         let shown = |h: &Harness| h.shapes.iter().any(|cs| matches!(&cs.shape, Shape::Text(t) if t.galley.text() == "Left-click"));
         h.run(vec![], 0.1, frame);
@@ -2762,7 +2778,7 @@ mod tests {
             let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
             id.set(r.id);
             let picked = choose_option_on_release(&r, entries);
-            let gesture = drag_gesture(ui, &r);
+            let gesture = drag_gesture_held(ui, &r, test_hold(ui.ctx()));
             seen.borrow_mut().push(DragSeen { gesture, tapped: tapped(&r), picked, open: menu_open(&r) });
         };
         h.run(vec![], 0.1, frame);

@@ -1453,7 +1453,7 @@ impl LineEditor {
                     ChipKind::Deprioritised => widgets::tooltip(resp, "Deprioritised", "Listed after the other options."),
                     ChipKind::Normal | ChipKind::Add => resp,
                 };
-                let g = widgets::drag_gesture(ui, &resp);
+                let g = widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).swaps_drag_hold);
                 if g == DragGesture::Started {
                     self.drag = Some(Dragging { line: i, opt: o, pos: resp.interact_pointer_pos() });
                 }

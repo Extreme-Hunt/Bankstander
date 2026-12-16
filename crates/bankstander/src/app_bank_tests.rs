@@ -514,27 +514,70 @@ fn display_switches_save_and_apply() {
     assert_eq!(crate::herb_labels::load(&dir).length, crate::herb_labels::LabelLength::Medium);
 }
 
-/// "Hold before dragging": Short at first; each choice is saved, put in use for the
-/// drags, and Off says how to scroll.
+/// "Bank: hold before dragging" and "Swaps: hold before dragging": Short at first, each
+/// saved and put in use on its own; Off says how to scroll; "Reset to default" (disabled
+/// at the default) puts one back to Short.
 #[test]
-fn drag_hold_setting_saves_and_applies() {
+fn drag_hold_settings_save_apply_and_reset() {
     use crate::ui::widgets::DragHold;
     let mut h = bank_harness("bank-drag-hold", vec2(1000.0, 1800.0));
     wait_sync_idle(&mut h);
     to_settings(&mut h);
     let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    assert_eq!(crate::herb_labels::current(&h.ctx).drag_hold, DragHold::Short);
-    assert!(h.query_by_label("Hold before dragging").is_some());
+    let holds = |h: &AppHarness| (app(h).labels.bank_drag_hold, app(h).labels.swaps_drag_hold);
+    let saved = |dir: &std::path::Path| {
+        let s = crate::herb_labels::load(dir);
+        (s.bank_drag_hold, s.swaps_drag_hold)
+    };
+    assert_eq!(holds(&h), (DragHold::Short, DragHold::Short));
+    for which in ["Bank", "Swaps"] {
+        assert!(h.query_by_label(&format!("{which}: hold before dragging")).is_some(), "{which}");
+        let name = format!("Reset {which}: hold before dragging to default");
+        assert!(h.get_by_role_and_label(Role::Button, &name).accesskit_node().is_disabled(), "{which}: at the default");
+    }
     let help = "Off: swipes on items move them; scroll with the scrollbar";
     assert!(h.query_by_label(help).is_none(), "the help shows with Off");
-    for (label, want) in [("Off", DragHold::Off), ("Long (0.5 s)", DragHold::Long), ("Short (0.25 s)", DragHold::Short), ("Off", DragHold::Off)] {
-        tap_on(&mut h, label, PointerButton::Primary);
-        h.run_steps(2);
-        assert_eq!(app(&h).labels.drag_hold, want, "{label}");
-        assert_eq!(crate::herb_labels::load(&dir).drag_hold, want, "{label}: saved");
-        assert_eq!(crate::herb_labels::current(&h.ctx).drag_hold, want, "{label}: in use");
-    }
-    assert!(h.query_by_label(help).is_some());
+    tap_on(&mut h, "Bank: Off", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(holds(&h), (DragHold::Off, DragHold::Short), "the bank's alone");
+    assert_eq!(saved(&dir), (DragHold::Off, DragHold::Short), "saved");
+    assert_eq!(h.query_all_by_label(help).count(), 1);
+    tap_on(&mut h, "Swaps: Long (0.5 s)", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(holds(&h), (DragHold::Off, DragHold::Long), "the swaps' alone");
+    assert_eq!(saved(&dir), (DragHold::Off, DragHold::Long));
+    tap_on(&mut h, "Reset Bank: hold before dragging to default", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(holds(&h), (DragHold::Short, DragHold::Long), "reset the bank's only");
+    assert_eq!(saved(&dir), (DragHold::Short, DragHold::Long));
+    assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging to default").accesskit_node().is_disabled());
+    assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging to default").accesskit_node().is_disabled());
+}
+
+/// "Bank: hold before dragging: Off": a swipe on an item drags it at once; the swaps
+/// chips still wait for their own (Short) hold.
+#[test]
+fn bank_hold_off_drags_items_at_once_and_leaves_swaps_alone() {
+    use crate::ui::widgets::DragHold;
+    let mut h = scrolling_bank("bank-hold-off");
+    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::Off;
+    h.run_steps(2);
+    let target = bank(&h).state().unwrap().first_free_cell();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    finger_drag(&mut h, from, to, 0);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1), "dragged at once");
+    assert_eq!(crate::herb_labels::current(&h.ctx).swaps_drag_hold, DragHold::Short);
+}
+
+#[test]
+fn bank_hold_short_swipe_on_an_item_scrolls() {
+    let mut h = scrolling_bank("bank-hold-short-swipe");
+    let before = tags(&h);
+    let from = bank(&h).cell_center_for_test(0, 2);
+    finger_drag(&mut h, from, from - vec2(0.0, 120.0), 0);
+    assert!(tags(&h) == before, "nothing moved");
 }
 
 #[test]
