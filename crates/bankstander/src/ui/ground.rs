@@ -117,10 +117,11 @@ impl GroundView {
             });
         });
         let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_S as i8, bottom: 0 };
-        // Columns of names on the desktop; one readable column below.
+        // Columns of names on the desktop; one readable column below. The list scrolls
+        // from the window's edge (its scroll bar there), the names in that column.
         let cols = columns(room);
         let max_w = if cols > 1 { f32::INFINITY } else { READABLE_W };
-        layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
+        let shown = layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
             let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
@@ -142,7 +143,11 @@ impl GroundView {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
                 ui.label(RichText::new(text).color(theme::MUTED));
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), shown.len().div_ceil(cols), |ui, range| {
+            shown
+        }).inner);
+        let sides = Margin { top: 0, ..margin };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), shown.len().div_ceil(cols), |ui, range| {
+            layout::readable(ui, max_w, |ui| Frame::new().inner_margin(sides).show(ui, |ui| {
                 for r in range {
                     let cells = &shown[r * cols..shown.len().min((r + 1) * cols)];
                     if cols == 1 {
@@ -161,8 +166,8 @@ impl GroundView {
                         }
                     });
                 }
-            });
-        }));
+            }));
+        });
         if let Some(o) = self.add_dialog(ui.ctx(), hidden, db, icons) {
             op = Some(o);
         }

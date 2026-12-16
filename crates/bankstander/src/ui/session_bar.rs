@@ -177,17 +177,19 @@ pub(crate) struct Toast {
     pub actions: Vec<(&'static str, ToastAction)>,
     /// How long an `Ok` toast stays, in seconds; it fades out over the last [`FADE`].
     pub lasts: f32,
+    /// Its own Area's, given by [`Toasts::push`] (0 until then).
+    id: u64,
 }
 
 impl Toast {
     /// A toast of [`SHOWN_FOR`].
     pub(crate) fn new(text: String, kind: ToastKind, actions: Vec<(&'static str, ToastAction)>) -> Toast {
-        Toast { text, kind, actions, lasts: SHOWN_FOR }
+        Toast { text, kind, actions, lasts: SHOWN_FOR, id: 0 }
     }
 
     /// `text` and an Undo button doing `undo`, for [`UNDO_FOR`].
     pub(crate) fn undoable(text: String, undo: ToastAction) -> Toast {
-        Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR }
+        Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR, id: 0 }
     }
 
     /// The snackbar of a remove or reorder in the open session of `source`, which made it
@@ -198,6 +200,11 @@ impl Toast {
 
     fn is_snack(&self) -> bool {
         self.actions.iter().any(|(_, a)| matches!(a, ToastAction::Undo(..)))
+    }
+
+    /// Its Area: each toast has its own, so its size is its own and stays put.
+    fn area(&self) -> Id {
+        Id::new(("toast", self.id))
     }
 }
 
@@ -221,13 +228,17 @@ pub(crate) struct Toasts {
     shown: Vec<Shown>,
     /// The time of the last frame [`Toasts::ui`] ran in.
     last: Option<f64>,
+    /// The last toast id given.
+    ids: u64,
 }
 
 impl Toasts {
     /// Shows `t`; a snack replaces an older one still showing (its Undo would undo the
     /// newer edit).
-    pub(crate) fn push(&mut self, t: Toast) {
+    pub(crate) fn push(&mut self, mut t: Toast) {
         debug_assert!(t.actions.len() <= 2, "a toast has at most two actions");
+        self.ids += 1;
+        t.id = self.ids;
         if t.is_snack() {
             self.shown.retain(|s| !s.toast.is_snack());
         }
@@ -274,59 +285,68 @@ impl Toasts {
         let safe = widgets::safe_rect(ctx);
         let width = widgets::dialog_panel_width(safe.width());
         let mut pressed: Option<(usize, Option<ToastAction>)> = None;
-        egui::Area::new(Id::new("toasts"))
-            .order(egui::Order::Foreground)
-            .pivot(Align2::CENTER_BOTTOM)
-            // A gap above the navigation, action bar or job strip, whichever is highest.
-            .fixed_pos(pos2(safe.center().x, widgets::bottom_chrome(ctx) - theme::SPACE_S))
-            .show(ctx, |ui| {
-                ui.set_width(width);
-                for (i, s) in self.shown.iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(theme::SPACE_S);
-                    }
-                    let t = &s.toast;
-                    let opacity = match t.kind {
-                        ToastKind::Ok => ((lasts(s) - age(s)) / FADE).clamp(0.0, 1.0) as f32,
-                        ToastKind::Failed => 1.0,
-                    };
-                    let edge = match t.kind {
-                        ToastKind::Ok => theme::SUCCESS,
-                        ToastKind::Failed => theme::DANGER,
-                    };
-                    ui.scope(|ui| {
-                        ui.multiply_opacity(opacity);
-                        Frame::new()
-                            .fill(theme::PANEL)
-                            .stroke(Stroke::new(1.0, edge))
-                            .corner_radius(theme::RADIUS)
-                            .inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
-                            .shadow(ctx.global_style().visuals.window_shadow)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
-                                ui.horizontal_wrapped(|ui| {
-                                    for (name, action) in &t.actions {
-                                        // Undo is read out with what it undoes, apart from the bar's.
-                                        let named = match *name {
-                                            "Undo" => format!("Undo {}", t.text),
-                                            _ => name.to_string(),
-                                        };
-                                        if widgets::button_named(ui, name, &named).clicked() {
-                                            pressed = Some((i, Some(action.clone())));
-                                        }
+        // Stacked from the bottom, newest first: a gap above the navigation, action bar or
+        // job strip, whichever is highest. Each toast is placed by the heights of the newer
+        // ones, as each last measured itself, so one going above moves none below it. A
+        // toast not measured yet (its first frame, drawn unseen) takes no room.
+        let mut bottom = widgets::bottom_chrome(ctx) - theme::SPACE_S;
+        for (i, s) in self.shown.iter().enumerate().rev() {
+            let t = &s.toast;
+            let opacity = match t.kind {
+                ToastKind::Ok => ((lasts(s) - age(s)) / FADE).clamp(0.0, 1.0) as f32,
+                ToastKind::Failed => 1.0,
+            };
+            let edge = match t.kind {
+                ToastKind::Ok => theme::SUCCESS,
+                ToastKind::Failed => theme::DANGER,
+            };
+            let measured = ctx.memory(|m| m.area_rect(t.area()));
+            egui::Area::new(t.area())
+                .order(egui::Order::Foreground)
+                .pivot(Align2::CENTER_BOTTOM)
+                .fixed_pos(pos2(safe.center().x, bottom))
+                .show(ctx, |ui| {
+                    ui.set_width(width);
+                    ui.multiply_opacity(opacity);
+                    Frame::new()
+                        .fill(theme::PANEL)
+                        .stroke(Stroke::new(1.0, edge))
+                        .corner_radius(theme::RADIUS)
+                        .inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
+                        .shadow(ctx.global_style().visuals.window_shadow)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
+                            ui.horizontal_wrapped(|ui| {
+                                for (name, action) in &t.actions {
+                                    // Undo is read out with what it undoes, apart from the bar's.
+                                    let named = match *name {
+                                        "Undo" => format!("Undo {}", t.text),
+                                        _ => name.to_string(),
+                                    };
+                                    if widgets::button_named(ui, name, &named).clicked() {
+                                        pressed = Some((i, Some(action.clone())));
                                     }
-                                    if t.kind == ToastKind::Failed && widgets::button_named(ui, "×", "Dismiss").clicked() {
-                                        pressed = Some((i, None));
-                                    }
-                                });
+                                }
+                                if t.kind == ToastKind::Failed && widgets::button_named(ui, "×", "Dismiss").clicked() {
+                                    pressed = Some((i, None));
+                                }
                             });
-                    });
-                }
-            });
+                        });
+                });
+            if let Some(r) = measured {
+                bottom -= r.height() + theme::SPACE_S;
+            }
+        }
         let (i, action) = pressed?;
         self.shown.remove(i);
         action
+    }
+
+    /// The Areas of the toasts shown, oldest first.
+    #[cfg(test)]
+    pub(crate) fn area_ids_for_test(&self) -> Vec<Id> {
+        self.shown.iter().map(|s| s.toast.area()).collect()
     }
 }
 
@@ -387,7 +407,8 @@ mod tests {
                 t.ui(ui.ctx());
             });
             // Drawn this frame (the frame just ended is now the "last").
-            ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, Id::new("toasts"))))
+            let ids = t.area_ids_for_test();
+            !ids.is_empty() && ids.iter().all(|&id| ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))))
         };
         t.push(toast("Saved", ToastKind::Ok));
         assert!(frame(&mut t, 0.0, false), "shown");
@@ -405,6 +426,52 @@ mod tests {
         assert_eq!(texts(&t), ["Pushed under it"], "the second's 4 s began when it was first drawn");
         frame(&mut t, 17.1, false);
         assert!(texts(&t).is_empty());
+    }
+
+    /// The newest toast is at the bottom, a gap above the bottom chrome; a new one moves
+    /// the older ones up by its height (and the gap), never down, and leaves them as they
+    /// are otherwise. On its first frame it is measured, unseen.
+    #[test]
+    fn a_new_toast_pushes_older_ones_up_only() {
+        let ctx = egui::Context::default();
+        let mut t = Toasts::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0));
+        let mut time = 0.0;
+        let mut frame = |t: &mut Toasts| {
+            time += 0.1;
+            let raw = egui::RawInput { time: Some(time), screen_rect: Some(screen), ..Default::default() };
+            let _ = ctx.run_ui(raw, |ui| {
+                t.ui(ui.ctx());
+            });
+        };
+        let rect = |id: Id| ctx.memory(|m| m.area_rect(id)).expect("measured");
+        let shown = |id: Id| ctx.memory(|m| m.areas().visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id)));
+        let base = screen.bottom() - theme::SPACE_S;
+        t.push(toast("Older", ToastKind::Ok));
+        for _ in 0..3 {
+            frame(&mut t);
+        }
+        let a = t.area_ids_for_test()[0];
+        let before = rect(a);
+        assert!((before.bottom() - base).abs() < 0.5, "alone, at the bottom: {before:?}");
+        t.push(Toast::new("Newer, and with a longer text that wraps onto a second line at this width".into(), ToastKind::Failed, Vec::new()));
+        let b = t.area_ids_for_test()[1];
+        let mut last = before;
+        for f in 0..4 {
+            frame(&mut t);
+            let now = rect(a);
+            assert!(now.top() <= last.top() + 0.01, "frame {f}: the older one moved down: {last:?} → {now:?}");
+            assert_eq!((now.width(), now.height(), now.center().x), (before.width(), before.height(), before.center().x), "frame {f}: only moved");
+            if shown(b) {
+                assert!(rect(b).bottom() <= base + 0.5, "frame {f}: the new one never below the base: {:?}", rect(b));
+            }
+            last = now;
+        }
+        let newer = rect(b);
+        assert!((newer.bottom() - base).abs() < 0.5, "the newest at the bottom: {newer:?}");
+        assert!(shown(b), "and shown");
+        let moved = before.top() - rect(a).top();
+        assert!((moved - (newer.height() + theme::SPACE_S)).abs() < 0.5, "moved up by its height and the gap: {moved} vs {}", newer.height());
     }
 
     /// A new snack replaces an older one; other toasts stay.

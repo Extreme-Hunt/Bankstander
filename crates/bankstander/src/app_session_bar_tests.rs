@@ -183,7 +183,7 @@ fn toasts_sit_above_the_bottom_chrome() {
     a.screen = Screen::Bank;
     a.toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
     h.run_steps(2);
-    let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+    let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
     let add = button_rect(&h, "+ Add items");
     let gap = crate::ui::theme::SPACE_S;
     assert!(toast.bottom() <= add.top() - gap, "the toast {toast:?} clear of the action bar's {add:?}");
@@ -574,13 +574,107 @@ fn edit_bank_tags(h: &mut AppHarness, name: &str) {
 
 /// The app goes to the background and comes back (the window loses focus, then gets it).
 fn leave_and_come_back(h: &mut AppHarness) {
+    leave(h);
+    come_back_with(h, Vec::new());
+    wait_idle(h);
+}
+
+/// The app goes to the background (the window loses focus).
+fn leave(h: &mut AppHarness) {
     h.input_mut().focused = false;
     h.event(egui::Event::WindowFocused(false));
     h.run_steps(2);
-    h.input_mut().focused = true;
-    h.event(egui::Event::WindowFocused(true));
+}
+
+/// The app comes back in a frame that also has `events` (a tap's release, a key): they
+/// meet the frame the disk check starts in.
+fn come_back_with(h: &mut AppHarness, events: Vec<egui::Event>) {
+    let input = h.input_mut();
+    input.focused = true;
+    input.events.push(egui::Event::WindowFocused(true));
+    input.events.extend(events);
     h.run_steps(1);
-    wait_idle(h);
+}
+
+/// Coming back reads the game's files quietly: Save stays ready and no strip shows; the
+/// quiet read still reads an unedited file again.
+#[test]
+fn coming_back_keeps_save_ready() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-quiet", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    leave(&mut h);
+    come_back_with(&mut h, Vec::new());
+    assert!(button_enabled(&h, "Save"), "Save ready on the frame focus returns");
+    assert!(h.query_by_label("Checking the game's files…").is_none(), "no job strip");
+    wait_idle(&mut h);
+    assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "read again from the game");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::EntrySwaps], "the swaps edit is kept");
+    assert!(h.query_by_label("Reloaded bank tags and ground items: the game changed them").is_some(), "the toast");
+}
+
+/// Save on the very frame the app comes back saves once (its own check; the quiet read
+/// is dropped).
+#[test]
+fn save_right_after_coming_back_saves_once() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-save", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let mine = app(&h).ws.as_ref().unwrap().session.encode().unwrap();
+    let swaps = mine.iter().find(|(k, _)| *k == FileKind::EntrySwaps).map(|(_, b)| b.clone()).expect("the swaps edit");
+    let sets = osrs_sync::list_backups(fs.as_ref(), &l, &main_id()).len();
+    // The tap's press before; its release (the click) in the frame focus returns.
+    let at = button_rect(&h, "Save").center();
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    leave(&mut h);
+    h.event(egui::Event::PointerMoved(at));
+    h.event(press(true));
+    h.run_steps(1);
+    come_back_with(&mut h, vec![press(false)]);
+    wait_idle(&mut h);
+    assert!(!modal_open(&h), "nothing asked");
+    assert_eq!(osrs_sync::list_backups(fs.as_ref(), &l, &main_id()).len(), sets + 1, "one backup set");
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), swaps, "the game file holds the edit");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
+}
+
+/// Back works while the quiet read runs: on Swaps it goes to Accounts.
+#[test]
+fn back_works_during_a_quiet_check() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-back", fs, l);
+    open_main_game(&mut h);
+    h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
+    h.run_steps(2);
+    let key = |pressed| egui::Event::Key { key: egui::Key::BrowserBack, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+    leave(&mut h);
+    come_back_with(&mut h, vec![key(true), key(false)]);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    wait_idle(&mut h);
+}
+
+/// A failed toast's Retry stays put, frame after frame, while the older Ok toast above
+/// it runs out (one Area per toast, each placed by the newer ones' own heights).
+#[test]
+fn toast_buttons_hold_still_when_an_older_toast_expires() {
+    let mut h = harness("bar-toast-still", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+    h.run_steps(10);
+    let failed = Toast::new("Not saved".into(), ToastKind::Failed, vec![("Retry", crate::ui::session_bar::ToastAction::RetrySave)]);
+    h.state_mut().as_mut().unwrap().toasts.push(failed);
+    h.run_steps(3);
+    assert!(h.query_by_label("Saved").is_some(), "the Ok toast still shows");
+    let retry = |h: &AppHarness| h.get_by_role_and_label(Role::Button, "Retry").rect();
+    let first = retry(&h);
+    for step in 0..40 {
+        h.run_steps(1);
+        assert_eq!(retry(&h), first, "Retry moved at step {step}");
+    }
+    assert!(h.query_by_label("Saved").is_none(), "the Ok toast ran out");
 }
 
 fn open_prefs(h: &AppHarness) -> Option<Vec<u8>> {

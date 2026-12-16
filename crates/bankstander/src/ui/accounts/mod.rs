@@ -629,6 +629,9 @@ pub struct AccountsScreen {
     #[cfg(test)]
     layout_override: Option<Layout>,
     job: Option<(String, Receiver<Job>)>,
+    /// The quiet disk read on coming back (see [`Self::check_disk`]): beside `job`, not
+    /// counted as busy (no strip; Save stays ready). Any job that starts drops it.
+    quiet: Option<Receiver<Job>>,
     log: Vec<Run>,
     copy: Option<CopyDialog>,
     delete: Option<DeleteDialog>,
@@ -864,6 +867,7 @@ impl AccountsScreen {
             #[cfg(test)]
             layout_override: None,
             job: None,
+            quiet: None,
             log: Vec::new(),
             copy: None,
             delete: None,
@@ -1002,7 +1006,9 @@ impl AccountsScreen {
     /// read again quietly, and a toast says so. Changed files with edits are left alone;
     /// `before_save`, the conflict dialog asks about each, and the save follows. While a
     /// job runs or a dialog of this screen is open, a check that isn't for a save waits for
-    /// that to end.
+    /// that to end. That check (coming back) is quiet: it runs beside the job slot, so
+    /// nothing shows it and Save stays ready; any job that starts drops it (a save checks
+    /// for itself).
     pub(crate) fn check_disk(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, before_save: bool) {
         self.check_disk_for(ctx, ws, if before_save { Check::Save(None) } else { Check::Return });
     }
@@ -1020,11 +1026,8 @@ impl AccountsScreen {
             self.disk_check_due |= matches!(check, Check::Return);
             return;
         }
-        let label = match check {
-            Check::Return => "Checking the game's files…",
-            Check::Save(_) => "Saving…",
-        };
-        self.start(ctx, label, move |fs| {
+        let quiet = matches!(check, Check::Return);
+        let read = move |fs: &dyn Fs| {
             let revision = w.session.revision();
             let dirty = w.session.dirty();
             let (conflicts, reloaded): (Vec<FileKind>, Vec<FileKind>) =
@@ -1033,7 +1036,12 @@ impl AccountsScreen {
                 w.session.reload_kinds(fs, &w.layout, &reloaded);
             }
             Job::DiskChecked { ws: Box::new(w), revision, reloaded, conflicts, check }
-        });
+        };
+        if quiet {
+            self.quiet = Some(self.spawn_job(ctx, "Checking the game's files…", read));
+        } else {
+            self.start(ctx, "Saving…", read);
+        }
     }
 
     /// The conflict dialog about the first file of `resolve`: the game changed it, and it
@@ -1274,15 +1282,22 @@ impl AccountsScreen {
     }
 
     /// Runs `f` as this screen's one job. Only when none runs: a job started over another
-    /// would drop that one's result.
+    /// would drop that one's result. It drops the quiet disk read, if one runs.
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
         debug_assert!(self.job.is_none(), "a job started over {:?}", self.job.as_ref().map(|j| &j.0));
-        let maker = self.fs.clone();
+        self.quiet = None;
         self.error = None;
         #[cfg(not(target_os = "android"))]
         {
             self.sync_dir_note = None;
         }
+        self.job = Some((label.to_string(), self.spawn_job(ctx, label, f)));
+    }
+
+    /// Runs `f` on a thread with this screen's files, counted as a running file operation;
+    /// a panic is a failed run titled `label`.
+    fn spawn_job(&self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) -> Receiver<Job> {
+        let maker = self.fs.clone();
         let title = label.to_string();
         let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
         let running = Running::start();
@@ -1290,7 +1305,7 @@ impl AccountsScreen {
             let _running = running;
             f(maker.make().as_ref())
         };
-        self.job = Some((label.to_string(), spawn(ctx, job, on_panic)));
+        spawn(ctx, job, on_panic)
     }
 
     /// Finds the accounts again and reads their files; the names stay as last read.
@@ -1879,7 +1894,8 @@ impl AccountsScreen {
                 let label = &self.job.as_ref().unwrap().0;
                 Job::Ran(failed_run(label, "Stopped without a result.".into()), None)
             }
-            _ => return,
+            Some(Err(TryRecvError::Empty)) => return,
+            None => return self.poll_quiet(ctx, ws, out),
         };
         self.job = None;
         let mut refresh = true;
@@ -2156,27 +2172,9 @@ impl AccountsScreen {
                 // The accounts are read once the question is answered.
                 refresh = false;
             }
-            Job::DiskChecked { ws: new, revision, reloaded, conflicts, check } => {
+            job @ Job::DiskChecked { .. } => {
                 refresh = false;
-                match (ws.as_ref(), check) {
-                    (Some(w), check) if w.session.revision() == revision => {
-                        if let Some(note) = self.replace_kinds(ws, *new, out) {
-                            log::warn!("{note}");
-                        } else if !reloaded.is_empty() {
-                            out.toasts.push(Self::reloaded_toast(&reloaded));
-                        }
-                        match check {
-                            Check::Return => {}
-                            // Only if edits remain ("Use the game's" may have dropped them all).
-                            Check::Save(then) if conflicts.is_empty() => self.save_then(ctx, ws, then),
-                            Check::Save(then) => self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new(), then }),
-                        }
-                    }
-                    // Edited while it checked (on another screen): a save checks again; a
-                    // check for coming back is dropped (Save checks anyway).
-                    (Some(_), check @ Check::Save(_)) => self.check_disk_for(ctx, ws, check),
-                    _ => {}
-                }
+                self.disk_checked(ctx, ws, out, job);
             }
             Job::DeleteAsk { account, plan } => {
                 match plan {
@@ -2200,6 +2198,54 @@ impl AccountsScreen {
         if refresh {
             let names = std::mem::take(&mut self.names_next);
             self.read_accounts(ctx, names, false);
+        }
+    }
+
+    /// The quiet disk read's result, once it is in (only while no job runs: one that
+    /// started dropped it). It is applied as any disk check's is, with its revision guard;
+    /// a read that failed is only logged (a save checks anyway).
+    fn poll_quiet(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        let job = match self.quiet.as_ref().map(Receiver::try_recv) {
+            Some(Ok(job)) => job,
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.quiet = None;
+                log::warn!("the quiet disk check stopped without a result");
+                return;
+            }
+            _ => return,
+        };
+        self.quiet = None;
+        if matches!(job, Job::DiskChecked { .. }) {
+            self.disk_checked(ctx, ws, out, job);
+        } else {
+            // Its thread panicked (the failed run `spawn_job` makes of it).
+            log::warn!("the quiet disk check stopped with an error");
+        }
+    }
+
+    /// A disk check's result, `Job::DiskChecked` (see [`Self::check_disk`]): its `ws` is
+    /// the open session as it was at its `revision`, with the unedited files the game
+    /// changed read again.
+    fn disk_checked(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome, job: Job) {
+        let Job::DiskChecked { ws: new, revision, reloaded, conflicts, check } = job else { return };
+        match (ws.as_ref(), check) {
+            (Some(w), check) if w.session.revision() == revision => {
+                if let Some(note) = self.replace_kinds(ws, *new, out) {
+                    log::warn!("{note}");
+                } else if !reloaded.is_empty() {
+                    out.toasts.push(Self::reloaded_toast(&reloaded));
+                }
+                match check {
+                    Check::Return => {}
+                    // Only if edits remain ("Use the game's" may have dropped them all).
+                    Check::Save(then) if conflicts.is_empty() => self.save_then(ctx, ws, then),
+                    Check::Save(then) => self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new(), then }),
+                }
+            }
+            // Edited while it checked (on another screen): a save checks again; a
+            // check for coming back is dropped (Save checks anyway).
+            (Some(_), check @ Check::Save(_)) => self.check_disk_for(ctx, ws, check),
+            _ => {}
         }
     }
 
@@ -2918,8 +2964,9 @@ impl AccountsScreen {
         self.keep
     }
 
+    /// A job or the quiet disk read runs (tests wait for both).
     pub(crate) fn busy_for_test(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.quiet.is_some()
     }
 
     /// Scrolls the results into view on the next frame, as a finished run does.

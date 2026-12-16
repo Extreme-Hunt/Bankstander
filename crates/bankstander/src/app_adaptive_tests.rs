@@ -725,6 +725,64 @@ fn expanded_accounts_without_an_open_account() {
     assert!(card.right() <= note.left(), "beside the cards: {card:?} {note:?}");
 }
 
+/// The details follow the open account: "Backups…" only for one with backups, and
+/// opening another account shows its details instead.
+#[test]
+fn expanded_accounts_details_follow_the_open_account() {
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), b"backup");
+    let mut h = harness("adaptive-accounts-follow", vec2(DESKTOP.0, DESKTOP.1));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.accounts.set_phone_for_test();
+    a.accounts.use_fs_for_test(fs, l);
+    a.accounts.refresh_accounts(&ctx);
+    bank_tests::wait_sync_idle(&mut h);
+    let details = |h: &AppHarness| points(h, h.get_by_role_and_label(Role::Button, "Copy settings to accounts…").rect()).left();
+    press_label(&mut h, "Open Test Main · Personal");
+    bank_tests::wait_sync_idle(&mut h);
+    super::accounts_tests::show(&mut h, Screen::Accounts);
+    let backups = h.query_by_role_and_label(Role::Button, "Backups…").map(|n| points(&h, n.rect())).expect("Backups… for an account with backups");
+    assert!(backups.left() >= details(&h) - 1.0, "in the details: {backups:?}");
+    press_label(&mut h, "Open Test Alt · Work");
+    bank_tests::wait_sync_idle(&mut h);
+    super::accounts_tests::show(&mut h, Screen::Accounts);
+    assert_eq!(app(&h).accounts.open_label(&app(&h).ws), "Test Alt · Work", "the other account is open");
+    let from = details(&h);
+    for text in ["Test Alt", "Work"] {
+        let r = rightmost(&h, text).unwrap_or_else(|| panic!("no {text:?}"));
+        assert!(r.left() >= from - 1.0, "{text:?} in the details: {r:?}, details from {from}");
+    }
+    assert!(rightmost(&h, "Test Main").is_none_or(|r| r.left() < from), "Test Main's details are gone");
+    assert!(h.query_by_role_and_label(Role::Button, "Backups…").is_none(), "no Backups… without backups");
+}
+
+/// In the Expanded column layout a row's Remove removes it, and the snack's Undo puts it
+/// back in place.
+#[test]
+fn expanded_ground_remove_and_undo() {
+    let mut h = harness("adaptive-ground-undo", vec2(DESKTOP.0, DESKTOP.1));
+    bank_tests::wait_sync_idle(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    s.prefs_mut().unwrap().hidden_ground_items_mut().truncate(10);
+    super::ground_tests::to_ground(&mut h);
+    let before = bank_tests::session_prefs(&h).hidden_ground_items().to_vec();
+    let name = before[3].clone();
+    let remove = points(&h, h.get_by_role_and_label(Role::Button, &format!("Remove {name}")).rect()).center();
+    tap(&mut h, remove, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!bank_tests::session_prefs(&h).hidden_ground_items().contains(&name), "removed");
+    let undo = h
+        .query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Undo ")))
+        .next()
+        .map(|n| points(&h, n.rect()).center())
+        .expect("the snack's Undo");
+    tap(&mut h, undo, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank_tests::session_prefs(&h).hidden_ground_items(), before, "back in place");
+    assert!(h.query_by_role_and_label(Role::Button, &format!("Remove {name}")).is_some(), "its row is back");
+}
+
 #[test]
 fn ground_uses_columns_on_desktop() {
     let mut h = harness("adaptive-ground-columns", vec2(DESKTOP.0, DESKTOP.1));
@@ -749,6 +807,35 @@ fn ground_uses_columns_on_desktop() {
     assert!(lefts.len() >= 2, "names in columns: lefts {lefts:?}");
     let out = overflows(&h, "ground columns");
     assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// Below Expanded the names are one readable column, but the list scrolls from the
+/// window's edge (its scroll bar there), as Settings and Accounts do.
+#[test]
+fn ground_scrolls_at_the_window_edge_below_expanded() {
+    use crate::ui::layout::READABLE_W;
+    let size = (1000.0, 720.0);
+    let mut h = harness("adaptive-ground-scroll-edge", vec2(size.0, size.1));
+    bank_tests::wait_sync_idle(&mut h);
+    super::ground_tests::to_ground(&mut h);
+    assert_eq!(app(&h).room.size.class, SizeClass::Medium);
+    // The wheel at the window's right edge, beside the column, scrolls the list.
+    let first = |h: &AppHarness| {
+        h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove ")))
+            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .and_then(|n| n.accesskit_node().label())
+            .expect("rows shown")
+    };
+    let top = first(&h);
+    h.hover_at(egui::pos2(size.0 - 4.0, size.1 / 2.0));
+    h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -400.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
+    h.run_steps(4);
+    assert_ne!(first(&h), top, "the wheel at the window's edge scrolls the list");
+    let removes: Vec<Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+    assert!(removes.len() > 5, "rows shown: {removes:?}");
+    for r in &removes {
+        assert!(r.right() <= size.0 / 2.0 + READABLE_W / 2.0 + 0.5, "a row's Remove {r:?} outside the readable column");
+    }
 }
 
 const WIDE: (f32, f32) = (1536.0, 864.0);
@@ -898,7 +985,7 @@ fn chrome_stays_inside_the_insets() {
                 rects.push((l.into(), button_rect(&h, l)));
             }
         }
-        let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+        let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
         rects.push(("toast".into(), toast));
         for (what, r) in rects {
             assert!(inside(safe, r), "{size:?}: {what} {r:?} outside the safe area {safe:?}");
@@ -1008,6 +1095,6 @@ fn toasts_sit_above_the_bank_side_panel() {
     h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
     h.run_steps(2);
     let side = panel_rect(&h, "bank-side");
-    let toast = h.ctx.memory(|m| m.area_rect(egui::Id::new("toasts"))).expect("the toast is shown");
+    let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
     assert!(toast.bottom() <= side.top() - theme::SPACE_S + 0.5, "the toast {toast:?} above the side panel {side:?}");
 }
