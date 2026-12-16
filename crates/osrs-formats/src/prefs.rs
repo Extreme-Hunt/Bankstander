@@ -246,6 +246,29 @@ impl Prefs {
         let i = self.records.binary_search_by_key(&key, |r| r.key).ok()?;
         Some(self.records.remove(i).value)
     }
+
+    /// Three-way merge: `theirs` (the file on disk now) with the user's changes from `base`
+    /// to `mine` in the parts the editor edits: the bank tags (per tag, and their order;
+    /// see `tags::merge_tags`) and the hidden ground items (the user's adds and removes
+    /// apply to the game's list). Everything else is `theirs`'. A tag or the order both
+    /// changed differently is a clash, where `mine`'s is taken.
+    pub fn merge(base: &Prefs, mine: &Prefs, theirs: &Prefs) -> crate::Merged<Prefs> {
+        let mut out = theirs.clone();
+        let clashes = crate::tags::merge_tags(base, mine, theirs, &mut out);
+        let (b, m) = (base.hidden_ground_items(), mine.hidden_ground_items());
+        if b != m {
+            let mut list: Vec<String> = out.hidden_ground_items().iter().filter(|n| m.contains(n) || !b.contains(n)).cloned().collect();
+            for n in m.iter().filter(|n| !b.contains(n)) {
+                if !list.contains(n) {
+                    list.push(n.clone());
+                }
+            }
+            if list != out.hidden_ground_items() {
+                *out.hidden_ground_items_mut() = list;
+            }
+        }
+        crate::Merged { value: out, clashes }
+    }
 }
 
 #[cfg(test)]
@@ -433,6 +456,109 @@ pub(crate) mod tests {
         assert_eq!(crate::read_tags(&again).unwrap().len(), tags.len());
         assert_eq!(again.hidden_ground_items().last().map(String::as_str), Some("Check"));
     }
+    /// An int record outside the bank tag keys, from the fixture.
+    fn other_setting(p: &Prefs) -> u16 {
+        p.records.iter().find(|r| matches!(r.value, Value::Int(_)) && r.key < 0x0565).unwrap().key
+    }
+
+    fn tag_names(p: &Prefs) -> Vec<String> {
+        crate::read_tags(p).unwrap().into_iter().map(|t| t.name).collect()
+    }
+
+    fn renamed(p: &Prefs, i: usize, name: &str) -> Prefs {
+        let mut p = p.clone();
+        let mut t = crate::read_tags(&p).unwrap();
+        t[i].name = name.into();
+        crate::write_tags(&mut p, &t).unwrap();
+        p
+    }
+
+    fn u0() -> Prefs {
+        Prefs::parse(include_bytes!("../tests/fixtures/prefs_u0.dat")).unwrap()
+    }
+
+    /// The game's other settings and hidden items stay; the user's tag edit goes in.
+    #[test]
+    fn merge_keeps_theirs_other_changes() {
+        let base = u0();
+        let mine = renamed(&base, 0, "mine");
+        let mut theirs = base.clone();
+        let key = other_setting(&base);
+        theirs.set(key, Value::Int(424242));
+        theirs.hidden_ground_items_mut().push("From the game".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+        assert_eq!(m.value.get(key), Some(&Value::Int(424242)));
+        assert_eq!(m.value.hidden_ground_items().last().map(String::as_str), Some("From the game"));
+        assert_eq!(tag_names(&m.value)[0], "mine");
+        assert_eq!(Prefs::parse(&m.value.to_bytes().unwrap()).unwrap(), m.value);
+        // Nothing of mine changed: theirs as it is.
+        assert_eq!(Prefs::merge(&base, &base, &theirs).value, theirs);
+        // Nothing of theirs changed: mine as it is.
+        assert_eq!(Prefs::merge(&base, &mine, &base).value, mine);
+    }
+
+    /// The same tag changed both ways: a clash named by the user's name for it, where the
+    /// user's version is taken; the game's other changes stay.
+    #[test]
+    fn merge_clash_on_the_same_tag_takes_mine() {
+        let base = u0();
+        let mine = renamed(&base, 0, "mine");
+        let mut theirs = renamed(&base, 0, "theirs");
+        let key = other_setting(&base);
+        theirs.set(key, Value::Int(7));
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["bank tag \"mine\"".to_string()]);
+        assert_eq!(tag_names(&m.value)[0], "mine");
+        assert_eq!(m.value.get(key), Some(&Value::Int(7)));
+        // The same change on both sides is no clash.
+        assert!(Prefs::merge(&base, &mine, &mine).clashes.is_empty());
+        // Different tags changed on each side: both kept.
+        let theirs = renamed(&base, 1, "theirs");
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+        assert_eq!(tag_names(&m.value)[..2], ["mine".to_string(), "theirs".to_string()]);
+    }
+
+    /// Both changed the order (mine: a move; theirs: a tag deleted): a clash, the user's
+    /// order is taken, and every tag it lists can be read.
+    #[test]
+    fn merge_order_clash_keeps_a_readable_file() {
+        let base = u0();
+        let mut mine = base.clone();
+        let mut t = crate::read_tags(&mine).unwrap();
+        t.swap(0, 1);
+        crate::write_tags(&mut mine, &t).unwrap();
+        let mut theirs = base.clone();
+        let mut t = crate::read_tags(&theirs).unwrap();
+        t.remove(2);
+        crate::write_tags(&mut theirs, &t).unwrap();
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["the order of bank tags".to_string()]);
+        assert_eq!(tag_names(&m.value), tag_names(&mine));
+    }
+
+    /// Hidden ground items merge as a list: the user's adds and removes apply to the
+    /// game's list.
+    #[test]
+    fn merge_hidden_ground_items_applies_my_adds_and_removes() {
+        let mut base = Prefs::parse(&fresh_bytes()).unwrap();
+        *base.hidden_ground_items_mut() = vec!["a".into(), "b".into()];
+        let mut mine = base.clone();
+        *mine.hidden_ground_items_mut() = vec!["b".into(), "x".into()];
+        let mut theirs = base.clone();
+        theirs.hidden_ground_items_mut().push("y".into());
+        let m = Prefs::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty());
+        assert_eq!(m.value.hidden_ground_items(), ["b", "y", "x"].map(String::from));
+        // A fresh file, an item hidden and shown again: no section is added to theirs.
+        let fresh = Prefs::parse(&fresh_bytes()).unwrap();
+        let mut mine = fresh.clone();
+        mine.hidden_ground_items_mut().push("Bones".into());
+        mine.hidden_ground_items_mut().clear();
+        assert_eq!(Prefs::merge(&fresh, &mine, &fresh).value.tail, Vec::new());
+    }
+
     #[test]
     fn rejects_nul_in_string() {
         let mut p = Prefs::parse(include_bytes!("../tests/fixtures/prefs_u0.dat")).unwrap();

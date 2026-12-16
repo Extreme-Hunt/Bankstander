@@ -169,6 +169,20 @@ pub struct Session {
     snack: Option<Snack>,
 }
 
+/// A three-way merge of a file's edits with the file on disk now (see
+/// [`Session::merge_with_disk`]): what both sides changed differently, named for the user
+/// (`bank tag "farming"`, `the swap for "Coins"`). With none it is clean.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Merge {
+    pub clashes: Vec<String>,
+}
+
+impl Merge {
+    pub fn clean(&self) -> bool {
+        self.clashes.is_empty()
+    }
+}
+
 /// An open session and the layout its save uses (where `current/` and the backups are).
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -410,6 +424,49 @@ impl Session {
         self.bump();
     }
 
+    /// Merges `kind`'s edits with `disk`, the file as it is on disk now, three ways (see
+    /// `Prefs::merge`, `SwapFile::merge`): what was read is the base, the model is mine,
+    /// `disk` is theirs. Afterwards `disk` is what was read (original and baseline) and the
+    /// model is the merge: the user's changes, over the game's, still unsaved and counted
+    /// as before; where both changed the same tag or menu (the returned clashes) the
+    /// user's is taken. A new reading of the file, so no undo goes back past it. `None`,
+    /// and nothing changes, when `kind` isn't edited as parsed or `disk` doesn't parse.
+    pub fn merge_with_disk(&mut self, kind: FileKind, disk: &[u8]) -> Option<Merge> {
+        let base = self.baseline.get(&kind)?;
+        // Everything that can fail comes before the model is replaced.
+        let (baseline, clashes) = match kind {
+            FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {
+                let model = if kind == FileKind::EntrySwaps { &mut self.swaps } else { &mut self.swaps_alt };
+                let theirs = parse_sorted(disk).ok()?;
+                let mut m = SwapFile::merge(&parse_sorted(base).ok()?, model.ok()?, &theirs);
+                let baseline = encode_sorted(&theirs).ok()?;
+                sort_lines(&mut m.value);
+                *model = Parsed::Ok(m.value);
+                (baseline, m.clashes)
+            }
+            FileKind::Preferences2 => {
+                let theirs = Prefs::parse(disk).ok()?;
+                let m = Prefs::merge(&Prefs::parse(base).ok()?, self.prefs.ok()?, &theirs);
+                let baseline = theirs.to_bytes().ok()?;
+                self.prefs = Parsed::Ok(m.value);
+                (baseline, m.clashes)
+            }
+        };
+        self.original.insert(kind, disk.to_vec());
+        self.baseline.insert(kind, baseline);
+        self.unread.remove(&kind);
+        self.clear_undo();
+        self.bump();
+        Some(Merge { clashes })
+    }
+
+    /// [`Self::merge_with_disk`] with `kind` as it is on disk now; `None` if it can't be
+    /// read (or is missing).
+    pub fn merge_from_disk(&mut self, fs: &dyn Fs, l: &Layout, kind: FileKind) -> Option<Merge> {
+        let disk = read(fs, l, &self.source, kind).ok()??;
+        self.merge_with_disk(kind, &disk)
+    }
+
     /// Records that `kind`'s parsed model is being edited: a new revision. Anything that
     /// mutates a model must go through `swaps_mut` / `swaps_alt_mut` / `prefs_mut`
     /// (which call this) or call this itself, since `dirty()` is worked out once per
@@ -609,8 +666,25 @@ impl Session {
         match kind {
             FileKind::EntrySwaps => self.swaps.ok().map(encode_sorted),
             FileKind::EntrySwapsAlt => self.swaps_alt.ok().map(encode_sorted),
-            FileKind::Preferences2 => self.prefs.ok().map(Prefs::to_bytes),
+            FileKind::Preferences2 => self.prefs.ok().map(|p| self.prefs_bytes(p)),
         }
+    }
+
+    /// `p`'s bytes, with one rule: an empty hidden ground items section the file as read
+    /// didn't have is left out (hiding an item on a fresh account, then showing it again,
+    /// is no edit; see `Prefs::hidden_ground_items_mut`).
+    fn prefs_bytes(&self, p: &Prefs) -> Result<Vec<u8>, FormatError> {
+        use osrs_formats::HIDDEN_GROUND_ITEMS as GROUND;
+        if !p.tail.iter().any(|t| t.kind == GROUND && t.names.is_empty()) {
+            return p.to_bytes();
+        }
+        let as_read = self.baseline.get(&FileKind::Preferences2).and_then(|b| Prefs::parse(b).ok());
+        if !as_read.is_some_and(|b| b.tail.iter().all(|t| t.kind != GROUND)) {
+            return p.to_bytes();
+        }
+        let mut p = p.clone();
+        p.tail.retain(|t| !(t.kind == GROUND && t.names.is_empty()));
+        p.to_bytes()
     }
 
     /// Why `kind` can't be edited, if it is locked.
@@ -1472,5 +1546,129 @@ mod tests {
         s.adopt_saved(&Session::load(&fs, &l, game()));
         assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1), (Area::GroundItems, 1)]);
         assert_eq!(s.dirty(), vec![FileKind::Preferences2], "the swaps are saved");
+    }
+
+    // ---- Keep my edits: a three-way merge with the file on disk -------------------------
+
+    /// The game's preferences2.dat now: `f` applied to what is on disk.
+    fn game_changes_prefs(fs: &MemFs, l: &Layout, f: impl FnOnce(&mut Prefs)) -> Vec<u8> {
+        let path = game_file(l, FileKind::Preferences2);
+        let mut p = Prefs::parse(&fs.get(&path).unwrap()).unwrap();
+        f(&mut p);
+        let b = p.to_bytes().unwrap();
+        fs.put(&path, &b);
+        b
+    }
+
+    /// An int setting the editor never edits.
+    fn other_setting(p: &Prefs) -> u16 {
+        p.records.iter().find(|r| matches!(r.value, osrs_formats::Value::Int(_)) && r.key < 0x0565).unwrap().key
+    }
+
+    fn tag_names(b: &[u8]) -> Vec<String> {
+        osrs_formats::read_tags(&Prefs::parse(b).unwrap()).unwrap().into_iter().map(|t| t.name).collect()
+    }
+
+    /// The game changed a setting of its own (and hid an item) while a tag was edited:
+    /// the merge is clean, and the saved file has both.
+    #[test]
+    fn keep_mine_keeps_the_games_other_settings() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_bank(&mut s, "Zz mine");
+        let key = other_setting(s.prefs().ok().unwrap());
+        let theirs = game_changes_prefs(&fs, &l, |p| {
+            p.set(key, osrs_formats::Value::Int(424242));
+            p.hidden_ground_items_mut().push("From the game".into());
+        });
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::Preferences2]);
+        let before = s.revision();
+        let m = s.merge_from_disk(&fs, &l, FileKind::Preferences2).expect("merged");
+        assert!(m.clean(), "{m:?}");
+        assert_ne!(s.revision(), before);
+        assert_eq!(s.original[&FileKind::Preferences2], theirs, "what is on disk is the new original");
+        assert!(s.changed_on_disk(&fs, &l).is_empty());
+        assert_eq!(s.changes_by_area(), vec![(Area::BankTags, 1)], "the edit is still unsaved");
+        assert!(!s.can_undo(), "a new reading of the file");
+        assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
+        let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
+        let p = Prefs::parse(&written).unwrap();
+        assert_eq!(p.get(key), Some(&osrs_formats::Value::Int(424242)), "the game's setting");
+        assert!(p.hidden_ground_items().iter().any(|n| n == "From the game"), "the game's hidden item");
+        assert_eq!(tag_names(&written)[0], "Zz mine", "my edit");
+    }
+
+    /// The game added a swap line while another was edited: both are saved.
+    #[test]
+    fn keep_mine_merges_swap_lines() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_swaps(&mut s, "Zz mine");
+        s.swaps_mut().unwrap().lines.retain(|x| x.name != "Banker");
+        let path = game_file(&l, FileKind::EntrySwaps);
+        let mut theirs = fs.get(&path).unwrap();
+        theirs.extend_from_slice(b"Zz theirs,Use,Drop\n");
+        fs.put(&path, &theirs);
+        let m = s.merge_from_disk(&fs, &l, FileKind::EntrySwaps).expect("merged");
+        assert!(m.clean(), "{m:?}");
+        assert_eq!(s.save(&fs, &l, now()).unwrap().failures, 0);
+        let written = SwapFile::parse(&fs.get(&path).unwrap()).unwrap();
+        let has = |n: &str| written.lines.iter().any(|x| x.name == n);
+        assert!(has("Zz mine") && has("Zz theirs"), "both lines");
+        assert!(!has("Banker"), "my removal");
+        assert_eq!(written.lines.len(), SwapFile::parse(SWAPS).unwrap().lines.len() + 1);
+    }
+
+    /// The same tag changed on both sides: the merge names it, and takes mine of it; the
+    /// game's other change stays. A file on disk that doesn't parse can't be merged.
+    #[test]
+    fn merge_with_disk_names_a_tag_both_changed() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_bank(&mut s, "Zz mine");
+        let key = other_setting(s.prefs().ok().unwrap());
+        game_changes_prefs(&fs, &l, |p| {
+            let mut t = osrs_formats::read_tags(p).unwrap();
+            t[0].name = "Zz theirs".into();
+            osrs_formats::write_tags(p, &t).unwrap();
+            p.set(key, osrs_formats::Value::Int(7));
+        });
+        let mut trial = s.clone();
+        let m = trial.merge_from_disk(&fs, &l, FileKind::Preferences2).expect("merged");
+        assert_eq!(m.clashes, vec!["bank tag \"Zz mine\"".to_string()]);
+        let mine = trial.prefs().ok().unwrap();
+        assert_eq!(osrs_formats::read_tags(mine).unwrap()[0].name, "Zz mine");
+        assert_eq!(mine.get(key), Some(&osrs_formats::Value::Int(7)));
+        // Cut short on disk: no merge, nothing changed.
+        let path = game_file(&l, FileKind::Preferences2);
+        fs.put(&path, &PREFS[..PREFS.len() / 2]);
+        let rev = s.revision();
+        assert_eq!(s.merge_from_disk(&fs, &l, FileKind::Preferences2), None);
+        assert_eq!(s.revision(), rev);
+        assert_eq!(s.original[&FileKind::Preferences2], PREFS);
+    }
+
+    /// A fresh account (no hidden items section): hiding an item and showing it again
+    /// leaves nothing unsaved.
+    #[test]
+    fn hide_then_unhide_ground_item_is_clean() {
+        let mut fresh = vec![5, 0, 2, 0x00, 0x10, 0, 0, 0, 0, 1, 0x02, 0x34, 2];
+        fresh.extend_from_slice(b"Alt\0");
+        fresh.extend_from_slice(&[0, 0]);
+        let (fs, l) = seeded(&fresh);
+        let mut s = Session::load(&fs, &l, game());
+        crate::ui::ground::add_ground_item(s.prefs_mut().unwrap(), "Bones").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.changes(), 1);
+        crate::ui::ground::remove_ground_item(s.prefs_mut().unwrap(), 0);
+        s.note_edit(Area::GroundItems);
+        assert!(s.dirty().is_empty(), "{:?}", s.dirty());
+        assert_eq!(s.changes(), 0);
+        assert!(s.encode().unwrap().is_empty());
+        // Hidden again: unsaved, and written with the section.
+        crate::ui::ground::add_ground_item(s.prefs_mut().unwrap(), "Ashes").unwrap();
+        s.note_edit(Area::GroundItems);
+        assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);
     }
 }

@@ -162,16 +162,28 @@ enum Action {
     Conflict { keep: bool, resolve: Resolve },
 }
 
-/// Before a save: the files the game changed that also have unsaved edits, asked about
-/// one dialog at a time.
+/// Before a save: the files the game changed that also have unsaved edits and couldn't be
+/// merged cleanly with the game's version, asked about one dialog at a time.
 #[derive(Debug, Clone)]
 struct Resolve {
     /// Still to ask about, the one asked now first.
-    left: Vec<FileKind>,
+    left: Vec<Conflict>,
     /// Answered "Use the game's": read again (their edits dropped) before the save.
     use_game: Vec<FileKind>,
+    /// Answered "Keep my edits" where the game's version can be merged with: merged
+    /// (the user's version of what clashed) before the save.
+    keep: Vec<FileKind>,
     /// What "Save first" goes on with after the save; Cancel drops it.
     then: Option<Then>,
+}
+
+/// A file the game changed that has unsaved edits, before a save: what the user and the
+/// game both changed (see `Session::merge_with_disk`), or `None` when the game's version
+/// can't be merged with (it doesn't read, say).
+#[derive(Debug, Clone)]
+struct Conflict {
+    kind: FileKind,
+    clashes: Option<Vec<String>>,
 }
 
 /// The accounts this screen knows, and how they are shown.
@@ -471,9 +483,11 @@ enum Job {
     /// could be).
     CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
     /// The open session (at `revision` when the job began) checked against its files on
-    /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`);
-    /// `conflicts` changed too but have edits. `check` says what follows.
-    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, conflicts: Vec<FileKind>, check: Check },
+    /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`).
+    /// Before a save, the changed files with edits are merged with the game's version
+    /// where nothing clashed (`merged`); `conflicts` are the others (on a return check,
+    /// every changed file with edits). `check` says what follows.
+    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, merged: Vec<FileKind>, conflicts: Vec<Conflict>, check: Check },
 }
 
 /// What "Save first" goes on with once the save has gone through.
@@ -1004,7 +1018,9 @@ impl AccountsScreen {
     /// Reads the open session's files again in a job, to find those the game changed
     /// since they were read (see `Job::DiskChecked`). Changed files without edits are
     /// read again quietly, and a toast says so. Changed files with edits are left alone;
-    /// `before_save`, the conflict dialog asks about each, and the save follows. While a
+    /// `before_save`, each is merged with the game's version (the user's edits over the
+    /// game's other changes, and a toast says so) unless both changed the same thing or
+    /// it can't be merged: the conflict dialog asks about those. The save follows. While a
     /// job runs or a dialog of this screen is open, a check that isn't for a save waits for
     /// that to end. That check (coming back) is quiet: it runs beside the job slot, so
     /// nothing shows it and Save stays ready; any job that starts drops it (a save checks
@@ -1030,12 +1046,29 @@ impl AccountsScreen {
         let read = move |fs: &dyn Fs| {
             let revision = w.session.revision();
             let dirty = w.session.dirty();
-            let (conflicts, reloaded): (Vec<FileKind>, Vec<FileKind>) =
+            let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
                 w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(k));
             if !reloaded.is_empty() {
                 w.session.reload_kinds(fs, &w.layout, &reloaded);
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded, conflicts, check }
+            let (mut merged, mut conflicts) = (Vec::new(), Vec::new());
+            for kind in edited {
+                if quiet {
+                    conflicts.push(Conflict { kind, clashes: None });
+                    continue;
+                }
+                // A merge with clashes is only tried here: the session takes it once
+                // "Keep my edits" is the answer, so Cancel leaves the edits as they were.
+                let mut trial = w.session.clone();
+                match trial.merge_from_disk(fs, &w.layout, kind) {
+                    Some(m) if m.clean() => {
+                        w.session = trial;
+                        merged.push(kind);
+                    }
+                    m => conflicts.push(Conflict { kind, clashes: m.map(|m| m.clashes) }),
+                }
+            }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check }
         };
         if quiet {
             self.quiet = Some(self.spawn_job(ctx, "Checking the game's files…", read));
@@ -1045,11 +1078,24 @@ impl AccountsScreen {
     }
 
     /// The conflict dialog about the first file of `resolve`: the game changed it, and it
-    /// has unsaved edits (listed by area).
+    /// has unsaved edits (listed by area); what both changed, and what each answer does.
     fn conflict_confirm(&mut self, ws: &Option<Workspace>, resolve: Resolve) {
-        let (Some(w), Some(&kind)) = (ws.as_ref(), resolve.left.first()) else { return };
+        let (Some(w), Some(Conflict { kind, clashes })) = (ws.as_ref(), resolve.left.first()) else { return };
+        let kind = *kind;
         let mut lines = vec!["Your unsaved edits in it:".to_string()];
         lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
+        match clashes {
+            Some(clashes) => {
+                lines.push("You both changed:".into());
+                lines.extend(clashes.iter().map(|c| format!("  {c}")));
+                lines.push("Keep my edits: yours of these are saved, with the game's other changes.".into());
+            }
+            None => {
+                lines.push("The game's version can't be read to merge with yours.".into());
+                lines.push("Keep my edits: your whole file is saved; the game's version goes into a backup.".into());
+            }
+        }
+        lines.push("Use the game's: your edits to this file are dropped.".into());
         self.confirm = Some(Confirm {
             title: format!("The game changed {} since you opened it", kind.file_name()),
             lines,
@@ -1064,28 +1110,49 @@ impl AccountsScreen {
     }
 
     /// The conflict dialog was answered for the first file of `resolve`: the next one is
-    /// asked about; after the last, the files answered "Use the game's" are read again
-    /// (in a job), and the save runs if edits remain.
+    /// asked about; after the last, in a job, the files answered "Use the game's" are read
+    /// again and those answered "Keep my edits" are merged with the game's version (the
+    /// user's taken where both changed; one that can't be merged is saved whole), and the
+    /// save runs if edits remain.
     fn resolve_conflict(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, keep: bool, mut resolve: Resolve) {
-        let kind = resolve.left.remove(0);
-        if !keep {
-            resolve.use_game.push(kind);
+        let c = resolve.left.remove(0);
+        match (keep, c.clashes) {
+            (false, _) => resolve.use_game.push(c.kind),
+            (true, Some(_)) => resolve.keep.push(c.kind),
+            (true, None) => {}
         }
         if !resolve.left.is_empty() {
             self.conflict_confirm(ws, resolve);
             return;
         }
-        if resolve.use_game.is_empty() {
+        if resolve.use_game.is_empty() && resolve.keep.is_empty() {
             self.save_then(ctx, ws, resolve.then);
             return;
         }
         let Some(mut w) = ws.clone() else { return };
-        let (kinds, check) = (resolve.use_game, Check::Save(resolve.then));
+        let (use_game, keep, check) = (resolve.use_game, resolve.keep, Check::Save(resolve.then));
         self.start(ctx, "Saving…", move |fs| {
             let revision = w.session.revision();
-            w.session.reload_kinds(fs, &w.layout, &kinds);
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), conflicts: Vec::new(), check }
+            w.session.reload_kinds(fs, &w.layout, &use_game);
+            for k in keep {
+                // Read again since it was asked about: `None` only if it can no longer be
+                // merged with, and then the user's whole file is saved (backed up first).
+                let _ = w.session.merge_from_disk(fs, &w.layout, k);
+            }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts: Vec::new(), check }
         });
+    }
+
+    /// "The game changed preferences2.dat too. Your edits are kept; …": `kinds`, merged
+    /// with the game's version before a save.
+    fn merged_toast(kinds: &[FileKind]) -> Toast {
+        let names: Vec<&str> = kinds.iter().map(|k| k.file_name()).collect();
+        let shown = match names.split_last() {
+            Some((last, [])) => last.to_string(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        Toast::new(format!("The game changed {shown} too. Your edits are kept; the game's other changes are kept as well."), ToastKind::Ok, Vec::new())
     }
 
     /// Saves the open session once its disk check has passed, then goes on with `then`
@@ -2234,19 +2301,24 @@ impl AccountsScreen {
     /// the open session as it was at its `revision`, with the unedited files the game
     /// changed read again.
     fn disk_checked(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome, job: Job) {
-        let Job::DiskChecked { ws: new, revision, reloaded, conflicts, check } = job else { return };
+        let Job::DiskChecked { ws: new, revision, reloaded, merged, conflicts, check } = job else { return };
         match (ws.as_ref(), check) {
             (Some(w), check) if w.session.revision() == revision => {
                 if let Some(note) = self.replace_kinds(ws, *new, out) {
                     log::warn!("{note}");
-                } else if !reloaded.is_empty() {
-                    out.toasts.push(Self::reloaded_toast(&reloaded));
+                } else {
+                    if !reloaded.is_empty() {
+                        out.toasts.push(Self::reloaded_toast(&reloaded));
+                    }
+                    if !merged.is_empty() {
+                        out.toasts.push(Self::merged_toast(&merged));
+                    }
                 }
                 match check {
                     Check::Return => {}
                     // Only if edits remain ("Use the game's" may have dropped them all).
                     Check::Save(then) if conflicts.is_empty() => self.save_then(ctx, ws, then),
-                    Check::Save(then) => self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new(), then }),
+                    Check::Save(then) => self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new(), keep: Vec::new(), then }),
                 }
             }
             // Edited while it checked (on another screen): a save checks again; a

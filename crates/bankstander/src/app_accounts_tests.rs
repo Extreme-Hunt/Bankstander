@@ -505,8 +505,18 @@ fn save_and_copy_saves_then_copies() {
 #[test]
 fn save_and_copy_asks_when_the_game_changed_an_edited_file() {
     let (mut h, fs, l) = dirty_main_game("acct-unsaved-conflict");
+    // A tag both renamed: a clash the merge can't settle.
+    let rename = |p: &mut Prefs, name: &str| {
+        let mut t = osrs_formats::read_tags(p).unwrap();
+        t[0].name = name.into();
+        osrs_formats::write_tags(p, &t).unwrap();
+    };
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    rename(s.prefs_mut().unwrap(), "Mine");
+    s.note_edit(crate::session::Area::BankTags);
     let mut p = Prefs::parse(&main_game(&fs, &l)).unwrap();
     p.hidden_ground_items_mut().push("From the game".into());
+    rename(&mut p, "Theirs");
     let theirs = p.to_bytes().unwrap();
     fs.put(&game_file(&l, &AccountId::fixture(Place::U0), FileKind::Preferences2), &theirs);
     main_to_others(&mut h);

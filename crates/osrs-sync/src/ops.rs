@@ -185,7 +185,9 @@ fn read_if_there(fs: &dyn Fs, p: &Path) -> Bytes {
 /// short or not in the known format (malformed, or more bytes after its end). A version
 /// or record type the parser doesn't know is not damage: such files still move (a game
 /// update may write them). An entry swap file is also damaged when its first line isn't
-/// `1` or its bytes don't end in a newline (cut short); the parser itself stays lenient.
+/// `1` (by the parser's rule: a CRLF `1\r` is, a BOM before it is not) or its bytes don't
+/// end in a newline (cut short; a CRLF file ends in one too); the parser itself stays
+/// lenient about the end.
 pub fn looks_damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     use osrs_formats::FormatError;
     if data.is_empty() {
@@ -198,7 +200,12 @@ pub fn looks_damaged(kind: FileKind, data: &[u8]) -> Option<String> {
             _ => None,
         },
         FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {
-            if data.split(|b| *b == b'\n').next() != Some(b"1") {
+            // As `SwapFile::parse` reads it: up to the first `\n`, without trailing `\r`s.
+            let mut first = data.split(|b| *b == b'\n').next().unwrap_or_default();
+            while let Some(rest) = first.strip_suffix(b"\r") {
+                first = rest;
+            }
+            if first != b"1" {
                 Some("its first line is not 1".into())
             } else if !data.ends_with(b"\n") {
                 Some("it is cut short: it does not end in a newline".into())
@@ -1128,6 +1135,26 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &a(), FileKind::EntrySwaps));
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("game", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(fs.get(&cur_file(&l, &b(), FileKind::Preferences2)).unwrap(), bytes("game", &b(), FileKind::Preferences2));
+    }
+
+    /// A swap file with CRLF line endings (hand-edited on Windows) reads fine in the
+    /// editor, so it isn't damaged: a pull takes it. Cut short, or with a BOM (which the
+    /// parser refuses too), it is.
+    #[test]
+    fn crlf_swap_file_is_not_damaged() {
+        for kind in [FileKind::EntrySwaps, FileKind::EntrySwapsAlt] {
+            assert_eq!(looks_damaged(kind, b"1\r\nA,x\r\nB,y\r\n"), None);
+            assert_eq!(looks_damaged(kind, b"1\r\n"), None);
+            assert!(looks_damaged(kind, b"1\r\nA,x").is_some(), "cut short");
+            assert!(looks_damaged(kind, b"\xef\xbb\xbf1\nA,x\n").is_some(), "a BOM");
+            assert!(looks_damaged(kind, b"1 \r\nA,x\r\n").is_some());
+        }
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\r\nA,x\r\n");
+        let rep = pull_all(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), b"1\r\nA,x\r\n");
     }
 
     /// With the game closed, a damaged game file can't be mid-write: the line says it is

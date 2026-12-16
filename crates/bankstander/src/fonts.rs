@@ -48,11 +48,38 @@ pub fn refresh(
 ) -> Result<Vec<(Face, Vec<u8>)>, RefreshError> {
     let fonts =
         fetch().map_err(|e| RefreshError { message: format!("Could not build the fonts: {e}"), kept: true })?;
-    osrs_fonts::save_fonts(dir, &fonts).map_err(|e| RefreshError {
+    save_fonts(dir, &fonts).map_err(|(e, replaced_some)| RefreshError {
         message: format!("Could not save the fonts: {e}"),
-        kept: !e.replaced_some,
+        kept: !replaced_some,
     })?;
     Ok(fonts)
+}
+
+/// Writes one file per face into `dir`, all or nothing as far as it can: every face is
+/// first written whole to a temp file (with the app's one atomic write: synced before
+/// it is renamed), and only when all are written are they renamed into place. Temp
+/// files are removed on any error, which says whether a face had been replaced.
+fn save_fonts(dir: &Path, fonts: &[(Face, Vec<u8>)]) -> Result<(), (std::io::Error, bool)> {
+    let paths: Vec<PathBuf> = fonts.iter().map(|(face, _)| osrs_fonts::font_path(dir, *face)).collect();
+    let tmps: Vec<PathBuf> = paths.iter().map(|p| PathBuf::from(format!("{}.tmp", p.display()))).collect();
+    let remove_tmps = || {
+        for t in &tmps {
+            let _ = std::fs::remove_file(t);
+        }
+    };
+    for ((_, bytes), tmp) in fonts.iter().zip(&tmps) {
+        if let Err(e) = osrs_sync::write_atomic(tmp, bytes) {
+            remove_tmps();
+            return Err((e, false));
+        }
+    }
+    for (i, (tmp, path)) in tmps.iter().zip(&paths).enumerate() {
+        if let Err(e) = std::fs::rename(tmp, path) {
+            remove_tmps();
+            return Err((e, i > 0));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -82,7 +109,7 @@ mod tests {
     fn failed_refresh_keeps_existing_fonts() {
         let dir = scratch("failed");
         let good: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, format!("font {f:?}").into_bytes())).collect();
-        osrs_fonts::save_fonts(&dir, &good).unwrap();
+        save_fonts(&dir, &good).unwrap();
         let before = snapshot(&dir);
         let r = refresh(&dir, || Err(FontError::Http("archive.openrs2.org: timed out".into())));
         let e = r.unwrap_err();
@@ -95,7 +122,7 @@ mod tests {
     fn failed_save_keeps_existing_fonts_and_says_so() {
         let dir = scratch("save-failed");
         let good: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, format!("font {f:?}").into_bytes())).collect();
-        osrs_fonts::save_fonts(&dir, &good).unwrap();
+        save_fonts(&dir, &good).unwrap();
         // A directory where the Bold 12 temp file would go: that write fails.
         std::fs::create_dir(dir.join("RuneScape-Bold-12.ttf.tmp")).unwrap();
         let before = snapshot(&dir);
@@ -112,6 +139,22 @@ mod tests {
         let built: Vec<(Face, Vec<u8>)> = vec![(Face::Bold12, b"new".to_vec())];
         assert_eq!(refresh(&dir, || Ok(built.clone())).unwrap(), built);
         assert_eq!(std::fs::read(dir.join("RuneScape-Bold-12.ttf")).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A write that fails partway replaces nothing and leaves no temp file.
+    #[test]
+    fn save_writes_all_or_nothing() {
+        let dir = scratch("atomic");
+        let old: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, format!("old {f:?}").into_bytes())).collect();
+        save_fonts(&dir, &old).unwrap();
+        // The last face's temp path is a directory, so its write fails after three succeeded.
+        std::fs::create_dir(dir.join("RuneScape-Quill-8.ttf.tmp")).unwrap();
+        let before = snapshot(&dir);
+        let new: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, b"new".to_vec())).collect();
+        let (_, replaced_some) = save_fonts(&dir, &new).unwrap_err();
+        assert!(!replaced_some);
+        assert_eq!(snapshot(&dir), before, "every face as it was, no temp file left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

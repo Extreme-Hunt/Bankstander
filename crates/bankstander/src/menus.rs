@@ -111,6 +111,11 @@ pub fn check(
     Ok(if newest == saved.cache_id { Refreshed::UpToDate } else { Refreshed::Available(newest) })
 }
 
+/// Writes `index` into `dir` (whole, with the app's one atomic write).
+pub fn save_index(dir: &Path, index: &MenuIndex) -> std::io::Result<()> {
+    osrs_sync::write_atomic(&osrs_menus::index_path(dir), &osrs_menus::index_bytes(index)?)
+}
+
 /// "Refresh menus" or "Update menus", on a background thread: builds the index from the
 /// newest cache and saves it into `dir`. Any failure leaves the saved file as it was.
 pub fn rebuild(
@@ -121,7 +126,7 @@ pub fn rebuild(
 ) -> Result<Refreshed, Failed> {
     let json = caches_json().map_err(|e| Failed::check(format!("Could not check for a newer cache: {e}")))?;
     let index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
-    osrs_menus::save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
+    save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
     note_check(dir, now, index.cache_id);
     Ok(Refreshed::Built(index))
 }
@@ -256,7 +261,7 @@ mod tests {
     #[test]
     fn failed_rebuild_keeps_the_saved_index() {
         let dir = scratch("failed");
-        osrs_menus::save_index(&dir, &index(2777)).unwrap();
+        save_index(&dir, &index(2777)).unwrap();
         let before = std::fs::read(dir.join("menus.json")).unwrap();
         let now = SystemTime::now();
         let e = rebuild(&dir, now, || Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
@@ -266,8 +271,8 @@ mod tests {
         let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
         assert!(e.starts_with("Could not build the menus") && e.contains("item 3"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
-        // A save that fails (the temp path is a directory) is a failure too.
-        std::fs::create_dir(dir.join("menus.json.tmp")).unwrap();
+        // A save that fails (the atomic write's temp path is a directory) is a failure too.
+        std::fs::create_dir(dir.join("menus.json.osrs-tmp")).unwrap();
         let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap_err().message;
         assert!(e.starts_with("Could not save the menus"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");

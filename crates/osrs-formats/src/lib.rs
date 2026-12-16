@@ -10,6 +10,15 @@ pub use prefs::{Prefs, Record, TailSection, Value, HIDDEN_GROUND_ITEMS};
 pub use swaps::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
 pub use tags::{read_tags, write_tags, BankTag, TagItem, MAX_TAGS};
 
+/// A three-way merge's result (see `Prefs::merge`, `SwapFile::merge`): the file as on
+/// disk now with the user's changes applied, and what both sides changed differently
+/// (named for the user), where the user's version was taken.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merged<T> {
+    pub value: T,
+    pub clashes: Vec<String>,
+}
+
 /// Whether the game's files can hold `s`: they are Windows-1252 text.
 pub fn encodable(s: &str) -> bool {
     first_unencodable(s).is_none()

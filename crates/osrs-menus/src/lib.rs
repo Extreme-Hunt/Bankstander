@@ -366,21 +366,20 @@ pub fn newest_cache_id(caches_json: &str) -> Result<u32, MenuError> {
     latest_cache(caches_json).map(|c| c.id)
 }
 
-/// Writes the index to `dir/menus.json` (a temp file, then renamed into place).
-pub fn save_index(dir: &Path, index: &MenuIndex) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{FILE}.tmp"));
-    let bytes = serde_json::to_vec(index).map_err(std::io::Error::other)?;
-    let written = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, dir.join(FILE)));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    written
+/// Where the index is saved in `dir`: `dir/menus.json`.
+pub fn index_path(dir: &Path) -> std::path::PathBuf {
+    dir.join(FILE)
+}
+
+/// The index as [`load_index`] reads it. The app writes it (whole, through its one atomic
+/// write) to [`index_path`].
+pub fn index_bytes(index: &MenuIndex) -> std::io::Result<Vec<u8>> {
+    serde_json::to_vec(index).map_err(std::io::Error::other)
 }
 
 /// The saved index; `None` if it is missing, unreadable or of another format.
 pub fn load_index(dir: &Path) -> Option<MenuIndex> {
-    let bytes = std::fs::read(dir.join(FILE)).ok()?;
+    let bytes = std::fs::read(index_path(dir)).ok()?;
     serde_json::from_slice::<MenuIndex>(&bytes).ok().filter(|ix| ix.format == FORMAT)
 }
 
@@ -561,6 +560,12 @@ mod tests {
         d
     }
 
+    /// The index written as the app writes it (here without its atomic write).
+    fn save_index(dir: &Path, ix: &MenuIndex) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(index_path(dir), index_bytes(ix)?)
+    }
+
     #[test]
     fn save_load_roundtrip_and_corrupt_is_none() {
         let dir = scratch("save");
@@ -568,7 +573,6 @@ mod tests {
         let ix = sample();
         save_index(&dir, &ix).unwrap();
         assert_eq!(load_index(&dir), Some(ix.clone()));
-        assert!(!dir.join("menus.json.tmp").exists(), "no temp file left");
         // Saving again replaces it.
         let mut other = ix.clone();
         other.cache_id = 3000;

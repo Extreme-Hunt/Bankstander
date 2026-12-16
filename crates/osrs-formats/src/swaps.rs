@@ -126,7 +126,9 @@ pub struct SwapFile {
 
 impl SwapFile {
     pub fn parse(bytes: &[u8]) -> Result<SwapFile, FormatError> {
-        let (text, _, _) = WINDOWS_1252.decode(bytes);
+        // Never BOM-sniffed: a file starting with one has no `1` header (as the sync's
+        // damage check says), and every byte is Windows-1252.
+        let (text, _) = WINDOWS_1252.decode_without_bom_handling(bytes);
         let mut rows = text.split('\n').map(|l| l.trim_end_matches('\r'));
         let header = rows.next().unwrap_or("");
         if header != "1" {
@@ -195,6 +197,55 @@ impl SwapFile {
     pub fn indices_for(&self, name: &str) -> Vec<usize> {
         (0..self.lines.len()).filter(|&i| self.lines[i].name == name).collect()
     }
+
+    /// Three-way merge by menu (see `same_menu`): `theirs` (the file on disk now) with the
+    /// lines the user changed, added or removed from `base` to `mine`. A menu both changed
+    /// differently is a clash, named for the user; `mine`'s lines of it are taken. The
+    /// header is `theirs`'.
+    pub fn merge(base: &SwapFile, mine: &SwapFile, theirs: &SwapFile) -> crate::Merged<SwapFile> {
+        let (b, m, t) = (menus(base), menus(mine), menus(theirs));
+        let mut keys = t.0.clone();
+        keys.extend(m.0.iter().filter(|k| !t.1.contains_key(*k)).cloned());
+        let none = Vec::new();
+        let mut lines = Vec::new();
+        let mut clashes = Vec::new();
+        for k in &keys {
+            let [b, m, t] = [&b, &m, &t].map(|g| g.1.get(k).unwrap_or(&none));
+            let take = if m == b {
+                t
+            } else {
+                if t != b && t != m {
+                    let clash = format!("the swap for \"{}\"", k.0);
+                    if !clashes.contains(&clash) {
+                        clashes.push(clash);
+                    }
+                }
+                m
+            };
+            lines.extend(take.iter().cloned());
+        }
+        crate::Merged { value: SwapFile { header: theirs.header.clone(), lines }, clashes }
+    }
+}
+
+/// A menu: a line's name and its options in sorted order (see `SwapLine::same_menu`).
+type MenuKey = (String, Vec<String>);
+
+/// `f`'s menus in the order each first appears, and the lines of each.
+fn menus(f: &SwapFile) -> (Vec<MenuKey>, std::collections::HashMap<MenuKey, Vec<SwapLine>>) {
+    let mut order = Vec::new();
+    let mut lines: std::collections::HashMap<MenuKey, Vec<SwapLine>> = std::collections::HashMap::new();
+    for l in &f.lines {
+        let mut options = l.options.clone();
+        options.sort_unstable();
+        let key = (l.name.clone(), options);
+        let v = lines.entry(key.clone()).or_default();
+        if v.is_empty() {
+            order.push(key);
+        }
+        v.push(l.clone());
+    }
+    (order, lines)
 }
 
 #[cfg(test)]
@@ -209,6 +260,47 @@ mod tests {
         let f = SwapFile::parse(b"1\r\nA,x,y\r\n\r\nB,z").unwrap();
         assert_eq!(f.lines.len(), 2);
         assert_eq!(f.to_bytes().unwrap(), b"1\nA,x,y\nB,z\n".to_vec());
+    }
+    /// A UTF-8 BOM is not decoded away: the header is not `1`, as the sync's damage
+    /// check says too.
+    #[test] fn rejects_a_bom() {
+        assert!(matches!(SwapFile::parse(b"\xef\xbb\xbf1\nA,x\n"), Err(FormatError::UnknownVersion { .. })));
+    }
+    fn file(text: &str) -> SwapFile {
+        SwapFile::parse(text.as_bytes()).unwrap()
+    }
+    fn text(f: &SwapFile) -> String {
+        String::from_utf8(f.to_bytes().unwrap()).unwrap()
+    }
+    /// Menus each side changed apply; untouched ones come from theirs.
+    #[test] fn merge_by_menu() {
+        let base = file("1\nA,x,y\nB,y\nD,z\n");
+        // Mine: A reordered, D removed, E added. Theirs: C added.
+        let mine = file("1\nA,y,x\nB,y\nE,q\n");
+        let theirs = file("1\nA,x,y\nB,y\nC,w\nD,z\n");
+        let m = SwapFile::merge(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+        assert_eq!(text(&m.value), "1\nA,y,x\nB,y\nC,w\nE,q\n");
+        // Theirs removed one mine left alone: removed.
+        let theirs = file("1\nA,x,y\nD,z\n");
+        assert_eq!(text(&SwapFile::merge(&base, &mine, &theirs).value), "1\nA,y,x\nE,q\n");
+    }
+    /// The same menu changed both ways: a clash by its name, mine taken. The same change
+    /// on both sides is none.
+    #[test] fn merge_clash_on_the_same_menu() {
+        let base = file("1\nA,x,y,z\nB,y\n");
+        let mine = file("1\nA,y,x,z\nB,y\n");
+        let theirs = file("1\nA,z,x,y\nB,y\nC,w\n");
+        let m = SwapFile::merge(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["the swap for \"A\"".to_string()]);
+        assert_eq!(text(&m.value), "1\nA,y,x,z\nB,y\nC,w\n");
+        assert!(SwapFile::merge(&base, &mine, &mine).clashes.is_empty());
+        // Both added the same menu differently.
+        let mine = file("1\nA,x,y,z\nB,y\nN,a,b\n");
+        let theirs = file("1\nA,x,y,z\nB,y\nN,b,a\n");
+        let m = SwapFile::merge(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["the swap for \"N\"".to_string()]);
+        assert_eq!(text(&m.value), "1\nA,x,y,z\nB,y\nN,a,b\n");
     }
     #[test] fn rejects_unknown_header() {
         assert!(matches!(SwapFile::parse(b"2\nA,x\n"), Err(FormatError::UnknownVersion { .. })));

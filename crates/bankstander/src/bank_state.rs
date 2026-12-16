@@ -6,6 +6,11 @@ use osrs_formats::{read_tags, write_tags, BankTag, FormatError, Prefs, TagItem, 
 /// Columns of the bank grid.
 pub const GRID_COLS: i32 = 8;
 
+/// Rows of the bank grid at most: far more than a full bank fills (about 180), and few
+/// enough for a scroll area. An item stored at a row past them (a damaged file) is
+/// placed as one outside the grid.
+pub const MAX_ROWS: i32 = 1000;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BankState {
     /// In display order.
@@ -91,7 +96,7 @@ impl BankState {
     /// that cell takes the moved item's old cell.
     pub fn place(&mut self, item_idx: usize, col: i32, row: i32) {
         let Some(items) = self.open_items() else { return };
-        if item_idx >= items.len() || !(0..GRID_COLS).contains(&col) || row < 0 {
+        if item_idx >= items.len() || !in_grid(col, row) {
             return;
         }
         let cells = placements(items);
@@ -113,7 +118,7 @@ impl BankState {
     pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), String> {
         let free = self.first_free_cell();
         let Some(items) = self.open_items() else { return Err("No tag is open.".into()) };
-        if !(0..GRID_COLS).contains(&col) || row < 0 {
+        if !in_grid(col, row) {
             return Err(format!("Cell ({col}, {row}) is outside the grid."));
         }
         let cells = placements(items);
@@ -149,9 +154,15 @@ impl BankState {
     }
 }
 
-/// Rows of a grid with items in `cells`: down to the last used row, plus one free row.
+/// Rows of a grid with items in `cells`: down to the last used row, plus one free row;
+/// at most [`MAX_ROWS`].
 pub fn rows_of(cells: &[(i32, i32)]) -> i32 {
-    cells.iter().map(|c| c.1).max().unwrap_or(-1) + 2
+    cells.iter().map(|c| c.1).max().unwrap_or(-1).saturating_add(2).min(MAX_ROWS)
+}
+
+/// Whether (`col`, `row`) is a cell of the grid.
+fn in_grid(col: i32, row: i32) -> bool {
+    (0..GRID_COLS).contains(&col) && (0..MAX_ROWS).contains(&row)
 }
 
 /// Grid cell of each item, in item order. Items keep their stored cell when it is
@@ -161,7 +172,7 @@ pub fn placements(items: &[TagItem]) -> Vec<(i32, i32)> {
     let mut out: Vec<Option<(i32, i32)>> = vec![None; items.len()];
     for (i, it) in items.iter().enumerate() {
         let cell = (it.col, it.row);
-        if (0..GRID_COLS).contains(&it.col) && it.row >= 0 && taken.insert(cell) {
+        if in_grid(it.col, it.row) && taken.insert(cell) {
             out[i] = Some(cell);
         }
     }
@@ -327,6 +338,19 @@ mod tests {
         assert_eq!(one_tag(vec![ti(1, 4, 3), ti(2, 0, 0)]).rows(), 5);
     }
 
+    /// A damaged file's absurd row neither overflows nor makes a grid millions of rows
+    /// tall: such an item fills a free cell, as one outside the grid does.
+    #[test]
+    fn huge_tag_row_does_not_overflow() {
+        assert_eq!(rows_of(&[(0, i32::MAX)]), MAX_ROWS);
+        let items = vec![ti(1, 0, i32::MAX), ti(2, 3, 10_000_000), ti(3, 1, 0)];
+        assert_eq!(placements(&items), vec![(0, 0), (2, 0), (1, 0)]);
+        assert_eq!(rows_of(&placements(&items)), 2);
+        let mut b = one_tag(items);
+        b.place(2, 0, MAX_ROWS);
+        assert_eq!(b.tags[0].items[2], ti(3, 1, 0), "no move past the last row");
+        assert!(b.add_item(4, 0, MAX_ROWS).is_err());
+    }
     #[test]
     fn placements_keep_valid_cells_and_fill_conflicts() {
         let items = [ti(1, 0, 0), ti(2, 0, 0), ti(3, 9, 0), ti(4, 2, 1), ti(5, 1, -1)];

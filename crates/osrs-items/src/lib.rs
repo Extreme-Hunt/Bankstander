@@ -160,19 +160,10 @@ pub fn load_cache(path: &Path) -> io::Result<ItemDb> {
     Ok(ItemDb::from_items(items))
 }
 
-pub fn save_cache(db: &ItemDb, path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_vec(&db.items).map_err(io::Error::other)?;
-    // Write to a sibling temp file then rename, so a crash can't leave a torn cache.
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+/// The list as [`load_cache`] reads it. The app writes it (whole, through its one atomic
+/// write) where it keeps its caches.
+pub fn cache_bytes(db: &ItemDb) -> io::Result<Vec<u8>> {
+    serde_json::to_vec(&db.items).map_err(io::Error::other)
 }
 
 #[derive(Deserialize)]
@@ -566,8 +557,8 @@ mod tests {
         let db = ItemDb::from_items(items);
         let dir = std::env::temp_dir().join(format!("osrs-items-test-{}", std::process::id()));
         let path = dir.join("cache.json");
-        save_cache(&db, &path).unwrap();
-        assert!(!dir.join("cache.json.tmp").exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, cache_bytes(&db).unwrap()).unwrap();
         let back = load_cache(&path).unwrap();
         assert_eq!(back.len(), db.len());
         assert_eq!(back.get(7409), db.get(7409));

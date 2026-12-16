@@ -132,7 +132,8 @@ fn load_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
 /// Downloads the item list and caches it; nothing is cached if the download fails.
 fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
     let db = ItemDb::from_items(osrs_items::fetch_all()?);
-    if let Err(e) = osrs_items::save_cache(&db, &cache_dir.join("items.json")) {
+    let saved = osrs_items::cache_bytes(&db).and_then(|b| osrs_sync::write_atomic(&cache_dir.join("items.json"), &b));
+    if let Err(e) = saved {
         log::warn!("saving item cache: {e}");
     }
     Ok(db)

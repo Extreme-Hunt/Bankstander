@@ -781,7 +781,7 @@ fn saved_menus_are_read_in_the_background() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    osrs_menus::save_index(&crate::menus::menus_dir(&a.cache_dir), &sample_menus(2778)).unwrap();
+    crate::menus::save_index(&crate::menus::menus_dir(&a.cache_dir), &sample_menus(2778)).unwrap();
     assert!(a.menus.is_none(), "not read while the app is made");
     a.menus_source = crate::menus::Source { caches_json: caches_2778, build: |_| unreachable!() };
     a.load_menus(&ctx);

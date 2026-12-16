@@ -29,6 +29,78 @@ const IDS: u16 = 0x05a2;
 const COLS: u16 = 0x05a3;
 const ROWS: u16 = 0x05a4;
 
+/// The records of tag slot `s`: name, icon, and the item ids, columns and rows.
+fn slot_keys(s: u16) -> [u16; 5] {
+    [NAME + s, ICON + s, IDS + 3 * s, COLS + 3 * s, ROWS + 3 * s]
+}
+
+/// The values at `keys` (`None`: no record).
+fn values<'a>(p: &'a Prefs, keys: &[u16]) -> Vec<Option<&'a Value>> {
+    keys.iter().map(|&k| p.get(k)).collect()
+}
+
+/// Puts `from`'s records at `keys` into `out` (removing those `from` doesn't have).
+fn copy_records(out: &mut Prefs, from: &Prefs, keys: &[u16]) {
+    for &k in keys {
+        match from.get(k) {
+            Some(v) => out.set(k, v.clone()),
+            None => {
+                out.remove(k);
+            }
+        }
+    }
+}
+
+/// The bank tag part of a three-way merge (see `Prefs::merge`): `out` starts as `theirs`
+/// and takes the user's changes from `base` to `mine`, per tag slot and for the order
+/// list. Returns the clashes: a slot or the order both changed differently, where
+/// `mine`'s is taken. The result reads whenever `mine` and `theirs` do: a slot the taken
+/// order lists keeps records (`mine`'s, if the game took them out).
+pub(crate) fn merge_tags(base: &Prefs, mine: &Prefs, theirs: &Prefs, out: &mut Prefs) -> Vec<String> {
+    let mut clashes = Vec::new();
+    let mut merge = |keys: &[u16], clash: &dyn Fn() -> String, out: &mut Prefs| {
+        let (b, m, t) = (values(base, keys), values(mine, keys), values(theirs, keys));
+        if m == b {
+            return;
+        }
+        if t != b && t != m {
+            clashes.push(clash());
+        }
+        copy_records(out, mine, keys);
+    };
+    let order: Vec<u16> = (0..MAX_TAGS as u16).map(|i| ORDER + i).collect();
+    for s in 0..MAX_TAGS as u16 {
+        let name = || {
+            let name = [mine, theirs, base].into_iter().find_map(|p| match p.get(NAME + s) {
+                Some(Value::Str(n)) => Some(n.clone()),
+                _ => None,
+            });
+            format!("bank tag \"{}\"", name.unwrap_or_default())
+        };
+        merge(&slot_keys(s), &name, out);
+    }
+    merge(&order, &|| "the order of bank tags".into(), out);
+    if values(out, &order) == values(mine, &order) {
+        for &k in &order {
+            let s = match out.get(k) {
+                Some(Value::Int(v)) if (0..MAX_TAGS as i32).contains(v) => *v as u16,
+                _ => continue,
+            };
+            if out.get(NAME + s).is_none() {
+                copy_records(out, mine, &slot_keys(s));
+            }
+        }
+    }
+    // Every slot and the order come whole from one side, so this holds; should it not,
+    // the user's tags are taken whole rather than leave a file the game can't read.
+    if read_tags(out).is_err() && read_tags(mine).is_ok() {
+        let all: Vec<u16> = (0..MAX_TAGS as u16).flat_map(slot_keys).chain(order.iter().copied()).collect();
+        copy_records(out, mine, &all);
+        clashes.push("bank tags".into());
+    }
+    clashes
+}
+
 fn malformed(what: String) -> FormatError {
     FormatError::Malformed { offset: 0, what }
 }
@@ -103,20 +175,31 @@ pub fn write_tags(p: &mut Prefs, tags: &[BankTag]) -> Result<(), FormatError> {
             }
         }
     }
+    // The slots the order list names now: those of them not passed in are tags taken out.
+    // A slot it doesn't name keeps its records (the game may keep such a slot); a new tag
+    // takes one only when no other slot is free.
+    let listed: Vec<u8> = (0..MAX_TAGS as u16)
+        .filter_map(|i| match p.get(ORDER + i) {
+            Some(Value::Int(v)) if (0..MAX_TAGS as i32).contains(v) => Some(*v as u8),
+            _ => None,
+        })
+        .collect();
+    let unlisted = |s: usize| !listed.contains(&(s as u8)) && slot_keys(s as u16).iter().any(|&k| p.get(k).is_some());
     let mut slots = Vec::with_capacity(tags.len());
     for t in tags {
         slots.push(match t.slot {
             Some(s) => s,
             None => {
-                let s = used.iter().position(|u| !u).expect("count <= MAX_TAGS") as u8;
+                let free = (0..MAX_TAGS).filter(|&s| !used[s]);
+                let s = free.clone().find(|&s| !unlisted(s)).or_else(|| free.min()).expect("count <= MAX_TAGS") as u8;
                 used[s as usize] = true;
                 s
             }
         });
     }
 
-    for s in (0..MAX_TAGS as u16).filter(|&s| !slots.contains(&(s as u8))) {
-        for k in [NAME + s, ICON + s, IDS + 3 * s, COLS + 3 * s, ROWS + 3 * s] {
+    for &s in listed.iter().filter(|s| !slots.contains(s)) {
+        for k in slot_keys(s as u16) {
             p.remove(k);
         }
     }
@@ -297,6 +380,22 @@ mod tests {
         assert_eq!(q.records.len(), 2 + keys.len());
         assert!(q.records.windows(2).all(|w| w[0].key < w[1].key));
         assert_eq!(q.tail, fresh().tail);
+    }
+    /// Records of a slot the order list doesn't name (kept by the game, maybe) survive a
+    /// write: only the slots of tags taken out go. A new tag doesn't take such a slot.
+    #[test]
+    fn write_tags_keeps_unlisted_slots() {
+        let mut p = u0();
+        p.set(NAME + 10, Value::Str("hidden".into()));
+        p.set(ICON + 10, Value::Int(1));
+        let mut t = read_tags(&p).unwrap();
+        assert_eq!(t.len(), 6, "slot 10 is not listed");
+        t.remove(0);
+        t.push(BankTag { slot: None, name: "new".into(), icon: 2, items: vec![] });
+        write_tags(&mut p, &t).unwrap();
+        assert_eq!(p.get(NAME + 10), Some(&Value::Str("hidden".into())), "kept");
+        assert_eq!(p.get(ICON + 10), Some(&Value::Int(1)));
+        assert_eq!(read_tags(&p).unwrap().last().unwrap().slot, Some(0), "the freed slot, not slot 10");
     }
     #[test]
     fn read_rejects_inconsistent_lengths() {

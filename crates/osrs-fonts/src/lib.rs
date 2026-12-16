@@ -10,8 +10,6 @@ mod fetch;
 mod sprite;
 mod ttf;
 
-use std::fmt;
-use std::io;
 use std::path::Path;
 
 pub use fetch::fetch_fonts;
@@ -73,51 +71,10 @@ pub fn build_face(face: Face, sprites: &[u8], metrics: &[u8]) -> Result<Vec<u8>,
     build_ttf(face, &glyphs, &m)
 }
 
-fn font_path(dir: &Path, face: Face) -> std::path::PathBuf {
+/// Where `face` is saved in `dir`: `<file_stem>.ttf`. The app writes the faces (whole,
+/// through its one atomic write); [`load_fonts`] reads them.
+pub fn font_path(dir: &Path, face: Face) -> std::path::PathBuf {
     dir.join(format!("{}.ttf", face.file_stem()))
-}
-
-/// A failed `save_fonts`, and whether any saved font had already been replaced.
-#[derive(Debug)]
-pub struct SaveError {
-    pub error: io::Error,
-    /// False: every font file on disk is as it was before the call.
-    pub replaced_some: bool,
-}
-
-impl fmt::Display for SaveError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.error.fmt(f)
-    }
-}
-
-impl std::error::Error for SaveError {}
-
-/// Writes one `<file_stem>.ttf` per face. Every face is written to a temp file first;
-/// only when all of them are written are they renamed into place. Temp files are
-/// removed on any error.
-pub fn save_fonts(dir: &Path, fonts: &[(Face, Vec<u8>)]) -> Result<(), SaveError> {
-    let kept = |error| SaveError { error, replaced_some: false };
-    std::fs::create_dir_all(dir).map_err(kept)?;
-    let tmps: Vec<_> = fonts.iter().map(|(face, _)| dir.join(format!("{}.ttf.tmp", face.file_stem()))).collect();
-    let remove_tmps = || {
-        for t in &tmps {
-            let _ = std::fs::remove_file(t);
-        }
-    };
-    for ((_, bytes), tmp) in fonts.iter().zip(&tmps) {
-        if let Err(e) = std::fs::write(tmp, bytes) {
-            remove_tmps();
-            return Err(kept(e));
-        }
-    }
-    for (i, ((face, _), tmp)) in fonts.iter().zip(&tmps).enumerate() {
-        if let Err(error) = std::fs::rename(tmp, font_path(dir, *face)) {
-            remove_tmps();
-            return Err(SaveError { error, replaced_some: i > 0 });
-        }
-    }
-    Ok(())
 }
 
 /// Whether `bytes` look like one of our fonts and egui's font parser (skrifa) accepts them.
@@ -143,6 +100,12 @@ pub(crate) mod testutil;
 mod tests {
     use super::*;
 
+    /// The faces written as the app writes them (here without its atomic write).
+    fn save_fonts(dir: &Path, fonts: &[(Face, Vec<u8>)]) -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        fonts.iter().try_for_each(|(face, bytes)| std::fs::write(font_path(dir, *face), bytes))
+    }
+
     #[test]
     fn save_then_load_skips_missing_and_broken() {
         let dir = std::env::temp_dir().join(format!("osrs-fonts-save-{}", std::process::id()));
@@ -151,7 +114,6 @@ mod tests {
         save_fonts(&dir, &[(Face::Plain12, ttf.clone()), (Face::Bold12, b"not a font".to_vec())]).unwrap();
         let loaded = load_fonts(&dir);
         assert_eq!(loaded, vec![(Face::Plain12, ttf)]);
-        assert!(!dir.join("RuneScape-Plain-12.ttf.tmp").exists(), "no temp file left");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -167,29 +129,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn tmp_files(dir: &Path) -> Vec<std::path::PathBuf> {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "tmp"))
-            .collect()
-    }
-
-    #[test]
-    fn save_writes_all_or_nothing() {
-        let dir = std::env::temp_dir().join(format!("osrs-fonts-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let old: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, format!("old {f:?}").into_bytes())).collect();
-        save_fonts(&dir, &old).unwrap();
-        // The last face's temp path is a directory, so its write fails after three succeeded.
-        std::fs::create_dir(dir.join("RuneScape-Quill-8.ttf.tmp")).unwrap();
-        let new: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, b"new".to_vec())).collect();
-        let e = save_fonts(&dir, &new).unwrap_err();
-        assert!(!e.replaced_some);
-        for (face, bytes) in &old {
-            assert_eq!(&std::fs::read(font_path(&dir, *face)).unwrap(), bytes, "{face:?} untouched");
-        }
-        assert_eq!(tmp_files(&dir), Vec::<std::path::PathBuf>::new(), "no temp file left");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

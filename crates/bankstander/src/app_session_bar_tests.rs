@@ -562,6 +562,20 @@ fn game_writes_prefs(fs: &MemFs, l: &Layout, what: &str) -> Vec<u8> {
     bytes
 }
 
+/// The game adds a tag named `name` (in the slot a new tag of mine takes too) and hides
+/// "Hidden by the game".
+fn game_writes_tag(fs: &MemFs, l: &Layout, name: &str) -> Vec<u8> {
+    let path = game_file(l, FileKind::Preferences2);
+    let mut p = osrs_formats::Prefs::parse(&fs.get(&path).unwrap()).unwrap();
+    let mut tags = crate::bank_state::BankState::from_prefs(&p).unwrap();
+    tags.add_tag(name.into(), 995).unwrap();
+    tags.apply(&mut p).unwrap();
+    p.hidden_ground_items_mut().push("Hidden by the game".into());
+    let bytes = p.to_bytes().unwrap();
+    fs.put(&path, &bytes);
+    bytes
+}
+
 /// One bank tags edit, as the bank screen makes it: a new tag.
 fn edit_bank_tags(h: &mut AppHarness, name: &str) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
@@ -759,7 +773,7 @@ fn save_conflict_offers_keep_or_use_game() {
     let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
     // "Use the game's": the edit goes, nothing is written.
     edit_bank_tags(&mut h, "mine");
-    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    let theirs = game_writes_tag(&fs, &l, "From the game");
     let backups = prefs_backups(&fs, &l).len();
     press_button(&mut h, "Save");
     wait_idle(&mut h);
@@ -775,9 +789,9 @@ fn save_conflict_offers_keep_or_use_game() {
     assert_eq!(prefs_backups(&fs, &l).len(), backups, "nothing written, nothing backed up");
     assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "the game's version is open");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the edit is dropped");
-    // Cancel: no save, the edit stays.
+    // Cancel: no save, the edit stays, and the next Save asks again.
     edit_bank_tags(&mut h, "mine again");
-    let theirs = game_writes_prefs(&fs, &l, "From the game again");
+    let theirs = game_writes_tag(&fs, &l, "From the game again");
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert!(h.query_by_label(CONFLICT).is_some());
@@ -786,17 +800,75 @@ fn save_conflict_offers_keep_or_use_game() {
     assert!(!modal_open(&h));
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
-    // "Keep my edits": saved over it, the game's version backed up first.
+    // "Keep my edits": my tag over the game's, the game's version backed up first.
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     press_button(&mut h, "Keep my edits");
     wait_idle(&mut h);
     let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
     assert_ne!(written, theirs, "saved over it");
-    assert!(osrs_formats::Prefs::parse(&written).unwrap().hidden_ground_items().iter().all(|n| n != "From the game again"));
+    let names = tag_names(&written);
+    assert!(names.contains(&"mine again".to_string()) && !names.contains(&"From the game again".to_string()), "{names:?}");
+    assert!(hidden_items(&written).contains(&"Hidden by the game".to_string()), "the game's other change is kept");
     assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
     assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
+}
+
+/// The game added a tag in the same slot as mine, and hid an item: asked, naming the
+/// tag; "Keep my edits" saves my tag and keeps the game's hidden item.
+#[test]
+fn keep_mine_asks_when_both_changed_a_tag() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-keep-clash", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_bank_tags(&mut h, "mine");
+    let theirs = game_writes_tag(&fs, &l, "From the game");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some(), "asked");
+    assert!(h.query_by_label_contains("You both changed:").is_some());
+    assert!(h.query_by_label_contains("bank tag \"mine\"").is_some(), "the tag named");
+    assert!(h.query_by_label_contains("Keep my edits: yours of these are saved, with the game's other changes.").is_some());
+    press_button(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
+    let names = tag_names(&written);
+    assert!(names.contains(&"mine".to_string()) && !names.contains(&"From the game".to_string()), "{names:?}");
+    assert!(hidden_items(&written).contains(&"Hidden by the game".to_string()), "the game's other change is kept");
+    assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+}
+
+/// The game changed only other things in the file: nothing is asked; the save keeps
+/// both, and a toast says so.
+#[test]
+fn keep_mine_merges_quietly_when_the_game_changed_other_things() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-keep-merge", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_bank_tags(&mut h, "mine");
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h), "nothing asked");
+    assert!(
+        h.query_by_label("The game changed preferences2.dat too. Your edits are kept; the game's other changes are kept as well.").is_some(),
+        "the toast"
+    );
+    let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
+    assert!(tag_names(&written).contains(&"mine".to_string()), "my tag");
+    assert!(hidden_items(&written).contains(&"From the game".to_string()), "the game's item");
+    assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+}
+
+fn tag_names(b: &[u8]) -> Vec<String> {
+    osrs_formats::read_tags(&osrs_formats::Prefs::parse(b).unwrap()).unwrap().into_iter().map(|t| t.name).collect()
+}
+
+fn hidden_items(b: &[u8]) -> Vec<String> {
+    osrs_formats::Prefs::parse(b).unwrap().hidden_ground_items().to_vec()
 }
 
 /// "Use the game's" drops only that file's edits: the others are still saved.
@@ -808,7 +880,7 @@ fn use_game_still_saves_other_files() {
     let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
     edit(&mut h);
     edit_bank_tags(&mut h, "mine");
-    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    let theirs = game_writes_tag(&fs, &l, "From the game");
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     press_button(&mut h, "Use the game's");
@@ -842,7 +914,7 @@ fn save_first_then_open_alt(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u
     let mut h = phone_on(tag, fs.clone(), l.clone());
     open_main_game(&mut h);
     edit_bank_tags(&mut h, "mine");
-    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    let theirs = game_writes_tag(&fs, &l, "From the game");
     h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
     h.run_steps(2);
     press_label(&mut h, "Open Test Alt · Work");
