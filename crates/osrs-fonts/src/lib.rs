@@ -95,9 +95,10 @@ pub fn build_version(bytes: &[u8]) -> Option<u16> {
     u16::try_from(head.font_revision().to_bits() >> 16).ok()
 }
 
-/// Whether `bytes` are a face of the current build ([`BUILD_VERSION`]).
+/// Whether `bytes` are a face of the current build ([`BUILD_VERSION`]) or a newer one
+/// (kept after a downgrade rather than rebuilt on every start).
 pub fn is_current(bytes: &[u8]) -> bool {
-    build_version(bytes) == Some(BUILD_VERSION)
+    build_version(bytes).is_some_and(|v| v >= BUILD_VERSION)
 }
 
 /// The saved faces; any that is missing or does not parse is left out.
@@ -155,5 +156,13 @@ mod tests {
         assert_eq!(build_version(&old), Some(1));
         assert!(!is_current(&old));
         assert!(!is_current(b"not a font"));
+    }
+
+    /// After a downgrade, a newer build's faces are kept, not rebuilt on every start.
+    #[test]
+    fn newer_build_counts_as_current() {
+        let newer = testutil::ttf_of_build(BUILD_VERSION + 1);
+        assert_eq!(build_version(&newer), Some(BUILD_VERSION + 1));
+        assert!(is_current(&newer));
     }
 }

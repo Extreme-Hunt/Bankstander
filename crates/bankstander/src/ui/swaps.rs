@@ -576,7 +576,7 @@ impl SwapsView {
             if !size.short {
                 self.header(ui, stacked, true, f, menus, visible);
             }
-            let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let _shown = widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if size.short {
                     self.header(ui, stacked, true, f, menus, visible);
                 }
@@ -590,7 +590,7 @@ impl SwapsView {
                 }
                 // Room to scroll an option field up above the phone's keyboard while typing.
                 ui.add_space(text_input::keyboard_room(ui.ctx()));
-            });
+            }));
             #[cfg(test)]
             {
                 self.list_rect = Some(_shown.inner_rect);
@@ -1550,7 +1550,11 @@ impl LineEditor {
                 self.edit(None);
             }
         }
-        let note = if l.options.iter().all(|o| o.starts_with('-')) { "All options are hidden." } else { "The first is the left-click." };
+        let note = match l.options.iter().position(|o| !o.starts_with('-')) {
+            None => "All options are hidden.",
+            Some(0) => "The first is the left-click.",
+            Some(_) => "The first shown option is the left-click.",
+        };
         widgets::muted(ui, note);
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
         let available = unused(menu, &l.options);

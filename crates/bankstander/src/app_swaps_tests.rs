@@ -1123,7 +1123,8 @@ fn hidden_options_stay_in_place_struck_through() {
     assert!(struck(&h, "Withdraw-1"), "the hidden chip is struck through");
     assert!(!struck(&h, "Withdraw-All"));
     edit_line(&mut h, 0);
-    assert!(h.query_by_label("The first is the left-click.").is_some());
+    assert!(h.query_by_label("The first shown option is the left-click.").is_some(), "the first is hidden");
+    assert!(h.query_by_label("The first is the left-click.").is_none());
     assert!(has_button(&h, "Show Withdraw-1 in the game's menu"), "a crossed-out eye");
     assert!(has_button(&h, "Hide Withdraw-All in the game's menu"));
     assert!(struck(&h, "Withdraw-1"), "the hidden row is struck through");
@@ -1135,7 +1136,7 @@ fn hidden_options_stay_in_place_struck_through() {
     }
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "-Withdraw-All", "-Withdraw-5"], "only the prefixes changed");
     assert!(h.query_by_label("All options are hidden.").is_some());
-    assert!(h.query_by_label("The first is the left-click.").is_none());
+    assert!(h.query_by_label("The first shown option is the left-click.").is_none());
     tap_on(&mut h, "Show Withdraw-5 in the game's menu", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "-Withdraw-All", "Withdraw-5"]);

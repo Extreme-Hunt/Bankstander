@@ -106,6 +106,92 @@ thread_local! {
     static PAINTED_SEEN: std::cell::RefCell<std::collections::BTreeSet<String>> = const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
 }
 
+/// The scroll-bar lanes of the last frame ("hold before dragging: Off") narrower than a
+/// finger, or with a tap target reaching into them.
+fn lane_issues(h: &AppHarness, scene: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for lane in crate::ui::widgets::scroll_lanes_for_test(&h.ctx) {
+        if lane.width() < crate::ui::widgets::min_touch() - 0.5 {
+            out.push(format!("{scene}: a scroll lane {lane:?} narrower than a finger"));
+        }
+        for n in h.query_all_by(|n| interactive(n.role())) {
+            let r = points(h, n.rect());
+            if r.intersects(lane.shrink(0.5)) {
+                let label = n.accesskit_node().label().unwrap_or_default();
+                out.push(format!("{scene}: {:?} {label:?} at {r:?} reaches into the scroll lane {lane:?}", n.accesskit_node().role()));
+            }
+        }
+    }
+    out
+}
+
+/// With both holds Off on the phone, the bank's and the swaps' scroll areas (the bank's
+/// swaps panel included) keep a finger-wide lane for their bars that no tap target reaches
+/// into; with them at Short there is none.
+#[test]
+fn hold_off_scroll_lanes_stay_clear() {
+    use crate::ui::widgets::DragHold;
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = phone_harness("lanes-412x915", SIZES[1]);
+    h.ctx.set_os(egui::os::OperatingSystem::Android);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    assert!(crate::ui::widgets::scroll_lanes_for_test(&h.ctx).is_empty(), "no lane at Short");
+    let labels = &mut h.state_mut().as_mut().unwrap().labels;
+    labels.bank_drag_hold = DragHold::Off;
+    labels.swaps_drag_hold = DragHold::Off;
+    h.run_steps(2);
+    let mut out = Vec::new();
+    let mut seen = 0;
+    let mut check = |h: &AppHarness, scene: &str, out: &mut Vec<String>| {
+        seen += crate::ui::widgets::scroll_lanes_for_test(&h.ctx).len();
+        out.extend(overflows(h, scene));
+    };
+    check(&h, "bank off", &mut out);
+    let first = bank(&h).cell_center_for_test(tags0_cell(&h).0, tags0_cell(&h).1);
+    tap(&mut h, first, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    check(&h, "bank swaps panel off", &mut out);
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    h.run_steps(2);
+    check(&h, "swaps off", &mut out);
+    super::swaps_tests::show_filters(&mut h);
+    h.run_steps(2);
+    check(&h, "swaps filters off", &mut out);
+    assert!(seen >= 5, "lanes were checked: {seen}");
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}
+
+/// The bank's swaps panel follows the Swaps setting, the grid and tag strip the Bank one.
+#[test]
+fn each_scroll_area_follows_its_draggables_setting() {
+    use crate::ui::widgets::DragHold;
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = phone_harness("lanes-split", SIZES[1]);
+    h.ctx.set_os(egui::os::OperatingSystem::Android);
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    let lanes = |h: &mut AppHarness, bank: DragHold, swaps: DragHold| {
+        let labels = &mut h.state_mut().as_mut().unwrap().labels;
+        labels.bank_drag_hold = bank;
+        labels.swaps_drag_hold = swaps;
+        h.run_steps(2);
+        crate::ui::widgets::scroll_lanes_for_test(&h.ctx).len()
+    };
+    let bank_only = lanes(&mut h, DragHold::Off, DragHold::Short);
+    assert!(bank_only >= 2, "the tag strip and the grid: {bank_only}");
+    assert_eq!(lanes(&mut h, DragHold::Short, DragHold::Off), 0, "no swaps chips shown on the Bank screen yet");
+    // The bank's swaps panel (an item's swaps) follows the Swaps setting.
+    let first = bank(&h).cell_center_for_test(tags0_cell(&h).0, tags0_cell(&h).1);
+    tap(&mut h, first, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    let with_panel = lanes(&mut h, DragHold::Short, DragHold::Off);
+    assert_eq!(with_panel, 1, "the swaps panel alone");
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    assert_eq!(lanes(&mut h, DragHold::Off, DragHold::Short), 0, "the swaps list follows the Swaps setting");
+    assert_eq!(lanes(&mut h, DragHold::Short, DragHold::Off), 1);
+}
+
 /// Everything in the last frame that reaches past the screen's left or right edge, and
 /// any two widgets egui flags for sharing an id.
 pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
@@ -122,7 +208,7 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
     let screen = h.ctx.content_rect();
     let (left, right) = (screen.left() - 0.5, screen.right() + 0.5);
     let size = format!("{}x{}", screen.width(), screen.height());
-    let mut out = Vec::new();
+    let mut out = lane_issues(h, &format!("{size} {scene}"));
     // Widgets and labels, also those scrolled out of view: one too wide widens its panel.
     for n in h.query_all_by(|n| interactive(n.role()) || n.role() == Role::Label) {
         let Some(b) = n.accesskit_node().bounding_box() else { continue };

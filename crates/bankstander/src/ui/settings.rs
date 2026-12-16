@@ -339,7 +339,8 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     widgets::muted(ui, help);
     let holds = [(DragHold::Off, "Off"), (DragHold::Short, "Short (0.25 s)"), (DragHold::Long, "Long (0.5 s)")];
     widgets::segmented_named(ui, hold, &holds, |l| format!("{which}: {l}"));
-    if *hold == DragHold::Off {
+    // A mouse never waits, so Off only changes a touch screen.
+    if *hold == DragHold::Off && widgets::touch_screen(ui.ctx()) {
         widgets::muted(ui, "Off: swipes on items move them; scroll with the scrollbar");
     }
     let reset = ui.add_enabled(*hold != DragHold::default(), |ui: &mut egui::Ui| widgets::button_named(ui, "Reset to default", &format!("Reset {title} to default")));

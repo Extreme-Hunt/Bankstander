@@ -515,7 +515,7 @@ fn display_switches_save_and_apply() {
 }
 
 /// "Bank: hold before dragging" and "Swaps: hold before dragging": Short at first, each
-/// saved and put in use on its own; Off says how to scroll; "Reset to default" (disabled
+/// saved and put in use on its own; Off says how to scroll (on a touch screen); "Reset to default" (disabled
 /// at the default) puts one back to Short.
 #[test]
 fn drag_hold_settings_save_apply_and_reset() {
@@ -541,7 +541,10 @@ fn drag_hold_settings_save_apply_and_reset() {
     h.run_steps(2);
     assert_eq!(holds(&h), (DragHold::Off, DragHold::Short), "the bank's alone");
     assert_eq!(saved(&dir), (DragHold::Off, DragHold::Short), "saved");
-    assert_eq!(h.query_all_by_label(help).count(), 1);
+    assert_eq!(h.query_all_by_label(help).count(), 0, "a mouse never waits: no help on the desktop");
+    h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(help).count(), 1, "on a touch screen");
     tap_on(&mut h, "Swaps: Long (0.5 s)", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(holds(&h), (DragHold::Off, DragHold::Long), "the swaps' alone");
@@ -560,6 +563,9 @@ fn drag_hold_settings_save_apply_and_reset() {
 fn bank_hold_off_drags_items_at_once_and_leaves_swaps_alone() {
     use crate::ui::widgets::DragHold;
     let mut h = scrolling_bank("bank-hold-off");
+    // The phone: its scroll-bar lanes are there from the start (elsewhere they come
+    // with the first touch, and the cells move under the finger).
+    h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
     h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::Off;
     h.run_steps(2);
     let target = bank(&h).state().unwrap().first_free_cell();
@@ -1219,7 +1225,7 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     h.run_steps(2);
     assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All"]);
     assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first option is the left-click.").is_some(), "the hint still explains the lines");
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some(), "the hint still explains the lines");
 }
 
 /// "Other option" adds only a bank option of a kind the item doesn't have yet.
@@ -1278,7 +1284,7 @@ fn two_withdraw_lines_are_kept_and_shown() {
 fn bank_panel_chip_tap_opens_editor() {
     let mut h = secateurs_panel("bank-chip-tap", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
     let (before, edited) = (swaps(&h), dirty(&h));
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first option is the left-click.").is_some());
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some());
     assert!(!has_button(&h, "Remove Withdraw-All"));
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);

@@ -1708,7 +1708,7 @@ fn held_still(resp: &Response) -> bool {
 
 /// Is the pointer here a finger? On the phone always (so the first touch counts too),
 /// elsewhere once a touch screen has been used.
-fn touch_screen(ctx: &egui::Context) -> bool {
+pub(crate) fn touch_screen(ctx: &egui::Context) -> bool {
     ctx.os() == egui::os::OperatingSystem::Android || ctx.input(|i| i.has_touch_screen())
 }
 
@@ -1768,18 +1768,73 @@ impl DragHold {
     }
 }
 
-/// The scroll bars for `hold`, the screen's "hold before dragging" setting: with "Off" on
-/// a touch screen a swipe on an item drags it, so the bars are shown at rest and a finger
-/// wide (dragging one scrolls); otherwise egui's own floating ones.
-pub fn touch_scroll_bars(ctx: &egui::Context, hold: DragHold) {
-    let scroll = if touch_screen(ctx) && hold == DragHold::Off {
-        egui::style::ScrollStyle { bar_width: 16.0, handle_min_length: 32.0, floating_allocated_width: 8.0, ..egui::style::ScrollStyle::thin() }
-    } else {
-        egui::style::ScrollStyle::default()
-    };
-    if ctx.global_style().spacing.scroll != scroll {
-        ctx.all_styles_mut(|s| s.spacing.scroll = scroll);
+/// The scroll bar of a scroll area whose draggables drag at once ("hold before dragging:
+/// Off", touch): a swipe on them drags, so the bar is the way to scroll. It gets its own
+/// lane beside the content, a finger wide (the hit area), painted slim and shown at rest.
+pub fn off_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        floating: true,
+        bar_width: min_touch(),
+        floating_allocated_width: min_touch(),
+        floating_width: 6.0,
+        handle_min_length: 32.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 0.0,
+        foreground_color: false,
+        dormant_background_opacity: 0.0,
+        dormant_handle_opacity: 1.0,
+        active_background_opacity: 0.0,
+        active_handle_opacity: 1.0,
+        interact_background_opacity: 0.0,
+        interact_handle_opacity: 1.0,
+        ..egui::style::ScrollStyle::solid()
     }
+}
+
+#[cfg(test)]
+fn lanes_id() -> Id {
+    Id::new("widgets-scroll-lanes")
+}
+
+/// The width a scroll area's bar takes from its content with `hold` ([`hold_bars`]): a
+/// finger's width with "Off" on a touch screen, none otherwise (egui's bars float).
+pub fn lane_width(ctx: &egui::Context, hold: DragHold) -> f32 {
+    if touch_screen(ctx) && hold == DragHold::Off { min_touch() } else { 0.0 }
+}
+
+/// Runs `add` (which shows one scroll area) with the scroll bar its draggables' `hold`
+/// calls for: with "Off" on a touch screen, [`off_scroll_style`] (its lane left free of
+/// content); otherwise egui's own.
+pub fn hold_bars<R>(ui: &mut Ui, hold: DragHold, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let off = lane_width(ui.ctx(), hold) > 0.0;
+    let r = ui.scope(|ui| {
+        if off {
+            ui.spacing_mut().scroll = off_scroll_style();
+        }
+        add(ui)
+    });
+    #[cfg(test)]
+    if off {
+        let area = r.response.rect;
+        let lane = Rect::from_min_max(pos2(area.right() - min_touch(), area.top()), area.right_bottom());
+        let pass = ui.ctx().cumulative_pass_nr();
+        ui.ctx().data_mut(|d| {
+            let (at, lanes) = d.get_temp_mut_or_default::<(u64, Vec<Rect>)>(lanes_id());
+            if *at != pass {
+                *at = pass;
+                lanes.clear();
+            }
+            lanes.push(lane);
+        });
+    }
+    r.inner
+}
+
+/// Tests: the last pass's scroll-bar lanes ([`hold_bars`] with "Off").
+#[cfg(test)]
+pub(crate) fn scroll_lanes_for_test(ctx: &egui::Context) -> Vec<Rect> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<(u64, Vec<Rect>)>(lanes_id())).filter(|(at, _)| *at + 1 >= pass).map(|(_, l)| l).unwrap_or_default()
 }
 
 /// Escape (or Back, which becomes one) while one of this caller's drags is in progress
@@ -2648,25 +2703,37 @@ mod tests {
         let mut h = Harness::new();
         set_hold(&h, DragHold::Off);
         let offset = Cell::new(0.0);
+        let items = RefCell::new(Vec::new());
         let frame = |ui: &mut Ui| {
             ui.ctx().set_os(egui::os::OperatingSystem::Android);
-            touch_scroll_bars(ui.ctx(), test_hold(ui.ctx()));
-            let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                for _ in 0..40 {
-                    let (_, r) = ui.allocate_exact_size(vec2(300.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
-                    drag_gesture_held(ui, &r, test_hold(ui.ctx()));
-                }
+            items.borrow_mut().clear();
+            let out = hold_bars(ui, test_hold(ui.ctx()), |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for _ in 0..40 {
+                        let (_, r) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), drag_sense(ui, Sense::click_and_drag()));
+                        drag_gesture_held(ui, &r, test_hold(ui.ctx()));
+                        items.borrow_mut().push(r.rect);
+                    }
+                })
             });
             offset.set(out.state.offset.y);
         };
         h.run(vec![], 0.1, frame);
         h.run(vec![], 0.1, frame);
+        // Its own lane, a finger wide, at the right; no item reaches into it.
+        let lanes = scroll_lanes_for_test(&h.ctx);
+        assert_eq!(lanes.len(), 1, "{lanes:?}");
+        let lane = lanes[0];
+        assert!(lane.width() >= min_touch() - 0.5, "a finger wide: {lane:?}");
+        assert!((lane.right() - h.size.x).abs() <= 8.0, "at the right: {lane:?}");
+        assert!(items.borrow().iter().all(|r| r.right() <= lane.left() + 0.5), "no item under the lane");
+        // Painted slim and shown at rest.
         let scroll = h.ctx.global_style().spacing.scroll;
-        assert!(scroll.dormant_handle_opacity > 0.0, "shown at rest");
-        assert!(scroll.bar_width >= 16.0, "a finger's width: {}", scroll.bar_width);
-        // Down the bar at the right edge.
-        let x = h.size.x - 5.0;
-        let from = pos2(x, 30.0);
+        let style = off_scroll_style();
+        assert!(style.floating_width <= 8.0 && style.dormant_handle_opacity > 0.0, "{style:?}");
+        assert_eq!(scroll, egui::style::ScrollStyle::default(), "only that scroll area's style");
+        // Down the lane's middle.
+        let from = pos2(lane.center().x, 30.0);
         h.run(vec![touch_at(from, TouchPhase::Start), Event::PointerMoved(from), button_at(from, true)], 0.05, frame);
         for dy in [20.0, 60.0, 120.0] {
             let p = from + vec2(0.0, dy);
@@ -2676,10 +2743,18 @@ mod tests {
         h.run(vec![touch_at(end, TouchPhase::End), button_at(end, false), Event::PointerGone], 0.05, frame);
         h.run(vec![], 0.1, frame);
         assert!(offset.get() > 100.0, "the bar scrolled: {}", offset.get());
-        // Back to Short: egui's own floating bars.
+        // A tap low in the lane jumps there.
+        let before = offset.get();
+        let low = pos2(lane.center().x, lane.bottom() - 10.0);
+        h.run(vec![touch_at(low, TouchPhase::Start), Event::PointerMoved(low), button_at(low, true)], 0.05, frame);
+        h.run(vec![touch_at(low, TouchPhase::End), button_at(low, false), Event::PointerGone], 0.05, frame);
+        h.run(vec![], 0.5, frame);
+        assert!(offset.get() > before + 500.0, "jumped down: {before} -> {}", offset.get());
+        // Short: egui's own floating bars, no lane.
         set_hold(&h, DragHold::Short);
         h.run(vec![], 0.1, frame);
-        assert_eq!(h.ctx.global_style().spacing.scroll, egui::style::ScrollStyle::default());
+        assert!(scroll_lanes_for_test(&h.ctx).is_empty());
+        assert!(items.borrow().iter().all(|r| (r.right() - h.size.x).abs() <= 10.0), "the items take the width again");
     }
 
     #[test]

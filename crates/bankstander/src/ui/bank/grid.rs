@@ -29,7 +29,7 @@ impl BankView {
             _ => None,
         };
         let target = dragged.and_then(|_| self.tag_drop_index());
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
             let mut rects = Vec::with_capacity(st.tags.len());
             for (i, t) in st.tags.iter().enumerate() {
@@ -82,7 +82,7 @@ impl BankView {
                     self.open_new_tag_picker();
                 }
             }
-        });
+        }));
         (open, op)
     }
 
@@ -140,7 +140,9 @@ impl BankView {
         let cells = placements(&tag.items);
         // Fills the width on a phone; on a wide window cells stop at 77 pt, room for a
         // sprite at 2x.
-        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
+        let hold = crate::herb_labels::current(ui.ctx()).bank_drag_hold;
+        let room = ui.available_width() - widgets::lane_width(ui.ctx(), hold);
+        let step = ((room - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
             Some(Drag { src: Source::Item(_) | Source::New(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
@@ -150,7 +152,7 @@ impl BankView {
             Some(Drag { src: Source::Item(i), .. }) => Some(i),
             _ => None,
         };
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        widgets::hold_bars(ui, hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Rows down to the last item plus a free one, at least enough to fill the view.
             let fill = ((ui.available_height() - 2.0 * FRAME + GAP) / step).floor() as i32;
             let rows = rows_of(&cells).max(fill).max(1);
@@ -211,7 +213,7 @@ impl BankView {
                 }
             }
             self.grid = Some(grid);
-        });
+        }));
         op
     }
 

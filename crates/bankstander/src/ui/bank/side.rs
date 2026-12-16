@@ -128,7 +128,7 @@ impl BankView {
         let (ids, cut) = first_matches(self.find_search.ids(items.db, &self.find));
         let ids = ids.to_vec();
         let mut op = None;
-        egui::ScrollArea::vertical().id_salt("bank-find-list").auto_shrink([false, false]).show(ui, |ui| {
+        widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().id_salt("bank-find-list").auto_shrink([false, false]).show(ui, |ui| {
             for id in ids {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
                 let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
@@ -162,7 +162,7 @@ impl BankView {
             if let Some(note) = add_dialog::limit_note(cut) {
                 widgets::muted(ui, note);
             }
-        });
+        }));
         op
     }
 
@@ -290,14 +290,14 @@ impl BankView {
         // rule and the game's menus see it).
         let rows: Vec<usize> = st::indices_named(f, &name).into_iter().filter(|&i| is_bank_line(&f.lines[i])).collect();
         let mut edit = None;
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let hint = if rows.is_empty() {
                 format!("No bank swaps for {name} yet.")
             } else if self.lines.editing().is_some() {
                 // The open editor's own note says which option is the left-click.
                 "Tap a swap to edit it; hold to drag.".to_owned()
             } else {
-                "Tap a swap to edit it; hold to drag. The first option is the left-click.".to_owned()
+                "Tap a swap to edit it; hold to drag. The first shown option is the left-click.".to_owned()
             };
             widgets::muted(ui, hint);
             ui.separator();
@@ -352,7 +352,7 @@ impl BankView {
             }
             // Room to scroll "Other option" up above the phone's keyboard while typing.
             ui.add_space(text_input::keyboard_room(ui.ctx()));
-        });
+        }));
         self.lines.overlay(ui, f);
         if let Some(e) = edit {
             if matches!(e, Edit::AddLine { .. }) {

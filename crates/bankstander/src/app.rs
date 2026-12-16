@@ -658,10 +658,10 @@ impl App {
         let bar = session_bar::Bar { account: &account, open, others: &names, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy() };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
+            // Never the live account (`openable` leaves it out), so this always starts an
+            // open job (or asks about the edits first).
             Some(BarTap::Switch(i)) => {
-                if crate::ui::accounts::open_account(&mut self.ctl, &self.ws, others[i].clone()) {
-                    self.screen = Screen::Swaps;
-                }
+                crate::ui::accounts::open_account(&mut self.ctl, &self.ws, others[i].clone());
             }
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.ctl.save_now(&mut self.ws),
@@ -959,13 +959,6 @@ impl App {
     /// screen's: above its action bar, or at its bottom on a screen without one.
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
-        // A screen whose "hold before dragging" is Off shows its scroll bars (touch).
-        let hold = match self.screen {
-            Screen::Bank => self.labels.bank_drag_hold,
-            Screen::Swaps => self.labels.swaps_drag_hold,
-            _ => widgets::DragHold::Short,
-        };
-        widgets::touch_scroll_bars(ui.ctx(), hold);
         self.room = Room::of(ui.max_rect().size());
         self.room.job = self.ctl.job_label_any().map(str::to_owned);
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
