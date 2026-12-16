@@ -2372,7 +2372,7 @@ impl AccountsScreen {
                         }
                         text(ui, RichText::new(place_label(a.place)).color(theme::MUTED));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            text(ui, RichText::new(self.accounts.short(a)).text_style(theme::label_style()).color(theme::HEADING));
+                            text(ui, RichText::new(self.accounts.short(a)).color(theme::HEADING));
                         });
                     });
                     if let Some((line, color)) = status {

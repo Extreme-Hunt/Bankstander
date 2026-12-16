@@ -180,7 +180,7 @@ impl BankView {
                     }
                 }
                 let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
-                let resp = widgets::tooltip(resp, &label, &body);
+                let resp = widgets::item_tooltip(resp, &label, &body);
                 if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
                 } else if widgets::tapped(&resp) {

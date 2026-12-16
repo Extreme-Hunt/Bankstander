@@ -24,13 +24,13 @@ pub(super) fn bank_db() -> ItemDb {
     ])
 }
 
-fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
+pub(super) fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
     let mut h = harness(tag, size);
     h.state_mut().as_mut().unwrap().db = bank_db();
     h
 }
 
-fn to_bank(h: &mut AppHarness) {
+pub(super) fn to_bank(h: &mut AppHarness) {
     h.run_steps(1);
     let tab = points(h, h.get_by_label("Bank").rect());
     click(h, tab.center(), PointerButton::Primary);
@@ -42,7 +42,7 @@ fn bank(h: &AppHarness) -> &crate::ui::bank::BankView {
     &app(h).bank
 }
 
-fn tags(h: &AppHarness) -> Vec<BankTag> {
+pub(super) fn tags(h: &AppHarness) -> Vec<BankTag> {
     bank(h).state().unwrap().tags.clone()
 }
 

@@ -1368,6 +1368,11 @@ pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
     any_tooltip(resp, title, label_style(), body)
 }
 
+/// A [`tooltip`] whose title is data (an item's name): the readable sans.
+pub fn item_tooltip(resp: Response, title: &str, body: &str) -> Response {
+    any_tooltip(resp, title, TextStyle::Body, body)
+}
+
 /// A [`tooltip`] whose title is a game word (a tag name): the game face.
 pub fn game_tooltip(resp: Response, title: &str, body: &str) -> Response {
     any_tooltip(resp, title, game_style(), body)

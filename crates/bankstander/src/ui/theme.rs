@@ -33,7 +33,7 @@ pub const GOLD_INK: Color32 = Color32::from_rgb(0xe0, 0xa3, 0x5c);
 pub const SELECTED_FILL: Color32 = Color32::from_rgb(0x35, 0x2c, 0x21);
 // Primary button (one per view).
 pub const PRIMARY_FILL: Color32 = Color32::from_rgb(0x5a, 0x3d, 0x1c);
-pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x3e, 0x34, 0x25);
+pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(0x6a, 0x4a, 0x24);
 pub const PRIMARY_EDGE: Color32 = GOLD;
 pub const PRIMARY_TOP: Color32 = Color32::from_rgb(0xb7, 0x9d, 0x70);
 // Status.
@@ -415,6 +415,9 @@ mod tests {
         assert_eq!([SPACE_XS, SPACE_S, SPACE_M, SPACE_L, SPACE_XL, SPACE_XXL], [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]);
         assert_eq!(SMALL_SIZE, 13.0, "meta text at least 13 pt");
         assert!(contrast(HEADING, PRIMARY_FILL) >= 4.5, "primary label");
+        assert!(contrast(HEADING, PRIMARY_HOVER) >= 4.5, "hovered primary label");
+        let lum = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
+        assert!(lum(PRIMARY_HOVER) > lum(PRIMARY_FILL), "hover is never darker than rest");
         assert!(contrast(WARNING, UNSAVED_FILL) >= 4.5, "unsaved pill");
         for fill in [BG, PANEL] {
             assert!(contrast(EDGE_CONTROL, fill) >= 3.0, "control edges are 3:1 on {fill:?}");
@@ -424,7 +427,7 @@ mod tests {
     #[test]
     fn crisp_sizes_are_whole_em_multiples_in_pixels() {
         for ppp in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0] {
-            for target in [SMALL_SIZE, BODY_SIZE, LABEL_SIZE, TITLE_SIZE] {
+            for target in [OVERLAY_SIZE, SMALL_SIZE, BODY_SIZE, LABEL_SIZE, TITLE_SIZE] {
                 let px = crisp_size(target, ppp) * ppp;
                 assert!((px / RS_EM_UNITS - (px / RS_EM_UNITS).round()).abs() < 1e-4, "{target}pt at {ppp}: {px}px");
                 assert!(px >= RS_EM_UNITS);

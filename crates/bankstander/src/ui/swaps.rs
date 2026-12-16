@@ -463,7 +463,7 @@ impl NewSwap {
                     close = true;
                 }
                 if !self.name.is_empty() {
-                    let name = RichText::new(&self.name).text_style(theme::label_style()).color(theme::GOLD_INK);
+                    let name = RichText::new(&self.name).color(theme::GOLD_INK);
                     ui.add(egui::Label::new(name).truncate());
                 }
             });

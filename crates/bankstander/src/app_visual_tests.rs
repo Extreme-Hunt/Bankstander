@@ -40,7 +40,7 @@ fn themed<'a>(rs: &RsFonts, mut add: impl FnMut(&mut egui::Ui) + 'a) -> Harness<
 }
 
 /// The last frame's painted texts whose text satisfies `want`.
-fn texts(h: &Harness, want: impl Fn(&str) -> bool) -> Vec<TextShape> {
+fn texts<S>(h: &Harness<'_, S>, want: impl Fn(&str) -> bool) -> Vec<TextShape> {
     fn walk(s: &Shape, want: &dyn Fn(&str) -> bool, out: &mut Vec<TextShape>) {
         match s {
             Shape::Text(t) if want(t.galley.text()) => out.push(t.clone()),
@@ -56,19 +56,19 @@ fn texts(h: &Harness, want: impl Fn(&str) -> bool) -> Vec<TextShape> {
 }
 
 /// The font families `text` is painted in (one per section).
-fn families_of(h: &Harness, text: &str) -> Vec<FontFamily> {
+fn families_of<S>(h: &Harness<'_, S>, text: &str) -> Vec<FontFamily> {
     let shapes = texts(h, |t| t == text);
     assert!(!shapes.is_empty(), "{text:?} is painted");
     shapes.iter().flat_map(|t| t.galley.job.sections.iter().map(|s| s.format.font_id.family.clone())).collect()
 }
 
 /// The first font of `family`'s chain.
-fn lead(h: &Harness, family: &FontFamily) -> String {
+fn lead<S>(h: &Harness<'_, S>, family: &FontFamily) -> String {
     h.ctx.fonts(|f| f.definitions().families[family][0].clone())
 }
 
 /// `text` is painted only in a family led by the default sans (egui's Ubuntu).
-fn assert_sans(h: &Harness, text: &str, case: &str) {
+fn assert_sans<S>(h: &Harness<'_, S>, text: &str, case: &str) {
     let sans = lead(h, &FontFamily::Proportional);
     for fam in families_of(h, text) {
         assert_eq!(lead(h, &fam), sans, "{case}: {text:?} in {fam:?}");
@@ -200,5 +200,56 @@ fn no_shadow_on_buttons() {
             assert_no_shadow(&h, text, case);
             assert_pixel(&h, text, "label", "rs_bold12", &rs, case);
         }
+    }
+}
+
+/// The app's fonts set to `rs` (as a font refresh would).
+fn app_fonts(h: &mut super::AppHarness, rs: &RsFonts) {
+    theme::install_fonts(&h.ctx, rs);
+    let ppp = h.ctx.pixels_per_point();
+    let a = h.state_mut().as_mut().unwrap();
+    a.fonts = rs.clone();
+    a.fonts_ppp = ppp;
+    h.run_steps(2);
+}
+
+/// An account's name on its card is data: the readable sans.
+#[test]
+fn account_name_on_card_uses_sans() {
+    for (case, rs) in both() {
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        let mut h = super::accounts_tests::phone_on("visual-card-name", fs, l);
+        app_fonts(&mut h, &rs);
+        assert_sans(&h, "Test Main", case);
+    }
+}
+
+/// The name picked for a new swap is data: the readable sans.
+#[test]
+fn new_swap_name_uses_sans() {
+    for (case, rs) in both() {
+        let mut h = super::swaps_tests::swaps_harness("visual-new-swap", vec2(412.0, 915.0), Some(super::sample_menus(2778)));
+        app_fonts(&mut h, &rs);
+        super::swaps_tests::guided_add(&mut h, "Zzz");
+        h.run_steps(2);
+        assert_sans(&h, "Zzz", case);
+    }
+}
+
+/// An item's tooltip names it in the sans (data); a tag's tooltip in the game face.
+#[test]
+fn item_tooltip_title_uses_sans() {
+    for (case, rs) in both() {
+        let mut h = super::bank_tests::bank_harness("visual-item-tooltip", vec2(1000.0, 720.0));
+        super::bank_tests::wait_sync_idle(&mut h);
+        super::bank_tests::to_bank(&mut h);
+        let id = super::bank_tests::tags(&h)[0].items[0].id;
+        let item = osrs_items::Item { id, name: "Ranarr seed".into(), variant: false };
+        h.state_mut().as_mut().unwrap().db = osrs_items::ItemDb::from_items(vec![item]);
+        app_fonts(&mut h, &rs);
+        h.hover_at(super::bank_tests::centre_of(&h, "Ranarr seed"));
+        h.run_steps(8);
+        assert_sans(&h, "Ranarr seed", case);
+        assert_sans(&h, &format!("Item {id}"), case);
     }
 }
