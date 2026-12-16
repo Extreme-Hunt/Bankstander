@@ -4,7 +4,7 @@
 //!
 //! A line shows its options as chips (tap opens the line's editor, drag reorders, hold for the
 //! line's menu); at Expanded as one dense row each. The line's editor has one framed row
-//! per option (drag handle, name, deprioritise toggle, remove) and the menu's unused
+//! per option (drag handle, name, hide-in-the-game's-menu eye, remove) and the menu's unused
 //! options below it ([`OptionList`], also used by "+ New swap" and the bank swaps panel).
 //! On the phone (and Medium below 840) the editor is a full-screen page; from 840 a pane
 //! beside the list.
@@ -58,7 +58,10 @@ impl Edit {
         match self {
             Edit::Delete(line) => f.lines.get(*line).map(|l| format!("Removed \"{}\"", l.name)),
             Edit::Remove { line, opt: o } => opt(*line, *o).map(|o| format!("Removed \"{}\"", bare(o))),
-            Edit::Dash { line, opt: o } => opt(*line, *o).filter(|o| !o.starts_with('-')).map(|o| format!("Moved \"{o}\" to the bottom")),
+            Edit::Dash { line, opt: o } => opt(*line, *o).map(|o| match o.strip_prefix('-') {
+                Some(shown) => format!("Showing \"{shown}\" again"),
+                None => format!("Hid \"{o}\""),
+            }),
             Edit::Move { line, from, .. } => opt(*line, *from).map(|o| format!("Moved \"{}\"", bare(o))),
             Edit::Add { .. } | Edit::AddLine { .. } => None,
         }
@@ -166,15 +169,15 @@ enum LineAction {
     Delete,
 }
 
-/// The Choose Option entries of a line: Edit, one move-to-bottom toggle per option,
-/// Delete line.
+/// The Choose Option entries of a line: Edit, one hide/show toggle per option (the
+/// `-`), Delete line.
 fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
     let name = Some(l.name.as_str());
     let mut out = vec![(LineAction::Edit, MenuEntry::new("Edit", name))];
     for (o, text) in l.options.iter().enumerate() {
         let entry = match text.strip_prefix('-') {
-            Some(shown) => MenuEntry::new("Restore", Some(shown)),
-            None => MenuEntry::new("Move to bottom", Some(text)),
+            Some(shown) => MenuEntry::new("Show", Some(shown)),
+            None => MenuEntry::new("Hide", Some(text)),
         };
         out.push((LineAction::Dash(o), entry));
     }
@@ -182,12 +185,15 @@ fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
     out
 }
 
-/// How option `o` (`text`, with any `-`) is shown.
-fn chip_kind(o: usize, text: &str) -> ChipKind {
-    match (o, text.starts_with('-')) {
-        (_, true) => ChipKind::Deprioritised,
-        (0, false) => ChipKind::LeftClick,
-        _ => ChipKind::Normal,
+/// How option `o` of `options` (with any `-`) is shown: a `-` option is hidden from the
+/// game's menu; the left-click is the first one that isn't.
+pub(crate) fn chip_kind(options: &[String], o: usize) -> ChipKind {
+    if options[o].starts_with('-') {
+        ChipKind::Hidden
+    } else if options.iter().position(|t| !t.starts_with('-')) == Some(o) {
+        ChipKind::LeftClick
+    } else {
+        ChipKind::Normal
     }
 }
 
@@ -1037,7 +1043,7 @@ struct ListDrag {
 }
 
 /// An option list in edit mode: one framed row per option (drag handle, name,
-/// deprioritise toggle, remove), then "Available" (tap to append) and "+ custom" for
+/// hide-in-the-game's-menu eye, remove), then "Available" (tap to append) and "+ custom" for
 /// free text.
 #[derive(Default)]
 pub struct OptionList {
@@ -1088,7 +1094,7 @@ impl OptionList {
             for (o, text) in options.iter().enumerate() {
                 let lifted = self.drag.is_some_and(|d| d.opt == o);
                 let bare = text.strip_prefix('-').unwrap_or(text);
-                let r = widgets::option_row(ui, id.with(o), bare, chip_kind(o, text), target == Some(o) && !lifted, lifted);
+                let r = widgets::option_row(ui, id.with(o), bare, chip_kind(options, o), target == Some(o) && !lifted, lifted);
                 rows.push(r.rect);
                 let vis = r.rect.intersect(ui.clip_rect());
                 if vis.is_positive() {
@@ -1435,7 +1441,7 @@ impl LineEditor {
             // Each chip row a touch slot high, the next right under it.
             ui.spacing_mut().item_spacing = vec2(theme::SPACE_S, 0.0);
             for (o, text) in l.options.iter().enumerate() {
-                let kind = chip_kind(o, text);
+                let kind = chip_kind(&l.options, o);
                 let dragging = self.is_dragging(i, o);
                 let resp = widgets::chip(ui, text.strip_prefix('-').unwrap_or(text), kind, hover == Some(o) && !dragging);
                 if dragging {
@@ -1450,7 +1456,7 @@ impl LineEditor {
                 }
                 let resp = match kind {
                     ChipKind::LeftClick => widgets::tooltip(resp, "Left-click", "A left-click picks this option."),
-                    ChipKind::Deprioritised => widgets::tooltip(resp, "Deprioritised", "Listed after the other options."),
+                    ChipKind::Hidden => widgets::tooltip(resp, "Hidden", "Not shown in the game's menu."),
                     ChipKind::Normal | ChipKind::Add => resp,
                 };
                 let g = widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).swaps_drag_hold);
@@ -1544,7 +1550,8 @@ impl LineEditor {
                 self.edit(None);
             }
         }
-        widgets::muted(ui, "The first is the left-click.");
+        let note = if l.options.iter().all(|o| o.starts_with('-')) { "All options are hidden." } else { "The first is the left-click." };
+        widgets::muted(ui, note);
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
         let available = unused(menu, &l.options);
         // Typed text may not make this line a second withdraw or deposit line.
@@ -1607,8 +1614,13 @@ impl LineEditor {
             if o > 0 {
                 job.append(" \u{b7} ", 0.0, egui::TextFormat::simple(game.clone(), theme::MUTED));
             }
-            let ink = if chip_kind(o, text) == ChipKind::LeftClick { theme::GOLD_INK } else { theme::MUTED };
-            job.append(text.strip_prefix('-').unwrap_or(text), 0.0, egui::TextFormat::simple(game.clone(), ink));
+            let kind = chip_kind(&l.options, o);
+            let ink = if kind == ChipKind::LeftClick { theme::GOLD_INK } else { theme::MUTED };
+            let mut format = egui::TextFormat::simple(game.clone(), ink);
+            if kind == ChipKind::Hidden {
+                format.strikethrough = Stroke::new(1.0, ink);
+            }
+            job.append(text.strip_prefix('-').unwrap_or(text), 0.0, format);
         }
         let body = egui::TextStyle::Body.resolve(ui.style());
         let name_whole = ui.painter().layout_no_wrap(l.name.clone(), body.clone(), theme::HEADING).size().x;

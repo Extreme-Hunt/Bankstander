@@ -691,7 +691,7 @@ fn desktop_sizes_are_unchanged() {
                 // The line's editor beside the list, after an edit (so Undo shows).
                 super::swaps_tests::edit_line(&mut h, 0);
                 let first = swaps(&h).lines[0].options[0].clone();
-                tap_on(&mut h, &format!("Move to bottom {first}"), PointerButton::Primary);
+                tap_on(&mut h, &format!("Hide {first} in the game's menu"), PointerButton::Primary);
                 h.remove_cursor();
                 h.run_steps(3);
             }

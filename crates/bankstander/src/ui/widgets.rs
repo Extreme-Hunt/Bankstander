@@ -354,7 +354,7 @@ pub fn paint_empty_cell(painter: &Painter, rect: Rect, drop_target: bool) {
     }
 }
 
-/// A 1 px dashed edge just inside `rect` (a deprioritised chip, the bank's new-tag slot).
+/// A 1 px dashed edge just inside `rect` (a hidden chip, the bank's new-tag slot).
 pub fn dashed_edge(painter: &Painter, rect: Rect, color: Color32) {
     let r = rect.shrink(0.5);
     let ring = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
@@ -415,8 +415,8 @@ pub enum ChipKind {
     Normal,
     /// The option a left-click picks: gold ink and a gold bar.
     LeftClick,
-    /// A `-` option: muted ink, dashed edge.
-    Deprioritised,
+    /// A `-` option, hidden from the game's menu: muted ink struck through, dashed edge.
+    Hidden,
     /// Adds something ("+ custom"): muted ink, dashed edge, read out as its text.
     Add,
 }
@@ -426,7 +426,7 @@ pub(crate) fn chip_name(text: &str, kind: ChipKind) -> String {
     match kind {
         ChipKind::Normal | ChipKind::Add => text.to_string(),
         ChipKind::LeftClick => format!("{text}, left-click"),
-        ChipKind::Deprioritised => format!("{text}, moved to the bottom"),
+        ChipKind::Hidden => format!("{text}, hidden"),
     }
 }
 
@@ -445,9 +445,18 @@ pub(crate) fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius:
     true
 }
 
+/// `text` in `font`, struck through in its own ink when `struck` (a hidden option).
+fn option_galley(ui: &Ui, text: &str, font_id: FontId, struck: bool) -> Arc<Galley> {
+    let mut format = TextFormat { font_id, color: Color32::PLACEHOLDER, ..Default::default() };
+    if struck {
+        format.strikethrough = Stroke::new(1.0, Color32::PLACEHOLDER);
+    }
+    ui.painter().layout_job(LayoutJob::single_section(text.to_owned(), format))
+}
+
 /// A swap option (click, and drag with [`drag_gesture`]).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
-    let g = galley(ui, text, font(ui, game_style()), 0.0);
+    let g = option_galley(ui, text, font(ui, game_style()), kind == ChipKind::Hidden);
     let pad = vec2(if finger_sized() { theme::SPACE_S } else { theme::SPACE_M }, theme::SPACE_XS);
     let bar = if kind == ChipKind::LeftClick { theme::SPACE_XS } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, painted_h(theme::CONTROL_S, g.size().y));
@@ -467,13 +476,13 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
         _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
         _ if hovered => (theme::HOVER_FILL, theme::LABEL, theme::TEXT),
         ChipKind::LeftClick => (theme::BG, theme::EDGE_CONTROL, theme::GOLD_INK),
-        ChipKind::Deprioritised => (theme::INSET, theme::EDGE_CONTROL, theme::MUTED),
+        ChipKind::Hidden => (theme::INSET, theme::EDGE_CONTROL, theme::MUTED),
         ChipKind::Add => (theme::BG, theme::EDGE_CONTROL, theme::MUTED),
         ChipKind::Normal => (theme::BG, theme::EDGE_CONTROL, theme::LABEL),
     };
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS, fill);
-    if matches!(kind, ChipKind::Deprioritised | ChipKind::Add) && !selected && !hovered {
+    if matches!(kind, ChipKind::Hidden | ChipKind::Add) && !selected && !hovered {
         dashed_edge(p, rect, border);
     } else {
         p.rect_stroke(rect, theme::RADIUS, edge(border), StrokeKind::Inside);
@@ -491,7 +500,7 @@ pub struct OptionRow {
     pub rect: Rect,
     /// Drag to reorder (with [`drag_gesture`]).
     pub handle: Response,
-    /// Deprioritise / restore.
+    /// The eye: hide in the game's menu / show again (the `-`).
     pub dash: Response,
     pub remove: Response,
 }
@@ -528,7 +537,8 @@ pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
 }
 
 /// One swap option in edit mode, as a full-width framed row: a drag handle (≡), the
-/// name, a deprioritise toggle (↓) and a remove (✕), plain glyphs inside the row so it
+/// name, an eye (hide in the game's menu; crossed out while hidden) and a remove (✕),
+/// plain glyphs inside the row so it
 /// is clear which option they act on. `kind` styles it as a chip would be; `target`: a
 /// dragged row would drop here; `lifted`: this row is the one being dragged. Painted
 /// [`theme::CONTROL_L`] tall on the phone (as tall as its text needs on the desktop) in
@@ -536,7 +546,10 @@ pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
 /// `rect` is the slot; the row's Label node is the painted box.
 pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
     let t = min_touch();
-    let format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
+    let mut format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
+    if kind == ChipKind::Hidden {
+        format.strikethrough = Stroke::new(1.0, Color32::PLACEHOLDER);
+    }
     let job = LayoutJob::single_section(text.to_owned(), format);
     // Capped on a wide screen, so the controls stay close to the name.
     let w = ui.available_width().min(560.0);
@@ -552,10 +565,12 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let handle = ui.interact(handle_r, id.with("handle"), drag_sense(ui, Sense::drag()));
     let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
-    let restore = kind == ChipKind::Deprioritised;
+    let hidden = kind == ChipKind::Hidden;
     handle.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Move {text}")));
-    let dash_label = if restore { format!("Restore {text}") } else { format!("Move to bottom {text}") };
-    dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, restore, &dash_label));
+    let (verb, hover) = if hidden { ("Show", "Show in the game's menu") } else { ("Hide", "Hide in the game's menu") };
+    let dash_label = format!("{verb} {text} in the game's menu");
+    dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, hidden, &dash_label));
+    let dash = dash.on_hover_text(hover);
     remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove {text}")));
     if !ui.is_rect_visible(slot) {
         return OptionRow { rect: slot, handle, dash, remove };
@@ -564,7 +579,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let (fill, border) = match kind {
         _ if target => (SELECTED_FILL, GOLD),
         _ if lifted => (INSET, BORDER),
-        ChipKind::Deprioritised => (INSET, EDGE_CONTROL),
+        ChipKind::Hidden => (INSET, EDGE_CONTROL),
         _ => (BG, EDGE_CONTROL),
     };
     let p = ui.painter();
@@ -578,17 +593,9 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     for dy in [-5.0, 0.0, 5.0] {
         p.hline((c.x - 7.0)..=(c.x + 7.0), c.y + dy, Stroke::new(2.0, ink));
     }
-    // ↓: a plain arrow; gold ink in a selected box while the option is deprioritised.
-    let c = dash_r.center();
-    let ink = if restore { GOLD_INK } else { MUTED };
-    if restore {
-        let side = CONTROL_M.min(rect.height() - 2.0 * SPACE_XS);
-        p.rect(Rect::from_center_size(c, egui::Vec2::splat(side)), RADIUS, SELECTED_FILL, edge(GOLD), StrokeKind::Inside);
-    }
-    let s = Stroke::new(2.0, ink);
-    p.line_segment([c + vec2(0.0, -6.0), c + vec2(0.0, 6.0)], s);
-    p.line_segment([c + vec2(-4.5, 1.5), c + vec2(0.0, 6.0)], s);
-    p.line_segment([c + vec2(4.5, 1.5), c + vec2(0.0, 6.0)], s);
+    // The eye, crossed out while the option is hidden.
+    let ink = if dash.hovered() { LABEL } else { MUTED };
+    paint_eye(p, dash_r.center(), ink, hidden);
     // ✕.
     let c = remove_r.center();
     let s = Stroke::new(2.0, if remove.hovered() { DANGER } else { MUTED });
@@ -597,12 +604,33 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let ink = match kind {
         _ if lifted => muted_on(target),
         ChipKind::LeftClick => GOLD_INK,
-        ChipKind::Deprioritised => muted_on(target),
+        ChipKind::Hidden => muted_on(target),
         ChipKind::Add => MUTED,
         ChipKind::Normal => TEXT,
     };
     p.galley(pos2(handle_r.right() + theme::SPACE_XS, rect.center().y - g.size().y / 2.0), g, ink);
     OptionRow { rect: slot, handle, dash, remove }
+}
+
+/// An eye 16 wide about `c` (an almond and its pupil), with a slash through it when
+/// `crossed`: painted shapes, no font glyph.
+fn paint_eye(p: &egui::Painter, c: Pos2, ink: Color32, crossed: bool) {
+    let s = Stroke::new(1.5, ink);
+    let (w, h) = (8.0_f32, 5.0_f32);
+    let arc = |sign: f32| -> Vec<Pos2> {
+        (0..=12)
+            .map(|k| {
+                let t = -1.0 + 2.0 * k as f32 / 12.0;
+                c + vec2(t * w, sign * h * (1.0 - t * t))
+            })
+            .collect()
+    };
+    p.add(egui::Shape::line(arc(-1.0), s));
+    p.add(egui::Shape::line(arc(1.0), s));
+    p.circle_filled(c, 2.5, ink);
+    if crossed {
+        p.line_segment([c + vec2(-7.0, 6.0), c + vec2(7.0, -6.0)], Stroke::new(2.0, ink));
+    }
 }
 
 /// The painted size of a text button showing `g`.
@@ -2865,7 +2893,7 @@ mod tests {
         h.run(vec![], 0.1, |ui| {
             heights.push(item_slot(ui, 10.0, false, |_, _| {}).rect.height());
             heights.push(chip(ui, "x", ChipKind::Normal, false).rect.height());
-            heights.push(chip(ui, "x", ChipKind::Deprioritised, true).rect.height());
+            heights.push(chip(ui, "x", ChipKind::Hidden, true).rect.height());
         });
         assert!(heights.iter().all(|&h| h >= min_touch()), "{heights:?} < {}", min_touch());
     }
@@ -2997,7 +3025,7 @@ mod tests {
     #[test]
     fn chip_name_carries_the_state() {
         assert_eq!(chip_name("Deposit-All", ChipKind::LeftClick), "Deposit-All, left-click");
-        assert_eq!(chip_name("Trade", ChipKind::Deprioritised), "Trade, moved to the bottom");
+        assert_eq!(chip_name("Trade", ChipKind::Hidden), "Trade, hidden");
         assert_eq!(chip_name("Wield", ChipKind::Normal), "Wield");
         assert_eq!(chip_name("+ custom", ChipKind::Add), "+ custom");
     }

@@ -554,7 +554,7 @@ fn undo_of_an_option_edit_keeps_the_selection() {
     key(&mut h, egui::Key::Enter);
     assert_eq!(editing(&h), Some(3));
     assert_eq!(swaps(&h).lines[3].name, "Banker");
-    bank_tests::tap_on(&mut h, "Move to bottom Bank", PointerButton::Primary);
+    bank_tests::tap_on(&mut h, "Hide Bank in the game's menu", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[3].options[0], "-Bank", "edited");
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(3), "selected through the edit");

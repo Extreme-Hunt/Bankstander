@@ -71,7 +71,7 @@ fn bare(o: &str) -> &str {
 impl OptionsKind {
     /// The menu line `l` reorders:
     /// - a line naming a bank amount (`Withdraw-14`, `Deposit-All`) is a bank line, also
-    ///   when some options are deprioritised (which makes its category NPC/object);
+    ///   when some options are hidden ("-") (which makes its category NPC/object);
     /// - a line naming a shop amount (`Buy 50`, `Sell X`) is a shop line;
     /// - a line naming "Remove", or (with `index`) only options of the item's worn menu
     ///   and some not in its inventory menu, is a worn line;
@@ -183,7 +183,7 @@ pub fn adds_second_bank_line(before: &SwapFile, after: &SwapFile) -> bool {
 
 /// Does line `l` name an item, so its inventory sprite is shown? Bank, shop and worn
 /// lines do; an NPC or object line (an option the NPC/object menus own, or a
-/// deprioritised one) does not, even if an item has the same name. Otherwise the game's
+/// hidden one) does not, even if an item has the same name. Otherwise the game's
 /// menus decide when they know the name, and a name they don't know counts as an item
 /// (the caller still needs the item list to know it).
 pub fn names_item(l: &SwapLine, index: Option<&MenuIndex>) -> bool {
@@ -414,7 +414,7 @@ fn drop_duplicate(f: &mut SwapFile, line: usize) {
     }
 }
 
-/// Adds or removes the `-` (deprioritised) prefix. If the line becomes an exact copy
+/// Adds or removes the `-` prefix (the option hidden from the game's menu). If the line becomes an exact copy
 /// of another line, the later of the two is dropped.
 pub fn toggle_dash(f: &mut SwapFile, line: usize, opt: usize) {
     let Some(o) = f.lines.get_mut(line).and_then(|l| l.options.get_mut(opt)) else { return };
@@ -917,7 +917,7 @@ Banker,Deposit-All
         let l = |s: &str| OptionsKind::of_line(&SwapLine::from_csv(s), None);
         assert_eq!(l("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value"), OptionsKind::ShopBuy);
         assert_eq!(l("Battlestaff,Sell 1,Value"), OptionsKind::ShopSell);
-        assert_eq!(l("Battlestaff,-Buy 1,Value"), OptionsKind::ShopBuy, "deprioritised");
+        assert_eq!(l("Battlestaff,-Buy 1,Value"), OptionsKind::ShopBuy, "hidden");
         assert_eq!(l("Battlestaff,Buy X"), OptionsKind::ShopBuy);
         assert_eq!(l("Battlestaff,Value"), OptionsKind::Any);
         let d = |kind| default_menu(None, "Battlestaff", kind).unwrap();
@@ -1000,4 +1000,19 @@ Banker,Deposit-All
         }
         eprintln!("name suggestions, 2000 lines, {} items, query \"a\": {:.2} ms", db.len(), t.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
+
+    /// A file read and written without edits is the same bytes; hiding an option changes
+    /// only its "-".
+    #[test]
+    fn hiding_changes_only_the_prefix() {
+        let bytes = b"1\nCoal,Withdraw-1,-Withdraw-All\nBanker,Bank,Talk-to\n".to_vec();
+        let mut f = SwapFile::parse(&bytes).unwrap();
+        assert_eq!(f.to_bytes().unwrap(), bytes, "byte-identical round trip");
+        toggle_dash(&mut f, 1, 1);
+        assert_eq!(f.to_bytes().unwrap(), b"1\nCoal,Withdraw-1,-Withdraw-All\nBanker,Bank,-Talk-to\n".to_vec());
+        toggle_dash(&mut f, 0, 1);
+        toggle_dash(&mut f, 1, 1);
+        assert_eq!(f.to_bytes().unwrap(), b"1\nCoal,Withdraw-1,Withdraw-All\nBanker,Bank,Talk-to\n".to_vec());
+    }
+
 }

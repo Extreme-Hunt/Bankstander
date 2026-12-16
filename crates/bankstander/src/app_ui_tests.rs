@@ -114,11 +114,7 @@ fn line_rects(h: &AppHarness, i: usize) -> (Rect, Vec<Rect>) {
         .enumerate()
         .map(|(k, o)| {
             let shown = o.strip_prefix('-').unwrap_or(o);
-            let kind = match (k, o.starts_with('-')) {
-                (_, true) => crate::ui::widgets::ChipKind::Deprioritised,
-                (0, false) => crate::ui::widgets::ChipKind::LeftClick,
-                _ => crate::ui::widgets::ChipKind::Normal,
-            };
+            let kind = crate::ui::swaps::chip_kind(&l.options, k);
             h.get_all_by_label(&crate::ui::widgets::chip_name(shown, kind))
                 .map(|n| points(h, n.rect()))
                 .filter(|r| r.top() >= name.bottom() - 1.0)

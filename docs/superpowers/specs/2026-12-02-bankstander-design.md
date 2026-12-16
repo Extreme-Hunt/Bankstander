@@ -77,7 +77,7 @@ The user folder IDs are fixed per account. They should be configurable. Files wr
   - **Editing:** if a short line with the same name and the same option set already exists, the editor edits that line instead of adding another.
   - **Short and full lines for one name:** these live side by side, and the editor never merges or deletes one because the other exists. Which one wins in game when both match isn't known.
 - **Choosing options for a new line:** the panel offers the options already used in that name's lines, the usual bank options (`Withdraw-1/5/10/X/All/All-but-1`, `Deposit-1/5/10/X/All`), and free text.
-- **A `-` prefix on an option (`-Talk-to`) is meaningful to the client.** It is believed to deprioritise or hide that option. The editor must keep it, and should let the user toggle it, labelled as "deprioritised".
+- **A `-` prefix on an option (`-Talk-to`) hides that option from the game's menu** (the official swapper's eye, "Hide/show entry"; its arrows only reorder, which the file stores as the order). The editor keeps it, keeps the option in its place, and toggles it with an eye on the option's row ("Hide in the game's menu" / "Show in the game's menu"); a hidden option is shown dimmed and struck through, and the left-click is the first option that isn't hidden.
 - **Alt swaps** use the same format; in practice each line has a single option (for example `Crafting cape(t),Wear`).
 - **Line order:** the game doesn't need a particular order. The editor keeps file order and offers an A–Z sort: stable, case-insensitive on the name, header kept.
 

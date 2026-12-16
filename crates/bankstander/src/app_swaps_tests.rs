@@ -83,7 +83,7 @@ fn edit_row_remove_removes_that_option() {
             .find(|r| r.contains(x.center()));
         let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
         assert!(row.height() >= theme::CONTROL_L - 0.5, "{o}: painted {row:?}");
-        for cell in [format!("Move {o}"), format!("Move to bottom {o}"), format!("Remove {o}")] {
+        for cell in [format!("Move {o}"), format!("Hide {o} in the game's menu"), format!("Remove {o}")] {
             let r = button(&h, &cell);
             assert!(r.width() >= 47.5 && r.height() >= 47.5, "{cell}: {r:?}");
         }
@@ -95,12 +95,12 @@ fn edit_row_remove_removes_that_option() {
     want.remove(2);
     assert_eq!(swaps(&h).lines[i].options, want);
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
-    // The move-to-bottom toggle sits in the row too.
-    let at = button(&h, &format!("Move to bottom {}", want[0])).center();
+    // The eye (hide in the game's menu) sits in the row too.
+    let at = button(&h, &format!("Hide {} in the game's menu", want[0])).center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[i].options[0], format!("-{}", want[0]));
-    assert!(has_button(&h, &format!("Restore {}", want[0])));
+    assert!(has_button(&h, &format!("Show {} in the game's menu", want[0])));
 }
 
 #[test]
@@ -651,16 +651,16 @@ fn context_labels_by_data() {
     assert!(F::NpcObject.matches(&moved("Guard,-Attack").1, None));
 }
 
-/// Moving an option to the bottom keeps where the line applies.
+/// Hiding an option keeps where the line applies.
 #[test]
-fn moving_to_bottom_keeps_the_context() {
+fn hiding_keeps_the_context() {
     let mut h = swaps_harness("swaps-move-context", vec2(412.0, 915.0), None);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")]);
     h.run_steps(2);
     let at = points(&h, h.get_all_by_label("Coal").next().unwrap().rect()).center();
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
-    tap_on(&mut h, "Move to bottom Withdraw-1", PointerButton::Primary);
+    tap_on(&mut h, "Hide Withdraw-1", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "Withdraw-All"]);
     assert!(h.query_by_label("Bank \u{b7} Withdraw").is_some(), "still a withdraw line");
@@ -713,8 +713,9 @@ fn filters_and_new_swap_share_words() {
 }
 
 #[test]
-fn move_to_bottom_wording() {
+fn hide_wording() {
     let mut h = swaps_harness("swaps-move-bottom", vec2(412.0, 915.0), None);
+    assert!(h.query_by_label_contains("moved to the bottom").is_none());
     assert!(h.query_by_label_contains("to move it to the bottom").is_none());
     assert!(h.query_by_label_contains("deprioritise").is_none());
     let name = swaps(&h).lines[0].name.clone();
@@ -722,7 +723,7 @@ fn move_to_bottom_wording() {
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
     let first = swaps(&h).lines[0].options[0].clone();
-    assert!(h.query_all_by_label(&format!("Move to bottom {first}")).next().is_some(), "menu entry");
+    assert!(h.query_all_by_label(&format!("Hide {first}")).next().is_some(), "menu entry");
     assert!(h.query_all_by_label_contains("Deprioritise").next().is_none());
 }
 
@@ -761,16 +762,16 @@ fn tap_on_chip_with_open_menu_only_closes_it() {
     assert!(swaps(&h) == before);
 }
 
-/// Moving an option to the bottom stays in the Choose Option menu.
+/// Hiding an option stays in the Choose Option menu.
 #[test]
-fn move_to_bottom_still_in_menu() {
+fn hide_is_in_the_menu() {
     let mut h = swaps_harness("swaps-menu-bottom", vec2(412.0, 915.0), None);
     let name = swaps(&h).lines[0].name.clone();
     let before = swaps(&h).lines[0].options.clone();
     let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
-    tap_on(&mut h, &format!("Move to bottom {}", before[0]), PointerButton::Primary);
+    tap_on(&mut h, &format!("Hide {}", before[0]), PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options[0], format!("-{}", before[0]));
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
@@ -937,11 +938,7 @@ pub(super) fn line_parts(h: &AppHarness, l: &SwapLine) -> Vec<Rect> {
     let mut out = vec![points(h, h.get_all_by_label(&l.name).next().expect("the name").rect())];
     out.push(button(h, &format!("Edit {}", l.name)));
     for (k, o) in l.options.iter().enumerate() {
-        let kind = match (k, o.starts_with('-')) {
-            (_, true) => crate::ui::widgets::ChipKind::Deprioritised,
-            (0, false) => crate::ui::widgets::ChipKind::LeftClick,
-            _ => crate::ui::widgets::ChipKind::Normal,
-        };
+        let kind = crate::ui::swaps::chip_kind(&l.options, k);
         let shown = o.strip_prefix('-').unwrap_or(o);
         let name = crate::ui::widgets::chip_name(shown, kind);
         out.push(points(h, h.get_all_by_label(&name).next().unwrap_or_else(|| panic!("no chip {name:?}")).rect()));
@@ -1107,6 +1104,43 @@ pub(super) fn pick_filter(h: &mut AppHarness, label: &str) {
     tap_on(h, &format!("Show {label}"), PointerButton::Primary);
 }
 
+/// A hidden ("-") option keeps its place, dimmed and struck through; the left-click is
+/// the first option shown in the game's menu. Its row's eye shows it again.
+#[test]
+fn hidden_options_stay_in_place_struck_through() {
+    let mut h = card_harness("swaps-hidden", vec2(412.0, 915.0));
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
+        f.lines[0] = SwapLine::from_csv("Coal,-Withdraw-1,Withdraw-All,Withdraw-5");
+    });
+    h.run_steps(2);
+    // The chips, in the file's order: the hidden one first, the left-click after it.
+    let names = ["Withdraw-1, hidden", "Withdraw-All, left-click", "Withdraw-5"];
+    let xs: Vec<f32> = names.iter().map(|n| points(&h, h.get_by_label(n).rect()).left()).collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "in place: {xs:?}");
+    let struck = |h: &AppHarness, text: &str| {
+        super::visual_tests::texts(h, |t| t.contains(text)).iter().any(|t| t.galley.job.sections.iter().any(|s| s.format.strikethrough.width > 0.0 && t.galley.job.text[s.byte_range.start.0..s.byte_range.end.0].contains(text)))
+    };
+    assert!(struck(&h, "Withdraw-1"), "the hidden chip is struck through");
+    assert!(!struck(&h, "Withdraw-All"));
+    edit_line(&mut h, 0);
+    assert!(h.query_by_label("The first is the left-click.").is_some());
+    assert!(has_button(&h, "Show Withdraw-1 in the game's menu"), "a crossed-out eye");
+    assert!(has_button(&h, "Hide Withdraw-All in the game's menu"));
+    assert!(struck(&h, "Withdraw-1"), "the hidden row is struck through");
+    let rows: Vec<f32> = ["Withdraw-1", "Withdraw-All", "Withdraw-5"].iter().map(|o| points(&h, h.get_all_by_label(o).find(|n| n.accesskit_node().role() == Role::Label).unwrap().rect()).top()).collect();
+    assert!(rows.windows(2).all(|w| w[0] < w[1]), "rows in place: {rows:?}");
+    for o in ["Withdraw-All", "Withdraw-5"] {
+        tap_on(&mut h, &format!("Hide {o} in the game's menu"), PointerButton::Primary);
+        h.run_steps(2);
+    }
+    assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "-Withdraw-All", "-Withdraw-5"], "only the prefixes changed");
+    assert!(h.query_by_label("All options are hidden.").is_some());
+    assert!(h.query_by_label("The first is the left-click.").is_none());
+    tap_on(&mut h, "Show Withdraw-5 in the game's menu", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "-Withdraw-All", "Withdraw-5"]);
+}
+
 /// The filter button of the swaps list, if shown: its node's rect and expanded state.
 fn filter_button(h: &AppHarness, name: &str) -> Option<(Rect, Option<bool>)> {
     h.query_by_role_and_label(Role::Button, name).map(|n| (points(h, n.rect()), n.accesskit_node().data().is_expanded()))
@@ -1264,7 +1298,7 @@ fn option_rows_are_compact() {
     let mut slots: Vec<Rect> = Vec::new();
     for text in &options {
         let o = text.strip_prefix('-').unwrap_or(text);
-        let dash = if text.starts_with('-') { format!("Restore {o}") } else { format!("Move to bottom {o}") };
+        let dash = if text.starts_with('-') { format!("Show {o} in the game's menu") } else { format!("Hide {o} in the game's menu") };
         let cells = [button(&h, &format!("Move {o}")), button(&h, &dash), button(&h, &format!("Remove {o}"))];
         let row = option_row_rect(&h, o, cells[0].center());
         assert!((row.height() - theme::CONTROL_L).abs() <= 0.5, "{o}: the row is painted {row:?}");

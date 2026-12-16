@@ -18,7 +18,7 @@ use crate::ui::theme::{self, label_style};
 use crate::ui::widgets::{self, ChipKind, DragGesture};
 
 /// A swap line shown in the bank swaps panel: a withdraw or deposit menu (also when
-/// its options are deprioritised), by the same rule as one bank swap per kind.
+/// its options are hidden), by the same rule as one bank swap per kind.
 fn is_bank_line(l: &SwapLine) -> bool {
     st::bank_kind(&l.options).is_some()
 }
@@ -39,7 +39,7 @@ fn other_option_note(text: &str, free: &[st::OptionsKind]) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    // A leading "-" would add the option deprioritised: not a left-click.
+    // A leading "-" would add the option hidden: not a left-click.
     let kind = if text.starts_with('-') { None } else { st::bank_kind(&[text]) };
     match kind {
         Some(k) if free.contains(&k) => None,
@@ -371,7 +371,7 @@ mod tests {
     use super::*;
 
     #[test]
-    pub(super) fn bank_lines_include_deprioritised_ones() {
+    pub(super) fn bank_lines_include_hidden_ones() {
         let l = |s: &str| SwapLine::from_csv(s);
         assert!(is_bank_line(&l("Ranarr seed,Withdraw-All")));
         assert!(is_bank_line(&l("Ranarr seed,-Withdraw-1,Withdraw-All")));

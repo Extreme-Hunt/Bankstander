@@ -390,11 +390,11 @@ fn hovered_control_edges_are_brighter_than_idle() {
         assert_eq!(v.widgets.hovered.bg_stroke.color, theme::LABEL, "{case}: hovered text field");
         assert!(contrast(theme::LABEL, theme::BG) > contrast(theme::EDGE_CONTROL, theme::BG));
         let h = themed(&rs, |ui| {
-            widgets::chip(ui, "Pickpocket", ChipKind::Deprioritised, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Deprioritised, false, false);
+            widgets::chip(ui, "Pickpocket", ChipKind::Hidden, false);
+            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Hidden, false, false);
         });
         let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == theme::INSET).map(|r| r.stroke.color).collect();
-        assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: deprioritised row edge {edges:?}");
+        assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: hidden row edge {edges:?}");
         assert!(!edges.contains(&theme::HOVER_EDGE), "{case}");
     }
 }

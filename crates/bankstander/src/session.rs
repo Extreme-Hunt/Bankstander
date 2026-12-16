@@ -1682,8 +1682,8 @@ mod tests {
             apply_edit(s, false, &e);
             s.take_snack().map(|n| n.text)
         };
-        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Moved \"Fill\" to the bottom"));
-        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }), None, "putting it back moves nothing to the bottom");
+        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Hid \"Fill\""));
+        assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Showing \"Fill\" again"));
         assert_eq!(snack(&mut s, Edit::Move { line: 0, from: 2, to: 0 }).as_deref(), Some("Moved \"Drop\""));
         assert_eq!(snack(&mut s, Edit::Remove { line: 0, opt: 1 }).as_deref(), Some("Removed \"Fill\""));
         assert_eq!(snack(&mut s, Edit::Add { line: 0, opt: "Use".into() }), None);
