@@ -647,6 +647,20 @@ impl BankView {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_stale_for_test(&mut self) {
+        self.selected = Some(0);
+        self.find = "abyssal".into();
+        let st = self.state.as_mut().expect("tags");
+        st.open = st.tags.len() - 1;
+    }
+
+    /// (selection, open tag, find text).
+    #[cfg(test)]
+    pub(crate) fn stale_for_test(&self) -> (Option<usize>, usize, String) {
+        (self.selected, self.state.as_ref().map_or(0, |s| s.open), self.find.clone())
+    }
+
+    #[cfg(test)]
     pub(crate) fn selected_for_test(&self) -> Option<usize> {
         self.selected
     }

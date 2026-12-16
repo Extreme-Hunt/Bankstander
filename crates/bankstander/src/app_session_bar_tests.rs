@@ -60,7 +60,7 @@ fn bar_shows_account_and_count() {
 
 /// Whether the account chip's Choose Option menu is open.
 fn account_menu_open(h: &AppHarness) -> bool {
-    h.query_by_role_and_label(Role::Button, "All accounts").is_some()
+    h.query_by_label("Choose Option").is_some()
 }
 
 /// The main account open, Bank shown, the chip's menu opened by a tap.
@@ -75,7 +75,7 @@ fn chip_menu(tag: &str) -> AppHarness {
 }
 
 /// The chip opens a Choose Option menu under it: the open account first (marked, not a
-/// second button of its name), the others by name, then "All accounts".
+/// second button of its name), then the others by name; no "All accounts" (the tab does that).
 #[test]
 fn account_chip_opens_an_account_menu() {
     let h = chip_menu("chip-menu");
@@ -85,9 +85,10 @@ fn account_chip_opens_an_account_menu() {
     let chip = points(&h, h.get_by_role_and_label(Role::Button, "Test Main · Personal").rect());
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "Test Main · Personal").count(), 1, "the open account is no button in it");
     let open = points(&h, h.get_by_role_and_label(Role::Label, "Test Main · Personal").rect());
-    let others: Vec<Rect> = ["Test Alt · Work", "All accounts"].iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    let others: Vec<Rect> = ["Test Alt · Work"].iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    assert!(h.query_by_role_and_label(Role::Button, "All accounts").is_none(), "no All accounts entry");
     assert!(open.top() >= chip.bottom() - 1.0, "under the chip: {open:?} {chip:?}");
-    assert!(open.top() < others[0].top() && others[0].top() < others[1].top(), "open one first, All accounts last");
+    assert!(open.top() < others[0].top(), "the open one first");
     for l in super::accounts_tests::four_labels() {
         if l != "Test Main · Personal" {
             assert!(h.query_by_role_and_label(Role::Button, &l).is_some(), "{l}");
@@ -122,13 +123,57 @@ fn account_menu_switch_with_edits_asks() {
     assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Main · Personal", "not switched yet");
 }
 
+/// Picking an account stays on the screen the user was on.
 #[test]
-fn account_menu_all_accounts_shows_accounts() {
-    let mut h = chip_menu("chip-all");
-    press_button(&mut h, "All accounts");
+fn account_menu_switch_keeps_the_screen() {
+    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts] {
+        let (fs, l) = accounts_fs();
+        let mut h = phone_on("chip-keep", fs, l);
+        open_main_game(&mut h);
+        show(&mut h, screen);
+        press_button(&mut h, "Test Main · Personal");
+        h.run_steps(2);
+        press_button(&mut h, "Test Alt · Work");
+        wait_idle(&mut h);
+        assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Alt · Work");
+        assert_eq!(app(&h).screen, screen, "stays on {screen:?}");
+    }
+}
+
+/// Bank state of the old account (the selection, the open tag, the find text) is gone.
+#[test]
+fn account_menu_switch_clears_bank_state() {
+    let mut h = chip_menu("chip-clear");
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        a.bank.set_stale_for_test();
+    }
+    press_button(&mut h, "Test Alt · Work");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).screen, Screen::Bank);
+    assert_eq!(app(&h).bank.stale_for_test(), (None, 0, String::new()));
+}
+
+/// A card's tap on the Accounts screen still lands on Swaps, and a stale wish to keep the
+/// screen (the menu's question was cancelled) does not leak into it.
+#[test]
+fn card_open_after_a_cancelled_switch_still_shows_swaps() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-stale", fs, l);
+    open_main_game(&mut h);
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, "Test Main · Personal");
     h.run_steps(2);
-    assert_eq!(app(&h).screen, Screen::Accounts);
-    assert!(!account_menu_open(&h));
+    press_button(&mut h, "Test Alt · Work");
+    h.run_steps(2);
+    press_button(&mut h, "Cancel");
+    h.run_steps(2);
+    show(&mut h, Screen::Accounts);
+    press_label(&mut h, "Open Test Alt · Work");
+    press_button(&mut h, "Discard and open");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).screen, Screen::Swaps);
 }
 
 /// Enter or Space on the focused chip opens the menu; Escape closes it.

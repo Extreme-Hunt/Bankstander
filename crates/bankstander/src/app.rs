@@ -153,6 +153,8 @@ pub struct App {
     close_when_idle: bool,
     swaps_view: SwapsView,
     bank: BankView,
+    /// The account menu asked to open an account: the screen to stay on once it is open.
+    stay_on: Option<Screen>,
     ground: GroundView,
     ws: Option<Workspace>,
     db: ItemDb,
@@ -248,6 +250,7 @@ impl App {
             screen: Screen::Accounts,
             swaps_view: SwapsView::default(),
             bank: BankView::default(),
+            stay_on: None,
             ground: GroundView::default(),
             ws: None,
             db: ItemDb::default(),
@@ -509,13 +512,24 @@ impl App {
                 log::warn!("saving the display settings failed: {e}");
             }
         }
+        let stay = if out.opened { self.stay_on.take() } else { None };
         if out.opened {
+            if stay.is_some() {
+                // Another account: nothing of the old one's bank (selection, open tag, find
+                // text) may point into the new one's.
+                self.bank = BankView::default();
+            }
             self.session_changed();
         } else {
             self.kinds_reloaded(&out.reloaded);
         }
         if out.edit {
-            self.screen = Screen::Swaps;
+            self.screen = stay.unwrap_or(Screen::Swaps);
+        }
+        // Nothing is left to open (the question was cancelled, the open refused): a later
+        // open from a card must not inherit the wish.
+        if !out.opened && self.ctl.idle() && self.ctl.prompts.confirm.is_none() {
+            self.stay_on = None;
         }
         if out.settings {
             self.screen = Screen::Settings;
@@ -661,6 +675,7 @@ impl App {
             // Never the live account (`openable` leaves it out), so this always starts an
             // open job (or asks about the edits first).
             Some(BarTap::Switch(i)) => {
+                self.stay_on = Some(self.screen);
                 crate::ui::accounts::open_account(&mut self.ctl, &self.ws, others[i].clone());
             }
             Some(BarTap::Changes) => self.sheet = true,
