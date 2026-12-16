@@ -752,6 +752,9 @@ pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
 pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Swaps", Screen::Swaps);
     out.extend(overflows(h, "swaps"));
+    // The filter pills, shown (folded behind their button on the phone).
+    super::swaps_tests::show_filters(h);
+    out.extend(overflows(h, "swaps filters"));
     let name = swaps(h).lines[0].name.clone();
     let line = super::swaps_tests::line_anchor(h, &name);
     click(h, line.center(), PointerButton::Secondary);
@@ -1273,12 +1276,12 @@ fn density_screenshots() {
     assert!(h.query_by_label("• 3 changes").is_some(), "3 changes pending");
     print_boxes(&h, "swaps list");
     save_density(&mut h, "density-swaps-list.png");
-    tap_on(&mut h, "Show Deposit", PointerButton::Primary);
+    super::swaps_tests::pick_filter(&mut h, "Deposit");
     h.remove_cursor();
     h.run_steps(3);
     print_boxes(&h, "swaps deposit");
     save_density(&mut h, "density-swaps-deposit.png");
-    tap_on(&mut h, "Show All", PointerButton::Primary);
+    super::swaps_tests::pick_filter(&mut h, "All");
     h.run_steps(2);
     battlestaff_in_edit_mode(&mut h);
     print_boxes(&h, "editor page");

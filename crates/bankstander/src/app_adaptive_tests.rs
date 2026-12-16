@@ -1521,7 +1521,8 @@ fn the_open_line_card_is_gold_edged() {
     tap_first(&mut h, "Edit Battlestaff");
     h.remove_cursor();
     h.run_steps(2);
-    let edit = points(&h, h.get_by_label("Edit Battlestaff").rect()).center();
+    // The first Battlestaff line's (the one tapped; with the filters folded another shows).
+    let edit = points(&h, h.get_all_by_label("Edit Battlestaff").next().unwrap().rect()).center();
     let open: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.fill == theme::SELECTED_FILL && r.stroke.color == theme::GOLD && r.stroke.width == 1.0).collect();
     assert_eq!(open.len(), 1, "one open card: {open:?}");
     assert!(open[0].rect.contains(edit), "it is the Battlestaff card: {:?} around {edit:?}", open[0].rect);

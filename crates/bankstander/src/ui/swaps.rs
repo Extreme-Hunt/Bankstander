@@ -568,11 +568,11 @@ impl SwapsView {
             // Short (a phone in landscape): the header scrolls away with the list, so the
             // list keeps the room.
             if !size.short {
-                self.header(ui, stacked, f, menus, visible);
+                self.header(ui, stacked, true, f, menus, visible);
             }
             let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 if size.short {
-                    self.header(ui, stacked, f, menus, visible);
+                    self.header(ui, stacked, true, f, menus, visible);
                 }
                 if self.new_swap.open && !size.swaps_pane() {
                     if let Some(e) = self.new_swap.ui(ui, f, menus) {
@@ -627,11 +627,11 @@ impl SwapsView {
                 self.new_swap_bar(ui, room);
                 egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| {
                     if !size.short {
-                        self.header(ui, true, f, menus, visible);
+                        self.header(ui, true, false, f, menus, visible);
                     }
                     let _shown = egui::ScrollArea::vertical().id_salt("swaps-dense").auto_shrink([false, false]).show(ui, |ui| {
                         if size.short {
-                            self.header(ui, true, f, menus, visible);
+                            self.header(ui, true, false, f, menus, visible);
                         }
                         if let Some(e) = self.keys(ui, f, visible) {
                             edit = Some(e);
@@ -746,30 +746,48 @@ impl SwapsView {
 
     /// The Entry/Alt tabs, search and category filter, and while they narrow the list
     /// how many lines it shows. `stacked`: the search above the filters, else side by
-    /// side. A changed search or filter makes `visible` again (and settles the open line
-    /// and the selection on it).
-    fn header(&mut self, ui: &mut egui::Ui, stacked: bool, f: &SwapFile, menus: Option<&MenuIndex>, visible: &mut Vec<usize>) {
+    /// side. The filters fold behind one button at the end of the search's row, which
+    /// reads the filter in use; `fold`: folded unless shown (Compact and Medium), where
+    /// picking one folds them again; else shown unless folded. Whether they are shown is
+    /// kept in egui's memory, per `fold`. A changed search or filter makes `visible`
+    /// again (and settles the open line and the selection on it).
+    #[allow(clippy::too_many_arguments)]
+    fn header(&mut self, ui: &mut egui::Ui, stacked: bool, fold: bool, f: &SwapFile, menus: Option<&MenuIndex>, visible: &mut Vec<usize>) {
         self.tabs(ui);
         ui.add_space(theme::SPACE_XS);
         let before = (self.state.filter.clone(), self.state.category);
-        // Stacked, the search spans the width; beside the filters, at most 320.
-        let search = |ui: &mut egui::Ui, filter: &mut String, focus: &mut bool| {
-            let width = if stacked { ui.available_width() } else { ui.available_width().min(320.0) };
-            let r = text_input::field(ui, "swaps-search", filter, "Search swaps", width);
-            if std::mem::take(focus) {
+        let open_id = egui::Id::new(("swaps-filters-open", fold));
+        let mut open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(open_id, !fold));
+        let current = CATEGORIES.iter().find(|(v, _)| *v == self.state.category).map_or("All", |(_, l)| l);
+        let text = format!("{current} \u{23f7}");
+        let name = format!("Filter: {current}");
+        let button_w = widgets::fold_button_width(ui, &text);
+        let pills = |ui: &mut egui::Ui, category: &mut Option<LineFilter>| widgets::filter_pills(ui, category, &CATEGORIES, |l| format!("Show {l}"));
+        let mut picked = false;
+        ui.horizontal(|ui| {
+            // Stacked, the search spans the width the button leaves; beside the filters,
+            // at most 320.
+            let room = ui.available_width() - button_w - ui.spacing().item_spacing.x;
+            let width = if stacked { room } else { room.min(320.0) };
+            let r = text_input::field(ui, "swaps-search", &mut self.state.filter, "Search swaps", width.max(0.0));
+            if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
-        };
-        if stacked {
-            search(ui, &mut self.state.filter, &mut self.focus_search);
+            if widgets::fold_button(ui, &text, &name, open).clicked() {
+                open = !open;
+            }
+            if open && !stacked {
+                picked = pills(ui, &mut self.state.category);
+            }
+        });
+        if open && stacked {
             ui.add_space(theme::SPACE_XS);
-            widgets::filter_pills(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
-        } else {
-            ui.horizontal(|ui| {
-                search(ui, &mut self.state.filter, &mut self.focus_search);
-                widgets::filter_pills(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
-            });
+            picked = pills(ui, &mut self.state.category);
         }
+        if picked && fold {
+            open = false;
+        }
+        ui.ctx().data_mut(|d| d.insert_persisted(open_id, open));
         if (&self.state.filter, self.state.category) != (&before.0, before.1) {
             *visible = self.state.visible(f, menus);
             self.settle(f, visible);

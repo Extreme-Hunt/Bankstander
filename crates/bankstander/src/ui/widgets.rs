@@ -1073,6 +1073,36 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
     changed
 }
 
+/// The width [`fold_button`] takes for `text`.
+pub fn fold_button_width(ui: &Ui, text: &str) -> f32 {
+    (galley(ui, text, font(ui, TextStyle::Body), 0.0).size().x + 2.0 * theme::SPACE_M).max(min_touch())
+}
+
+/// A button that shows or folds what it names (the swaps filters): `text` in a box
+/// painted [`theme::CONTROL_L`] tall in a touch-sized slot, filled while `open`. Read out
+/// as `name`, its expanded state with it.
+pub fn fold_button(ui: &mut Ui, text: &str, name: &str, open: bool) -> Response {
+    let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
+    let visual = vec2(fold_button_width(ui, text), painted_h(theme::CONTROL_L, g.size().y));
+    let (rect, resp) = touch_slot(ui, visual, Sense::click());
+    note_painted(ui, name, rect);
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+    if ui.is_rect_visible(rect) {
+        let (fill, line, ink) = if open {
+            (theme::SELECTED_FILL, theme::EDGE_CONTROL, theme::HEADING)
+        } else if resp.hovered() {
+            (theme::HOVER_FILL, theme::LABEL, theme::TEXT)
+        } else {
+            (theme::BG, theme::EDGE_CONTROL, theme::LABEL)
+        };
+        ui.painter().rect(rect, theme::RADIUS, fill, edge(line), StrokeKind::Inside);
+        ui.painter().galley(centred(rect, &g), g, ink);
+        focus_ring(ui, &resp, rect);
+    }
+    resp
+}
+
 /// Filters (the lightest tab level): separate small pills in the sans, wrapping onto more
 /// rows when they don't fit. The selected one is filled; no pill has a gold edge. Read out
 /// as `name(label)`. Returns true if the value changed.

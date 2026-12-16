@@ -454,7 +454,7 @@ fn shop_filter_tab_lists_shop_lines() {
     let f = swaps(&h);
     let shop: Vec<_> = f.lines.iter().filter(|l| crate::swaps_state::LineFilter::Buy.matches(l, None)).collect();
     assert!(shop.contains(&&SwapLine::from_csv("Battlestaff,Buy 50,Buy 1,Buy 5,Buy 10,Value")), "{shop:?}");
-    tap_on(&mut h, "Show Buy", PointerButton::Primary);
+    pick_filter(&mut h, "Buy");
     h.run_steps(2);
     let count = format!("{} of {} lines", shop.len(), f.lines.len());
     assert!(h.query_by_label(&count).is_some(), "{count}");
@@ -665,7 +665,7 @@ fn moving_to_bottom_keeps_the_context() {
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "Withdraw-All"]);
     assert!(h.query_by_label("Bank \u{b7} Withdraw").is_some(), "still a withdraw line");
     assert!(h.query_by_label("NPC/object").is_none());
-    tap_on(&mut h, "Show Withdraw", PointerButton::Primary);
+    pick_filter(&mut h, "Withdraw");
     h.run_steps(2);
     assert!(h.query_by_label_contains("1 of 1 lines").is_some(), "still under the Withdraw filter");
 }
@@ -678,6 +678,7 @@ fn segments_have_distinct_names() {
     for (_, l) in crate::ui::swaps::KINDS {
         assert_eq!(h.query_all_by_label(&format!("New swap: {l}")).count(), 1, "New swap: {l}");
     }
+    show_filters(&mut h);
     for (_, l) in crate::ui::swaps::CATEGORIES {
         assert_eq!(h.query_all_by_label(&format!("Show {l}")).count(), 1, "Show {l}");
     }
@@ -1045,6 +1046,7 @@ fn wrapped_rows_are_40_apart() {
             assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} and {b:?} overlap");
         }
     }
+    show_filters(&mut h);
     let pills = rects_of(&h, crate::ui::swaps::CATEGORIES.iter().map(|(_, l)| format!("Show {l}")));
     let rows = row_centres(&pills);
     assert!(rows.len() >= 2, "the pills wrap: {pills:?}");
@@ -1054,15 +1056,128 @@ fn wrapped_rows_are_40_apart() {
     }
 }
 
-/// On the phone the search sits above the filters and spans the list's width, as in the
-/// mockups (on the desktop it stays beside the filters, at most 320 wide).
+/// On the phone the search sits above the filters and, with the filter button at its
+/// row's end, spans the list's width (on the desktop it stays beside the filters, at
+/// most 320 wide).
 #[test]
 fn phone_search_spans_the_width() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let h = card_harness("swaps-search-width", vec2(412.0, 915.0));
     let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
     let card = card_of(&h, &line_parts(&h, &swaps(&h).lines[0]));
-    assert!((field.left() - card.left()).abs() <= 0.5 && (field.right() - card.right()).abs() <= 0.5, "the search {field:?} spans the cards' width {card:?}");
+    let (button, _) = filter_button(&h, "Filter: All").expect("the filter button");
+    let gap = h.ctx.global_style().spacing.item_spacing.x;
+    assert!((field.left() - card.left()).abs() <= 0.5 && (button.right() - card.right()).abs() <= 0.5, "the search {field:?} and the button {button:?} span the cards' width {card:?}");
+    assert!((button.left() - field.right() - gap).abs() <= 0.5, "the search runs up to the button: {field:?} {button:?}");
+}
+
+/// Shows the filter pills if they are folded (the phone), as a tap on their button does.
+pub(super) fn show_filters(h: &mut AppHarness) {
+    if h.query_by_label("Show All").is_none() {
+        let b = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Filter: "))).next().expect("the filter button");
+        let at = points(h, b.rect()).center();
+        tap(h, at, PointerButton::Primary);
+        h.run_steps(2);
+    }
+}
+
+/// Picks the filter `label`, showing the pills first if they are folded.
+pub(super) fn pick_filter(h: &mut AppHarness, label: &str) {
+    show_filters(h);
+    tap_on(h, &format!("Show {label}"), PointerButton::Primary);
+}
+
+/// The filter button of the swaps list, if shown: its node's rect and expanded state.
+fn filter_button(h: &AppHarness, name: &str) -> Option<(Rect, Option<bool>)> {
+    h.query_by_role_and_label(Role::Button, name).map(|n| (points(h, n.rect()), n.accesskit_node().data().is_expanded()))
+}
+
+fn pills_shown(h: &AppHarness) -> bool {
+    h.query_by_label("Show Withdraw").is_some()
+}
+
+/// On the phone the filters fold behind one button at the right end of the search's
+/// row, reading the filter in use; a tap shows the pills, picking one applies it and
+/// folds them again, and a second tap folds them too.
+#[test]
+fn phone_filters_fold_behind_one_button() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = card_harness("swaps-filter-fold", vec2(412.0, 915.0));
+    assert!(!pills_shown(&h), "folded at first");
+    let (b, expanded) = filter_button(&h, "Filter: All").expect("the filter button");
+    assert_eq!(expanded, Some(false));
+    assert!(b.height() >= 48.0 - 0.5 && b.width() >= 48.0 - 0.5, "a touch target: {b:?}");
+    assert!(!super::visual_tests::texts(&h, |t| t == "All \u{23f7}").is_empty(), "it reads the filter in use");
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+    let card = card_of(&h, &line_parts(&h, &swaps(&h).lines[0]));
+    assert!((field.center().y - b.center().y).abs() <= 1.0, "on the search's row: {field:?} {b:?}");
+    assert!(field.right() <= b.left() + 0.5 && (b.right() - card.right()).abs() <= 0.5, "at its right end: {field:?} {b:?} {card:?}");
+    tap_on(&mut h, "Filter: All", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(pills_shown(&h), "a tap shows the pills");
+    assert_eq!(filter_button(&h, "Filter: All").unwrap().1, Some(true));
+    pick_filter(&mut h, "Withdraw");
+    h.run_steps(2);
+    assert!(!pills_shown(&h), "picking one folds them");
+    assert_eq!(filter_button(&h, "Filter: Withdraw").expect("named by the filter").1, Some(false));
+    assert!(!super::visual_tests::texts(&h, |t| t == "Withdraw \u{23f7}").is_empty());
+    assert!(h.query_by_label_contains("1 of 4 lines").is_some(), "applied");
+    tap_on(&mut h, "Filter: Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(pills_shown(&h));
+    tap_on(&mut h, "Filter: Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!pills_shown(&h), "a second tap folds them");
+}
+
+/// The filter button takes the focus; Enter and Space show and fold the pills.
+#[test]
+fn filter_button_by_keyboard() {
+    let mut h = card_harness("swaps-filter-keys", vec2(412.0, 915.0));
+    for (key, open) in [(egui::Key::Enter, true), (egui::Key::Space, false), (egui::Key::Space, true), (egui::Key::Enter, false)] {
+        h.get_by_role_and_label(Role::Button, "Filter: All").focus();
+        h.run_steps(1);
+        h.key_press(key);
+        h.run_steps(2);
+        assert_eq!(pills_shown(&h), open, "{key:?}");
+    }
+}
+
+/// On the Expanded layout (the desktop) the pills stay open unless folded.
+#[test]
+fn expanded_filters_start_open() {
+    let mut h = card_harness("swaps-filter-expanded", vec2(1280.0, 800.0));
+    assert!(pills_shown(&h), "open by default");
+    assert_eq!(filter_button(&h, "Filter: All").expect("the button").1, Some(true));
+    pick_filter(&mut h, "Withdraw");
+    h.run_steps(2);
+    assert!(pills_shown(&h), "picking one keeps them open here");
+    tap_on(&mut h, "Filter: Withdraw", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!pills_shown(&h), "the button folds them");
+}
+
+/// At 360 wide the search and the button share the row without running off it, folded
+/// or open, on both tabs.
+#[test]
+fn filter_row_fits_360() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = card_harness("swaps-filter-360", vec2(360.0, 800.0));
+    for tab in ["Swaps file", "Shift-click swaps file"] {
+        tap_on(&mut h, tab, PointerButton::Primary);
+        h.run_steps(2);
+        let (b, _) = filter_button(&h, "Filter: All").unwrap_or_else(|| panic!("{tab}: the button"));
+        assert!(b.right() <= 360.0 + 0.5, "{tab}: {b:?}");
+        let out = super::layout_tests::overflows(&h, tab);
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        tap_on(&mut h, "Filter: All", PointerButton::Primary);
+        h.run_steps(2);
+        assert!(pills_shown(&h), "{tab}");
+        let out = super::layout_tests::overflows(&h, tab);
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        tap_on(&mut h, "Filter: All", PointerButton::Primary);
+        h.run_steps(2);
+    }
 }
 
 #[test]
@@ -1071,7 +1186,7 @@ fn hint_shows_only_the_count_while_narrowed() {
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines.truncate(1));
     h.run_steps(2);
     assert!(h.query_by_label_contains("lines").is_none(), "no count with nothing narrowing the list");
-    tap_on(&mut h, "Show Withdraw", PointerButton::Primary);
+    pick_filter(&mut h, "Withdraw");
     h.run_steps(2);
     let count = h.get_by_label_contains("lines").accesskit_node();
     assert_eq!(count.label().or(count.value()).as_deref(), Some("1 of 1 lines"));
