@@ -1672,3 +1672,132 @@ fn interface_size_keeps_game_text_crisp() {
         assert_eq!(size, theme::crisp_size(theme::BODY_SIZE, ppp), "at {ppp}");
     }
 }
+
+// ---- Large desktops at 100 % and 125 % -------------------------------------------------
+
+/// The size classes follow the interface size: 1920 px at 200 % is 960 pt (Medium), at
+/// 125 % 1536 pt (Expanded).
+#[test]
+fn size_class_follows_the_interface_size() {
+    let h = desktop_at("zoom-class-200", (1920.0, 1080.0), 200);
+    assert_eq!(app(&h).room_for_test().size.class, SizeClass::Medium);
+    let h = desktop_at("zoom-class-125", (1920.0, 1080.0), 125);
+    assert_eq!(app(&h).room_for_test().size.class, SizeClass::Expanded);
+    assert_eq!(app(&h).room_for_test().size.width, 1536.0);
+}
+
+/// The app on a `phys` (pixels, at 100 % system scaling) desktop at interface size
+/// `pct`: once zoomed, the window's points are its pixels over the zoom, as eframe
+/// gives them (egui rescales the window on a zoom change; the harness keeps that).
+fn desktop_at(tag: &str, phys: (f32, f32), pct: u16) -> AppHarness {
+    let z = f32::from(pct) / 100.0;
+    let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
+    h.state_mut().as_mut().unwrap().labels.ui_scale = Some(pct);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
+    let points = h.ctx.content_rect().size();
+    assert!((points.x - phys.0 / z).abs() < 0.5 && (points.y - phys.1 / z).abs() < 0.5, "{tag}: {points:?}");
+    h
+}
+
+const LARGE_DESKTOPS: [((f32, f32), u16); 4] = [((1920.0, 1080.0), 100), ((1920.0, 1080.0), 125), ((2560.0, 1440.0), 100), ((2560.0, 1440.0), 125)];
+
+/// The Swaps dense list and its editor pane on 1920x1080 and 2560x1440 at 100 % and
+/// 125 %: nothing overflows, the keys move, select and open, the pane keeps its cap, and
+/// Tab shows a focus ring.
+#[test]
+fn large_desktops_swaps_fit_and_keys_work() {
+    for (phys, pct) in LARGE_DESKTOPS {
+        let tag = format!("large-swaps-{}-{pct}", phys.0);
+        let mut h = desktop_at(&tag, phys, pct);
+        to_swaps(&mut h);
+        let out = overflows(&h, &tag);
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        let list = app(&h).swaps_view.list_pane_for_test();
+        let w = phys.0 / (f32::from(pct) / 100.0);
+        assert!((list.width() - (0.4 * w).clamp(440.0, 720.0)).abs() <= 2.0, "{tag}: list {list:?}");
+        key(&mut h, egui::Key::ArrowDown);
+        key(&mut h, egui::Key::ArrowDown);
+        assert_eq!(app(&h).swaps_view.selected_for_test(), Some(1), "{tag}");
+        key(&mut h, egui::Key::Enter);
+        assert_eq!(editing(&h), Some(1), "{tag}: Enter opens the line");
+        let pane = app(&h).swaps_view.pane_rect_for_test().unwrap();
+        assert!(pane.width() <= crate::ui::layout::READABLE_W + 0.5, "{tag}: {pane:?}");
+        let done = points(&h, h.get_by_role_and_label(Role::Button, "Done").rect());
+        assert!(pane.expand(0.5).contains_rect(done), "{tag}: Done {done:?} in the pane {pane:?}");
+        let out = overflows(&h, &format!("{tag} editor"));
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        let row = tab_to(&mut h, |l| l.starts_with("Edit "));
+        assert!(ring_around(&h, row), "{tag}: a focus ring around {row:?}");
+    }
+}
+
+/// The bank's tags | grid | inspector on the same desktops: nothing overflows, the grid
+/// stops before the inspector, and Tab reaches the inspector's rows with a focus ring.
+#[test]
+fn large_desktops_bank_fits_and_keys_work() {
+    for (phys, pct) in LARGE_DESKTOPS {
+        let tag = format!("large-bank-{}-{pct}", phys.0);
+        let mut h = desktop_at(&tag, phys, pct);
+        bank_tests::to_bank(&mut h);
+        let out = overflows(&h, &tag);
+        assert!(out.is_empty(), "{}", out.join("\n"));
+        let last = app(&h).bank.cell_rect_for_test(crate::bank_state::GRID_COLS - 1, 0);
+        assert!(last.right() <= inspector_left(&h), "{tag}: grid then inspector");
+        inspector_search(&mut h, "ranarr");
+        let row = tab_to(&mut h, |l| l == "Ranarr seed");
+        assert!(row.left() >= inspector_left(&h), "{tag}: the inspector's row");
+        assert!(ring_around(&h, row), "{tag}: a focus ring around {row:?}");
+        let out = overflows(&h, &format!("{tag} search"));
+        assert!(out.is_empty(), "{}", out.join("\n"));
+    }
+}
+
+/// Review PNGs for the desktop follow-ups (`.superpowers/sdd/2026-12-16-followups/`,
+/// git-ignored): the phone (412x915 at x2.625) and 1920x1080 and 2560x1440 at 100 % and
+/// 125 %, Swaps with a line open and the bank. `BANKSTANDER_FONTS` as for the other
+/// screenshots; `OSRS_SHOT_SUFFIX` is added to each name (e.g. "-before").
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn followups_screenshots() {
+    use super::layout_tests::{screen_tab, shot_at};
+    let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
+    let fonts = if std::env::var_os("BANKSTANDER_FONTS").is_some() { "-rs" } else { "" };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
+    let runs: [((f32, f32), Option<u16>); 5] =
+        [(PHONE, None), ((1920.0, 1080.0), Some(100)), ((1920.0, 1080.0), Some(125)), ((2560.0, 1440.0), Some(100)), ((2560.0, 1440.0), Some(125))];
+    for (size, pct) in runs {
+        let name = match pct {
+            None => format!("{}x{}", size.0, size.1),
+            Some(p) => format!("{}x{}-{p}", size.0, size.1),
+        };
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(3);
+            let img = h.render().expect("wgpu render");
+            let path = dir.join(format!("{what}-{name}{fonts}{suffix}.png"));
+            img.save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        };
+        let mut h = match pct {
+            None => shot_at(&format!("followups-{name}"), size, 2.625),
+            Some(p) => {
+                let mut h = shot_at(&format!("followups-{name}"), size, 1.0);
+                h.state_mut().as_mut().unwrap().labels.ui_scale = Some(p);
+                h.run_steps(3);
+                h
+            }
+        };
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        let first = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).nth(2).map(|n| points(&h, n.rect()));
+        tap(&mut h, first.expect("a line").center(), PointerButton::Primary);
+        h.run_steps(3);
+        shot(&mut h, "swaps");
+        if pct.is_none() {
+            bank_tests::tap_on(&mut h, "Done", PointerButton::Primary);
+        }
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        super::bank_tests::settle_icons(&mut h);
+        shot(&mut h, "bank");
+    }
+}
