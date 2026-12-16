@@ -127,9 +127,11 @@ fn copy_cost() {
 }
 
 // The most each may cost. Before the speed-ups (0a3ec8e): refresh 47 commands; save
-// 3 jobs, 86 commands; copy 4 jobs, 175 commands.
+// 3 jobs, 86 commands; copy 4 jobs, 175 commands. A game check empties the job's memory
+// (nothing read before it may feed a backup), which costs a save 3 re-reads (26 before)
+// and a copy 10 (70 before).
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 26;
+const SAVE_CMDS: usize = 29;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 70;
+const COPY_CMDS: usize = 80;

@@ -8,7 +8,9 @@
 //! one job (the app makes one per job, around that job's root shell), so it never holds
 //! what another job, or the game before it was checked closed, may have changed: only the
 //! game's own writes during the job are not seen, as before (a job that writes checks the
-//! game is closed first). The game check (`game_running`) is never answered from memory.
+//! game is closed first). The game check (`game_running`) is never answered from memory,
+//! and it empties the memory: nothing read before the check that decides a write can
+//! feed that write's backup or its "unchanged" check (the game may write as it exits).
 
 use std::collections::HashMap;
 use std::io;
@@ -35,7 +37,9 @@ fn name_of(p: &Path) -> Option<String> {
 }
 
 impl Memo {
-    /// Whether `p`'s folder is listed and `p` is not in it: it is surely missing.
+    /// Whether `p`'s folder is listed and `p` is not in it: it is surely missing. Names are
+    /// compared exactly, also on a desktop whose filesystem ignores case: the game's file
+    /// names are fixed and lowercase, so only a name that differs in case is misjudged.
     fn listed_missing(&self, p: &Path) -> bool {
         let (Some(dir), Some(name)) = (p.parent(), name_of(p)) else { return false };
         if let Some(e) = self.entries.get(dir) {
@@ -280,9 +284,13 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
-    /// Always asked afresh.
+    /// Always asked afresh, and everything read before it is forgotten: its answer decides
+    /// a write, and the game may have written its files (as it exits) before answering
+    /// "closed". A backup or an "unchanged" check after it reads what is there now.
     fn game_running(&self) -> io::Result<bool> {
-        self.inner.game_running()
+        let r = self.inner.game_running();
+        *self.memo() = Memo::default();
+        r
     }
 
     /// The game may write its files as it stops: everything is read afresh after.
@@ -427,6 +435,22 @@ mod tests {
         assert!(!fs.is_dir(sub).unwrap());
         assert!(fs.info(Path::new("/d/sub/b.dat")).is_ok_and(|i| i.is_none()));
         assert_eq!(fs.read(Path::new("/d/sub/b.dat")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    /// Nothing read before a game check is answered from memory after it: the game may
+    /// have written its files before the check said "closed", and a write decided on that
+    /// answer must back up and compare what is there now.
+    #[test]
+    fn a_game_check_forgets_what_was_read_before_it() {
+        let (c, fs) = setup();
+        assert_eq!(fs.read(Path::new("/d/a.dat")).unwrap(), b"one");
+        assert_eq!(fs.list_dir(Path::new("/d")).unwrap().len(), 2);
+        c.inner.put("/d/a.dat", b"written on exit");
+        c.inner.put("/d/new.dat", b"new");
+        assert!(!fs.game_running().unwrap());
+        assert_eq!(fs.read(Path::new("/d/a.dat")).unwrap(), b"written on exit");
+        assert_eq!(fs.read(Path::new("/d/new.dat")).unwrap(), b"new");
+        assert_eq!(c.of("read"), 3, "both asked after the check");
     }
 
     /// The game check is always asked; after stopping the game, or "Check again",

@@ -1858,6 +1858,36 @@ pub(crate) mod tests {
         assert!(!fs.is_dir(&l.current_copies(&c())).unwrap());
     }
 
+    /// I1: a job that read the game files before its game check (the editor's disk check,
+    /// then the save, in one job's memory) never backs up or compares those bytes: the
+    /// game may have written the file as it exited, between the read and the check. The
+    /// backup holds the bytes the save overwrites, and a save of the stale bytes is no
+    /// "Unchanged".
+    #[test]
+    fn a_save_backs_up_what_the_game_wrote_before_its_check() {
+        let (mem, l) = seeded();
+        let mem = std::sync::Arc::new(mem);
+        let k = FileKind::EntrySwaps;
+        let dst = game_file(&l, &c(), k);
+        let fs = crate::cache::CachedFs::new(mem.clone());
+        let stale = fs.read(Path::new(&dst)).unwrap();
+        // The game writes its file as it exits, then the save's game check says closed.
+        mem.put(&dst, b"written on exit");
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"saved".to_vec())], now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(mem.get(&dst).unwrap(), b"saved");
+        let backed: Vec<Vec<u8>> = snapshot(&mem).into_iter().filter(|(p, _)| p.starts_with(&backups(&c()))).filter_map(|(_, d)| d).collect();
+        assert!(backed.iter().any(|d| d == b"written on exit"), "the overwritten bytes are backed up");
+        assert!(!backed.contains(&stale), "never the bytes read before the check");
+        // Saving the stale bytes writes them: the game file no longer holds them.
+        let fs = crate::cache::CachedFs::new(mem.clone());
+        fs.read(Path::new(&dst)).unwrap();
+        mem.put(&dst, b"written on exit again");
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"saved".to_vec())], now()).unwrap();
+        assert!(!rep.lines.iter().any(|x| x.text.starts_with("Unchanged")), "{:#?}", rep.lines);
+        assert_eq!(mem.get(&dst).unwrap(), b"saved");
+    }
+
     #[test]
     fn save_game_never_creates_an_account_folder() {
         let (fs, l) = seeded();
