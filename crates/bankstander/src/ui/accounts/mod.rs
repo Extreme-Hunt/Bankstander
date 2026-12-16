@@ -204,8 +204,8 @@ impl Conflict {
     }
 }
 
-/// The accounts this screen knows, and how they are shown.
-#[derive(Default)]
+/// The accounts this screen knows, how they are shown, and what the last account read
+/// found about them.
 struct Accounts {
     /// Game folders found on this side (the phone's u0 and u10, or the PC client's).
     found: Vec<AccountId>,
@@ -231,6 +231,36 @@ struct Accounts {
     /// What the last read couldn't read: a users folder that couldn't be listed, a
     /// removed-accounts.txt that couldn't be read. Accounts may be missing from the lists.
     problems: Vec<String>,
+    /// The files of the accounts found, as the last read found them.
+    status: Vec<StatusRow>,
+    /// The last account read found that root access is missing or refused (Android).
+    no_root: bool,
+    /// The last account read found the game running (the open account's card says so).
+    game_running: bool,
+    /// The last account read found the PC client's users folder (desktop).
+    pc_client: bool,
+}
+
+impl Default for Accounts {
+    fn default() -> Accounts {
+        Accounts {
+            found: Vec::new(),
+            copies: Vec::new(),
+            backups: Vec::new(),
+            last_backup: HashMap::new(),
+            removed: Vec::new(),
+            removed_found: Vec::new(),
+            names: HashMap::new(),
+            labels: HashMap::new(),
+            read: false,
+            problems: Vec::new(),
+            status: Vec::new(),
+            no_root: false,
+            game_running: false,
+            // Until read, the PC client counts as there (no "No PC client" note).
+            pc_client: true,
+        }
+    }
 }
 
 impl Accounts {
@@ -419,33 +449,53 @@ struct Run {
     result: Result<Report, Refusal>,
 }
 
+/// What an account read found: the accounts found on this side and their files, the
+/// accounts with copies, and (when asked for) every one's name; `root` is whether root
+/// access works (nothing is read without it).
+struct StatusData {
+    found: Vec<AccountId>,
+    rows: Vec<StatusRow>,
+    copies: Vec<AccountId>,
+    /// The accounts with backups to restore.
+    backups: Vec<AccountId>,
+    /// The time of each one's newest backup set.
+    last_backup: Vec<(AccountId, chrono::DateTime<chrono::Utc>)>,
+    /// The accounts removed from the app (left out of the lists above).
+    removed: Vec<AccountId>,
+    /// The removed accounts with a game folder on this side.
+    removed_found: Vec<AccountId>,
+    names: Option<Vec<(AccountId, Option<String>)>>,
+    root: bool,
+    /// "Keep backups" as saved in the sync folder (`None`: no sync folder, or no root).
+    keep: Option<Keep>,
+    /// What couldn't be read (a failed check is shown, never read as "nothing there").
+    problems: Vec<String>,
+    /// The game was running (an unreadable process list is not).
+    running: bool,
+    /// The PC client's users folder is there (a failed check counts as there).
+    pc_client: bool,
+}
+
+/// A save, the session read back from disk if every write succeeded, the copy run
+/// after it ("Save and copy", with its number of targets), the saved session's
+/// revision and source, and the instant the save ran at (its backups are named by it).
+/// `then`: what "Save first" asked for, run once the save has gone through (it travels
+/// with the save job, so a save that ends without a result drops it).
+struct Saved {
+    run: Run,
+    reloaded: Option<Box<Workspace>>,
+    copied: Option<(Run, usize)>,
+    revision: u64,
+    source: SaveTarget,
+    at: chrono::DateTime<chrono::Utc>,
+    then: Option<Then>,
+    /// What a save that failed on some files did write, by kind (see `save_run`).
+    written: Vec<(FileKind, Vec<u8>)>,
+}
+
 enum Job {
-    /// The accounts found on this side and their files, the accounts with copies, and
-    /// (when asked for) every one's name; `root` is whether root access works (nothing
-    /// is read without it).
-    Status {
-        found: Vec<AccountId>,
-        rows: Vec<StatusRow>,
-        copies: Vec<AccountId>,
-        /// The accounts with backups to restore.
-        backups: Vec<AccountId>,
-        /// The time of each one's newest backup set.
-        last_backup: Vec<(AccountId, chrono::DateTime<chrono::Utc>)>,
-        /// The accounts removed from the app (left out of the lists above).
-        removed: Vec<AccountId>,
-        /// The removed accounts with a game folder on this side.
-        removed_found: Vec<AccountId>,
-        names: Option<Vec<(AccountId, Option<String>)>>,
-        root: bool,
-        /// "Keep backups" as saved in the sync folder (`None`: no sync folder, or no root).
-        keep: Option<Keep>,
-        /// What couldn't be read (a failed check is shown, never read as "nothing there").
-        problems: Vec<String>,
-        /// The game was running (an unreadable process list is not).
-        running: bool,
-        /// The PC client's users folder is there (a failed check counts as there).
-        pc_client: bool,
-    },
+    /// What an account read found (see [`StatusData`]).
+    Status(StatusData),
     /// A smaller N, or bringing back the removed account `back`, would delete these
     /// backups: the confirm asks first.
     RetentionAsk { keep: Keep, doomed: Vec<retention::Backup>, back: Option<AccountId> },
@@ -455,22 +505,8 @@ enum Job {
     Copied { run: Run, reread: Option<Reread>, n: usize },
     /// A delete of this account's folders: its run (refused, failed or done).
     Deleted(Run, AccountId),
-    /// A save, the session read back from disk if every write succeeded, the copy run
-    /// after it ("Save and copy", with its number of targets), the saved session's
-    /// revision and source, and the instant the save ran at (its backups are named by it).
-    /// `then`: what "Save first" asked for, run once the save has gone through (it travels
-    /// with the save job, so a save that ends without a result drops it).
-    Saved {
-        run: Run,
-        reloaded: Option<Box<Workspace>>,
-        copied: Option<(Run, usize)>,
-        revision: u64,
-        source: SaveTarget,
-        at: chrono::DateTime<chrono::Utc>,
-        then: Option<Then>,
-        /// What a save that failed on some files did write, by kind (see `save_run`).
-        written: Vec<(FileKind, Vec<u8>)>,
-    },
+    /// A finished save (see [`Saved`]).
+    Saved(Saved),
     /// A session read: the open session's revision when the read started (`None`: none
     /// was open), the run's title, should it not replace that session, and whether it is
     /// an open the user asked for (`edit`: the app then shows its swaps), not a re-read.
@@ -642,6 +678,122 @@ pub struct Outcome {
     pub toasts: Vec<Toast>,
 }
 
+/// The start's reopening of the account opened live last.
+#[derive(Default)]
+struct StartReopen {
+    /// The account opened live last (also in an earlier run): the start opens it again.
+    last: Option<AccountId>,
+    /// The start's account read is still to come: it opens `last`.
+    due: bool,
+    /// Why the start opened nothing ("… is no longer here"), until something is opened.
+    note: Option<String>,
+}
+
+/// A session "Remove from list" closed: the account, and its session's files.
+#[derive(Debug, Clone)]
+struct Closed {
+    account: AccountId,
+    source: SaveTarget,
+    layout: Layout,
+}
+
+/// The Undo of "Remove from list", one step at a time: the remove closed a session, its
+/// toast's Undo puts the account back, then the session opens again once the accounts
+/// are read again. Each remove notes what it closed (maybe nothing), so its Undo never
+/// opens what an earlier one closed.
+#[derive(Debug, Default)]
+enum RemoveUndo {
+    #[default]
+    Idle,
+    /// The last remove closed this session: its toast's Undo opens it again.
+    Closed(Closed),
+    /// The Undo is putting its account back (the job runs, or the retention confirm asks).
+    PuttingBack(Closed),
+    /// Its account is back: the session opens once the accounts are read again.
+    Reopen(Closed),
+}
+
+impl RemoveUndo {
+    /// The session to open again now that its account is back, if one is due (the state
+    /// is left as it is otherwise).
+    fn take_reopen(&mut self) -> Option<Closed> {
+        match std::mem::take(self) {
+            RemoveUndo::Reopen(c) => Some(c),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
+/// The one job slot, and the quiet disk read beside it.
+#[derive(Default)]
+struct JobSlot {
+    /// The running job and its busy label ("Saving…").
+    job: Option<(String, Receiver<Job>)>,
+    /// The quiet disk read on coming back (see [`AccountsScreen::check_disk`]): beside
+    /// `job`, not counted as busy (no strip; Save stays ready). Any job that starts drops
+    /// it.
+    quiet: Option<Receiver<Job>>,
+}
+
+/// What waits for no job to run and no dialog of this screen to be open (see `poll`).
+#[derive(Default)]
+struct Deferred {
+    /// The app came back to the foreground meanwhile: the disk check follows.
+    disk_check: bool,
+    /// A toast's button pressed meanwhile: done then.
+    toast: Option<ToastAction>,
+}
+
+/// The Results log: the last runs, newest first.
+#[derive(Default)]
+struct Results {
+    runs: Vec<Run>,
+    /// A run just finished: scroll its result into view.
+    scroll: bool,
+}
+
+impl Results {
+    /// Adds `run` as the newest (the oldest beyond [`LOG_LEN`] go); `scroll` brings it into
+    /// view.
+    fn push(&mut self, run: Run, scroll: bool) {
+        self.runs.insert(0, run);
+        self.runs.truncate(LOG_LEN);
+        self.scroll |= scroll;
+    }
+}
+
+/// The dialogs of Accounts and Settings, open while set: what a job found to ask about,
+/// or what a button opened.
+#[derive(Default)]
+struct Prompts {
+    copy: Option<CopyDialog>,
+    delete: Option<DeleteDialog>,
+    backups: Option<BackupsDialog>,
+    confirm: Option<Confirm>,
+    /// The "Force close Old School RuneScape?" dialog is open (phone).
+    force_close: bool,
+    /// The start-up question about a draft, while it is asked.
+    draft: Option<DraftAsk>,
+    /// The confirm before a smaller N deletes backups.
+    retention: Option<RetentionAsk>,
+}
+
+impl Prompts {
+    /// Whether one of them is open.
+    fn open(&self) -> bool {
+        self.copy.is_some()
+            || self.delete.is_some()
+            || self.backups.is_some()
+            || self.confirm.is_some()
+            || self.force_close
+            || self.draft.is_some()
+            || self.retention.is_some()
+    }
+}
+
 pub struct AccountsScreen {
     fs: FsMaker,
     /// The sync folder (holds `current/` and `osrs_backups/`), desktop only.
@@ -653,27 +805,18 @@ pub struct AccountsScreen {
     /// Used instead of opening the folder dialog (UI tests).
     #[cfg(all(test, not(target_os = "android")))]
     picked_for_test: Option<PathBuf>,
-    status: Vec<StatusRow>,
+    /// The accounts, and what the last account read found.
     accounts: Accounts,
     /// Read the names again when the running job is done (a restore).
     names_next: bool,
     /// Used instead of the platform's layout (the UI tests' in-memory folders).
     #[cfg(test)]
     layout_override: Option<Layout>,
-    job: Option<(String, Receiver<Job>)>,
-    /// The quiet disk read on coming back (see [`Self::check_disk`]): beside `job`, not
-    /// counted as busy (no strip; Save stays ready). Any job that starts drops it.
-    quiet: Option<Receiver<Job>>,
-    log: Vec<Run>,
-    copy: Option<CopyDialog>,
-    delete: Option<DeleteDialog>,
-    backups: Option<BackupsDialog>,
-    confirm: Option<Confirm>,
-    /// The "Force close Old School RuneScape?" dialog is open (phone).
-    force_close: bool,
+    jobs: JobSlot,
+    results: Results,
+    /// The dialogs open (or due), which questions and answers are asked in.
+    prompts: Prompts,
     error: Option<String>,
-    /// A run just finished: scroll its result into view.
-    show_result: bool,
     /// Where "Refresh fonts" saves the built fonts.
     fonts_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
@@ -684,46 +827,24 @@ pub struct AccountsScreen {
     /// Show the phone's controls (game profiles, root): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
-    /// The last account read found that root access is missing or refused (Android).
-    no_root: bool,
-    /// The last account read found the game running (the open account's card says so).
-    game_running: bool,
     /// The draft of unsaved edits.
     drafts: Arc<Keeper>,
-    /// The start-up question about a draft, while it is asked.
-    draft_ask: Option<DraftAsk>,
-    /// The drafts still to ask about, after `draft_ask`, oldest first.
+    /// The drafts still to ask about, after the one asked about (`prompts.draft`), oldest
+    /// first.
     draft_queue: VecDeque<Stored>,
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     keep: Option<Keep>,
     /// "Keep backups" being changed, when it differs from `keep`.
     keep_edit: Option<KeepEdit>,
-    /// The confirm before a smaller N deletes backups.
-    retention_ask: Option<RetentionAsk>,
     /// The folder to open once the start-up question is answered (desktop).
     #[cfg_attr(target_os = "android", allow(dead_code))]
     start_dir: Option<PathBuf>,
-    /// The account opened live last (also in an earlier run): the start opens it again.
-    last_account: Option<AccountId>,
-    /// The start's account read is still to come: it opens `last_account`.
-    reopen_due: bool,
-    /// What the last "Remove from list" closed (the account and its open session's
-    /// files): its toast's Undo opens it again.
-    closed_by_remove: Option<(AccountId, SaveTarget, Layout)>,
-    /// That session while its Undo puts the account back.
-    reopen_when_back: Option<(AccountId, SaveTarget, Layout)>,
-    /// That session, its account back: opened once the accounts are read again.
-    open_after_read: Option<(AccountId, SaveTarget, Layout)>,
-    /// Why the start opened nothing ("… is no longer here"), until something is opened.
-    reopen_note: Option<String>,
-    /// The app came back to the foreground while a job ran or a dialog was open: the disk
-    /// check follows once neither is.
-    disk_check_due: bool,
-    /// A toast's button pressed while a job ran (or a dialog was open): done once neither
-    /// is (see `poll`).
-    toast_due: Option<ToastAction>,
-    /// The last account read found the PC client's users folder (desktop).
-    pc_client: bool,
+    /// The start's reopening of the account opened live last.
+    reopen: StartReopen,
+    /// The Undo of the last "Remove from list".
+    remove_undo: RemoveUndo,
+    /// What waits for no job to run and no dialog to be open.
+    due: Deferred,
 }
 
 /// A folder, e.g. "current/u0-1/": relative to `base` (the sync folder) when it is
@@ -893,43 +1014,26 @@ impl AccountsScreen {
             sync_dir_note: None,
             #[cfg(all(test, not(target_os = "android")))]
             picked_for_test: None,
-            status: Vec::new(),
             accounts: Accounts::default(),
             names_next: true,
             #[cfg(test)]
             layout_override: None,
-            job: None,
-            quiet: None,
-            log: Vec::new(),
-            copy: None,
-            delete: None,
-            backups: None,
-            confirm: None,
-            force_close: false,
+            jobs: JobSlot::default(),
+            results: Results::default(),
+            prompts: Prompts::default(),
             error: None,
-            show_result: false,
             toasts: Vec::new(),
             saved_at: Vec::new(),
             fonts_dir,
             phone: cfg!(target_os = "android"),
-            no_root: false,
-            game_running: false,
             drafts,
-            draft_ask: None,
             draft_queue: VecDeque::new(),
             keep: None,
             keep_edit: None,
-            retention_ask: None,
             start_dir: None,
-            last_account,
-            reopen_due: false,
-            closed_by_remove: None,
-            reopen_when_back: None,
-            open_after_read: None,
-            reopen_note: None,
-            disk_check_due: false,
-            toast_due: None,
-            pc_client: true,
+            reopen: StartReopen { last: last_account, ..StartReopen::default() },
+            remove_undo: RemoveUndo::Idle,
+            due: Deferred::default(),
         }
     }
 
@@ -984,13 +1088,13 @@ impl AccountsScreen {
     }
 
     pub fn busy(&self) -> bool {
-        self.job.is_some()
+        self.jobs.job.is_some()
     }
 
     /// What the running job says it is doing ("Copying…"), if one runs: the job strip
     /// and the desktop's held close show it.
     pub fn job_label_any(&self) -> Option<&str> {
-        self.job.as_ref().map(|(label, _)| label.as_str())
+        self.jobs.job.as_ref().map(|(label, _)| label.as_str())
     }
 
     /// The open session as the session bar names it ("Test Main · Personal"), or "No
@@ -1030,7 +1134,7 @@ impl AccountsScreen {
 
     /// The account opened live last, which the next start opens again.
     pub(crate) fn last_account(&self) -> Option<&AccountId> {
-        self.last_account.as_ref()
+        self.reopen.last.as_ref()
     }
 
     /// Reads the open session's files again in a job, to find those the game changed
@@ -1057,7 +1161,7 @@ impl AccountsScreen {
             Check::Save(_) => self.busy(),
         };
         if wait {
-            self.disk_check_due |= matches!(check, Check::Return);
+            self.due.disk_check |= matches!(check, Check::Return);
             return;
         }
         let quiet = matches!(check, Check::Return);
@@ -1088,7 +1192,7 @@ impl AccountsScreen {
             Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check }
         };
         if quiet {
-            self.quiet = Some(self.spawn_job(ctx, "Checking the game's files…", read));
+            self.jobs.quiet = Some(self.spawn_job(ctx, "Checking the game's files…", read));
         } else {
             self.start(ctx, "Saving…", read);
         }
@@ -1117,7 +1221,7 @@ impl AccountsScreen {
             }
         }
         lines.push("Use the game's: your edits to this file are dropped.".into());
-        self.confirm = Some(Confirm {
+        self.prompts.confirm = Some(Confirm {
             title: format!("The game changed {} since you opened it", kind.file_name()),
             lines,
             folded: Vec::new(),
@@ -1222,7 +1326,7 @@ impl AccountsScreen {
     /// The change sheet's Discard: asks first (a danger confirm), if there are changes
     /// and nothing runs.
     pub(crate) fn ask_discard(&mut self, ws: &Option<Workspace>) {
-        if let (None, Some(w)) = (&self.job, ws) {
+        if let (None, Some(w)) = (&self.jobs.job, ws) {
             let w = w.clone();
             self.discard_confirm(&w);
         }
@@ -1243,17 +1347,20 @@ impl AccountsScreen {
     /// once that is so (see `poll`), so a tap while the read after a save runs is not lost.
     pub(crate) fn toast_action(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, action: ToastAction) {
         if !self.idle() {
-            self.toast_due = Some(action);
+            self.due.toast = Some(action);
             return;
         }
         match action {
             ToastAction::RestoreSave { account, backups } => self.restore_save(ctx, account, backups),
-            ToastAction::ForceClose => self.force_close = true,
+            ToastAction::ForceClose => self.prompts.force_close = true,
             ToastAction::RetrySave => self.save_now(ctx, ws),
             ToastAction::ShowResults => self.show_results(),
             ToastAction::PutBack(a) => {
                 // Undo: the session the remove closed opens again (Bring back doesn't).
-                self.reopen_when_back = self.closed_by_remove.take().filter(|(x, ..)| *x == a);
+                self.remove_undo = match std::mem::take(&mut self.remove_undo) {
+                    RemoveUndo::Closed(c) if c.account == a => RemoveUndo::PuttingBack(c),
+                    _ => RemoveUndo::Idle,
+                };
                 self.start_removal(ctx, ws, a, false, None)
             }
             // The open session's: the app does it.
@@ -1269,7 +1376,7 @@ impl AccountsScreen {
 
     /// Scrolls Results into view the next time this screen is shown (a toast's Details).
     pub(crate) fn show_results(&mut self) {
-        self.show_result = true;
+        self.results.scroll = true;
     }
 
     /// The toast for a finished save of `source` made `at`: what it saved (with the
@@ -1349,7 +1456,7 @@ impl AccountsScreen {
             self.open_folder(ctx, ws, &dir);
         }
         // The account read opens the last account, if nothing else is open by then.
-        self.reopen_due = true;
+        self.reopen.due = true;
         if !self.busy() {
             self.refresh_accounts(ctx);
         }
@@ -1377,7 +1484,7 @@ impl AccountsScreen {
     /// Runs `f` as this screen's one job. Only when none runs: a job started over another
     /// would drop that one's result. It drops the quiet disk read, if one runs.
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
-        debug_assert!(self.job.is_none(), "a job started over {:?}", self.job.as_ref().map(|j| &j.0));
+        debug_assert!(self.jobs.job.is_none(), "a job started over {:?}", self.jobs.job.as_ref().map(|j| &j.0));
         self.error = None;
         #[cfg(not(target_os = "android"))]
         {
@@ -1390,8 +1497,8 @@ impl AccountsScreen {
     /// Fills the one job slot with `rx`, labelled `label`, dropping the quiet disk read:
     /// any job that starts, Save included, runs its own check.
     fn set_job(&mut self, label: &str, rx: Receiver<Job>) {
-        self.quiet = None;
-        self.job = Some((label.to_string(), rx));
+        self.jobs.quiet = None;
+        self.jobs.job = Some((label.to_string(), rx));
     }
 
     /// Runs `f` on a thread with this screen's files, counted as a running file operation;
@@ -1439,7 +1546,7 @@ impl AccountsScreen {
                 fs.recheck_root();
             }
             if !fs.root_ok() {
-                return Job::Status {
+                return Job::Status(StatusData {
                     found: Vec::new(),
                     rows: Vec::new(),
                     copies: Vec::new(),
@@ -1453,7 +1560,7 @@ impl AccountsScreen {
                     problems: Vec::new(),
                     running: false,
                     pc_client: true,
-                };
+                });
             }
             // Removed accounts are left out of every list, and read again with them.
             let mut problems = Vec::new();
@@ -1490,7 +1597,7 @@ impl AccountsScreen {
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
             let running = matches!(fs.game_running(), Ok(true));
             let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
-            Job::Status { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client }
+            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client })
         });
     }
 
@@ -1506,9 +1613,7 @@ impl AccountsScreen {
     /// Adds a finished run from elsewhere in the app (the game menus) to Results;
     /// `scroll` brings it into view.
     pub fn add_result(&mut self, title: &str, report: Report, scroll: bool) {
-        self.log.insert(0, Run { title: title.into(), at: stamp(), base: PathBuf::new(), result: Ok(report) });
-        self.log.truncate(LOG_LEN);
-        self.show_result |= scroll;
+        self.results.push(Run { title: title.into(), at: stamp(), base: PathBuf::new(), result: Ok(report) }, scroll);
     }
 
     /// Opens `target`. If `ws` has unsaved changes, asks first: "Save first" (then open),
@@ -1523,7 +1628,7 @@ impl AccountsScreen {
             let mut lines = vec![format!("Unsaved changes in {shown}:")];
             lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
             lines.push(format!("Opening {} discards them unless you save first.", self.describe(&target, &layout, true)));
-            self.confirm = Some(Confirm {
+            self.prompts.confirm = Some(Confirm {
                 title: format!("{shown} has unsaved edits"),
                 lines,
                 folded: Vec::new(),
@@ -1581,14 +1686,14 @@ impl AccountsScreen {
             let SaveRun { mut run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
             if reloaded.is_none() {
                 run.title.push_str("; nothing copied");
-                return Job::Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written };
+                return Job::Saved(Saved { run, reloaded: None, copied: None, revision, source, at, then: None, written });
             }
             let result = sync_op(fs, &l, next).map_err(Refusal::from);
             // The copy may write the saved session's files.
             let rewritten = result.as_ref().is_ok_and(|r| wrote_to(r, &w.session.source, &w.layout));
             let reloaded = if rewritten { Some(reread(fs, &w)) } else { reloaded };
             let copied = Run { title: next_title, at: stamp(), base: l.sync_dir.clone(), result };
-            Job::Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written: Vec::new() }
+            Job::Saved(Saved { run, reloaded, copied: Some((copied, n)), revision, source, at, then: None, written: Vec::new() })
         });
     }
 
@@ -1602,7 +1707,7 @@ impl AccountsScreen {
             let at = now();
             let SaveRun { run, reloaded, written } = save_run(fs, &w, title, &drafts, at);
             let source = w.session.source.clone();
-            Job::Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written }
+            Job::Saved(Saved { run, reloaded, copied: None, revision: w.session.revision(), source, at, then, written })
         });
     }
 
@@ -1632,7 +1737,7 @@ impl AccountsScreen {
     /// device as targets, none ticked.
     pub(crate) fn open_copy(&mut self, from: AccountId) {
         let targets = self.accounts.found.iter().filter(|a| **a != from).map(|a| (a.clone(), false)).collect();
-        self.copy = Some(CopyDialog { from, targets });
+        self.prompts.copy = Some(CopyDialog { from, targets });
     }
 
     /// Next in the Copy dialog: first checks that the game is closed (a running game is a
@@ -1653,7 +1758,7 @@ impl AccountsScreen {
             return;
         };
         let shown = self.describe(&w.session.source, &w.layout, true);
-        self.confirm = Some(Confirm {
+        self.prompts.confirm = Some(Confirm {
             title: format!("{shown} has unsaved edits"),
             lines: vec!["Copying replaces its files. Save first writes your edits to the game (its backup keeps them); Discard drops them.".into()],
             folded: Vec::new(),
@@ -1726,7 +1831,7 @@ impl AccountsScreen {
             Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
             None => ("Copy", Action::Sync(op), None),
         };
-        self.confirm = Some(Confirm { title, lines, folded, button, action, alt, can_confirm: true, danger: false, red_alt: false });
+        self.prompts.confirm = Some(Confirm { title, lines, folded, button, action, alt, can_confirm: true, danger: false, red_alt: false });
     }
 
     /// A toast's Force close, on the phone only (it stops the game through root).
@@ -1786,11 +1891,7 @@ impl AccountsScreen {
     /// is in Settings, not where the button was).
     fn refuse(&mut self, title: String, why: Refusal) {
         let base = self.delete_layout().sync_dir;
-        let run = Run { title, at: stamp(), base, result: Err(why) };
-        self.toast_failure(&run);
-        self.log.insert(0, run);
-        self.log.truncate(LOG_LEN);
-        self.show_result = true;
+        self.finish_run(Run { title, at: stamp(), base, result: Err(why) });
     }
 
     /// A Failed toast for `run` (with Details) if it was refused or something in it failed;
@@ -1973,7 +2074,7 @@ impl AccountsScreen {
     fn discard_confirm(&mut self, w: &Workspace) {
         let s = &w.session;
         let lines = s.dirty().iter().map(|k| k.file_name().to_string()).collect();
-        self.confirm = Some(Confirm {
+        self.prompts.confirm = Some(Confirm {
             title: format!("Discard unsaved changes to {}?", self.describe(&s.source, &w.layout, true)),
             lines,
             folded: Vec::new(),
@@ -1986,266 +2087,40 @@ impl AccountsScreen {
         });
     }
 
+    /// Takes in the finished job, if there is one (else the quiet disk read's result), and
+    /// hands it to its handler. Most jobs change files, so the accounts are read again
+    /// after them; the handlers of those that don't (or that go on with another job) say
+    /// so.
     fn poll_job(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
-        let job = match self.job.as_ref().map(|(_, rx)| rx.try_recv()) {
+        let job = match self.jobs.job.as_ref().map(|(_, rx)| rx.try_recv()) {
             Some(Ok(job)) => job,
             // The thread ended without sending: never leave the screen busy.
             Some(Err(TryRecvError::Disconnected)) => {
-                let label = &self.job.as_ref().unwrap().0;
+                let label = &self.jobs.job.as_ref().unwrap().0;
                 Job::Ran(failed_run(label, "Stopped without a result.".into()), None)
             }
             Some(Err(TryRecvError::Empty)) => return,
             None => return self.poll_quiet(ctx, ws, out),
         };
-        self.job = None;
-        let mut refresh = true;
-        match job {
-            Job::Status { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client } => {
-                self.no_root = !root;
-                self.game_running = running;
-                self.pc_client = pc_client;
-                self.keep = keep;
-                self.status = rows;
-                self.accounts.found = found;
-                self.accounts.copies = copies;
-                self.accounts.backups = backups;
-                self.accounts.last_backup = last_backup.into_iter().collect();
-                self.accounts.removed = removed;
-                self.accounts.removed_found = removed_found;
-                self.accounts.problems = problems;
-                if let Some(names) = names {
-                    self.accounts.names = names.into_iter().collect();
-                }
-                self.accounts.read = true;
-                self.accounts.relabel();
-                refresh = false;
-                if std::mem::take(&mut self.reopen_due) {
-                    self.reopen_last(ctx, ws, root);
-                }
-                if let Some((a, target, l)) = self.open_after_read.take() {
-                    if ws.is_none() && self.accounts.all().contains(&a) {
-                        self.run(ctx, ws, Action::Open(target, l));
-                    }
-                }
-            }
-            Job::Ran(mut run, reread) => {
-                if let Some(r) = reread {
-                    self.apply_reread(ws, out, &mut run, r);
-                }
-                self.toast_failure(&run);
-                self.log.insert(0, run);
-                self.show_result = true;
-            }
-            // A copy says how it went in a toast (Details brings Results into view).
-            Job::Copied { mut run, reread, n } => {
-                if let Some(r) = reread {
-                    self.apply_reread(ws, out, &mut run, r);
-                }
-                out.toasts.push(self.copy_toast(&run, n));
-                self.log.insert(0, run);
-            }
-            Job::Deleted(run, a) => {
-                // Which of its folders are gone.
-                let (game, copy) = run
-                    .result
-                    .as_ref()
-                    .ok()
-                    .and_then(|r| r.lines.iter().find_map(|l| match &l.subject {
-                        Some(Subject::Deleted { account, game, copy, .. }) if *account == a => Some((*game, *copy)),
-                        _ => None,
-                    }))
-                    .unwrap_or_default();
-                // The open session's folder is gone: close it, unless it was edited
-                // meanwhile (on another screen), which keeps the edits.
-                let close = Self::open_for(ws, &a).is_some_and(|w| {
-                    let gone = match &w.session.source {
-                        SaveTarget::Game(_) => game,
-                        SaveTarget::Folder { .. } => copy,
-                    };
-                    gone && w.session.dirty().is_empty()
-                });
-                if close {
-                    *ws = None;
-                    out.opened = true;
-                }
-                self.toast_failure(&run);
-                self.log.insert(0, run);
-                self.show_result = true;
-            }
-            Job::Saved { mut run, reloaded, copied, revision, source, at, then, written } => {
-                let then = then.filter(|_| reloaded.is_some());
-                out.toasts.push(self.save_toast(&run, &source, at));
-                // A save that failed on some files: those it wrote are what is on disk now,
-                // so the next check doesn't take them for the game's changes.
-                if let Some(w) = ws.as_mut().filter(|w| w.session.source == source) {
-                    for (kind, bytes) in written {
-                        w.session.note_written(kind, bytes);
-                    }
-                }
-                if let Some(new) = reloaded {
-                    self.saved_at.retain(|(s, _)| *s != source);
-                    self.saved_at.push((source.clone(), revision));
-                    match ws.as_mut() {
-                        // Edited while it saved (on another screen): the edits stay, and
-                        // only the files edited since the snapshot are still unsaved.
-                        Some(w) if w.session.revision() != revision => {
-                            w.session.adopt_saved(&new.session);
-                            if !w.session.dirty().is_empty() {
-                                // Its draft holds the hashes of the files before the save.
-                                self.drafts.refresh();
-                                let text = format!("{}: {EDITED_WHILE_SAVING}", self.describe(&w.session.source, &w.layout, true));
-                                if let Ok(rep) = &mut run.result {
-                                    rep.ok(text);
-                                }
-                            }
-                        }
-                        _ => {
-                            if let Some(note) = self.replace(ws, *new, out) {
-                                fail_in(&mut run, note);
-                            }
-                        }
-                    }
-                }
-                // "Save first": what it was for follows a save that went through, unless the
-                // session was edited again meanwhile (those edits are not asked about); then
-                // a toast and Results say it didn't.
-                let edited = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty());
-                let next = match then {
-                    Some(t) if edited => {
-                        let text = format!("{}: edits were made while saving", t.not_done());
-                        if let Ok(rep) = &mut run.result {
-                            rep.ok(text.clone());
-                        }
-                        out.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
-                        None
-                    }
-                    t => t,
-                };
-                self.log.insert(0, run);
-                // A save says how it went in a toast, and so does the copy after it.
-                if let Some((c, n)) = copied {
-                    out.toasts.push(self.copy_toast(&c, n));
-                    self.log.insert(0, c);
-                }
-                if let Some(next) = next {
-                    refresh = false;
-                    self.go_on(ctx, ws, next);
-                }
-            }
-            Job::Opened { ws: new, revision, title, edit } => match ws.as_ref() {
-                // Edited while it was read (on another screen): the edits stay.
-                Some(w) if Some(w.session.revision()) != revision => {
-                    let name = self.describe(&w.session.source, &w.layout, true);
-                    self.refuse(title, Refusal::EditedMeanwhile(name));
-                }
-                _ => {
-                    // Unsaved edits it replaces were discarded (the user confirmed it):
-                    // their draft goes, once they are really gone.
-                    let dropped = ws.as_ref().filter(|w| !w.session.dirty().is_empty()).map(|w| (w.session.source.clone(), w.session.revision()));
-                    let note = self.replace(ws, *new, out);
-                    if let (None, Some((source, revision))) = (&note, dropped) {
-                        self.drafts.discarded(&source, revision);
-                    }
-                    out.edit |= edit && note.is_none();
-                    if note.is_none() {
-                        self.reopen_note = None;
-                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
-                            self.last_account = Some(a.clone());
-                        }
-                    }
-                    if let Some(note) = note {
-                        let mut report = Report::default();
-                        report.fail(note);
-                        let base = self.delete_layout().sync_dir;
-                        let run = Run { title, at: stamp(), base, result: Ok(report) };
-                        self.toast_failure(&run);
-                        self.log.insert(0, run);
-                        self.show_result = true;
-                    }
-                }
-            },
-            Job::Fonts(run, built) => {
-                self.toast_failure(&run);
-                self.log.insert(0, run);
-                self.show_result = true;
-                out.fonts = built.map(fonts::to_rs_fonts);
-                refresh = false;
-            }
+        self.jobs.job = None;
+        let refresh = match job {
+            Job::Status(data) => self.on_status(ctx, ws, data),
+            Job::Ran(run, reread) => self.on_ran(ws, out, run, reread),
+            Job::Copied { run, reread, n } => self.on_copied(ws, out, run, reread, n),
+            Job::Deleted(run, a) => self.on_deleted(ws, out, run, a),
+            Job::Saved(saved) => self.on_saved(ctx, ws, out, saved),
+            Job::Opened { ws: new, revision, title, edit } => self.on_opened(ws, out, *new, revision, title, edit),
+            Job::Fonts(run, built) => self.on_fonts(out, run, built),
             Job::BackupsListed { account, folder, sets } => {
-                self.backups = Some(BackupsDialog::new(account, folder, sets));
-                refresh = false;
+                self.prompts.backups = Some(BackupsDialog::new(account, folder, sets));
+                false
             }
-            Job::Restored { mut run, account: a, at, reloaded, revision } => {
-                out.toasts.push(self.restore_toast(&run, &self.accounts.label(&a), &at));
-                // Read again only if it is still that session, as it was when the restore began.
-                let open = Self::open_for(ws, &a);
-                match reloaded {
-                    Some(w) if open.is_some_and(|o| o.session.revision() == revision && o.session.source == w.session.source) => {
-                        let source = w.session.source.clone();
-                        match self.replace(ws, *w, out) {
-                            // Unsaved edits it replaced were discarded (the confirm asked).
-                            None => self.drafts.discarded(&source, revision),
-                            Some(note) => fail_in(&mut run, note),
-                        }
-                    }
-                    // Edited while the restore ran: the edits stay, and Results says so.
-                    Some(_) if open.is_some() => {
-                        if let Ok(rep) = &mut run.result {
-                            let text = format!("{}: {NOT_RELOADED}", self.accounts.label(&a));
-                            rep.ok(text);
-                        }
-                    }
-                    _ => {}
-                }
-                self.log.insert(0, run);
-            }
-            Job::SaveBackupListed { account, backups, sets } => {
-                // Each backup from whichever set holds it (one "already there" is older than
-                // those the save made), as one set named by the newest of them.
-                let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.1 == *p).cloned()).collect();
-                let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.1))).max_by_key(|s| (s.at, s.round));
-                let set = newest.filter(|_| files.len() == backups.len()).map(|mut s| {
-                    s.files = files;
-                    s.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
-                    s
-                });
-                match set {
-                    Some(set) => self.ask_restore_to_game(ws, account, set),
-                    // Pruned by "Keep backups" since.
-                    None => out.toasts.push(Toast::new("That backup is no longer kept".into(), ToastKind::Failed, Vec::new())),
-                }
-                refresh = false;
-            }
-            Job::Removed(run, a, removed) => {
-                // A clean open session on a removed account is closed; one edited
-                // meanwhile keeps its edits. Each remove notes what it closed (maybe
-                // nothing), so its Undo never opens what an earlier one closed.
-                if removed {
-                    self.closed_by_remove = None;
-                    if Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
-                        let w = ws.take().expect("open");
-                        self.closed_by_remove = Some((a.clone(), w.session.source, w.layout));
-                        out.opened = true;
-                    }
-                }
-                // Put back by the toast's Undo: the session the remove closed opens again
-                // once the read below lists the account.
-                let back = self.reopen_when_back.take().filter(|(x, ..)| *x == a);
-                if !removed && run.result.as_ref().is_ok_and(|r| r.op_failures() == 0) {
-                    self.open_after_read = back;
-                }
-                // Removed without asking: it can be put back at once.
-                if removed {
-                    let text = format!("Removed {} from the list", self.accounts.label(&a));
-                    out.toasts.push(Toast::undoable(text, ToastAction::PutBack(a.clone())));
-                }
-                self.toast_failure(&run);
-                self.log.insert(0, run);
-                self.show_result = true;
-            }
+            Job::Restored { run, account, at, reloaded, revision } => self.on_restored(ws, out, run, account, at, reloaded, revision),
+            Job::SaveBackupListed { account, backups, sets } => self.on_save_backup_listed(ws, out, account, backups, sets),
+            Job::Removed(run, a, removed) => self.on_removed(ws, out, run, a, removed),
             Job::RetentionAsk { keep, doomed, back } => {
-                self.retention_ask = Some(RetentionAsk { keep, doomed, back });
-                refresh = false;
+                self.prompts.retention = Some(RetentionAsk { keep, doomed, back });
+                false
             }
             Job::CopyClosed { dialog, closed } => {
                 match closed {
@@ -2253,68 +2128,364 @@ impl AccountsScreen {
                     // Without root the run itself writes nothing and says so.
                     _ => self.ask_copy_target(ctx, ws, dialog),
                 }
-                refresh = false;
+                false
             }
-            // Without root the run itself writes nothing and says so: nothing to warn about.
-            Job::CopyChecked { dialog, found } => {
-                match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
-                    Ok(f) => self.copy_confirm(dialog, ws, &f),
-                    Err(r) => {
-                        let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), from: dialog.from });
-                        self.refuse(title, Refusal::Sync(r));
-                    }
-                }
-                refresh = false;
-            }
+            Job::CopyChecked { dialog, found } => self.on_copy_checked(ws, dialog, found),
             Job::DraftChecked { stored, ws: read } => {
                 let found = drafts::check(&stored.draft, &read.session);
-                self.draft_ask = Some(DraftAsk { stored, ws: read, found });
+                self.prompts.draft = Some(DraftAsk { stored, ws: read, found });
                 // The accounts are read once the question is answered.
-                refresh = false;
+                false
             }
             job @ Job::DiskChecked { .. } => {
-                refresh = false;
                 self.disk_checked(ctx, ws, out, job);
+                false
             }
-            Job::DeleteAsk { account, plan } => {
-                match plan {
-                    Err(r) => self.refuse_delete(&account, Refusal::Sync(r)),
-                    Ok((plan, _)) if plan.is_empty() => {
-                        let name = self.accounts.label(&account);
-                        self.refuse_delete(&account, Refusal::NothingToDelete(name));
-                    }
-                    Ok((plan, [game, copy, backups])) => {
-                        let other_side = account.place.is_phone() != self.phone;
-                        let side = if account.place.is_phone() { "phone" } else { "PC" };
-                        let elsewhere = (game.is_none() && other_side).then_some(side);
-                        let (parts, listed) = (plan.parts(), plan.listed);
-                        self.delete = Some(DeleteDialog { account, parts, game, copy, backups, listed, elsewhere, understood: false });
-                    }
-                }
-                refresh = false;
-            }
-        }
-        self.log.truncate(LOG_LEN);
+            Job::DeleteAsk { account, plan } => self.on_delete_ask(account, plan),
+        };
         if refresh {
             let names = std::mem::take(&mut self.names_next);
             self.read_accounts(ctx, names, false);
         }
     }
 
+    /// A finished run that has no toast of its own: in Results, scrolled into view, and a
+    /// Failed toast if it was refused or something in it failed.
+    fn finish_run(&mut self, run: Run) {
+        self.toast_failure(&run);
+        self.results.push(run, true);
+    }
+
+    /// A finished run that says how it went in a toast of its own (`toast`; Details
+    /// brings Results into view): in Results, not scrolled to.
+    fn finish_run_toasted(&mut self, out: &mut Outcome, run: Run, toast: Toast) {
+        out.toasts.push(toast);
+        self.results.push(run, false);
+    }
+
+    /// What an account read found (`Job::Status`); the start's reopen, and a remove's
+    /// Undo's, follow it.
+    fn on_status(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, data: StatusData) -> bool {
+        let root = data.root;
+        self.apply_status(data);
+        if std::mem::take(&mut self.reopen.due) {
+            self.reopen_last(ctx, ws, root);
+        }
+        if let Some(c) = self.remove_undo.take_reopen() {
+            if ws.is_none() && self.accounts.all().contains(&c.account) {
+                self.run(ctx, ws, Action::Open(c.source, c.layout));
+            }
+        }
+        false
+    }
+
+    /// Takes in what an account read found. Every field is named, so a new one can't be
+    /// left out.
+    fn apply_status(&mut self, data: StatusData) {
+        let StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client } = data;
+        self.accounts.no_root = !root;
+        self.accounts.game_running = running;
+        self.accounts.pc_client = pc_client;
+        self.keep = keep;
+        self.accounts.status = rows;
+        self.accounts.found = found;
+        self.accounts.copies = copies;
+        self.accounts.backups = backups;
+        self.accounts.last_backup = last_backup.into_iter().collect();
+        self.accounts.removed = removed;
+        self.accounts.removed_found = removed_found;
+        self.accounts.problems = problems;
+        if let Some(names) = names {
+            self.accounts.names = names.into_iter().collect();
+        }
+        self.accounts.read = true;
+        self.accounts.relabel();
+    }
+
+    /// A run (`Job::Ran`), and the open session read again if it wrote its files.
+    fn on_ran(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, mut run: Run, reread: Option<Reread>) -> bool {
+        if let Some(r) = reread {
+            self.apply_reread(ws, out, &mut run, r);
+        }
+        self.finish_run(run);
+        true
+    }
+
+    /// A copy to `n` accounts: it says how it went in a toast (Details brings Results into
+    /// view).
+    fn on_copied(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, mut run: Run, reread: Option<Reread>, n: usize) -> bool {
+        if let Some(r) = reread {
+            self.apply_reread(ws, out, &mut run, r);
+        }
+        let toast = self.copy_toast(&run, n);
+        self.finish_run_toasted(out, run, toast);
+        true
+    }
+
+    /// A delete of `a`'s folders: the open session is closed if its folder is gone.
+    fn on_deleted(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: Run, a: AccountId) -> bool {
+        // Which of its folders are gone.
+        let (game, copy) = run
+            .result
+            .as_ref()
+            .ok()
+            .and_then(|r| r.lines.iter().find_map(|l| match &l.subject {
+                Some(Subject::Deleted { account, game, copy, .. }) if *account == a => Some((*game, *copy)),
+                _ => None,
+            }))
+            .unwrap_or_default();
+        // The open session's folder is gone: close it, unless it was edited
+        // meanwhile (on another screen), which keeps the edits.
+        let close = Self::open_for(ws, &a).is_some_and(|w| {
+            let gone = match &w.session.source {
+                SaveTarget::Game(_) => game,
+                SaveTarget::Folder { .. } => copy,
+            };
+            gone && w.session.dirty().is_empty()
+        });
+        if close {
+            *ws = None;
+            out.opened = true;
+        }
+        self.finish_run(run);
+        true
+    }
+
+    /// A finished save (and the copy after it, "Save and copy"); "Save first" goes on with
+    /// what it was for.
+    fn on_saved(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome, saved: Saved) -> bool {
+        let Saved { mut run, reloaded, copied, revision, source, at, then, written } = saved;
+        let then = then.filter(|_| reloaded.is_some());
+        out.toasts.push(self.save_toast(&run, &source, at));
+        // A save that failed on some files: those it wrote are what is on disk now,
+        // so the next check doesn't take them for the game's changes.
+        if let Some(w) = ws.as_mut().filter(|w| w.session.source == source) {
+            for (kind, bytes) in written {
+                w.session.note_written(kind, bytes);
+            }
+        }
+        if let Some(new) = reloaded {
+            self.saved_at.retain(|(s, _)| *s != source);
+            self.saved_at.push((source.clone(), revision));
+            match ws.as_mut() {
+                // Edited while it saved (on another screen): the edits stay, and
+                // only the files edited since the snapshot are still unsaved.
+                Some(w) if w.session.revision() != revision => {
+                    w.session.adopt_saved(&new.session);
+                    if !w.session.dirty().is_empty() {
+                        // Its draft holds the hashes of the files before the save.
+                        self.drafts.refresh();
+                        let text = format!("{}: {EDITED_WHILE_SAVING}", self.describe(&w.session.source, &w.layout, true));
+                        if let Ok(rep) = &mut run.result {
+                            rep.ok(text);
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(note) = self.replace(ws, *new, out) {
+                        fail_in(&mut run, note);
+                    }
+                }
+            }
+        }
+        // "Save first": what it was for follows a save that went through, unless the
+        // session was edited again meanwhile (those edits are not asked about); then
+        // a toast and Results say it didn't.
+        let edited = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty());
+        let next = match then {
+            Some(t) if edited => {
+                let text = format!("{}: edits were made while saving", t.not_done());
+                if let Ok(rep) = &mut run.result {
+                    rep.ok(text.clone());
+                }
+                out.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
+                None
+            }
+            t => t,
+        };
+        self.results.push(run, false);
+        // A save says how it went in a toast, and so does the copy after it.
+        if let Some((c, n)) = copied {
+            let toast = self.copy_toast(&c, n);
+            self.finish_run_toasted(out, c, toast);
+        }
+        match next {
+            Some(next) => {
+                self.go_on(ctx, ws, next);
+                false
+            }
+            None => true,
+        }
+    }
+
+    /// A session read (`Job::Opened`): it replaces the open session unless that was edited
+    /// meanwhile.
+    #[allow(clippy::too_many_arguments)]
+    fn on_opened(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, new: Workspace, revision: Option<u64>, title: String, edit: bool) -> bool {
+        match ws.as_ref() {
+            // Edited while it was read (on another screen): the edits stay.
+            Some(w) if Some(w.session.revision()) != revision => {
+                let name = self.describe(&w.session.source, &w.layout, true);
+                self.refuse(title, Refusal::EditedMeanwhile(name));
+            }
+            _ => {
+                // Unsaved edits it replaces were discarded (the user confirmed it):
+                // their draft goes, once they are really gone.
+                let dropped = ws.as_ref().filter(|w| !w.session.dirty().is_empty()).map(|w| (w.session.source.clone(), w.session.revision()));
+                let note = self.replace(ws, new, out);
+                if let (None, Some((source, revision))) = (&note, dropped) {
+                    self.drafts.discarded(&source, revision);
+                }
+                out.edit |= edit && note.is_none();
+                if note.is_none() {
+                    self.reopen.note = None;
+                    if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
+                        self.reopen.last = Some(a.clone());
+                    }
+                }
+                if let Some(note) = note {
+                    let mut report = Report::default();
+                    report.fail(note);
+                    let base = self.delete_layout().sync_dir;
+                    self.finish_run(Run { title, at: stamp(), base, result: Ok(report) });
+                }
+            }
+        }
+        true
+    }
+
+    /// "Refresh fonts": its run, and the fonts to install if they were built.
+    fn on_fonts(&mut self, out: &mut Outcome, run: Run, built: Option<Vec<(Face, Vec<u8>)>>) -> bool {
+        self.finish_run(run);
+        out.fonts = built.map(fonts::to_rs_fonts);
+        false
+    }
+
+    /// A restore of `a`'s backup of `at`: the open session of `a` is read again if it is
+    /// still at `revision`, as it was when the restore began.
+    #[allow(clippy::too_many_arguments)]
+    fn on_restored(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, mut run: Run, a: AccountId, at: String, reloaded: Option<Box<Workspace>>, revision: u64) -> bool {
+        let toast = self.restore_toast(&run, &self.accounts.label(&a), &at);
+        // Read again only if it is still that session, as it was when the restore began.
+        let open = Self::open_for(ws, &a);
+        match reloaded {
+            Some(w) if open.is_some_and(|o| o.session.revision() == revision && o.session.source == w.session.source) => {
+                let source = w.session.source.clone();
+                match self.replace(ws, *w, out) {
+                    // Unsaved edits it replaced were discarded (the confirm asked).
+                    None => self.drafts.discarded(&source, revision),
+                    Some(note) => fail_in(&mut run, note),
+                }
+            }
+            // Edited while the restore ran: the edits stay, and Results says so.
+            Some(_) if open.is_some() => {
+                if let Ok(rep) = &mut run.result {
+                    let text = format!("{}: {NOT_RELOADED}", self.accounts.label(&a));
+                    rep.ok(text);
+                }
+            }
+            _ => {}
+        }
+        self.finish_run_toasted(out, run, toast);
+        true
+    }
+
+    /// A save's own backups (`backups`) found among `account`'s sets: the confirm to
+    /// restore them, or a toast that they are gone.
+    fn on_save_backup_listed(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, account: AccountId, backups: Vec<PathBuf>, sets: Vec<BackupSet>) -> bool {
+        // Each backup from whichever set holds it (one "already there" is older than
+        // those the save made), as one set named by the newest of them.
+        let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.1 == *p).cloned()).collect();
+        let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.1))).max_by_key(|s| (s.at, s.round));
+        let set = newest.filter(|_| files.len() == backups.len()).map(|mut s| {
+            s.files = files;
+            s.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
+            s
+        });
+        match set {
+            Some(set) => self.ask_restore_to_game(ws, account, set),
+            // Pruned by "Keep backups" since.
+            None => out.toasts.push(Toast::new("That backup is no longer kept".into(), ToastKind::Failed, Vec::new())),
+        }
+        false
+    }
+
+    /// Removing `a` from the app (`removed`: it is now removed) or bringing it back.
+    fn on_removed(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, run: Run, a: AccountId, removed: bool) -> bool {
+        if removed {
+            // A clean open session on a removed account is closed; one edited meanwhile
+            // keeps its edits. Each remove notes what it closed (maybe nothing), so its
+            // Undo never opens what an earlier one closed.
+            self.remove_undo = RemoveUndo::Idle;
+            if Self::open_for(ws, &a).is_some_and(|w| w.session.dirty().is_empty()) {
+                let w = ws.take().expect("open");
+                self.remove_undo = RemoveUndo::Closed(Closed { account: a.clone(), source: w.session.source, layout: w.layout });
+                out.opened = true;
+            }
+            // Removed without asking: it can be put back at once.
+            let text = format!("Removed {} from the list", self.accounts.label(&a));
+            out.toasts.push(Toast::undoable(text, ToastAction::PutBack(a.clone())));
+        } else if matches!(self.remove_undo, RemoveUndo::PuttingBack(_)) {
+            // Put back by the toast's Undo: the session the remove closed opens again
+            // once the read below lists the account. (A plain Bring back leaves what
+            // an earlier remove closed to its own Undo.)
+            let ok = run.result.as_ref().is_ok_and(|r| r.op_failures() == 0);
+            if let RemoveUndo::PuttingBack(c) = std::mem::take(&mut self.remove_undo) {
+                if c.account == a && ok {
+                    self.remove_undo = RemoveUndo::Reopen(c);
+                }
+            }
+        }
+        self.finish_run(run);
+        true
+    }
+
+    /// The copy's change check (`Job::CopyChecked`): its confirm, or why it can't go on.
+    fn on_copy_checked(&mut self, ws: &mut Option<Workspace>, dialog: CopyDialog, found: Result<Checked, Refused>) -> bool {
+        // Without root the run itself writes nothing and says so: nothing to warn about.
+        match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
+            Ok(f) => self.copy_confirm(dialog, ws, &f),
+            Err(r) => {
+                let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), from: dialog.from });
+                self.refuse(title, Refusal::Sync(r));
+            }
+        }
+        false
+    }
+
+    /// What deleting `account` would remove: the delete dialog, or why it is refused.
+    fn on_delete_ask(&mut self, account: AccountId, plan: Result<(DeletePlan, [Option<DeletePart>; 3]), Refused>) -> bool {
+        match plan {
+            Err(r) => self.refuse_delete(&account, Refusal::Sync(r)),
+            Ok((plan, _)) if plan.is_empty() => {
+                let name = self.accounts.label(&account);
+                self.refuse_delete(&account, Refusal::NothingToDelete(name));
+            }
+            Ok((plan, [game, copy, backups])) => {
+                let other_side = account.place.is_phone() != self.phone;
+                let side = if account.place.is_phone() { "phone" } else { "PC" };
+                let elsewhere = (game.is_none() && other_side).then_some(side);
+                let (parts, listed) = (plan.parts(), plan.listed);
+                self.prompts.delete = Some(DeleteDialog { account, parts, game, copy, backups, listed, elsewhere, understood: false });
+            }
+        }
+        false
+    }
+
     /// The quiet disk read's result, once it is in (only while no job runs: one that
     /// started dropped it). It is applied as any disk check's is, with its revision guard;
     /// a read that failed is only logged (a save checks anyway).
     fn poll_quiet(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, out: &mut Outcome) {
-        let job = match self.quiet.as_ref().map(Receiver::try_recv) {
+        let job = match self.jobs.quiet.as_ref().map(Receiver::try_recv) {
             Some(Ok(job)) => job,
             Some(Err(TryRecvError::Disconnected)) => {
-                self.quiet = None;
+                self.jobs.quiet = None;
                 log::warn!("the quiet disk check stopped without a result");
                 return;
             }
             _ => return,
         };
-        self.quiet = None;
+        self.jobs.quiet = None;
         if matches!(job, Job::DiskChecked { .. }) {
             self.disk_checked(ctx, ws, out, job);
         } else {
@@ -2411,12 +2582,12 @@ impl AccountsScreen {
         let mut out = Outcome::default();
         self.poll_job(ctx, ws, &mut out);
         if self.idle() {
-            if let Some(action) = self.toast_due.take() {
+            if let Some(action) = self.due.toast.take() {
                 self.toast_action(ctx, ws, action);
             }
         }
-        if self.disk_check_due && self.idle() {
-            self.disk_check_due = false;
+        if self.due.disk_check && self.idle() {
+            self.due.disk_check = false;
             self.check_disk(ctx, ws, false);
         }
         out.toasts.append(&mut self.toasts);
@@ -2427,12 +2598,12 @@ impl AccountsScreen {
     /// yet, root works and the account is still here; if it is gone, the Accounts home says
     /// so. Without root nothing is opened (the root note says why).
     fn reopen_last(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, root: bool) {
-        let Some(a) = self.last_account.clone() else { return };
+        let Some(a) = self.reopen.last.clone() else { return };
         if ws.is_some() || !root {
             return;
         }
         if !self.accounts.found.contains(&a) {
-            self.reopen_note = Some(format!("{} is no longer here, so nothing was opened.", self.accounts.label(&a)));
+            self.reopen.note = Some(format!("{} is no longer here, so nothing was opened.", self.accounts.label(&a)));
             return;
         }
         if let Some(l) = self.layout() {
@@ -2442,14 +2613,7 @@ impl AccountsScreen {
 
     /// Whether nothing runs and none of this screen's dialogs is open: its buttons work.
     pub(crate) fn idle(&self) -> bool {
-        self.job.is_none()
-            && self.draft_ask.is_none()
-            && self.confirm.is_none()
-            && self.copy.is_none()
-            && self.delete.is_none()
-            && self.backups.is_none()
-            && self.retention_ask.is_none()
-            && !self.force_close
+        self.jobs.job.is_none() && !self.prompts.open()
     }
 
     /// Why the last button did nothing, if it didn't (on Accounts and Settings alike).
@@ -2490,7 +2654,7 @@ impl AccountsScreen {
         let ctx = ui.ctx().clone();
         self.error_line(ui);
         // Only the phone needs root; the desktop never says it is missing.
-        if self.phone && self.no_root {
+        if self.phone && self.accounts.no_root {
             if widgets::danger_note(ui, NO_ROOT_NOTE, "Check again", idle) {
                 self.check_root_again(&ctx);
             }
@@ -2500,7 +2664,7 @@ impl AccountsScreen {
         for problem in &self.accounts.problems {
             ui.label(RichText::new(problem).color(FAIL));
         }
-        if let Some(note) = &self.reopen_note {
+        if let Some(note) = &self.reopen.note {
             widgets::muted(ui, note);
             ui.add_space(GAP);
         }
@@ -2566,7 +2730,7 @@ impl AccountsScreen {
         let all = self.accounts.listed();
         if all.is_empty() {
             // The no-root note above already says why none are found.
-            if self.phone && self.no_root {
+            if self.phone && self.accounts.no_root {
                 return;
             }
             let text = if !self.accounts.read {
@@ -2574,7 +2738,7 @@ impl AccountsScreen {
             } else if !self.accounts.removed_found.is_empty() {
                 // This side has accounts, every one removed.
                 "All accounts are removed (see Removed accounts)."
-            } else if !self.phone && !self.pc_client {
+            } else if !self.phone && !self.accounts.pc_client {
                 widgets::muted(ui, NO_PC_CLIENT);
                 out.settings |= widgets::button(ui, "Open Settings").clicked();
                 return;
@@ -2701,10 +2865,10 @@ impl AccountsScreen {
             let text = if self.accounts.backups_only(a) { "Backups only" } else { "Not found in the game on this device" };
             return Some((text.into(), theme::MUTED));
         }
-        if open && self.game_running {
+        if open && self.accounts.game_running {
             return Some(("Game running: close it to save".into(), theme::WARNING));
         }
-        let rows: Vec<&StatusRow> = self.status.iter().filter(|r| r.account == *a).collect();
+        let rows: Vec<&StatusRow> = self.accounts.status.iter().filter(|r| r.account == *a).collect();
         if rows.iter().any(|r| r.info.is_err()) {
             return Some(("Files unreadable".into(), FAIL));
         }
@@ -2895,17 +3059,17 @@ impl AccountsScreen {
     /// "Results": the last runs, newest first (absent before the first). A finished run
     /// (or a toast's Details) scrolls it into view.
     pub(crate) fn log_section(&mut self, ui: &mut egui::Ui) {
-        if self.log.is_empty() {
+        if self.results.runs.is_empty() {
             return;
         }
         ui.add_space(GAP);
         let accounts = &self.accounts;
         let label = |a: &AccountId| accounts.label(a);
         // The game's process is often still cached after the user left it: offer to stop it.
-        let (phone, idle) = (self.phone, self.job.is_none() && !self.force_close);
+        let (phone, idle) = (self.phone, self.jobs.job.is_none() && !self.prompts.force_close);
         let mut ask_force = false;
         let r = widgets::panel(ui, Some("Results"), |ui| {
-            for (n, run) in self.log.iter().enumerate() {
+            for (n, run) in self.results.runs.iter().enumerate() {
                 if n > 0 {
                     ui.separator();
                 }
@@ -2936,8 +3100,8 @@ impl AccountsScreen {
                 }
             }
         });
-        self.force_close |= ask_force;
-        if std::mem::take(&mut self.show_result) {
+        self.prompts.force_close |= ask_force;
+        if std::mem::take(&mut self.results.scroll) {
             r.scroll_to_me(Some(egui::Align::TOP));
         }
     }
@@ -2957,8 +3121,8 @@ impl AccountsScreen {
         self.accounts.found = found;
         self.accounts.read = true;
         self.accounts.relabel();
-        self.status = status;
-        self.log.insert(0, Run { title: title.into(), at: at.into(), base, result: Ok(report) });
+        self.accounts.status = status;
+        self.results.runs.insert(0, Run { title: title.into(), at: at.into(), base, result: Ok(report) });
     }
 
     /// Finishes a "Refresh fonts" run with `result`, as the background job would.
@@ -3024,7 +3188,7 @@ impl AccountsScreen {
 
     /// The account opened live last, as if remembered from an earlier run.
     pub(crate) fn set_last_account_for_test(&mut self, a: Option<AccountId>) {
-        self.last_account = a;
+        self.reopen.last = a;
     }
 
     /// Shows the phone's controls (Android's) on desktop.
@@ -3034,7 +3198,7 @@ impl AccountsScreen {
 
     /// Runs in Results.
     pub(crate) fn log_len_for_test(&self) -> usize {
-        self.log.len()
+        self.results.runs.len()
     }
 
     /// Every job uses `fs` instead of the platform's; the layout stays the platform's.
@@ -3056,7 +3220,7 @@ impl AccountsScreen {
 
     /// The line texts of run `n` in Results (0 is the newest), as shown.
     pub(crate) fn run_lines_for_test(&self, n: usize) -> Vec<String> {
-        let run = &self.log[n];
+        let run = &self.results.runs[n];
         let label = |a: &AccountId| self.accounts.label(a);
         match &run.result {
             Ok(rep) => rep.lines.iter().map(|l| line_text(l, &run.base, &label)).collect(),
@@ -3072,17 +3236,17 @@ impl AccountsScreen {
     /// The quiet disk read runs.
     #[cfg(test)]
     pub(crate) fn quiet_for_test(&self) -> bool {
-        self.quiet.is_some()
+        self.jobs.quiet.is_some()
     }
 
     /// A job or the quiet disk read runs (tests wait for both).
     pub(crate) fn busy_for_test(&self) -> bool {
-        self.job.is_some() || self.quiet.is_some()
+        self.jobs.job.is_some() || self.jobs.quiet.is_some()
     }
 
     /// Scrolls the results into view on the next frame, as a finished run does.
     pub(crate) fn scroll_to_results_for_test(&mut self) {
-        self.show_result = true;
+        self.results.scroll = true;
     }
 }
 

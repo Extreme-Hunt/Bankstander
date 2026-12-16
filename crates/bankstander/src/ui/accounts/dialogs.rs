@@ -232,7 +232,7 @@ impl AccountsScreen {
     /// The Copy dialog: what is copied, and a tick per target; Next (with one ticked) checks
     /// that the game is closed, then goes on (see `check_copy_closed`).
     pub(super) fn copy_dialog(&mut self, ctx: &egui::Context) {
-        let (Some(d), accounts) = (&mut self.copy, &self.accounts) else { return };
+        let (Some(d), accounts) = (&mut self.prompts.copy, &self.accounts) else { return };
         let title = format!("Copy {}'s settings", accounts.label(&d.from));
         let any = d.targets.iter().any(|t| t.1);
         let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, widgets::Backdrop::Keeps, |ui| {
@@ -246,10 +246,10 @@ impl AccountsScreen {
         });
         match choice {
             Some(true) => {
-                let d = self.copy.take().unwrap();
+                let d = self.prompts.copy.take().unwrap();
                 self.check_copy_closed(ctx, d);
             }
-            Some(false) => self.copy = None,
+            Some(false) => self.prompts.copy = None,
             None => {}
         }
     }
@@ -257,7 +257,7 @@ impl AccountsScreen {
     /// The Backups list: each set, newest first, with its files; tapping one asks to
     /// restore it to the game. The app draws it on every screen.
     pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
-        let Some(d) = &self.backups else { return };
+        let Some(d) = &self.prompts.backups else { return };
         let title = format!("Backups of {}", self.accounts.label(&d.account));
         let mut chosen = None;
         // An account with no game folder can't be restored into: its list is only shown.
@@ -305,11 +305,11 @@ impl AccountsScreen {
             },
         );
         if let Some(i) = chosen {
-            let d = self.backups.take().unwrap();
+            let d = self.prompts.backups.take().unwrap();
             let set = d.sets[i].clone();
             self.ask_restore_to_game(ws, d.account, set);
         } else if closed {
-            self.backups = None;
+            self.prompts.backups = None;
         }
     }
 
@@ -322,7 +322,7 @@ impl AccountsScreen {
         let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
         lines.push(BACKS_UP.into());
         let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
-        self.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
+        self.prompts.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
             Some(w) => {
                 lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
                 let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
@@ -336,11 +336,11 @@ impl AccountsScreen {
     /// files, and from when. "Delete old backups" saves the setting and deletes them;
     /// Cancel keeps the old setting and every backup.
     pub(super) fn retention_dialog(&mut self, ctx: &egui::Context) {
-        let Some(ask) = &self.retention_ask else { return };
+        let Some(ask) = &self.prompts.retention else { return };
         let n = match ask.keep {
             Keep::Last(n) => n,
             Keep::Forever => {
-                self.retention_ask = None;
+                self.prompts.retention = None;
                 return;
             }
         };
@@ -366,7 +366,7 @@ impl AccountsScreen {
         });
         match choice {
             Some(true) => {
-                let ask = self.retention_ask.take().unwrap();
+                let ask = self.prompts.retention.take().unwrap();
                 let shown = ask.doomed.into_iter().map(|b| b.path).collect();
                 match ask.back {
                     Some(a) => self.start_removal(ctx, &None, a, false, Some(shown)),
@@ -376,8 +376,10 @@ impl AccountsScreen {
             Some(false) => {
                 // A remove's Undo that asked first and was cancelled: a later plain Bring
                 // back must not open the session that remove closed.
-                self.retention_ask = None;
-                self.reopen_when_back = None;
+                self.prompts.retention = None;
+                if matches!(self.remove_undo, RemoveUndo::PuttingBack(_)) {
+                    self.remove_undo = RemoveUndo::Idle;
+                }
             }
             None => {}
         }
@@ -388,7 +390,7 @@ impl AccountsScreen {
     /// open with unsaved changes; else it deletes, and only once that is done is the
     /// account's session closed (see `poll`).
     pub(super) fn delete_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
-        let Some(d) = &mut self.delete else { return };
+        let Some(d) = &mut self.prompts.delete else { return };
         let title = format!("Delete {} permanently", self.accounts.label(&d.account));
         let understood = d.understood;
         let choice = widgets::danger_dialog(ctx, "sync-delete", &title, "Delete for good", understood, widgets::Backdrop::Keeps, |ui| {
@@ -431,12 +433,12 @@ impl AccountsScreen {
         });
         match choice {
             Some(true) => {
-                let d = self.delete.take().unwrap();
+                let d = self.prompts.delete.take().unwrap();
                 if !self.refuse_if_unsaved(ws, &d.account) {
                     self.start_delete(ctx, d.account, d.parts);
                 }
             }
-            Some(false) => self.delete = None,
+            Some(false) => self.prompts.delete = None,
             None => {}
         }
     }
@@ -445,14 +447,14 @@ impl AccountsScreen {
     /// refused action is not retried. The app draws it on every screen (a save's toast
     /// asks for it).
     pub(crate) fn force_close_dialog(&mut self, ctx: &egui::Context) {
-        if !self.force_close {
+        if !self.prompts.force_close {
             return;
         }
         let choice = widgets::danger_dialog(ctx, "sync-force-close", FORCE_TITLE, "Force close", true, widgets::Backdrop::Cancels, |ui| {
             ui.label(RichText::new(FORCE_WARNING).color(theme::TEXT));
         });
         let Some(go) = choice else { return };
-        self.force_close = false;
+        self.prompts.force_close = false;
         if go {
             self.names_next = false;
             self.start(ctx, "Closing the game…", |fs| {
@@ -464,11 +466,11 @@ impl AccountsScreen {
 
     pub(crate) fn confirm_dialog(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
-        let Some(c) = &self.confirm else { return out };
+        let Some(c) = &self.prompts.confirm else { return out };
         let actions: Vec<&str> = std::iter::once(c.button).chain(c.alt.as_ref().map(|a| a.0)).collect();
         let folded = (!c.folded.is_empty()).then_some(("Files", c.folded.as_slice()));
         if let Some(choice) = widgets::confirm_choice_with(ctx, &c.title, &c.lines, folded, &actions, c.can_confirm, c.danger, c.red_alt.then_some(1)) {
-            let c = self.confirm.take().unwrap();
+            let c = self.prompts.confirm.take().unwrap();
             let action = match choice {
                 Some(0) => c.action,
                 Some(_) => c.alt.unwrap().1,
@@ -509,7 +511,7 @@ impl AccountsScreen {
     /// Each answer but Cancel goes on to the next draft.
     pub(crate) fn draft_dialog(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
-        let Some(ask) = &self.draft_ask else { return out };
+        let Some(ask) = &self.prompts.draft else { return out };
         let d = &ask.stored.draft;
         let at = d.at.format("%Y-%m-%d %H:%M");
         let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
@@ -546,7 +548,7 @@ impl AccountsScreen {
             }
         };
         let Some(choice) = widgets::confirm_choice(ctx, &title, &lines, actions) else { return out };
-        let ask = self.draft_ask.take().unwrap();
+        let ask = self.prompts.draft.take().unwrap();
         match choice.map(|i| actions[i]) {
             Some("Restore") => {
                 let Found::Ready { apply, .. } = &ask.found else { unreachable!("Restore is offered only when ready") };
@@ -562,7 +564,7 @@ impl AccountsScreen {
                     // Open now as an Open makes it: the next start opens it.
                     None => {
                         if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
-                            self.last_account = Some(a.clone());
+                            self.reopen.last = Some(a.clone());
                         }
                     }
                 }
