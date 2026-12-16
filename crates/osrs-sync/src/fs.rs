@@ -233,7 +233,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
-            log::warn!("{name} written, but its folder could not be synced: {e}");
+            log::warn!("{}", crate::report::log_safe(&format!("{name} written, but its folder could not be synced: {e}")));
         }
     }
     Ok(())

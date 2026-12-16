@@ -195,9 +195,18 @@ impl Report {
     pub fn ok(&mut self, text: impl Into<String>) {
         self.lines.push(ReportLine { ok: true, text: text.into(), subject: None });
     }
-    /// A failed item; it is logged too.
+    /// Adds `other`'s lines and counters after this one's.
+    pub fn append(&mut self, other: Report) {
+        // Every field named: a new counter can't be left out.
+        let Report { lines, failures, prune_failures, record_failures } = other;
+        self.lines.extend(lines);
+        self.failures += failures;
+        self.prune_failures += prune_failures;
+        self.record_failures += record_failures;
+    }
+    /// A failed item; it is logged too (see [`log_safe`]).
     pub fn fail(&mut self, text: String) {
-        log::warn!("{text}");
+        log::warn!("{}", log_safe(&text));
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
     }
@@ -222,14 +231,14 @@ impl Report {
     /// A failed item about `subject` (see [`ReportLine::about`]); it is logged too.
     pub(crate) fn fail_about(&mut self, subject: Subject, base: &Path) {
         let line = ReportLine::about(false, subject, base);
-        log::warn!("{}", line.text);
+        log::warn!("{}", log_safe(&line.text));
         self.failures += 1;
         self.lines.push(line);
     }
     /// A failed item whose text holds what the user typed: `logged`, without it, is
-    /// logged instead.
+    /// logged instead (see [`log_safe`]).
     pub fn fail_private(&mut self, text: String, logged: &str) {
-        log::warn!("{logged}");
+        log::warn!("{}", log_safe(logged));
         self.failures += 1;
         self.lines.push(ReportLine { ok: false, text, subject: None });
     }
@@ -283,6 +292,38 @@ impl fmt::Display for Refused {
 /// The failure line of a pull or push when `su` is missing, refused or fails.
 pub const NO_ROOT: &str = "No root access";
 
+/// `text` as a log gets it: each account key (`u0-<id>`, `u10-<id>`, `pc-<id>`) and each
+/// game folder `users/<id>` whose id is longer than 4 digits is shortened to its last 4
+/// (`u0-…6789`), so a shared log doesn't name the account. Results keeps the full text.
+pub fn log_safe(text: &str) -> String {
+    const PREFIXES: [&str; 4] = ["u0-", "u10-", "pc-", "users/"];
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    // `text[..copied]` is in `out` already.
+    let mut copied = 0;
+    let mut at = 0;
+    while at < b.len() {
+        let word_start = at == 0 || !b[at - 1].is_ascii_alphanumeric();
+        if let Some(p) = PREFIXES.iter().find(|p| word_start && b[at..].starts_with(p.as_bytes())) {
+            let start = at + p.len();
+            let end = start + b[start..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let word_end = end == b.len() || !b[end].is_ascii_alphanumeric();
+            if end - start > 4 && word_end {
+                // Every index here is next to an ASCII byte: a char boundary.
+                out.push_str(&text[copied..start]);
+                out.push('\u{2026}');
+                out.push_str(&text[end - 4..end]);
+                copied = end;
+                at = end;
+                continue;
+            }
+        }
+        at += 1;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
 pub(crate) fn shown(p: &Path) -> String {
     p.display().to_string()
 }
@@ -320,6 +361,39 @@ mod tests {
     fn unknown_account_is_said_plainly() {
         let r = Refused::UnknownAccount("u0-42".into());
         assert_eq!(r.to_string(), "Account u0-42 is not in the game on this device; log in with it once first");
+    }
+
+    /// Merging a report keeps every line and every counter.
+    #[test]
+    fn report_append_keeps_every_counter() {
+        let mut r = Report::default();
+        r.ok("first");
+        let mut other = Report { failures: 1, prune_failures: 1, record_failures: 1, ..Report::default() };
+        other.lines.push(ReportLine { ok: false, text: "second".into(), subject: None });
+        r.append(other);
+        assert_eq!((r.failures, r.prune_failures, r.record_failures), (1, 1, 1));
+        assert_eq!(r.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), ["first", "second"]);
+    }
+
+    /// The log names an account by the last 4 digits of its id; Results keeps the key.
+    #[test]
+    fn logged_lines_shorten_account_keys() {
+        assert_eq!(log_safe("u0-1234567890123456789: x"), "u0-\u{2026}6789: x");
+        assert_eq!(log_safe("osrs_backups/u10-1234567890123456789/a.dat"), "osrs_backups/u10-\u{2026}6789/a.dat");
+        assert_eq!(log_safe("pc-98765, users/1234567890123456789/x"), "pc-\u{2026}8765, users/\u{2026}6789/x");
+        assert_eq!(log_safe("u0-12 and u0-1234"), "u0-12 and u0-1234", "nothing to hide");
+        assert_eq!(log_safe("menu-12345 xu0-12345 u0-12345a u1-12345"), "menu-12345 xu0-12345 u0-12345a u1-12345", "not keys");
+        crate::ops::tests::capture_logs();
+        let key = format!("u0-{}", crate::accounts::tests::B_ID);
+        let mut rep = Report::default();
+        rep.fail(format!("{key}: logged_lines_shorten_account_keys"));
+        rep.fail_private(format!("{key}: typed"), &format!("{key}: logged_lines_shorten_account_keys private"));
+        assert!(rep.lines.iter().all(|x| x.text.contains(&key)), "Results keeps the key");
+        let logged = crate::ops::tests::LOGGED.lock().unwrap().clone();
+        let mine: Vec<&String> = logged.iter().filter(|x| x.contains("logged_lines_shorten_account_keys")).collect();
+        assert_eq!(mine.len(), 2, "{logged:?}");
+        let long_run = |t: &str| t.as_bytes().windows(19).any(|w| w.iter().all(u8::is_ascii_digit));
+        assert!(mine.iter().all(|t| !long_run(t) && t.starts_with("u0-\u{2026}6789: ")), "{mine:?}");
     }
 
     #[test]

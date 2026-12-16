@@ -28,7 +28,7 @@ pub use ops::{
     check_closed, copy_conflicts, force_close_game, looks_damaged, pull_account, push, push_pc, save_profile, status_for, PushSource, SaveTarget,
     StatusRow,
 };
-pub use report::{rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
+pub use report::{log_safe, rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
 pub use restore::restore_to_game;
 pub use rootfs::{RootFs, SU_TIMEOUT};
 pub use synced::{Conflict, Found, Side, Unchecked};

@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use crate::fs::{Entry, EntryKind, FileInfo, Fs};
+use crate::report::log_safe;
 use crate::rootshell::{command_line, init_line, is_init_failure, new_marker, CmdOut, Session, Spawned};
 
 /// The trivial command run through `su` to check that root works.
@@ -803,7 +804,7 @@ impl Shell {
                 Err(e) if is_no_stdin(&e) => {
                     self.session = None;
                     if !self.state.per_call.swap(true, Ordering::Relaxed) {
-                        log::warn!("su's shell did not get its commands within {} s: running one su per command", self.first_wait.as_secs_f32());
+                        log::warn!("{}", log_safe(&format!("su's shell did not get its commands within {} s: running one su per command", self.first_wait.as_secs_f32())));
                     }
                 }
                 r => return r,
@@ -926,7 +927,7 @@ fn repick(known: Option<Pick>, mut probe: impl FnMut(NsMode) -> std::io::Result<
     }
     let pick = pick_mode(first, || probe(NsMode::Nsenter))?;
     if let Pick::Isolated(mode) = pick {
-        log::warn!("su ({mode:?}) runs outside init's mount namespace: other apps' data is hidden");
+        log::warn!("{}", log_safe(&format!("su ({mode:?}) runs outside init's mount namespace: other apps' data is hidden")));
     }
     Ok(Some(pick))
 }
@@ -1002,7 +1003,7 @@ impl Fs for RootFs {
                     Flush::File(i) => flush_cmd(i, "FILE").unwrap_or_default(),
                     Flush::Global => "sync (no per-file flush found)".into(),
                 };
-                log::info!("root writes flush with {how}");
+                log::info!("{}", log_safe(&format!("root writes flush with {how}")));
                 shell.flush = Some(found);
             }
             Ok(())

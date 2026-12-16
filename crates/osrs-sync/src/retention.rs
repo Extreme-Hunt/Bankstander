@@ -18,7 +18,7 @@ use chrono::{DateTime, Utc};
 
 use crate::fs::{Entry, EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
-use crate::report::{why, Report, ReportLine, Subject};
+use crate::report::{log_safe, why, Report, ReportLine, Subject};
 
 /// The fewest backups "The last N" keeps.
 pub const MIN_KEEP: u32 = 5;
@@ -96,11 +96,11 @@ pub fn read(fs: &dyn Fs, l: &Layout) -> Keep {
     match try_read(fs, l) {
         Ok(keep) => keep,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            log::warn!("{FILE} doesn't say a valid setting; keeping every backup");
+            log::warn!("{}", log_safe(&format!("{FILE} doesn't say a valid setting; keeping every backup")));
             Keep::Forever
         }
         Err(e) => {
-            log::warn!("{FILE} could not be read ({e}); keeping every backup");
+            log::warn!("{}", log_safe(&format!("{FILE} could not be read ({e}); keeping every backup")));
             Keep::Forever
         }
     }
@@ -206,7 +206,7 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
             rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
             continue;
         }
-        log::info!("deleted the old backup {}", b.path.display());
+        log::info!("{}", log_safe(&format!("deleted the old backup {}", b.path.display())));
         match gone.iter_mut().find(|g| g.account == b.account && g.kind == b.kind) {
             Some(g) => {
                 g.count += 1;
@@ -265,7 +265,7 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
     let removed = match crate::removed::try_read(fs, l) {
         Ok(r) => r,
         Err(e) => {
-            log::warn!("removed-accounts.txt could not be read ({e}); no old backups deleted");
+            log::warn!("{}", log_safe(&format!("removed-accounts.txt could not be read ({e}); no old backups deleted")));
             return;
         }
     };
@@ -283,7 +283,7 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
     doomed.retain(|b| !set_back.contains(&(b.account.clone(), b.kind)));
     for (account, kind) in set_back {
         let line = ReportLine::about(true, Subject::PruneSkipped { account, kind }, &l.sync_dir);
-        log::warn!("{}", line.text);
+        log::warn!("{}", log_safe(&line.text));
         rep.lines.push(line);
     }
     delete(fs, l, &doomed, rep);
@@ -308,7 +308,7 @@ pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: Sy
     let names = match fs.list_dir(&dir) {
         Ok(n) => n,
         Err(e) => {
-            log::warn!("could not list {} for leftover temporary files: {e}", dir.display());
+            log::warn!("{}", log_safe(&format!("could not list {} for leftover temporary files: {e}", dir.display())));
             return;
         }
     };
@@ -328,8 +328,8 @@ pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: Sy
             continue;
         }
         match fs.remove_file(&path) {
-            Ok(()) => log::info!("removed the leftover temporary file {}", path.display()),
-            Err(e) => log::warn!("could not remove the leftover temporary file {}: {e}", path.display()),
+            Ok(()) => log::info!("{}", log_safe(&format!("removed the leftover temporary file {}", path.display()))),
+            Err(e) => log::warn!("{}", log_safe(&format!("could not remove the leftover temporary file {}: {e}", path.display()))),
         }
     }
 }

@@ -881,11 +881,7 @@ pub(crate) mod tests {
         let removed = crate::removed::try_read(fs, l).unwrap_or_default();
         let mut rep = Report::default();
         for acct in discover(fs, l).accounts.into_iter().filter(|x| (x.place == Place::Pc) == pc && !removed.contains(x)) {
-            let r = pull_account(fs, l, &acct, now)?;
-            rep.lines.extend(r.lines);
-            rep.failures += r.failures;
-            rep.prune_failures += r.prune_failures;
-            rep.record_failures += r.record_failures;
+            rep.append(pull_account(fs, l, &acct, now)?);
         }
         Ok(rep)
     }
@@ -1065,7 +1061,7 @@ pub(crate) mod tests {
         assert!(has(&format!("{}: nothing copied: the copy", b().key()), "could not be read: MemFs: stat blocked"), "{bad:#?}");
         let logged = LOGGED.lock().unwrap().clone();
         for t in &bad {
-            assert!(logged.contains(t), "not logged: {t}");
+            assert!(logged.contains(&crate::report::log_safe(t)), "not logged: {t}");
         }
     }
 
