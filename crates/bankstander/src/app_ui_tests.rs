@@ -291,7 +291,7 @@ fn long_press_on_chip_opens_menu_and_does_not_drag() {
 }
 
 #[test]
-fn quick_tap_on_chip_toggles_it() {
+fn quick_touch_tap_on_chip_opens_the_editor() {
     let mut h = harness("tap", vec2(1000.0, 720.0));
     to_swaps(&mut h);
     let i = first_line_with_options(&h, 2);
@@ -308,8 +308,9 @@ fn quick_tap_on_chip_toggles_it() {
     h.event(button(false));
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_none(), "a tap opens no menu");
-    assert_eq!(swaps(&h).lines[i].options[1], format!("-{}", before[1]), "a tap deprioritises");
-    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    assert_eq!(swaps(&h).lines[i].options, before, "a tap moves nothing");
+    assert!(h.query_all_by_label(&format!("Remove {}", before[1])).next().is_some(), "a tap opens the line's editor");
+    assert!(dirty(&h).is_empty());
 }
 
 /// Whether the button labelled `label` is enabled.

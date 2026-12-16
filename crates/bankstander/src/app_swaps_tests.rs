@@ -643,7 +643,10 @@ fn moving_to_bottom_keeps_the_context() {
     let mut h = swaps_harness("swaps-move-context", vec2(412.0, 915.0), None);
     h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap().lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")];
     h.run_steps(2);
-    tap_on(&mut h, "Withdraw-1, left-click", PointerButton::Primary);
+    let at = points(&h, h.get_all_by_label("Coal").next().unwrap().rect()).center();
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    tap_on(&mut h, "Move to bottom Withdraw-1", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "Withdraw-All"]);
     assert!(h.query_by_label("Bank \u{b7} Withdraw").is_some(), "still a withdraw line");
@@ -697,7 +700,8 @@ fn filters_and_new_swap_share_words() {
 #[test]
 fn move_to_bottom_wording() {
     let mut h = swaps_harness("swaps-move-bottom", vec2(412.0, 915.0), None);
-    assert!(h.query_by_label_contains("to move it to the bottom, drag to reorder; hold or right-click for more.").is_some());
+    assert!(h.query_by_label_contains("Tap a line to edit it; hold or right-click for more.").is_some());
+    assert!(h.query_by_label_contains("to move it to the bottom").is_none());
     assert!(h.query_by_label_contains("deprioritise").is_none());
     let name = swaps(&h).lines[0].name.clone();
     let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
@@ -706,6 +710,39 @@ fn move_to_bottom_wording() {
     let first = swaps(&h).lines[0].options[0].clone();
     assert!(h.query_all_by_label(&format!("Move to bottom {first}")).next().is_some(), "menu entry");
     assert!(h.query_all_by_label_contains("Deprioritise").next().is_none());
+}
+
+/// Tapping a chip opens that line's editor and changes nothing; a second tap on a chip of
+/// the open line leaves it open.
+#[test]
+fn chip_tap_opens_editor() {
+    let mut h = scrolling_swaps("swaps-chip-tap");
+    let before = swaps(&h);
+    let name = before.lines[BANKER].name.clone();
+    assert!(!has_button(&h, &format!("Remove {}", before.lines[BANKER].options[0])), "closed to begin with");
+    let at = line_rects(&h, BANKER).1[1].center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Done") && has_button(&h, &format!("Delete line {name}")), "the editor is open");
+    assert!(has_button(&h, &format!("Remove {}", before.lines[BANKER].options[1])));
+    assert!(swaps(&h) == before, "nothing moved");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label("Choose Option").is_none());
+}
+
+/// Moving an option to the bottom stays in the Choose Option menu.
+#[test]
+fn move_to_bottom_still_in_menu() {
+    let mut h = swaps_harness("swaps-menu-bottom", vec2(412.0, 915.0), None);
+    let name = swaps(&h).lines[0].name.clone();
+    let before = swaps(&h).lines[0].options.clone();
+    let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    tap_on(&mut h, &format!("Move to bottom {}", before[0]), PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[0].options[0], format!("-{}", before[0]));
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
 /// The swaps list on a phone, too long for its view (so it scrolls).

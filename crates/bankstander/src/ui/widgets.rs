@@ -1131,14 +1131,14 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
     }
     let key = resp.id.with("drag-hold");
     let slop = ctx.options(|o| o.input_options.max_click_dist);
-    let (pressed, touch, held, moved) = ctx.input(|i| {
+    let (pressed, touch, primary, held, moved) = ctx.input(|i| {
         let p = &i.pointer;
         let held = p.press_start_time().map_or(0.0, |t| i.time - t);
         let moved = match (p.press_origin(), p.latest_pos()) {
             (Some(a), Some(b)) => a.distance(b) > slop,
             _ => false,
         };
-        (p.any_pressed(), i.any_touches(), held, moved)
+        (p.any_pressed(), i.any_touches(), p.primary_down(), held, moved)
     });
     // A new press starts over (state from an earlier one may linger).
     let hold = if pressed { None } else { ctx.data(|d| d.get_temp::<Hold>(key)) };
@@ -1165,7 +1165,10 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
         Hold::Waiting => {
             // A mouse on a touch screen needs no hold.
             let wait = if touch { theme::DRAG_HOLD } else { 0.0 };
-            if held >= wait {
+            if !primary {
+                // Only the primary button drags (a hybrid device's secondary press is a menu's).
+                (Hold::Off, DragGesture::None)
+            } else if held >= wait {
                 // From the scroll area, which has had the press so far.
                 ctx.set_dragged_id(resp.id);
                 (Hold::Armed, DragGesture::Armed)
@@ -1179,8 +1182,11 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
     if gesture == DragGesture::Armed {
         // Lifted: a gold ring says a move now drags it.
         ui.painter().rect_stroke(resp.rect, theme::RADIUS, Stroke::new(2.0, theme::GOLD), StrokeKind::Inside);
-        // Painted lifted until the menu's hold time, when it may disarm.
-        ctx.request_repaint_after_secs((theme::LONG_PRESS - held).max(0.0) as f32);
+        // Painted lifted until the menu's hold time, when it may disarm; after that a
+        // finger resting on a handle (no menu) needs no repaints.
+        if held < theme::LONG_PRESS {
+            ctx.request_repaint_after_secs((theme::LONG_PRESS - held) as f32);
+        }
     }
     gesture
 }
@@ -1382,6 +1388,8 @@ mod tests {
         size: egui::Vec2,
         /// The shapes of the last frame.
         shapes: Vec<egui::epaint::ClippedShape>,
+        /// How soon the last frame asked to be repainted.
+        repaint_in: std::time::Duration,
     }
 
     impl Harness {
@@ -1393,7 +1401,7 @@ mod tests {
             let ctx = egui::Context::default();
             theme::apply(&ctx);
             theme::install_fonts(&ctx, &theme::RsFonts::default());
-            Harness { ctx, t: 0.0, size, shapes: Vec::new() }
+            Harness { ctx, t: 0.0, size, shapes: Vec::new(), repaint_in: std::time::Duration::MAX }
         }
 
         fn run(&mut self, events: Vec<Event>, dt: f64, mut f: impl FnMut(&mut Ui)) {
@@ -1404,7 +1412,9 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            self.shapes = self.ctx.run_ui(raw, |ui| f(ui)).shapes;
+            let out = self.ctx.run_ui(raw, |ui| f(ui));
+            self.repaint_in = out.viewport_output.values().map(|v| v.repaint_delay).min().unwrap_or(std::time::Duration::MAX);
+            self.shapes = out.shapes;
         }
 
         /// The texts of the last frame that reach past the screen's left or right edge.
@@ -1623,6 +1633,52 @@ mod tests {
         // seen[k]: held k × 0.05 s, then two moves and the release.
         assert_eq!(seen[..5], [None; 5], "not armed before 0.25 s: {seen:?}");
         assert_eq!(seen[6..], [Armed, Started, Dragging, Released], "{seen:?}");
+    }
+
+    /// A draggable with no menu (a handle), on a touch phone.
+    fn handle_frame<'a>(id: &'a mut egui::Id, seen: &'a mut Vec<DragGesture>) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            ui.ctx().set_os(egui::os::OperatingSystem::Android);
+            ui.add_space(40.0);
+            let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+            *id = r.id;
+            seen.push(drag_gesture(ui, &r));
+        }
+    }
+
+    #[test]
+    fn an_armed_handle_stops_asking_for_repaints_after_the_menu_time() {
+        let mut h = Harness::new();
+        let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, handle_frame(&mut id, &mut seen));
+        let pos = h.rect(id).center();
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), button_at(pos, true)], 0.05, handle_frame(&mut id, &mut seen));
+        for _ in 0..6 {
+            h.run(vec![], 0.05, handle_frame(&mut id, &mut seen));
+        }
+        assert_eq!(seen.last(), Some(&DragGesture::Armed), "{seen:?}");
+        assert!(h.repaint_in < std::time::Duration::from_millis(300), "still waiting for the menu time: {:?}", h.repaint_in);
+        for _ in 0..8 {
+            h.run(vec![], 0.05, handle_frame(&mut id, &mut seen));
+        }
+        assert_eq!(seen.last(), Some(&DragGesture::Armed), "{seen:?}");
+        // egui's own click timer may ask for a later repaint; ours was an immediate one.
+        assert!(h.repaint_in >= std::time::Duration::from_millis(30), "a resting finger on a handle asks for no repaints of its own: {:?}", h.repaint_in);
+    }
+
+    #[test]
+    fn a_secondary_press_never_arms() {
+        let mut h = Harness::new();
+        let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, handle_frame(&mut id, &mut seen));
+        let pos = h.rect(id).center();
+        let secondary = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Default::default() };
+        seen.clear();
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), secondary(true)], 0.05, handle_frame(&mut id, &mut seen));
+        for _ in 0..8 {
+            h.run(vec![], 0.05, handle_frame(&mut id, &mut seen));
+        }
+        assert!(seen.iter().all(|g| *g == DragGesture::None), "{seen:?}");
     }
 
     #[test]

@@ -369,7 +369,7 @@ impl SwapsView {
         let visible = self.state.visible(f, menus);
         ui.label(
             RichText::new(format!(
-                "{} of {} lines. Tap an option to move it to the bottom, drag to reorder; hold or right-click for more.",
+                "{} of {} lines. Tap a line to edit it; hold or right-click for more.",
                 visible.len(),
                 f.lines.len()
             ))
@@ -947,7 +947,7 @@ impl LineEditor {
                         edit = Some(Edit::Move { line: i, from: o, to });
                     }
                 } else if widgets::tapped(&resp) {
-                    edit = Some(Edit::Dash { line: i, opt: o });
+                    self.set_editing(Some(i));
                 }
             }
         });

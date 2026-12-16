@@ -415,6 +415,22 @@ fn flick_on_bank_item_scrolls_and_moves_nothing() {
     assert!(h.query_by_label("Choose Option").is_none());
 }
 
+/// A swipe that starts on a tag scrolls the tag strip up and down; no tag is reordered.
+#[test]
+fn flick_on_tag_strip_scrolls() {
+    let mut h = bank_harness("bank-tag-flick", vec2(420.0, 330.0));
+    to_bank(&mut h);
+    let before = tags(&h);
+    assert!(before.len() >= 2);
+    let first = tag_centre(&h, before[0].name.trim_end());
+    flick(&mut h, first, first - vec2(0.0, 100.0));
+    let after = tag_centre(&h, before[0].name.trim_end());
+    assert!(after.y < first.y - 30.0, "the strip scrolled: {first:?} -> {after:?}");
+    assert_eq!(tags(&h), before, "no tag moved");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label("Choose Option").is_none());
+}
+
 /// Held still for 0.25 s, a touch picks the item up: moving then drags it, and the grid
 /// stays put under the finger.
 #[test]
@@ -778,7 +794,7 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     h.run_steps(2);
     assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All"]);
     assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
-    assert!(h.query_by_label_contains("The first option is the left-click.").is_some(), "the hint still explains the lines");
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag.").is_some(), "the hint still explains the lines");
 }
 
 /// "Other option" adds only a bank option of a kind the item doesn't have yet.
@@ -830,6 +846,19 @@ fn two_withdraw_lines_are_kept_and_shown() {
     assert!(has_button(&h, "Deposit-All"));
     h.run_steps(4);
     assert_eq!(secateurs_lines(&h), ["Withdraw-14", "Withdraw-500"], "kept as they are");
+}
+
+/// Tapping a swap chip in the bank panel opens that line's editor and changes nothing.
+#[test]
+fn bank_panel_chip_tap_opens_editor() {
+    let mut h = secateurs_panel("bank-chip-tap", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
+    let (before, edited) = (swaps(&h), dirty(&h));
+    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag.").is_some());
+    assert!(!has_button(&h, "Remove Withdraw-All"));
+    tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(has_button(&h, "Remove Withdraw-All") && has_button(&h, "Done"), "the editor is open");
+    assert!(swaps(&h) == before && dirty(&h) == edited, "nothing moved");
 }
 
 /// A line whose name differs only in case ("magic secateurs") is the item's too: listed
