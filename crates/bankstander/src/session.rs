@@ -48,7 +48,7 @@ impl Area {
     }
 
     /// The file this area's edits land in.
-    fn file(self) -> FileKind {
+    pub fn file(self) -> FileKind {
         match self {
             Area::Swaps => FileKind::EntrySwaps,
             Area::ShiftSwaps => FileKind::EntrySwapsAlt,
@@ -280,7 +280,6 @@ impl Session {
     /// The files whose bytes on disk now differ from what this session read (or that
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
     /// never makes a reload.
-    #[allow(dead_code)] // used by Task 7's quiet reload
     pub fn changed_on_disk(&self, fs: &dyn Fs, l: &Layout) -> Vec<FileKind> {
         FileKind::ALL
             .into_iter()
@@ -290,7 +289,6 @@ impl Session {
 
     /// Reads just `kinds` again (model, original and baseline), dropping their edits and
     /// counts; other files keep theirs.
-    #[allow(dead_code)] // used by Task 7's quiet reload
     pub fn reload_kinds(&mut self, fs: &dyn Fs, l: &Layout, kinds: &[FileKind]) {
         for &k in kinds {
             let r = read(fs, l, &self.source, k);

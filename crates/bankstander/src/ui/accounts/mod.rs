@@ -126,7 +126,6 @@ enum SyncOp {
 #[derive(Debug, Clone)]
 enum Action {
     Sync(SyncOp),
-    Save,
     /// Drop the open session's unsaved changes (writes nothing), then read its files
     /// again: a run may have written them since they were loaded.
     Discard,
@@ -147,6 +146,19 @@ enum Action {
     SaveThenOpen(SaveTarget, Layout),
     /// Remove the account from the app (`removed-accounts.txt`); nothing is deleted.
     Remove(AccountId),
+    /// The conflict dialog's answer for the first file of `resolve`: keep my edits
+    /// (`keep`) or use the game's version.
+    Conflict { keep: bool, resolve: Resolve },
+}
+
+/// Before a save: the files the game changed that also have unsaved edits, asked about
+/// one dialog at a time.
+#[derive(Debug, Clone)]
+struct Resolve {
+    /// Still to ask about, the one asked now first.
+    left: Vec<FileKind>,
+    /// Answered "Use the game's": read again (their edits dropped) before the save.
+    use_game: Vec<FileKind>,
 }
 
 /// The accounts this screen knows, and how they are shown.
@@ -424,6 +436,10 @@ enum Job {
     /// changed since the last copy, and those that couldn't be checked (or why nothing
     /// could be).
     CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
+    /// The open session (at `revision` when the job began) checked against its files on
+    /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`);
+    /// `conflicts` changed too but have edits. With `save`, a save follows.
+    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, conflicts: Vec<FileKind>, save: bool },
 }
 
 /// What "Save first" goes on with once the save has gone through.
@@ -583,6 +599,14 @@ pub struct AccountsScreen {
     /// The folder to open once the start-up question is answered (desktop).
     #[cfg_attr(target_os = "android", allow(dead_code))]
     start_dir: Option<PathBuf>,
+    /// The account opened live last (also in an earlier run): the start opens it again.
+    last_account: Option<AccountId>,
+    /// The start's account read is still to come: it opens `last_account`.
+    reopen_due: bool,
+    /// Why the start opened nothing ("… is no longer here"), until something is opened.
+    reopen_note: Option<String>,
+    /// The app came back to the foreground while a job ran: the disk check follows it.
+    disk_check_due: bool,
 }
 
 /// A folder, e.g. "current/u0-1/": relative to `base` (the sync folder) when it is
@@ -702,6 +726,7 @@ impl AccountsScreen {
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
         drafts: Arc<Keeper>,
+        last_account: Option<AccountId>,
     ) -> AccountsScreen {
         AccountsScreen {
             fs,
@@ -737,6 +762,10 @@ impl AccountsScreen {
             keep_edit: None,
             retention_ask: None,
             start_dir: None,
+            last_account,
+            reopen_due: false,
+            reopen_note: None,
+            disk_check_due: false,
         }
     }
 
@@ -826,13 +855,100 @@ impl AccountsScreen {
         }
     }
 
-    /// Save (the session bar, Ctrl+S, a toast's Retry): starts saving the open session at
-    /// once, with no confirm (each file is backed up first). Does nothing when
+    /// Save (the session bar, Ctrl+S, a toast's Retry): saves the open session with no
+    /// confirm (each file is backed up first), once [`Self::check_disk`] found no file the
+    /// game changed that also has edits (else it asks). Does nothing when
     /// [`Self::save_blocker`] says why not.
     pub(crate) fn save_now(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) {
         if self.save_blocker(ws).is_none() {
-            self.run(ctx, ws, Action::Save);
+            self.check_disk(ctx, ws, true);
         }
+    }
+
+    /// The account opened live last, which the next start opens again.
+    pub(crate) fn last_account(&self) -> Option<&AccountId> {
+        self.last_account.as_ref()
+    }
+
+    /// Reads the open session's files again in a job, to find those the game changed
+    /// since they were read (see `Job::DiskChecked`). Changed files without edits are
+    /// read again quietly, and a toast says so. Changed files with edits are left alone;
+    /// `before_save`, the conflict dialog asks about each, and the save follows. While a
+    /// job runs, a check that isn't for a save waits for it to end.
+    pub(crate) fn check_disk(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>, before_save: bool) {
+        let Some(mut w) = ws.clone() else { return };
+        if self.busy() {
+            self.disk_check_due |= !before_save;
+            return;
+        }
+        let label = if before_save { "Saving…" } else { "Checking the game's files…" };
+        self.start(ctx, label, move |fs| {
+            let revision = w.session.revision();
+            let dirty = w.session.dirty();
+            let (conflicts, reloaded): (Vec<FileKind>, Vec<FileKind>) =
+                w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(k));
+            if !reloaded.is_empty() {
+                w.session.reload_kinds(fs, &w.layout, &reloaded);
+            }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded, conflicts, save: before_save }
+        });
+    }
+
+    /// The conflict dialog about the first file of `resolve`: the game changed it, and it
+    /// has unsaved edits (listed by area).
+    fn conflict_confirm(&mut self, ws: &Option<Workspace>, resolve: Resolve) {
+        let (Some(w), Some(&kind)) = (ws.as_ref(), resolve.left.first()) else { return };
+        let mut lines = vec!["Your unsaved edits in it:".to_string()];
+        lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
+        self.confirm = Some(Confirm {
+            title: format!("The game changed {} since you opened it", kind.file_name()),
+            lines,
+            folded: Vec::new(),
+            button: "Keep my edits",
+            action: Action::Conflict { keep: true, resolve: resolve.clone() },
+            alt: Some(("Use the game's", Action::Conflict { keep: false, resolve })),
+            can_confirm: true,
+            danger: false,
+            red_alt: true,
+        });
+    }
+
+    /// The conflict dialog was answered for the first file of `resolve`: the next one is
+    /// asked about; after the last, the files answered "Use the game's" are read again
+    /// (in a job), and the save runs if edits remain.
+    fn resolve_conflict(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, keep: bool, mut resolve: Resolve) {
+        let kind = resolve.left.remove(0);
+        if !keep {
+            resolve.use_game.push(kind);
+        }
+        if !resolve.left.is_empty() {
+            self.conflict_confirm(ws, resolve);
+            return;
+        }
+        if resolve.use_game.is_empty() {
+            if self.save_blocker(ws).is_none() {
+                self.start_save(ctx, ws, None);
+            }
+            return;
+        }
+        let Some(mut w) = ws.clone() else { return };
+        let kinds = resolve.use_game;
+        self.start(ctx, "Saving…", move |fs| {
+            let revision = w.session.revision();
+            w.session.reload_kinds(fs, &w.layout, &kinds);
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), conflicts: Vec::new(), save: true }
+        });
+    }
+
+    /// "Reloaded bank tags and ground items: the game changed them": the areas of `kinds`.
+    fn reloaded_toast(kinds: &[FileKind]) -> Toast {
+        let areas: Vec<String> = session::Area::ALL.into_iter().filter(|a| kinds.contains(&a.file())).map(|a| a.label().to_lowercase()).collect();
+        let shown = match areas.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        Toast { text: format!("Reloaded {shown}: the game changed them"), kind: ToastKind::Ok, actions: Vec::new() }
     }
 
     /// The change sheet's Discard: asks first (a danger confirm), if there are changes
@@ -944,6 +1060,8 @@ impl AccountsScreen {
             self.open_folder(ctx, ws, &dir);
         }
         let _ = ws;
+        // The account read opens the last account, if nothing else is open by then.
+        self.reopen_due = true;
         if !self.busy() {
             self.refresh_accounts(ctx);
         }
@@ -1110,7 +1228,6 @@ impl AccountsScreen {
                 let shown = self.describe(&target, &layout, true);
                 self.start_open(ctx, ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"));
             }
-            Action::Save => self.start_save(ctx, ws, None),
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
             Action::Restore { account, set } => self.start_restore(ctx, ws, account, set),
@@ -1120,6 +1237,7 @@ impl AccountsScreen {
             // `confirm_dialog` drops the edits (it has the workspace); then the check.
             Action::DiscardThenCheckCopy(d) => self.check_copy(ctx, d),
             Action::Remove(a) => self.start_removal(ctx, ws, a, true, None),
+            Action::Conflict { keep, resolve } => self.resolve_conflict(ctx, ws, keep, resolve),
             Action::SaveThen(next) => {
                 let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
                 let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
@@ -1591,6 +1709,9 @@ impl AccountsScreen {
                 self.accounts.read = true;
                 self.accounts.relabel();
                 refresh = false;
+                if std::mem::take(&mut self.reopen_due) {
+                    self.reopen_last(ctx, ws, root);
+                }
             }
             Job::Ran(mut run, reread) => {
                 if let Some(r) = reread {
@@ -1693,6 +1814,12 @@ impl AccountsScreen {
                         self.drafts.discarded(&source, revision);
                     }
                     out.edit |= note.is_none();
+                    if note.is_none() {
+                        self.reopen_note = None;
+                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
+                            self.last_account = Some(a.clone());
+                        }
+                    }
                     if let Some(note) = note {
                         let mut report = Report::default();
                         report.fail(note);
@@ -1787,6 +1914,30 @@ impl AccountsScreen {
                 // The accounts are read once the question is answered.
                 refresh = false;
             }
+            Job::DiskChecked { ws: new, revision, reloaded, conflicts, save } => {
+                refresh = false;
+                match ws.as_ref() {
+                    Some(w) if w.session.revision() == revision => {
+                        if let Some(note) = self.replace(ws, *new, out) {
+                            log::warn!("{note}");
+                        } else if !reloaded.is_empty() {
+                            out.toasts.push(Self::reloaded_toast(&reloaded));
+                        }
+                        if save && conflicts.is_empty() {
+                            // Only if edits remain ("Use the game's" may have dropped them all).
+                            if self.save_blocker(ws).is_none() {
+                                self.start_save(ctx, ws, None);
+                            }
+                        } else if save {
+                            self.conflict_confirm(ws, Resolve { left: conflicts, use_game: Vec::new() });
+                        }
+                    }
+                    // Edited while it checked (on another screen): a save checks again; a
+                    // check for coming back is dropped (Save checks anyway).
+                    Some(_) if save => self.check_disk(ctx, ws, true),
+                    _ => {}
+                }
+            }
             Job::DeleteAsk { account, plan } => {
                 match plan {
                     Err(r) => self.refuse_delete(&account, Refusal::Sync(r)),
@@ -1853,8 +2004,29 @@ impl AccountsScreen {
     pub fn poll(&mut self, ctx: &egui::Context, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
         self.poll_job(ctx, ws, &mut out);
+        if self.disk_check_due && !self.busy() {
+            self.disk_check_due = false;
+            self.check_disk(ctx, ws, false);
+        }
         out.toasts.append(&mut self.toasts);
         out
+    }
+
+    /// The start's account read is done: opens the last account live, if nothing is open
+    /// yet, root works and the account is still here; if it is gone, the Accounts home says
+    /// so. Without root nothing is opened (the root note says why).
+    fn reopen_last(&mut self, ctx: &egui::Context, ws: &Option<Workspace>, root: bool) {
+        let Some(a) = self.last_account.clone() else { return };
+        if ws.is_some() || !root {
+            return;
+        }
+        if !self.accounts.found.contains(&a) {
+            self.reopen_note = Some(format!("{} is no longer here, so nothing was opened.", self.accounts.label(&a)));
+            return;
+        }
+        if let Some(l) = self.layout() {
+            self.run(ctx, ws, Action::Open(SaveTarget::Game(a), l));
+        }
     }
 
     /// Whether nothing runs and none of this screen's dialogs is open: its buttons work.
@@ -1896,6 +2068,10 @@ impl AccountsScreen {
             // A failed read isn't "no accounts": some may be missing below.
             for problem in &self.accounts.problems {
                 ui.label(RichText::new(problem).color(FAIL));
+            }
+            if let Some(note) = &self.reopen_note {
+                widgets::muted(ui, note);
+                ui.add_space(GAP);
             }
             out.edit = self.cards(ui, ws, idle);
             ui.add_space(GAP);
@@ -2328,10 +2504,10 @@ impl AccountsScreen {
         self.job = Some(("Restoring…".into(), rx));
     }
 
-    /// Starts saving `ws` as the confirm's Save does (the job's result is taken in by a
-    /// later frame, so a test can edit the session meanwhile).
+    /// Starts saving `ws` as Save does once its disk check has passed (the job's result is
+    /// taken in by a later frame, so a test can edit the session meanwhile).
     pub(crate) fn save_for_test(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
-        self.run(ctx, ws, Action::Save);
+        self.start_save(ctx, ws, None);
     }
 
     /// Starts opening `target` as an Open button does (with no unsaved changes to ask about).
@@ -2347,6 +2523,11 @@ impl AccountsScreen {
     /// The desktop sync folder in use.
     pub(crate) fn sync_dir_for_test(&self) -> Option<&Path> {
         self.sync_dir.as_deref()
+    }
+
+    /// The account opened live last, as if remembered from an earlier run.
+    pub(crate) fn set_last_account_for_test(&mut self, a: Option<AccountId>) {
+        self.last_account = a;
     }
 
     /// Shows the phone's controls (Android's) on desktop.

@@ -28,6 +28,33 @@ use crate::ui::{theme, widgets};
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
 
+/// Storage key of the account opened live last (its `AccountId::key()`), which the next
+/// start opens again (desktop; Android has no eframe storage, see [`last_account_file`]).
+const LAST_ACCOUNT_KEY: &str = "last_account";
+
+/// Android's record of the account opened live last: `last_account.txt` beside the
+/// drafts folder, in the app's private storage (eframe keeps nothing there).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn last_account_file(cache_dir: &Path) -> PathBuf {
+    let drafts = drafts::dir_for(cache_dir);
+    drafts.parent().unwrap_or(&drafts).join("last_account.txt")
+}
+
+/// The account in `file` (see [`last_account_file`]), if it holds one.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn read_last_account(file: &Path) -> Option<osrs_sync::AccountId> {
+    osrs_sync::AccountId::from_key(std::fs::read_to_string(file).ok()?.trim())
+}
+
+/// Writes `a` to `file` (see [`last_account_file`]).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn write_last_account(file: &Path, a: &osrs_sync::AccountId) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, a.key())
+}
+
 /// The width from which the session bar goes beside the screen tabs.
 const INLINE_BAR: f32 = 760.0;
 
@@ -170,13 +197,23 @@ pub struct App {
     toasts: Toasts,
     /// The change sheet (the session bar's count was tapped) is open.
     sheet: bool,
+    /// Whether the window had the focus last frame (`None` before the first frame): it
+    /// getting it back means the app came back to the foreground.
+    focused: Option<bool>,
+    /// Android: the account last written to `last_account.txt`.
+    #[cfg(target_os = "android")]
+    last_written: Option<osrs_sync::AccountId>,
 }
 
 impl App {
     /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(|d| osrs_sync::sync_root_for(Path::new(&d)));
-        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
+        #[cfg(not(target_os = "android"))]
+        let last = cc.storage.and_then(|s| s.get_string(LAST_ACCOUNT_KEY)).and_then(|k| osrs_sync::AccountId::from_key(&k));
+        #[cfg(target_os = "android")]
+        let last = read_last_account(&last_account_file(&cache_dir));
+        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, last, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         // The Android lifecycle hook and the restart path write this app's draft.
@@ -186,8 +223,8 @@ impl App {
     }
 
     /// Applies the theme and fonts and builds an idle app (nothing loading yet); icons
-    /// not cached are got with `fetch`.
-    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, fetch: crate::icons::Fetch) -> App {
+    /// not cached are got with `fetch`. `last_account` is the account opened live last.
+    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, last_account: Option<osrs_sync::AccountId>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
         crate::native_bus::set_fonts_dir(&fonts_dir);
@@ -196,7 +233,7 @@ impl App {
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            sync: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),
+            sync: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
             settings: SettingsScreen::default(),
             drafts,
             screen: Screen::Accounts,
@@ -219,6 +256,9 @@ impl App {
             backgrounded: 0,
             toasts: Toasts::default(),
             sheet: false,
+            focused: None,
+            #[cfg(target_os = "android")]
+            last_written: last_account,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
             fonts,
@@ -482,13 +522,16 @@ impl eframe::App for App {
         self.frame_ui(ui);
     }
 
-    /// Remembers the desktop sync folder (eframe persistence).
+    /// Remembers the desktop sync folder and the account opened live last
+    /// (eframe persistence).
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_os = "android"))]
         if let Some(d) = &self.sync.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
         }
-        let _ = storage;
+        if let Some(a) = self.sync.last_account() {
+            storage.set_string(LAST_ACCOUNT_KEY, a.key());
+        }
     }
 
     /// The desktop window closes: unsaved edits are drafted.
@@ -503,6 +546,9 @@ impl App {
     /// One frame of the whole app (no `eframe::Frame` needed, so tests can drive it).
     fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
+        self.came_back(ui.ctx());
+        #[cfg(target_os = "android")]
+        self.remember_last_account();
         // Crisp RuneScape text depends on the scale: re-pick the sizes when it changes.
         let ppp = ui.ctx().pixels_per_point();
         if ppp != self.fonts_ppp {
@@ -538,6 +584,30 @@ impl App {
         if back == Back::Unclaimed {
             self.back_fallback(ui.ctx());
         }
+    }
+
+    /// When the window gets the focus back (the app comes back to the foreground; Android
+    /// says so on resume), the open account's files are checked for changes the game made
+    /// meanwhile (see [`AccountsScreen::check_disk`]).
+    fn came_back(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.focused);
+        if self.focused.replace(now) == Some(false) && now {
+            self.sync.check_disk(ctx, &mut self.ws, false);
+        }
+    }
+
+    /// Android: writes the account opened live last to `last_account.txt` when it changes.
+    #[cfg(target_os = "android")]
+    fn remember_last_account(&mut self) {
+        let Some(a) = self.sync.last_account() else { return };
+        if self.last_written.as_ref() == Some(a) {
+            return;
+        }
+        let a = a.clone();
+        if let Err(e) = write_last_account(&last_account_file(&self.cache_dir), &a) {
+            log::warn!("remembering the last account failed: {e}");
+        }
+        self.last_written = Some(a);
     }
 
     /// The window's close while a job runs (desktop): the close is cancelled, the top bar
@@ -807,6 +877,24 @@ mod tests {
         assert!(e.contains("preferences2.dat") && e.contains("version"), "{e}");
         ws.session.set_prefs_for_test(Parsed::Missing);
         assert!(state_of(&ws.session).unwrap_err().contains("missing"));
+    }
+
+    /// Android's `last_account.txt`: beside the drafts folder; what is written reads back,
+    /// and a missing or garbled file is no account.
+    #[test]
+    fn last_account_file_round_trips() {
+        let dir = std::env::temp_dir().join(format!("bankstander-last-account-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = dir.join("cache");
+        let file = last_account_file(&cache);
+        assert_eq!(file.parent(), drafts::dir_for(&cache).parent());
+        assert_eq!(read_last_account(&file), None, "none yet");
+        let a = AccountId::fixture(Place::U10);
+        write_last_account(&file, &a).unwrap();
+        assert_eq!(read_last_account(&file), Some(a));
+        std::fs::write(&file, "not an account").unwrap();
+        assert_eq!(read_last_account(&file), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

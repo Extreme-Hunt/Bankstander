@@ -39,7 +39,7 @@ fn scratch_current(tag: &str) -> PathBuf {
 
 fn open(ctx: &egui::Context, tag: &str) -> App {
     let dir = scratch_current(tag);
-    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
+    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None).unwrap();
     app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
     app.session_changed();
@@ -900,7 +900,7 @@ fn edit_button_on_its_own_row() {
 fn manual_refresh_blocked_while_items_load() {
     let ctx = egui::Context::default();
     let dir = scratch_current("refresh-blocked");
-    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
+    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, None, crate::icons::offline);
     // A load is running (nothing sent yet).
     let (hold, rx) = std::sync::mpsc::channel();
     app.db_rx = Some(rx);

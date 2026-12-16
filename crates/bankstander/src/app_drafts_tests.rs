@@ -104,6 +104,16 @@ fn restart_with_draft(tag: &str, before_start: impl FnOnce(&MemFs, &Layout)) -> 
 
 /// [`restart_with_draft`], with `edit` made to the session too before the close.
 fn restart_with_draft_of(tag: &str, edit: impl FnOnce(&mut Workspace), before_start: impl FnOnce(&MemFs, &Layout)) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
+    restart_with_draft_last(tag, edit, before_start, None)
+}
+
+/// [`restart_with_draft_of`], with `last` as the account opened live last time.
+fn restart_with_draft_last(
+    tag: &str,
+    edit: impl FnOnce(&mut Workspace),
+    before_start: impl FnOnce(&MemFs, &Layout),
+    last: Option<AccountId>,
+) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
     let (mut h, fs, l) = dirty_main_copy(&format!("{tag}-before"));
     edit(h.state_mut().as_mut().unwrap().ws.as_mut().unwrap());
     h.run_steps(1);
@@ -121,6 +131,7 @@ fn restart_with_draft_of(tag: &str, edit: impl FnOnce(&mut Workspace), before_st
     a.ws = None;
     a.sync.set_phone_for_test();
     a.sync.use_fs_for_test(fs.clone(), l.clone());
+    a.sync.set_last_account_for_test(last);
     a.begin(&ctx, None);
     wait_idle(&mut h);
     (h, fs, l, d)
@@ -389,4 +400,18 @@ fn an_older_legacy_draft_is_not_restorable_beside_a_newer_one() {
     wait_idle(&mut h);
     assert_eq!(std::fs::read(file_of(&h, &d.source)).unwrap(), named, "the newer draft is untouched");
     assert!(legacy_file.exists(), "both are kept");
+}
+
+/// A restored draft is what the start opens: the last account is not opened over it.
+#[test]
+fn restored_draft_wins_over_last_account() {
+    let alt = AccountId::fixture(Place::U10);
+    let (mut h, _fs, l, d) = restart_with_draft_last("draft-wins", |_| {}, |_, _| {}, Some(alt));
+    assert!(h.query_by_label(&question(&d)).is_some(), "asked first");
+    assert!(app(&h).ws.is_none(), "nothing opened before the answer");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("the draft's source").session;
+    assert_eq!(s.source, main_copy_source(&l), "the draft's source, not the last account");
+    assert!(hides_unsaved(s), "with the draft's edits");
 }

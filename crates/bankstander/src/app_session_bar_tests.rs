@@ -424,3 +424,172 @@ fn failed_save_first_leaves_no_restore_behind() {
     assert_ne!(fs.get(&game).unwrap(), original);
     assert!(h.query_by_label_contains("Saved to the game").is_some());
 }
+
+// ---- Game files that change while an account is open (Task 7) -------------------------
+
+/// The game writes preferences2.dat (as it does while it runs): one more hidden ground
+/// item, `what`. Returns the new bytes.
+fn game_writes_prefs(fs: &MemFs, l: &Layout, what: &str) -> Vec<u8> {
+    let path = game_file(l, FileKind::Preferences2);
+    let mut p = osrs_formats::Prefs::parse(&fs.get(&path).unwrap()).unwrap();
+    p.hidden_ground_items_mut().push(what.into());
+    let bytes = p.to_bytes().unwrap();
+    fs.put(&path, &bytes);
+    bytes
+}
+
+/// One bank tags edit, as the bank screen makes it: a new tag.
+fn edit_bank_tags(h: &mut AppHarness, name: &str) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    let mut tags = crate::bank_state::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
+    tags.add_tag(name.into(), 995).unwrap();
+    tags.apply(s.prefs_mut().unwrap()).unwrap();
+    s.note_edit(Area::BankTags);
+    h.run_steps(2);
+}
+
+/// The app goes to the background and comes back (the window loses focus, then gets it).
+fn leave_and_come_back(h: &mut AppHarness) {
+    h.input_mut().focused = false;
+    h.event(egui::Event::WindowFocused(false));
+    h.run_steps(2);
+    h.input_mut().focused = true;
+    h.event(egui::Event::WindowFocused(true));
+    h.run_steps(1);
+    wait_idle(h);
+}
+
+fn open_prefs(h: &AppHarness) -> Option<Vec<u8>> {
+    app(h).ws.as_ref().unwrap().session.original.get(&FileKind::Preferences2).cloned()
+}
+
+/// The backups of the main account's preferences2.dat, as their bytes.
+fn prefs_backups(fs: &MemFs, l: &Layout) -> Vec<Vec<u8>> {
+    osrs_sync::list_backups(fs, l, &main_id())
+        .into_iter()
+        .flat_map(|s| s.files)
+        .filter(|(k, _, _)| *k == FileKind::Preferences2)
+        .map(|(_, p, _)| fs.get(&p.to_string_lossy().replace('\\', "/")).unwrap())
+        .collect()
+}
+
+const CONFLICT: &str = "The game changed preferences2.dat since you opened it";
+
+#[test]
+fn focus_regain_reloads_unedited_file() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-reload", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    assert_ne!(open_prefs(&h).as_ref(), Some(&theirs));
+    leave_and_come_back(&mut h);
+    assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "read again from the game");
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "From the game"));
+    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "the swaps edit is kept");
+    let toast = h.query_by_label_contains("Reloaded ").expect("the toast");
+    let text = toast.value().unwrap_or_default();
+    assert!(text.starts_with("Reloaded"), "{text:?}");
+    assert_eq!(text, "Reloaded bank tags and ground items: the game changed them");
+    assert!(!modal_open(&h), "nothing asked");
+}
+
+/// Coming back with the changed file edited asks nothing and keeps the edits: Save asks.
+#[test]
+fn focus_regain_keeps_edited_file() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-edited", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_bank_tags(&mut h, "mine");
+    let before = open_prefs(&h);
+    game_writes_prefs(&fs, &l, "From the game");
+    leave_and_come_back(&mut h);
+    assert_eq!(open_prefs(&h), before, "not read again");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    assert!(!modal_open(&h), "nothing asked yet");
+    assert!(h.query_by_label_contains("Reloaded ").is_none(), "no toast");
+}
+
+#[test]
+fn save_conflict_offers_keep_or_use_game() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-conflict", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    // "Use the game's": the edit goes, nothing is written.
+    edit_bank_tags(&mut h, "mine");
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    let backups = prefs_backups(&fs, &l).len();
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some(), "the dialog");
+    assert!(h.query_by_label_contains("Bank tags: 1").is_some(), "the affected area");
+    assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_some());
+    press_button(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h));
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "the game's file stays");
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), swaps);
+    assert_eq!(prefs_backups(&fs, &l).len(), backups, "nothing written, nothing backed up");
+    assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "the game's version is open");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the edit is dropped");
+    // Cancel: no save, the edit stays.
+    edit_bank_tags(&mut h, "mine again");
+    let theirs = game_writes_prefs(&fs, &l, "From the game again");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some());
+    press_button(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h));
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+    // "Keep my edits": saved over it, the game's version backed up first.
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    press_button(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
+    assert_ne!(written, theirs, "saved over it");
+    assert!(osrs_formats::Prefs::parse(&written).unwrap().hidden_ground_items().iter().all(|n| n != "From the game again"));
+    assert!(prefs_backups(&fs, &l).contains(&theirs), "the game's version is backed up");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+    assert!(h.query_by_label_contains("Saved to the game").is_some(), "the save's toast");
+}
+
+/// "Use the game's" drops only that file's edits: the others are still saved.
+#[test]
+fn use_game_still_saves_other_files() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-conflict-other", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    edit(&mut h);
+    edit_bank_tags(&mut h, "mine");
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    press_button(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs);
+    assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), swaps, "the swaps edit is saved");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
+}
+
+/// Before a save, a changed file without edits is read again quietly; the save goes on.
+#[test]
+fn save_reloads_unedited_changed_file_first() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-reload", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h), "nothing asked");
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "the game's file is kept");
+    assert_eq!(open_prefs(&h).as_ref(), Some(&theirs));
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "the swaps are saved");
+}

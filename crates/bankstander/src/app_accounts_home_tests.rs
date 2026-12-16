@@ -180,3 +180,85 @@ fn gear_glyph_exists() {
     let font = h.ctx.global_style().text_styles[&crate::ui::theme::label_style()].clone();
     assert!(h.ctx.fonts_mut(|f| f.has_glyph(&font, '⚙')), "{font:?}");
 }
+
+// ---- Start-up: the last account opened live is opened again (Task 7) -----------------
+
+/// A new start on `fs`: no session open, the phone layout, `last` as the account opened
+/// live last time; the start runs (draft question, then the account read) until idle.
+pub(super) fn start_with_last(tag: &str, fs: Arc<MemFs>, l: Layout, last: Option<AccountId>) -> AppHarness {
+    let mut h = harness(tag, vec2(412.0, 915.0));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = None;
+    a.sync.set_phone_for_test();
+    a.sync.use_fs_for_test(fs, l);
+    a.sync.set_last_account_for_test(last);
+    a.begin(&ctx, None);
+    wait_idle(&mut h);
+    h
+}
+
+const NOTHING_OPENED: &str = "is no longer here, so nothing was opened.";
+
+#[test]
+fn reopens_last_account_at_start() {
+    let (fs, l) = accounts_fs();
+    let alt = AccountId::fixture(Place::U10);
+    let h = start_with_last("start-reopen", fs, l, Some(alt.clone()));
+    let source = app(&h).ws.as_ref().expect("opened with no tap").session.source.clone();
+    assert_eq!(source, SaveTarget::Game(alt));
+    assert!(h.query_by_role_and_label(Role::Button, "Test Alt · Work").is_some(), "the chip names it");
+    assert!(h.query_by_label_contains(NOTHING_OPENED).is_none());
+}
+
+#[test]
+fn last_account_gone_opens_nothing() {
+    let (fs, l) = accounts_fs();
+    let gone = AccountId::new(Place::U10, "55555555");
+    let h = start_with_last("start-gone", fs, l, Some(gone));
+    assert!(app(&h).ws.is_none(), "nothing opened");
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    let line = h.query_by_label_contains(NOTHING_OPENED).expect("the Accounts home says why");
+    let text = line.value().unwrap_or_default();
+    assert!(text.ends_with(&format!("5555 · Work {NOTHING_OPENED}")), "{text:?}");
+}
+
+#[test]
+fn no_root_opens_nothing() {
+    let (fs, l) = accounts_fs();
+    fs.set_root(false);
+    let h = start_with_last("start-no-root", fs, l, Some(AccountId::fixture(Place::U10)));
+    assert!(app(&h).ws.is_none(), "nothing opened without root");
+    assert!(h.query_by_label_contains("No root access.").is_some(), "the root note");
+    assert!(h.query_by_role_and_label(Role::Button, "Check again").is_some());
+    assert!(h.query_by_label_contains(NOTHING_OPENED).is_none(), "not said to be gone");
+}
+
+/// Opening an account live remembers it; the desktop keeps it in eframe's storage.
+#[test]
+fn opening_live_remembers_the_account() {
+    #[derive(Default)]
+    struct Mem(std::collections::HashMap<String, String>);
+    impl eframe::Storage for Mem {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("start-remember", fs, l);
+    assert_eq!(app(&h).sync.last_account(), None);
+    press_label(&mut h, "Open Test Alt · Work");
+    wait_idle(&mut h);
+    let alt = AccountId::fixture(Place::U10);
+    assert_eq!(app(&h).sync.last_account(), Some(&alt));
+    let mut storage = Mem::default();
+    eframe::App::save(h.state_mut().as_mut().unwrap(), &mut storage);
+    assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), Some(alt.key()));
+}
