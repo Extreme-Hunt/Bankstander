@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Prefs, SwapFile};
-use osrs_sync::{save_profile, FileKind, Fs, Layout, Refused, Report, SaveTarget};
+use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Layout, Refused, Report, SaveTarget};
 
 use crate::swaps_state::sort_lines;
 use crate::versions::{Accepted, Format};
@@ -303,14 +303,6 @@ fn parse<T>(read: &Result<Option<Vec<u8>>, String>, f: fn(&[u8]) -> Result<T, Fo
     }
 }
 
-/// The version `b`, a `kind` file, says it is (nothing else is read).
-fn version_of(kind: FileKind, b: &[u8]) -> String {
-    match kind {
-        FileKind::EntrySwaps | FileKind::EntrySwapsAlt => SwapFile::version_of(b),
-        FileKind::Preferences2 => Prefs::version_of(b).map(|v| v.to_string()).unwrap_or_default(),
-    }
-}
-
 /// A swap file as the editor shows it: lines A-Z (spec addendum 4). This order is the
 /// baseline, so loading an unsorted file doesn't mark it changed.
 fn parse_sorted(b: &[u8]) -> Result<SwapFile, FormatError> {
@@ -585,7 +577,7 @@ impl Session {
     pub fn merge_with_disk(&mut self, kind: FileKind, disk: &[u8]) -> Option<Merge> {
         let base = self.baseline.get(&kind)?;
         // One version on all three sides (see `version_clash`), and one that may be edited.
-        let one = version_of(kind, base) == version_of(kind, disk) && self.version(kind).as_deref() == Some(&version_of(kind, base));
+        let one = same_version(&version_of(kind, base), &version_of(kind, disk)) && self.version(kind).is_some_and(|v| same_version(&v, &version_of(kind, base)));
         if !one || self.read_only(kind).is_some() {
             return None;
         }
@@ -675,7 +667,7 @@ impl Session {
             // Only in the version of the file read now (any, if it is missing), and one
             // that may be edited.
             let v = version_of(kind, b);
-            let other = self.version(kind).is_some_and(|now| now != v);
+            let other = self.version(kind).is_some_and(|now| !same_version(&now, &v));
             if self.locked_reason(kind).is_some() || self.read_only(kind).is_some() || other || !self.editable(kind, &v) {
                 bad.push(kind);
                 continue;
@@ -918,9 +910,14 @@ impl Session {
 
     /// `kind`'s version as read and the version of `disk`, the file on disk now, when they
     /// differ: edits made in one version are never merged with, or written over, another.
+    /// Only a `disk` that reads cleanly has a version (a damaged one is not "another
+    /// version").
     pub fn version_clash(&self, kind: FileKind, disk: &[u8]) -> Option<(String, String)> {
+        if !osrs_sync::reads_cleanly(kind, disk) {
+            return None;
+        }
         let (mine, theirs) = (self.version(kind)?, version_of(kind, disk));
-        (mine != theirs).then_some((mine, theirs))
+        (!same_version(&mine, &theirs)).then_some((mine, theirs))
     }
 
     /// Why `kind` can't be edited, if it is locked.
@@ -2200,6 +2197,12 @@ mod tests {
         edit_ground(&mut s, "Zz mine");
         assert_eq!(s.clone().merge_with_disk(FileKind::Preferences2, &prefs_v6()), None);
         assert_eq!(s.version_clash(FileKind::Preferences2, &prefs_v6()), Some(("5".into(), "6".into())));
+        // A damaged or empty file on disk is no version; "05" is 5.
+        assert_eq!(s.version_clash(FileKind::Preferences2, b""), None);
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS)]);
+        let s = Session::load(&fs, &l, game());
+        assert_eq!(s.version_clash(FileKind::EntrySwaps, b"\xef\xbb\xbf1\nA,x\n"), None, "a BOM");
+        assert_eq!(s.version_clash(FileKind::EntrySwaps, b"01\nA,x\n"), None);
     }
 
     /// A draft's bytes go in only in the version of the file read now, and never into a

@@ -358,7 +358,7 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
             Some(Skip::Gone)
         } else if let Some(v) = now.read_only(f.kind) {
             Some(Skip::ReadOnly(v))
-        } else if let Some((now, draft)) = now.version_clash(f.kind, &f.bytes).filter(|_| reads_cleanly(f.kind, &f.bytes)) {
+        } else if let Some((now, draft)) = now.version_clash(f.kind, &f.bytes) {
             Some(Skip::Version { draft, now })
         } else if !now.clone().apply_edits([(f.kind, f.bytes.as_slice())]).is_empty() {
             Some(Skip::Damaged)
@@ -384,15 +384,6 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
         }
     }
     Found::Ready { changed, apply, skip, merged }
-}
-
-/// Whether `b`, a `kind` file, reads cleanly in its version (any): a draft in another
-/// version than the file's, rather than a damaged one.
-fn reads_cleanly(kind: FileKind, b: &[u8]) -> bool {
-    match kind {
-        FileKind::Preferences2 => osrs_formats::Prefs::parse_any_version(b).is_ok(),
-        FileKind::EntrySwaps | FileKind::EntrySwapsAlt => osrs_formats::SwapFile::parse_any_version(b).is_ok(),
-    }
 }
 
 /// The bytes `f`'s edits were made over, when the file as read `now` differs from them
