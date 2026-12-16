@@ -32,7 +32,7 @@ pub(super) fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) ->
 pub(super) fn sync_refused_text(r: &Refused, label: &dyn Fn(&AccountId) -> String) -> String {
     match r {
         Refused::UnknownAccount(key) => match AccountId::from_key(key) {
-            Some(a) => format!("No game folder for {}; log in with it there once first", label(&a)),
+            Some(a) => format!("{} is not in the game on this device; log in with it once first", label(&a)),
             None => r.to_string(),
         },
         _ => r.to_string(),
@@ -65,12 +65,12 @@ mod tests {
         };
         assert_eq!(
             restore_stopped_text("entryswapsalt.dat", &done, &backups),
-            "X: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/u0-42/ (entryswaps_20261203_100000.dat). Don't push until this is fixed."
+            "X: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/u0-42/ (entryswaps_20261203_100000.dat). Try the restore again once this is fixed."
         );
         // Nothing to back up: it says so instead.
         assert_eq!(
             restore_stopped_text("entryswaps.dat", &[], &[]),
-            "X: restore stopped at entryswaps.dat. The copy had none of these files before. Don't push until this is fixed."
+            "X: restore stopped at entryswaps.dat. The copy had none of these files before. Try the restore again once this is fixed."
         );
     }
 
@@ -192,7 +192,7 @@ mod tests {
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 5555 · Personal copy -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
-        assert_eq!(refused_text(&ghost.into(), &nameless), "No game folder for … 42 · Work; log in with it there once first");
+        assert_eq!(refused_text(&ghost.into(), &nameless), "… 42 · Work is not in the game on this device; log in with it once first");
     }
 
 }

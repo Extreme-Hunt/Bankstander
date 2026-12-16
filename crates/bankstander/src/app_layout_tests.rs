@@ -662,8 +662,8 @@ fn session_bar_fits_the_phone() {
     let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-session-bar");
     phone_setup(&mut h);
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal copy").is_some(), "the account's copy, by name");
-    assert!(buttons_on_screen(&h, "session bar", &["Test Main · Personal copy", "● 1 change", "Save"]).is_empty());
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account, by name");
+    assert!(buttons_on_screen(&h, "session bar", &["Test Main · Personal", "● 1 change", "Save"]).is_empty());
     let out = overflows(&h, "session bar");
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
@@ -864,7 +864,7 @@ fn discard_needs_confirm() {
     super::open_changes(&mut h);
     super::press_button(&mut h, "Discard");
     h.run_steps(3);
-    assert!(h.query_by_label("Discard unsaved changes to Test Main · Personal copy?").is_some(), "asks first");
+    assert!(h.query_by_label("Discard unsaved changes to Test Main · Personal?").is_some(), "asks first");
     assert!(h.query_by_label("preferences2.dat").is_some(), "lists the changed file");
     assert!(dirty_now(&h), "nothing is reverted yet");
     // Cancel keeps the edits.

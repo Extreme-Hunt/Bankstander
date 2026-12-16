@@ -132,7 +132,7 @@ fn write_target(
             Ok(false) => {
                 rep.fail(match &to {
                     End::Game { account, .. } => {
-                        format!("{}: {name} not written: its game folder {} is gone; log in with it there once first", account.key(), shown(dir))
+                        format!("{}: {name} not written: its folder {} is gone from the game; log in with it once first", account.key(), shown(dir))
                     }
                     _ => format!("{name} not written: the folder {} is gone", shown(dir)),
                 });
@@ -352,7 +352,7 @@ fn pull_accounts(fs: &dyn Fs, l: &Layout, mine: impl Fn(Place) -> bool, side: &s
     let removed = match crate::removed::try_read(fs, l) {
         Ok(r) => r,
         Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was pulled: {}", why(&e)));
+            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
             return;
         }
     };
@@ -437,7 +437,7 @@ pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) 
         Ok(removed) if removed.contains(a) => return Err(Refused::UnknownAccount(a.key())),
         Ok(_) => {}
         Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was pulled: {}", why(&e)));
+            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
             return Ok(rep);
         }
     }
@@ -498,7 +498,7 @@ fn push_to(
     let removed = match crate::removed::try_read(fs, l) {
         Ok(r) => r,
         Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was pushed: {}", why(&e)));
+            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
             return Ok(rep);
         }
     };
@@ -506,7 +506,7 @@ fn push_to(
     // A target on a place that couldn't be listed isn't "unknown": it couldn't be checked.
     for t in to.iter().filter(|t| !removed.contains(t)) {
         if let Some((place, e)) = discovered.failed.iter().find(|(p, _)| *p == t.place) {
-            rep.fail(format!("Could not read the accounts on {}, nothing was pushed: {e}", place.label()));
+            rep.fail(format!("Could not read the accounts on {}, nothing was copied: {e}", place.label()));
             return Ok(rep);
         }
     }
@@ -565,7 +565,7 @@ fn push_to(
                 }
                 None => {
                     rep.fail(format!(
-                        "{}: {} not pushed: its game folder has it but there is no copy {}; Pull first to make one",
+                        "{}: {} not copied: there is no copy {} to copy from, so the game's own is kept",
                         t.key(),
                         kind.file_name(),
                         shown(&src)
@@ -612,9 +612,9 @@ fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &C
     let mut out = Vec::new();
     for (k, p, d) in srcs {
         let data = match d {
-            Err(e) => return Err(format!("{}: nothing pushed: the copy {} could not be read: {}", t.key(), shown(p), why(e))),
+            Err(e) => return Err(format!("{}: nothing copied: the copy {} could not be read: {}", t.key(), shown(p), why(e))),
             Ok(Some(d)) => match damaged(*k, d) {
-                Some(how) => return Err(format!("{}: nothing pushed: the copy {} looks damaged ({how})", t.key(), shown(p))),
+                Some(how) => return Err(format!("{}: nothing copied: the copy {} looks damaged ({how})", t.key(), shown(p))),
                 None => Some(d.clone()),
             },
             Ok(None) => None,
@@ -631,10 +631,10 @@ fn push_data(fs: &dyn Fs, base: &Path, t: &AccountId, from: &AccountId, srcs: &C
         let target = match fs.read(&dst) {
             Ok(b) => Some(b),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{}: nothing pushed: could not read {} for its account name: {}", t.key(), shown(&dst), why(&e))),
+            Err(e) => return Err(format!("{}: nothing copied: could not read {} for its account name: {}", t.key(), shown(&dst), why(&e))),
         };
         *data = with_name_of(data, target.as_deref())
-            .map_err(|e| format!("{}: nothing pushed: could not keep the account name of {} or {}: {e}", t.key(), shown(&dst), shown(p)))?;
+            .map_err(|e| format!("{}: nothing copied: could not keep the account name of {} or {}: {e}", t.key(), shown(&dst), shown(p)))?;
     }
     Ok(out)
 }
@@ -1016,7 +1016,7 @@ pub(crate) mod tests {
         let rep = push(&fs, &l, &PushSource::Each, std::slice::from_ref(&d), now()).unwrap();
         assert!(fs.get(&game_file(&l, &d, FileKind::EntrySwaps)).is_none(), "nothing created");
         let bad: Vec<&str> = rep.lines.iter().filter(|x| !x.ok).map(|x| x.text.as_str()).collect();
-        assert!(bad.iter().any(|t| t.contains("nothing pushed") && t.contains("could not be read") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
+        assert!(bad.iter().any(|t| t.contains("nothing copied") && t.contains("could not be read") && t.contains("entryswaps.dat")), "{:#?}", rep.lines);
         let skipped = |r: &ReportLine| matches!(&r.subject, Some(Subject::Skipped { name, .. }) if name == "entryswaps.dat");
         assert!(!rep.lines.iter().any(skipped), "{:#?}", rep.lines);
     }
@@ -1062,7 +1062,7 @@ pub(crate) mod tests {
         let has = |start: &str, why: &str| bad.iter().any(|t| t.starts_with(start) && t.contains(why));
         assert!(has("Could not copy entryswaps.dat", ": MemFs: writes blocked"), "{bad:#?}");
         assert!(has("Could not back up", ": MemFs: writes blocked"), "{bad:#?}");
-        assert!(has(&format!("{}: nothing pushed: the copy", b().key()), "could not be read: MemFs: stat blocked"), "{bad:#?}");
+        assert!(has(&format!("{}: nothing copied: the copy", b().key()), "could not be read: MemFs: stat blocked"), "{bad:#?}");
         let logged = LOGGED.lock().unwrap().clone();
         for t in &bad {
             assert!(logged.contains(t), "not logged: {t}");
@@ -1120,7 +1120,7 @@ pub(crate) mod tests {
         fs.remove_dir_all(&a().base(&l).unwrap()).unwrap();
         let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(FileKind::EntrySwaps, b"x".to_vec())], now()).unwrap();
         let dir = shown(&a().base(&l).unwrap());
-        assert_eq!(fail_texts(&rep), [format!("{}: entryswaps.dat not written: its game folder {dir} is gone; log in with it there once first", a().key())]);
+        assert_eq!(fail_texts(&rep), [format!("{}: entryswaps.dat not written: its folder {dir} is gone from the game; log in with it once first", a().key())]);
         // A folder that isn't an account's says only what happened.
         let other = "/elsewhere/gone";
         let rep = save_profile(&fs, &l, &SaveTarget::Folder { dir: other.into(), backup_dir: "/elsewhere/bk".into() }, &[(FileKind::EntrySwaps, b"x".to_vec())], now()).unwrap();
@@ -1156,7 +1156,7 @@ pub(crate) mod tests {
         assert_eq!(
             fail_texts(&rep),
             [format!(
-                "{}: entryswapsalt.dat not pushed: its game folder has it but there is no copy {}; Pull first to make one",
+                "{}: entryswapsalt.dat not copied: there is no copy {} to copy from, so the game's own is kept",
                 a().key(),
                 shown(&copy)
             )]
@@ -1175,7 +1175,7 @@ pub(crate) mod tests {
         fs.fail_reads_under(&cur_file(&l, &a(), FileKind::EntrySwapsAlt));
         let before = game_and_backups(&fs, &l, &a());
         let rep = push(&fs, &l, &PushSource::Each, &[a(), b()], now()).unwrap();
-        assert_eq!(fail_texts(&rep), [format!("{}: nothing pushed: the copy {} could not be read: MemFs: stat blocked", a().key(), shown(&l.current_path(&a(), FileKind::EntrySwapsAlt)))]);
+        assert_eq!(fail_texts(&rep), [format!("{}: nothing copied: the copy {} could not be read: MemFs: stat blocked", a().key(), shown(&l.current_path(&a(), FileKind::EntrySwapsAlt)))]);
         assert_eq!(game_and_backups(&fs, &l, &a()), before, "nothing written for a, not even its readable files");
         for k in FileKind::ALL {
             assert_eq!(fs.get(&game_file(&l, &b(), k)).unwrap(), bytes("cur", &b(), k), "b still pushes");
@@ -1309,7 +1309,7 @@ pub(crate) mod tests {
         let before = game_and_backups(&fs, &l, &a());
         let rep = push(&fs, &l, &PushSource::From(b()), &[a()], now()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
-        assert!(fail_texts(&rep)[0].contains("nothing pushed") && fail_texts(&rep)[0].contains(&a().key()));
+        assert!(fail_texts(&rep)[0].contains("nothing copied") && fail_texts(&rep)[0].contains(&a().key()));
         assert_eq!(game_and_backups(&fs, &l, &a()), before, "neither swap file is written");
     }
 
@@ -1657,7 +1657,7 @@ pub(crate) mod tests {
         for rep in [pull(&fs, &l, now()).unwrap(), pull_pc(&fs, &l, now()).unwrap()] {
             let failed = failed_texts(&rep);
             assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
-            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was pulled"), "{failed:?}");
+            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was copied"), "{failed:?}");
             assert_eq!(rep.lines.len(), 1, "{:#?}", rep.lines);
         }
         assert_eq!(before, snapshot(&fs), "nothing pulled, and no backups made");
@@ -1676,7 +1676,7 @@ pub(crate) mod tests {
         ] {
             let failed = failed_texts(&rep);
             assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
-            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was pushed"), "{failed:?}");
+            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was copied"), "{failed:?}");
             assert_eq!(rep.lines.len(), 1, "{:#?}", rep.lines);
         }
         assert_eq!(before, snapshot(&fs), "nothing pushed");

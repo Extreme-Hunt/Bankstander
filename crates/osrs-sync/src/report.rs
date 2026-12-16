@@ -136,7 +136,7 @@ impl Subject {
             Subject::BroughtBack { account } => format!("{} is back.", label(account)),
             Subject::StillRemoved { account, why } => format!("{why}; {} is still removed", label(account)),
             Subject::Restored { account, files, at } => format!(
-                "{}: restored {} from {} to current/{}/. Push to put them in the game.",
+                "{}: restored {} from {} to current/{}/. They are not in the game yet.",
                 label(account),
                 files.join(", "),
                 crate::shown_time(*at),
@@ -187,7 +187,7 @@ fn restore_stopped_text(name: &str, a: &AccountId, file: &str, done: &[String], 
     } else {
         t.push_str(&format!(". Your previous files are in osrs_backups/{}/ ({}).", a.key(), backups.join(", ")));
     }
-    t.push_str(" Don't push until this is fixed.");
+    t.push_str(" Try the restore again once this is fixed.");
     t
 }
 
@@ -307,7 +307,7 @@ impl fmt::Display for Refused {
             Refused::NoRoot => write!(f, "{NO_ROOT}"),
             Refused::NoPcClient => write!(f, "No PC client was found on this machine"),
             Refused::UnknownAccount(key) => {
-                write!(f, "No game folder for account {key}; log in with it there once first")
+                write!(f, "Account {key} is not in the game on this device; log in with it once first")
             }
             Refused::BadPath(p) => write!(f, "{} is not one of an account's folders; nothing was deleted", shown(p)),
             Refused::CheckFailed(why) => write!(f, "{why}"),
@@ -348,6 +348,13 @@ mod tests {
         let link = crate::rootfs::su_failure("write", b"", crate::rootfs::SYMLINK);
         assert_eq!(why(&link), "refusing to follow a symlink in the game or sync folder");
         assert_eq!(why(&io::Error::other("Read-only file system")), "Read-only file system");
+    }
+
+    /// An account the game doesn't have here is said in plain words, not as a folder.
+    #[test]
+    fn unknown_account_is_said_plainly() {
+        let r = Refused::UnknownAccount("u0-42".into());
+        assert_eq!(r.to_string(), "Account u0-42 is not in the game on this device; log in with it once first");
     }
 
     #[test]

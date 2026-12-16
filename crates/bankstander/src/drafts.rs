@@ -92,8 +92,10 @@ pub(crate) struct Stored {
 /// A draft of unsaved edits.
 #[derive(Debug, Clone)]
 pub(crate) struct Draft {
-    /// The source as the start-up question names it: "<name>'s game folder", "<name>'s
-    /// copy", or a folder's path.
+    /// The source as it was named when the draft was written: its account ("Test Main ·
+    /// Personal"; older versions wrote "<name>'s game folder" or "<name>'s copy"), or a
+    /// folder's path. The start-up question names an account afresh (see
+    /// `AccountsScreen::draft_name`).
     pub shown: String,
     /// When it was written (local time).
     pub at: NaiveDateTime,
@@ -158,6 +160,30 @@ fn file_line(value: &str) -> Result<(FileKind, Option<u64>, usize), String> {
 }
 
 impl Draft {
+    /// The account whose old copy in `current/` this draft holds edits of, if it does.
+    pub(crate) fn old_copy_of(&self) -> Option<AccountId> {
+        let SaveTarget::Folder { dir, .. } = &self.source else { return None };
+        let a = AccountId::from_key(&dir.file_name()?.to_string_lossy())?;
+        self.source.is_current_of(&self.layout, &a).then_some(a)
+    }
+
+    /// The account this draft's source belongs to: its game files, or its old copy.
+    pub(crate) fn account(&self) -> Option<AccountId> {
+        match &self.source {
+            SaveTarget::Game(a) => Some(a.clone()),
+            SaveTarget::Folder { .. } => self.old_copy_of(),
+        }
+    }
+
+    /// Where a restore puts the edits: the source, except for an old copy, whose edits
+    /// go into its account's game.
+    pub(crate) fn restore_target(&self) -> SaveTarget {
+        match self.old_copy_of() {
+            Some(a) => SaveTarget::Game(a),
+            None => self.source.clone(),
+        }
+    }
+
     /// The draft's file contents: text lines, each file's bytes after its line.
     pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
@@ -278,16 +304,17 @@ pub(crate) enum Found {
     Unreadable(String),
 }
 
-/// Compares `draft` with `now`, its source read afresh. A drafted file is applied only
-/// where `now` read and understood it, or where it is missing now and was missing then
-/// too: a locked or missing file is never written (`Session::save`), so it is never
-/// made an edit either.
+/// Compares `draft` with `now`, its restore target read afresh (see
+/// [`Draft::restore_target`]). A drafted file is applied only where `now` read and
+/// understood it, or where it is missing now and was missing then too: a locked or
+/// missing file is never written (`Session::save`), so it is never made an edit either.
+/// An old copy's account whose game holds none of the files is gone.
 pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
     if now.nothing_read() {
         let why = FileKind::ALL.into_iter().find_map(|k| now.locked_reason(k)).unwrap_or_default();
         return Found::Unreadable(why.to_string());
     }
-    if now.original.is_empty() && draft.files.iter().any(|f| f.base.is_some()) {
+    if now.original.is_empty() && (now.source != draft.source || draft.files.iter().any(|f| f.base.is_some())) {
         return Found::Gone;
     }
     let (mut apply, mut skip) = (Vec::new(), Vec::new());
@@ -564,21 +591,23 @@ impl Keeper {
     }
 
     /// `stored`, read from disk, was restored as the open session's edits (`revision`,
-    /// of its source): it is now this run's, removed by a Save or Discard. A legacy
-    /// draft is first written under its source's name, then its old file goes; if that
-    /// write fails the old file stays, and the next flush writes the draft again.
-    pub(crate) fn adopt(&self, stored: &Stored, revision: u64) {
+    /// of `source`): it is now this run's, removed by a Save or Discard. A legacy draft,
+    /// or one restored into another source (an old copy's, into its account's game), is
+    /// first written under `source`'s name, then its old file goes; if that write fails
+    /// the old file stays, and the next flush writes the draft again.
+    pub(crate) fn adopt(&self, stored: &Stored, source: &SaveTarget, revision: u64) {
         let _w = self.writing();
-        let source = &stored.draft.source;
-        if stored.legacy {
+        if stored.legacy || stored.draft.source != *source {
             // The source's own file may hold newer edits: never written over.
             if self.path(source).exists() {
-                log::warn!("legacy draft not moved: its source already has a draft file");
+                log::warn!("draft not moved: its source already has a draft file");
                 return;
             }
-            let moved = stored.draft.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&self.path(source), &b));
+            let draft = Draft { source: source.clone(), ..stored.draft.clone() };
+            let moved = draft.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&self.path(source), &b));
             match moved {
-                Ok(()) => self.legacy_paths().for_each(|p| Self::delete_file(&p)),
+                Ok(()) if stored.legacy => self.legacy_paths().for_each(|p| Self::delete_file(&p)),
+                Ok(()) => Self::delete_file(&self.path(&stored.draft.source)),
                 Err(e) => {
                     log::warn!("draft not moved to its new file (will retry): {e}");
                     return;
@@ -643,7 +672,7 @@ pub(crate) mod tests {
 
     fn sample() -> Draft {
         Draft {
-            shown: "Test Main · u0's game folder".into(),
+            shown: "Test Main · Personal".into(),
             at: NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap(),
             source: SaveTarget::Game(AccountId::fixture(Place::U0)),
             layout: Layout::android_default(),
@@ -697,7 +726,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn shown(_: &Workspace) -> String {
-        "Test Main · u0's game folder".into()
+        "Test Main · Personal".into()
     }
 
     #[test]
@@ -915,7 +944,7 @@ pub(crate) mod tests {
         let all = k.load();
         assert_eq!((all.len(), all[0].legacy), (1, true));
         // Restored: its edits move to the source's own file at once, the old one goes.
-        k.adopt(&all[0], 1);
+        k.adopt(&all[0], &d.source, 1);
         assert!(!dir.join(LEGACY_FILE).exists());
         let now = k.load();
         assert_eq!((now.len(), now[0].legacy), (1, false));
@@ -942,7 +971,7 @@ pub(crate) mod tests {
         assert_eq!(all.len(), 2);
         let legacy = all.iter().find(|s| s.legacy).unwrap();
         let before = std::fs::read(&named).unwrap();
-        k.adopt(legacy, 1);
+        k.adopt(legacy, &old.source, 1);
         assert_eq!(std::fs::read(&named).unwrap(), before, "the newer draft is untouched");
         assert!(dir.join(LEGACY_FILE).exists(), "and the old one is kept");
         assert!(k.has_named(&old.source));

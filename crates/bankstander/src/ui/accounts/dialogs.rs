@@ -407,7 +407,7 @@ impl AccountsScreen {
                 ui.add_space(4.0);
             }
             if let Some(side) = d.elsewhere {
-                let note = format!("Its game folder on the {side} is not touched.");
+                let note = format!("Its files in the game on the {side} are not touched.");
                 ui.label(RichText::new(note).color(theme::TEXT));
             }
             if d.listed {
@@ -506,31 +506,35 @@ impl AccountsScreen {
         let at = d.at.format("%Y-%m-%d %H:%M");
         let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
         let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
-        let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != d.source);
+        let shown = self.draft_name(d);
+        // An old copy's edits go into its account's game.
+        let target = &ask.ws.session.source;
+        let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != *target);
+        let moved = ask.stored.legacy || d.source != *target;
         let (title, actions): (String, &[&str]) = match &ask.found {
-            Found::Ready { .. } if busy || (ask.stored.legacy && self.drafts.has_named(&d.source)) => {
+            Found::Ready { .. } if busy || (moved && self.drafts.has_named(target)) => {
                 lines.push(if busy { DRAFT_BUSY } else { DRAFT_OLDER }.into());
-                (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
+                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
             Found::Ready { changed, skip, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
                 }
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
-                (format!("Restore unsaved edits to {} from {at}?", d.shown), &["Restore", "Discard draft"])
+                (format!("Restore unsaved edits to {shown} from {at}?"), &["Restore", "Discard draft"])
             }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
                 lines.push(DRAFT_NOTHING.into());
-                (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
+                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
             Found::Gone => {
-                lines.push(format!("{} is no longer there, so they can't be restored.", d.shown));
-                (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
+                lines.push(format!("{shown} is no longer there, so they can't be restored."));
+                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
             Found::Unreadable(why) => {
-                lines.push(format!("{} could not be read ({why}), so they can't be restored now. Cancel keeps them for later.", d.shown));
-                (format!("Unsaved edits to {} from {at}", d.shown), &["Discard draft"])
+                lines.push(format!("{shown} could not be read ({why}), so they can't be restored now. Cancel keeps them for later."));
+                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
         };
         let Some(choice) = widgets::confirm_choice(ctx, &title, &lines, actions) else { return out };
@@ -544,7 +548,7 @@ impl AccountsScreen {
                 for k in bad {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
-                self.drafts.adopt(&ask.stored, new.session.revision());
+                self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
                 if let Some(note) = self.replace(ws, new, &mut out) {
                     self.error = Some(note);
                 }

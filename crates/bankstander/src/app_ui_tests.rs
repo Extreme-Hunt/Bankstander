@@ -1064,3 +1064,6 @@ fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
 
 #[path = "app_accounts_home_tests.rs"]
 mod accounts_home_tests;
+
+#[path = "app_wording_tests.rs"]
+mod wording_tests;

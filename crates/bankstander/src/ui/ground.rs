@@ -85,7 +85,7 @@ impl GroundView {
         let prefs = match session.prefs() {
             Parsed::Ok(p) => p,
             Parsed::Locked(r) => {
-                let text = format!("{name} is not understood, so its hidden ground items can't be shown ({r}). Pull and push still copy it.");
+                let text = format!("{name} is not understood, so its hidden ground items can't be shown ({r}). Copy settings still copies it as it is.");
                 return widgets::note(ui, RichText::new(text).color(theme::DANGER));
             }
             Parsed::Missing => return widgets::note(ui, RichText::new(format!("{name} is missing.")).color(theme::MUTED)),

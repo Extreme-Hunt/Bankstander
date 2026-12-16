@@ -202,7 +202,7 @@ pub(crate) mod tests {
                 format!("backed up preferences2.dat -> osrs_backups/{key}/preferences2_20261203_100000Z.dat"),
                 format!("osrs_backups/{key}/entryswaps_20261201_120000.dat -> current/{key}/entryswaps.dat"),
                 format!("osrs_backups/{key}/preferences2_20261201_120000.dat -> current/{key}/preferences2.dat"),
-                format!("{key}: restored entryswaps.dat, preferences2.dat from 2026-12-01 12:00:00 to current/{key}/. Push to put them in the game."),
+                format!("{key}: restored entryswaps.dat, preferences2.dat from 2026-12-01 12:00:00 to current/{key}/. They are not in the game yet."),
             ]
         );
         let last = rep.lines.last().unwrap();

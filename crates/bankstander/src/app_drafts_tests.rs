@@ -2,16 +2,16 @@
 //! unsaved and on close, removed by Save and Discard, and offered back at the next start.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, dirty_main_copy, open_copy_folder, phone_on, press_last};
+use super::accounts_tests::{accounts_fs, dirty_main_copy, dirty_main_game, open_game, phone_on, press_last};
 use super::*;
 use crate::drafts::Draft;
 use osrs_formats::Prefs;
 use osrs_sync::SaveTarget;
 use std::sync::Arc;
 
-/// The draft file of the main copy's session (the one the tests edit).
+/// The draft file of the main account's session (the one the tests edit).
 fn draft_file(h: &AppHarness) -> PathBuf {
-    file_of(h, &main_copy_source(&Layout::android_default()))
+    file_of(h, &main_source())
 }
 
 fn file_of(h: &AppHarness, source: &SaveTarget) -> PathBuf {
@@ -27,8 +27,13 @@ fn close(h: &mut AppHarness) {
     eframe::App::on_exit(h.state_mut().as_mut().unwrap());
 }
 
-fn main_copy_source(l: &Layout) -> SaveTarget {
-    SaveTarget::current(l, &AccountId::fixture(Place::U0))
+fn main() -> AccountId {
+    AccountId::fixture(Place::U0)
+}
+
+/// The main account's game files: the session the tests edit.
+fn main_source() -> SaveTarget {
+    SaveTarget::Game(main())
 }
 
 fn hides_unsaved(s: &crate::session::Session) -> bool {
@@ -41,11 +46,11 @@ fn close_writes_the_draft_of_unsaved_edits_only() {
     let mut h = phone_on("draft-close-clean", fs, l);
     close(&mut h);
     assert!(draft(&h).is_none(), "nothing unsaved: no draft");
-    let (mut h, _fs, l) = dirty_main_copy("draft-close");
+    let (mut h, _fs, _l) = dirty_main_game("draft-close");
     close(&mut h);
     let d = draft(&h).expect("a draft");
-    assert_eq!(d.source, main_copy_source(&l));
-    assert_eq!(d.shown, "Test Main · Personal's copy");
+    assert_eq!(d.source, main_source());
+    assert_eq!(d.shown, "Test Main · Personal", "named by its account only");
     assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![FileKind::Preferences2]);
     assert!(Prefs::parse(&d.files[0].bytes).unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"));
 }
@@ -54,7 +59,7 @@ fn close_writes_the_draft_of_unsaved_edits_only() {
 /// frame clock (0.1 s a step), and again for newer edits no sooner than 30 s after.
 #[test]
 fn unsaved_edits_are_drafted_at_most_every_30_s() {
-    let (mut h, _fs, _l) = dirty_main_copy("draft-periodic");
+    let (mut h, _fs, _l) = dirty_main_game("draft-periodic");
     let mut steps = 0;
     crate::test_support::wait_until("the draft is written", || {
         h.run_steps(1);
@@ -75,7 +80,7 @@ fn unsaved_edits_are_drafted_at_most_every_30_s() {
 
 #[test]
 fn save_removes_the_draft() {
-    let (mut h, _fs, _l) = dirty_main_copy("draft-save");
+    let (mut h, _fs, _l) = dirty_main_game("draft-save");
     close(&mut h);
     assert!(draft(&h).is_some());
     press_button(&mut h, "Save");
@@ -88,7 +93,7 @@ fn save_removes_the_draft() {
 
 #[test]
 fn discard_removes_the_draft() {
-    let (mut h, _fs, _l) = dirty_main_copy("draft-discard");
+    let (mut h, _fs, _l) = dirty_main_game("draft-discard");
     close(&mut h);
     assert!(draft(&h).is_some());
     discard_changes(&mut h);
@@ -96,8 +101,9 @@ fn discard_removes_the_draft() {
     assert!(draft(&h).is_none());
 }
 
-/// A dirty main copy closed with its draft written, then a new start (another
-/// harness) on the same files with that draft, waiting at the start-up question.
+/// The main account's game files open with an unsaved edit, closed with their draft
+/// written, then a new start (another harness) on the same files with that draft, waiting
+/// at the start-up question.
 fn restart_with_draft(tag: &str, before_start: impl FnOnce(&MemFs, &Layout)) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
     restart_with_draft_of(tag, |_| {}, before_start)
 }
@@ -114,18 +120,36 @@ fn restart_with_draft_last(
     before_start: impl FnOnce(&MemFs, &Layout),
     last: Option<AccountId>,
 ) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
-    let (mut h, fs, l) = dirty_main_copy(&format!("{tag}-before"));
+    restart_from(tag, dirty_main_game, edit, before_start, last, None)
+}
+
+/// The session `dirty` opens with an unsaved edit (and `edit` made to it), closed with its
+/// draft written (named `shown` instead, as an older version wrote it, when given), then a
+/// new start (another harness) on the same files with that draft and `last` as the account
+/// opened live last time, waiting at the start-up question.
+fn restart_from(
+    tag: &str,
+    dirty: fn(&str) -> (AppHarness, Arc<MemFs>, Layout),
+    edit: impl FnOnce(&mut Workspace),
+    before_start: impl FnOnce(&MemFs, &Layout),
+    last: Option<AccountId>,
+    shown: Option<&str>,
+) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
+    let (mut h, fs, l) = dirty(&format!("{tag}-before"));
     edit(h.state_mut().as_mut().unwrap().ws.as_mut().unwrap());
     h.run_steps(1);
     close(&mut h);
-    let bytes = std::fs::read(draft_file(&h)).unwrap();
-    let d = Draft::parse(&bytes).unwrap();
+    let source = app(&h).ws.as_ref().unwrap().session.source.clone();
+    let mut d = Draft::parse(&std::fs::read(file_of(&h, &source)).unwrap()).unwrap();
+    if let Some(s) = shown {
+        d.shown = s.into();
+    }
     drop(h);
     before_start(&fs, &l);
     let mut h = harness(tag, vec2(412.0, 915.0));
-    let file = draft_file(&h);
+    let file = file_of(&h, &source);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, bytes).unwrap();
+    std::fs::write(&file, d.to_bytes().unwrap()).unwrap();
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
@@ -138,19 +162,19 @@ fn restart_with_draft_last(
 }
 
 fn question(d: &Draft) -> String {
-    format!("Restore unsaved edits to Test Main · Personal's copy from {}?", d.at.format("%Y-%m-%d %H:%M"))
+    format!("Restore unsaved edits to Test Main · Personal from {}?", d.at.format("%Y-%m-%d %H:%M"))
 }
 
 #[test]
 fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
-    let (mut h, _fs, l, d) = restart_with_draft("draft-restore", |_, _| {});
+    let (mut h, _fs, _l, d) = restart_with_draft("draft-restore", |_, _| {});
     assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_none(), "the files are as the draft found them");
     assert!(app(&h).ws.is_none(), "nothing opened before the answer");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("opened").session;
-    assert_eq!(s.source, main_copy_source(&l));
+    assert_eq!(s.source, main_source());
     assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
     assert!(hides_unsaved(s));
     assert!(h.query_by_label("● 1 change").is_some(), "the count shows");
@@ -164,10 +188,10 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
 #[test]
 fn start_up_says_when_the_source_changed_since() {
     let (mut h, fs, l, d) = restart_with_draft("draft-changed", |fs, l| {
-        let p = l.current_path(&AccountId::fixture(Place::U0), FileKind::Preferences2);
-        let mut prefs = Prefs::parse(&fs.get(&p.to_string_lossy().replace('\\', "/")).unwrap()).unwrap();
+        let p = game_file(l, FileKind::Preferences2);
+        let mut prefs = Prefs::parse(&fs.get(&p).unwrap()).unwrap();
         prefs.hidden_ground_items_mut().push("Newer on disk".into());
-        fs.put(&p.to_string_lossy().replace('\\', "/"), &prefs.to_bytes().unwrap());
+        fs.put(&p, &prefs.to_bytes().unwrap());
     });
     assert!(h.query_by_label(&question(&d)).is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_some(), "the note");
@@ -201,15 +225,10 @@ fn cancel_keeps_the_draft() {
 
 #[test]
 fn a_gone_source_offers_only_discard_draft() {
-    let (mut h, _fs, _l, d) = restart_with_draft("draft-gone", |fs, l| {
-        let dir = l.current_copies(&AccountId::fixture(Place::U0)).to_string_lossy().replace('\\', "/");
-        for k in FileKind::ALL {
-            fs.remove(&format!("{dir}/{}", k.file_name()));
-        }
-    });
-    let title = format!("Unsaved edits to Test Main · Personal's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let (mut h, _fs, _l, d) = restart_with_draft("draft-gone", remove_main_game);
+    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some(), "said so");
-    assert!(h.query_by_label("Test Main · Personal's copy is no longer there, so they can't be restored.").is_some());
+    assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
@@ -234,8 +253,16 @@ fn a_damaged_draft_is_ignored_at_start() {
     assert!(h.query_all_by_label("Open Test Main · Personal").next().is_some(), "started as usual");
 }
 
-fn copy_file(l: &Layout, k: FileKind) -> String {
-    l.current_path(&AccountId::fixture(Place::U0), k).to_string_lossy().replace('\\', "/")
+/// The main account's game file `k`, as the in-memory folders name it.
+fn game_file(l: &Layout, k: FileKind) -> String {
+    main().base(l).unwrap().join(k.file_name()).to_string_lossy().replace('\\', "/")
+}
+
+/// Removes every file of the main account's game folder.
+fn remove_main_game(fs: &MemFs, l: &Layout) {
+    for k in FileKind::ALL {
+        fs.remove(&game_file(l, k));
+    }
 }
 
 /// A drafted file the game's files now hold in a form the editor doesn't understand is
@@ -244,7 +271,7 @@ fn copy_file(l: &Layout, k: FileKind) -> String {
 fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     const UNKNOWN: &[u8] = b"\x06\x00\x00rest of an unknown file";
     let swap = |w: &mut Workspace| w.session.swaps_mut().unwrap().upsert(osrs_formats::SwapLine::from_csv("Zz drafted,Drop"));
-    let (mut h, fs, l, d) = restart_with_draft_of("draft-locked", swap, |fs, l| fs.put(&copy_file(l, FileKind::Preferences2), UNKNOWN));
+    let (mut h, fs, l, d) = restart_with_draft_of("draft-locked", swap, |fs, l| fs.put(&game_file(l, FileKind::Preferences2), UNKNOWN));
     assert_eq!(d.files.len(), 2);
     assert!(h.query_by_label(&question(&d)).is_some());
     assert!(h.query_by_label_contains("preferences2.dat is not restored: it can't be edited now (").is_some(), "named before the choice");
@@ -255,7 +282,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     assert!(s.locked_reason(FileKind::Preferences2).is_some(), "still locked");
     press_button(&mut h, "Save");
     wait_idle(&mut h);
-    assert_eq!(fs.get(&copy_file(&l, FileKind::Preferences2)).unwrap(), UNKNOWN, "never written");
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), UNKNOWN, "never written");
     let lines = app(&h).sync.run_lines_for_test(0);
     assert!(lines.iter().any(|x| x.starts_with("Left as is (not understood): preferences2.dat")), "{lines:?}");
     assert!(lines.iter().any(|x| x.starts_with("edited entryswaps.dat -> current/")), "{lines:?}");
@@ -265,8 +292,8 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
 /// again; with nothing left to restore, only "Discard draft" is offered.
 #[test]
 fn a_file_gone_since_is_not_restored() {
-    let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&copy_file(l, FileKind::Preferences2)));
-    let title = format!("Unsaved edits to Test Main · Personal's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&game_file(l, FileKind::Preferences2)));
+    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_NOTHING).is_some());
@@ -278,15 +305,15 @@ fn a_file_gone_since_is_not_restored() {
 #[test]
 fn discard_and_open_removes_the_draft_only_once_replaced() {
     for fail in [true, false] {
-        let (mut h, fs, l) = dirty_main_copy(&format!("draft-reopen-{fail}"));
+        let (mut h, fs, l) = dirty_main_game(&format!("draft-reopen-{fail}"));
         close(&mut h);
         if fail {
-            fs.fail_reads_under(&l.current_copies(&AccountId::fixture(Place::U0)).to_string_lossy().replace('\\', "/"));
+            fs.fail_reads_under(&main().base(&l).unwrap().to_string_lossy().replace('\\', "/"));
         }
-        // The same source asked for again (as a draft or Open folder… can).
+        // The same source asked for again (as a draft or its card can).
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.sync.request_open(&ctx, &a.ws, SaveTarget::current(&l, &AccountId::fixture(Place::U0)), l.clone());
+        a.sync.request_open(&ctx, &a.ws, main_source(), l.clone());
         h.run_steps(2);
         press_last(&mut h, "Discard and open");
         wait_idle(&mut h);
@@ -296,8 +323,8 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
     }
 }
 
-/// A draft of the u0 game folder from an earlier day, written to the app's drafts
-/// folder as `name` (its own file name unless given).
+/// A draft of the main account's game files from an earlier day, as an older version
+/// named it, written to the app's drafts folder as `name` (its own file name unless given).
 fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
     let l = Layout::android_default();
     let source = SaveTarget::Game(AccountId::fixture(Place::U0));
@@ -327,27 +354,29 @@ fn restart(h: &mut AppHarness) {
 /// kept one; the next start asks about the older one, then the newer.
 #[test]
 fn cancel_keeps_the_draft_when_another_source_is_edited() {
-    let (mut h, _fs, _l) = dirty_main_copy("draft-two-sources");
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("draft-two-sources", fs, l);
     let a = put_game_draft(&h, None);
     let a_file = file_of(&h, &a.source);
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "A is asked about");
+    assert!(h.query_by_label_contains("Test Main · Personal from").is_some(), "A is asked about");
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
-    open_copy_folder(&mut h, &Layout::android_default(), &AccountId::fixture(Place::U0));
+    open_game(&mut h, "Test Alt · Work");
     h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
     h.run_steps(2);
     close(&mut h);
+    let b_file = file_of(&h, &SaveTarget::Game(AccountId::fixture(Place::U10)));
     assert!(a_file.exists(), "A's draft is still there");
-    assert!(draft_file(&h).exists(), "B's draft is written beside it");
+    assert!(b_file.exists(), "B's draft is written beside it");
     // The next start: A (older) first, then B.
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "A first");
+    assert!(h.query_by_label_contains("Test Main · Personal from").is_some(), "A first");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
     assert!(!a_file.exists(), "A's draft is gone");
-    assert!(draft_file(&h).exists(), "B's is kept");
-    assert!(h.query_by_label_contains("Test Main · Personal's copy").is_some(), "then B");
+    assert!(b_file.exists(), "B's is kept");
+    assert!(h.query_by_label_contains("Test Alt · Work from").is_some(), "then B");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     assert!(hides_unsaved(&app(&h).ws.as_ref().unwrap().session));
@@ -361,7 +390,7 @@ fn legacy_draft_bin_is_offered_and_then_removed() {
     let d = put_game_draft(&h, Some("draft.bin"));
     let legacy = file_of(&h, &d.source).with_file_name("draft.bin");
     restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · Personal's game folder").is_some(), "offered");
+    assert!(h.query_by_label_contains("Test Main · Personal from").is_some(), "offered");
     press_label(&mut h, "Discard draft");
     wait_idle(&mut h);
     assert!(!legacy.exists(), "removed once answered");
@@ -406,12 +435,65 @@ fn an_older_legacy_draft_is_not_restorable_beside_a_newer_one() {
 #[test]
 fn restored_draft_wins_over_last_account() {
     let alt = AccountId::fixture(Place::U10);
-    let (mut h, _fs, l, d) = restart_with_draft_last("draft-wins", |_| {}, |_, _| {}, Some(alt));
+    let (mut h, _fs, _l, d) = restart_with_draft_last("draft-wins", |_| {}, |_, _| {}, Some(alt));
     assert!(h.query_by_label(&question(&d)).is_some(), "asked first");
     assert!(app(&h).ws.is_none(), "nothing opened before the answer");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("the draft's source").session;
-    assert_eq!(s.source, main_copy_source(&l), "the draft's source, not the last account");
+    assert_eq!(s.source, main_source(), "the draft's source, not the last account");
     assert!(hides_unsaved(s), "with the draft's edits");
+}
+
+/// The start-up question names the draft's account only, also for a draft an older
+/// version named "… game folder", and before the accounts are read.
+#[test]
+fn draft_question_names_the_account() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("draft-names-account", fs, l);
+    put_game_draft(&h, None);
+    restart(&mut h);
+    assert!(h.query_by_label("Restore unsaved edits to Test Main · Personal from 2026-12-09 18:52?").is_some(), "named by its account");
+    assert!(h.query_by_label_contains("game folder").is_none());
+    press_label(&mut h, "Cancel");
+    wait_idle(&mut h);
+    // A new start, the accounts not read yet.
+    let (h, _fs, _l, d) = restart_from("draft-names-account-new", dirty_main_game, |_| {}, |_, _| {}, None, Some("Test Main · Personal's game folder"));
+    assert!(h.query_by_label(&question(&d)).is_some(), "named by its account");
+    assert!(h.query_by_label_contains("game folder").is_none());
+}
+
+/// A draft of an account's old copy in `current/` (as an older version wrote it) is
+/// restored into that account's game; its draft goes with the Save.
+#[test]
+fn old_copy_draft_restores_into_the_game() {
+    let (mut h, fs, l, d) = restart_from("draft-old-copy", dirty_main_copy, |_| {}, |_, _| {}, None, Some("Test Main · Personal's copy"));
+    assert!(d.source.is_current_of(&l, &main()), "a draft of the old copy");
+    assert!(h.query_by_label(&question(&d)).is_some(), "asked about the account");
+    assert!(h.query_by_label_contains("copy").is_none(), "not about a copy");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert_eq!(s.source, main_source(), "the account's game");
+    assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
+    assert!(hides_unsaved(s));
+    assert!(!file_of(&h, &d.source).exists(), "the old copy's draft is gone");
+    assert!(draft_file(&h).exists(), "kept as the game's draft until Save or Discard");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(Prefs::parse(&fs.get(&game_file(&l, FileKind::Preferences2)).unwrap()).unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"), "saved into the game");
+    assert!(!draft_file(&h).exists(), "the draft is gone");
+}
+
+/// A draft of an old copy whose account is gone from the game offers only discard.
+#[test]
+fn old_copy_draft_of_a_gone_account_offers_only_discard() {
+    let (mut h, _fs, _l, d) = restart_from("draft-old-copy-gone", dirty_main_copy, |_| {}, remove_main_game, None, Some("Test Main · Personal's copy"));
+    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
+    assert!(h.query_by_label(&title).is_some(), "said so");
+    assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
+    assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");
+    press_label(&mut h, "Discard draft");
+    wait_idle(&mut h);
+    assert!(!file_of(&h, &d.source).exists());
 }

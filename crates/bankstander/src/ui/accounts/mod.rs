@@ -234,6 +234,15 @@ impl Accounts {
     }
 }
 
+/// A game file in words, as a card's "Missing …" line names it.
+fn file_words(k: FileKind) -> &'static str {
+    match k {
+        FileKind::EntrySwaps => "swaps file",
+        FileKind::EntrySwapsAlt => "shift-click swaps file",
+        FileKind::Preferences2 => "settings file",
+    }
+}
+
 /// Where an account is, in plain words: the phone's two profiles are "Personal" (u0) and
 /// "Work" (u10).
 pub(crate) fn place_label(p: Place) -> &'static str {
@@ -261,7 +270,7 @@ const NOT_RELOADED_RUN: &str =
 /// After a save, when the session was edited while it ran (on another screen).
 const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
 /// Over the Backups list of an account with no game folder.
-const NO_GAME_FOLDER: &str = "There's no game folder for this account, so these can't be restored.";
+const NO_GAME_FOLDER: &str = "This account is not in the game on this device, so these can't be restored.";
 /// In the confirms of a restore and of a copy.
 const BACKS_UP: &str = "The game's current files are backed up first.";
 
@@ -273,7 +282,7 @@ const DELETE_BACKUPS: &str = "Its backups in osrs_backups/ are deleted too, so n
 const DELETE_UNLISTED: &str = "It is taken off Removed accounts.";
 const FORCE_BUTTON: &str = "Force close game";
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
-const FORCE_WARNING: &str = "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
+const FORCE_WARNING: &str = "This stops the game on every profile (Personal and Work), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet.";
 const DELETE_TICK: &str = "I understand this can't be undone";
 const REMOVE_HIDDEN: &str = "It's hidden here and skipped when copying settings.";
 const REMOVE_BACK: &str = "Bring it back under Removed accounts.";
@@ -820,15 +829,14 @@ impl AccountsScreen {
         l
     }
 
-    /// "Test Main · Personal" (its game files), "Test Main · Personal copy" (its old copy in
-    /// `current/`, as a draft may still name it), or a folder's path (relative to the sync
-    /// folder when `rel`).
+    /// The account only, "Test Main · Personal" (its game files, or its old copy in
+    /// `current/`), or a folder's path (relative to the sync folder when `rel`).
     fn describe(&self, t: &SaveTarget, l: &Layout, rel: bool) -> String {
         match t {
             SaveTarget::Game(a) => self.accounts.label(a),
             SaveTarget::Folder { dir, .. } => {
                 match self.accounts.all().iter().find(|a| t.is_current_of(l, a)) {
-                    Some(a) => format!("{} copy", self.accounts.label(a)),
+                    Some(a) => self.accounts.label(a),
                     None => describe_folder(dir, rel.then_some(l.sync_dir.as_path())),
                 }
             }
@@ -1092,7 +1100,7 @@ impl AccountsScreen {
                 let stored = Box::new(stored);
                 self.start(ctx, "Checking the unsaved edits…", move |fs| {
                     let d = &stored.draft;
-                    let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.source.clone()), layout: d.layout.clone() });
+                    let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.restore_target()), layout: d.layout.clone() });
                     Job::DraftChecked { stored, ws }
                 });
             }
@@ -1115,17 +1123,23 @@ impl AccountsScreen {
         }
     }
 
-    /// How a draft of `w` names its source: "<name>'s game folder", "<name>'s copy", or
-    /// the folder's path.
+    /// How a draft of `w` names its source: its account ("Test Main · Personal"), or the
+    /// folder's path.
     pub fn draft_title(&self, w: &Workspace) -> String {
-        let t = &w.session.source;
-        match t {
-            SaveTarget::Game(a) => format!("{}'s game folder", self.accounts.label(a)),
-            SaveTarget::Folder { dir, .. } => match self.accounts.all().iter().find(|a| t.is_current_of(&w.layout, a)) {
-                Some(a) => format!("{}'s copy", self.accounts.label(a)),
-                None => dir.display().to_string(),
-            },
+        self.describe(&w.session.source, &w.layout, false)
+    }
+
+    /// How the start-up question names a draft's source: its account, as the accounts
+    /// read name it, or (before they are read) by the name the draft was written with;
+    /// else the folder's path. An older version's "… game folder" or "… copy" is not
+    /// repeated.
+    pub(crate) fn draft_name(&self, d: &drafts::Draft) -> String {
+        let Some(a) = d.account() else { return d.shown.clone() };
+        if self.accounts.labels.contains_key(&a) {
+            return self.accounts.label(&a);
         }
+        let short = d.shown.split_once(" · ").map_or_else(|| self.accounts.short(&a), |(name, _)| name.to_string());
+        format!("{short} · {}", place_label(a.place))
     }
 
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
@@ -2254,7 +2268,7 @@ impl AccountsScreen {
     /// checked, or missing ones.
     fn card_status(&self, a: &AccountId, open: bool, found: bool) -> Option<(String, egui::Color32)> {
         if !found {
-            let text = if self.accounts.backups_only(a) { "Backups only" } else { "No game folder here" };
+            let text = if self.accounts.backups_only(a) { "Backups only" } else { "Not found in the game on this device" };
             return Some((text.into(), theme::MUTED));
         }
         if open && self.game_running {
@@ -2264,7 +2278,7 @@ impl AccountsScreen {
         if rows.iter().any(|r| r.info.is_err()) {
             return Some(("Files unreadable".into(), FAIL));
         }
-        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| r.kind.file_name()).collect();
+        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| file_words(r.kind)).collect();
         (!missing.is_empty()).then(|| (format!("Missing {}", missing.join(", ")), theme::MUTED))
     }
 
@@ -2308,7 +2322,7 @@ impl AccountsScreen {
         let picked = self.picked_for_test.take();
         #[cfg(not(test))]
         let picked = rfd::FileDialog::new()
-            .set_title("Choose the bankstander folder (the one holding current/)")
+            .set_title("Choose the bankstander folder")
             .pick_folder();
         if let Some(d) = picked {
             // current/ or osrs_backups/ picked: the folder holding them is the sync folder.
@@ -2321,7 +2335,7 @@ impl AccountsScreen {
 
     #[cfg(not(target_os = "android"))]
     fn open_folder_dialog(&mut self, ctx: &egui::Context, ws: &Option<Workspace>) {
-        let Some(dir) = rfd::FileDialog::new().set_title("Open a current/ folder or a game folder").pick_folder() else {
+        let Some(dir) = rfd::FileDialog::new().set_title("Open a folder of game files").pick_folder() else {
             return;
         };
         self.open_folder(ctx, ws, &dir);

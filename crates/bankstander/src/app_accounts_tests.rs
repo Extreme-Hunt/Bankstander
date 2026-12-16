@@ -364,7 +364,7 @@ fn names_load_in_background_and_refresh() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Open … 5555 · Personal").is_some());
     assert!(!shown(&h, NONE));
-    assert!(shown(&h, "Missing entryswapsalt.dat"), "its card says what is missing");
+    assert!(shown(&h, "Missing shift-click swaps file"), "its card says what is missing");
     // The name is cached: a status read (as after a save or push) doesn't read it again.
     fs.put(&game_file(&l, &main, FileKind::Preferences2), &prefs_named("Test Main"));
     let ctx = h.ctx.clone();
@@ -396,7 +396,7 @@ pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
 
 /// Opens the main account's game folder and hides one more ground item in it without
 /// saving.
-fn dirty_main_game(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
+pub(super) fn dirty_main_game(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     let (fs, l) = accounts_fs();
     let mut h = phone_on(tag, fs.clone(), l.clone());
     open_game(&mut h, "Test Main · Personal");
@@ -948,7 +948,7 @@ fn force_close_needs_confirm() {
     press_label(&mut h, FORCE);
     h.run_steps(2);
     assert!(shown(&h, FORCE_TITLE));
-    assert!(shown(&h, "This stops the game on every profile (u0 and u10), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet."));
+    assert!(shown(&h, "This stops the game on every profile (Personal and Work), like Force stop in Android's app info. If you are still logged in, the game may lose settings it hasn't saved yet."));
     // Cancel, or Enter (the default is Cancel), stops nothing.
     press_last(&mut h, "Cancel");
     h.run_steps(3);
@@ -1070,7 +1070,7 @@ fn copy_only_account_has_delete() {
     // Listed, but its card can't be opened: no game folder here.
     assert!(h.query_by_label("More for Test Alt · Personal").is_some());
     assert!(h.query_by_label("Open Test Alt · Personal").is_none(), "no game folder");
-    assert!(shown(&h, "No game folder here"));
+    assert!(shown(&h, "Not found in the game on this device"));
     // Its copy is open, with no unsaved changes: closed once the delete is done.
     open_copy_folder(&mut h, &l, &x);
     assert!(source(&h).is_current_of(&l, &x));
@@ -1143,7 +1143,7 @@ fn other_side_copy_only_says_game_folder_untouched() {
     let mut h = phone_on("acct-delete-other-side", fs.clone(), l.clone());
     ask_delete(&mut h, "Test Main · PC");
     assert!(shown(&h, "Delete Test Main · PC permanently"));
-    assert!(shown(&h, "Its game folder on the PC is not touched."));
+    assert!(shown(&h, "Its files in the game on the PC are not touched."));
     assert!(shown(&h, UNDONE));
     press_role(&mut h, Role::CheckBox, TICK);
     press_last(&mut h, "Delete for good");
@@ -1341,7 +1341,7 @@ fn backups_only_account_listed() {
     press_button(&mut h, "Backups…");
     wait_idle(&mut h);
     h.run_steps(2);
-    assert!(shown(&h, "There's no game folder for this account, so these can't be restored."));
+    assert!(shown(&h, "This account is not in the game on this device, so these can't be restored."));
     assert!(!shown(&h, "Tap a time to put those files back into the game."));
     let row = h.get_by_role_and_label(Role::Button, "Restore from 2026-12-05 10:00:00");
     assert!(row.accesskit_node().is_disabled(), "the time is not a button to press");
@@ -1389,7 +1389,7 @@ fn stopped_restore_line_names_the_account() {
     let text = crate::ui::accounts::line_text(&line, Path::new("/s"), &|_| "Test Main · Personal".to_string());
     assert_eq!(
         text,
-        format!("Test Main · Personal: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/{MAIN_KEY}/ (entryswaps_20261207_185204.dat). Don't push until this is fixed.")
+        format!("Test Main · Personal: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/{MAIN_KEY}/ (entryswaps_20261207_185204.dat). Try the restore again once this is fixed.")
     );
 }
 
@@ -1774,7 +1774,7 @@ fn session_clean(h: &AppHarness) -> bool {
 }
 
 const EDITED_WHILE_SAVING: &str =
-    "Test Main · Personal copy: edits made while saving are kept and not saved yet; Save again to write them.";
+    "Test Main · Personal: edits made while saving are kept and not saved yet; Save again to write them.";
 
 /// A save finishing while the user edits on another screen keeps those edits (and is
 /// taken in there, so Back works again at once); Results says to save again.
@@ -1817,7 +1817,7 @@ fn open_keeps_edits_made_meanwhile() {
     assert!(source(&h).is_current_of(&l, &main), "still the copy");
     assert!(hides(&h, "Meanwhile"), "its edit is kept");
     assert_eq!(results(&mut h)[0], "Open Test Main · Personal");
-    let refused = "Refused: Test Main · Personal copy was edited meanwhile; its edits are kept. Save or Discard them, then try again";
+    let refused = "Refused: Test Main · Personal was edited meanwhile; its edits are kept. Save or Discard them, then try again";
     assert!(shown(&h, refused));
 }
 
@@ -1850,7 +1850,7 @@ fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
     changed_in_game(&fs, &l);
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
-    let note = "Test Main · Personal copy: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+    let note = "Test Main · Personal: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
     assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
     discard_changes(&mut h);
     wait_idle(&mut h);
@@ -1884,8 +1884,8 @@ fn discard_keeps_the_session_when_nothing_can_be_read_again() {
     wait_idle(&mut h);
     assert!(!hides(&h, "Unsaved test"), "the edits are gone");
     assert!(session_clean(&h));
-    assert_eq!(results(&mut h)[0], "Discard changes to Test Main · Personal copy");
-    let note = "Test Main · Personal copy: its files could not be read again, so what is open is kept";
+    assert_eq!(results(&mut h)[0], "Discard changes to Test Main · Personal");
+    let note = "Test Main · Personal: its files could not be read again, so what is open is kept";
     assert!(newest_run(&h)[0].starts_with(note), "{:?}", newest_run(&h));
 }
 

@@ -36,7 +36,7 @@ pub fn state_of(s: &Session) -> Result<BankState, String> {
     let name = FileKind::Preferences2.file_name();
     match s.prefs() {
         Parsed::Ok(p) => BankState::from_prefs(p).map_err(|e| format!("reading tags from {name}: {e}")),
-        Parsed::Locked(r) => Err(format!("{name} is not understood, so its tags can't be shown ({r}). Pull and push still copy it.")),
+        Parsed::Locked(r) => Err(format!("{name} is not understood, so its tags can't be shown ({r}). Copy settings still copies it as it is.")),
         Parsed::Missing => Err(format!("{name} is missing.")),
     }
 }
