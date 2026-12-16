@@ -471,7 +471,8 @@ impl BankView {
                 op = self.inspector_ui(ui, session, items, st);
             });
         } else {
-            self.add_bar(ui, room, items, st);
+            let read_only = session.read_only(FileKind::Preferences2).is_some();
+            self.add_bar(ui, room, items, st, read_only);
             if self.side != Side::None {
                 // Beside the grid when it leaves the grid touch-sized cells, else below it.
                 let panel = if room.size.bank_side_beside() {
@@ -531,7 +532,8 @@ impl BankView {
 
     /// The action bar below Expanded: "+ Add items" opens the add dialog (the native one
     /// on Android).
-    fn add_bar(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState) {
+    /// Off while preferences2.dat is `read_only`.
+    fn add_bar(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState, read_only: bool) {
         let on_top = room.top_slot.is_some();
         widgets::action_bar(ui, room, "bank-actions", |ui| {
             ui.vertical(|ui| {
@@ -539,7 +541,7 @@ impl BankView {
                 if !on_top && self.items_note && items_missing(ui, items) {
                     ui.add_space(theme::SPACE_XS);
                 }
-                if ui.add_enabled(st.open_tag().is_some(), |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items")).clicked() {
+                if ui.add_enabled(st.open_tag().is_some() && !read_only, |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items")).clicked() {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {

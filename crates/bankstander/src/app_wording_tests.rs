@@ -164,3 +164,29 @@ fn visible_text_has_no_old_words() {
     plain_screens(&mut d, "desktop", &mut out);
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
+
+/// A settings file in a version the editor doesn't know: the question, then (Not now) the
+/// read-only strip on Bank and Ground items, plain and without the old words. The account
+/// keeps its name.
+#[test]
+fn version_question_and_read_only_strip_have_no_old_words() {
+    let mut out = Vec::new();
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    let mut v6 = super::accounts_tests::prefs_named("Test Main");
+    v6[0] = 6;
+    fs.put(&format!("{}/preferences2.dat", main.base(&l).unwrap().to_string_lossy().replace('\\', "/")), &v6);
+    let mut h = phone_on("wording-versions", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    assert!(h.query_by_label("This preferences2.dat is version 6; Bankstander knows version 5.").is_some(), "asked");
+    assert!(h.query_by_label("A backup is made before every save.").is_some());
+    old_words(&h, "version question", &mut out);
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    for (screen, name) in [(Screen::Bank, "bank (read only)"), (Screen::Ground, "ground (read only)")] {
+        show(&mut h, screen);
+        assert!(h.query_by_label("Read only: preferences2.dat is version 6; Bankstander knows version 5.").is_some(), "{name}: said so");
+        old_words(&h, name, &mut out);
+    }
+    assert!(out.is_empty(), "{}", out.join("\n"));
+}

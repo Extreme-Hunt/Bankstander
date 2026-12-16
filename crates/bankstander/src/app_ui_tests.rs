@@ -1328,5 +1328,8 @@ mod accounts_home_tests;
 #[path = "app_wording_tests.rs"]
 mod wording_tests;
 
+#[path = "app_versions_tests.rs"]
+mod versions_tests;
+
 #[path = "app_visual_tests.rs"]
 mod visual_tests;

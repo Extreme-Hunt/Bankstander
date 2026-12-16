@@ -1217,7 +1217,7 @@ fn unknown_item_has_no_swap_data() {
 #[test]
 fn locked_entryswaps_keeps_tags_editable() {
     let dir = scratch_current("bank-locked-swaps");
-    std::fs::write(dir.join("entryswaps.dat"), b"9\nnot a swap file\n").unwrap();
+    std::fs::write(dir.join("entryswaps.dat"), b"9\r\nnot a swap file\r\n").unwrap();
     let mut h = Harness::builder().with_size(vec2(1000.0, 720.0)).with_step_dt(0.1).build_ui_state(
         |ui: &mut egui::Ui, app: &mut Option<App>| {
             if let Some(a) = app {

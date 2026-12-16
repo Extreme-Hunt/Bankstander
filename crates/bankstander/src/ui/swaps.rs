@@ -238,6 +238,8 @@ pub struct SwapsView {
     /// central panel.
     lines: LineEditor,
     new_swap: NewSwap,
+    /// The file shown is read only (see `Session::read_only`): "+ New swap" is off.
+    read_only: bool,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
     /// At Expanded: the row the arrow keys move through (a line of the file).
@@ -272,6 +274,7 @@ impl Default for SwapsView {
             state: SwapsState::default(),
             lines: LineEditor::detached(egui::Id::new("swap-lines")),
             new_swap: NewSwap::default(),
+            read_only: false,
             focus_search: false,
             selected: None,
             selected_line: None,
@@ -356,6 +359,7 @@ impl SwapsView {
     pub fn ui(&mut self, ui: &mut egui::Ui, room: &Room, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
         self.lines.base = egui::Id::new(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
+        self.read_only = session.read_only(kind).is_some();
         let parsed = if self.alt { session.swaps_alt() } else { session.swaps() };
         let file = match parsed {
             Parsed::Ok(f) => f,
@@ -505,8 +509,9 @@ impl SwapsView {
             crate::ui::session_bar::job_strip(ui, room);
             return;
         }
+        let enabled = !self.read_only;
         widgets::action_bar(ui, room, "swaps-actions", |ui| {
-            if widgets::action_button(ui, "+ New swap").clicked() {
+            if ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::action_button(ui, "+ New swap")).clicked() {
                 self.new_swap.begin(self.state.category);
             }
         });
@@ -1771,9 +1776,7 @@ mod tests {
 
     #[test]
     fn locked_and_missing_files_draw_without_an_editor() {
-        let mut s = session(b"9
-not a swap file
-");
+        let mut s = session(b"9\r\nnot a swap file\r\n");
         let mut view = SwapsView::default();
         frame(&mut view, &mut s);
         assert!(s.swaps().locked().is_some());

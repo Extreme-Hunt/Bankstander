@@ -74,7 +74,8 @@ impl Controller {
                 false
             }
             Job::CopyChecked { dialog, found } => self.on_copy_checked(ws, dialog, found),
-            Job::DraftChecked { stored, ws: read } => {
+            Job::DraftChecked { stored, ws: mut read } => {
+                read.session.set_accepted(&self.accepted);
                 let found = drafts::check(&stored.draft, &read.session);
                 self.prompts.draft = Some(DraftAsk { stored, ws: read, found });
                 // The accounts are read once the question is answered.
@@ -508,7 +509,9 @@ impl Controller {
     /// same; otherwise they start afresh (`out.opened`). A reading of the open source in
     /// which every read failed is not used: the open session stays, and the returned
     /// line says so.
-    pub(super) fn replace(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<String> {
+    pub(super) fn replace(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome) -> Option<String> {
+        // The versions the user said to edit anyway hold for every session put in place.
+        new.session.set_accepted(&self.accepted);
         if let Some(w) = ws.as_ref().filter(|w| w.session.source == new.session.source && new.session.nothing_read()) {
             let why = FileKind::ALL.into_iter().find_map(|k| new.session.locked_reason(k)).unwrap_or_default();
             let name = self.describe(&w.session.source, &w.layout, true);

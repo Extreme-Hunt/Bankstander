@@ -1484,6 +1484,17 @@ pub fn danger_dialog(
     dialog_choice(ctx, id, title, &[danger_label], can_confirm, true, None, backdrop, scrolled(body)).map(|c| c == Some(0))
 }
 
+/// A question with two answers: `yes` (the main button) and `no`, in Cancel's place.
+/// Dismissed (Escape, Back) it is `no`; a tap beside it doesn't answer. `true` for `yes`.
+pub fn ask(ctx: &egui::Context, id: &str, title: &str, lines: &[String], yes: &str, no: &str) -> Option<bool> {
+    let body = scrolled(|ui| {
+        for l in lines {
+            ui.label(egui::RichText::new(l).color(theme::TEXT));
+        }
+    });
+    dialog_choice_named(ctx, id, title, &[yes], no, true, false, None, Backdrop::Keeps, body).map(|c| c == Some(0))
+}
+
 /// [`dialog`] with several actions, as [`confirm_choice`]; `can_confirm` greys them all.
 /// `body` gets the dialog's width and the most height it may use (see [`scrolled`]).
 /// With `danger`, `actions[0]` is red and Cancel is the default (see [`danger_dialog`]).
@@ -1500,6 +1511,23 @@ fn dialog_choice(
     backdrop: Backdrop,
     body: impl FnOnce(&mut Ui, f32, f32),
 ) -> Option<Option<usize>> {
+    dialog_choice_named(ctx, id, title, actions, "Cancel", can_confirm, danger, red, backdrop, body)
+}
+
+/// [`dialog_choice`] with its Cancel button called `cancel`.
+#[allow(clippy::too_many_arguments)]
+fn dialog_choice_named(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    actions: &[&str],
+    cancel: &str,
+    can_confirm: bool,
+    danger: bool,
+    red: Option<usize>,
+    backdrop: Backdrop,
+    body: impl FnOnce(&mut Ui, f32, f32),
+) -> Option<Option<usize>> {
     let mut choice = None;
     let modal = modal(ctx, Id::new(id), false, |ui, screen| {
         let width = dialog_width(screen.width());
@@ -1507,7 +1535,7 @@ fn dialog_choice(
         let title_h = dialog_title(ui, title, width);
         ui.add_space(theme::SPACE_S);
         // What the body may use: the screen less the gaps, margins, title and buttons.
-        let labels: Vec<&str> = actions.iter().copied().chain(["Cancel"]).collect();
+        let labels: Vec<&str> = actions.iter().copied().chain([cancel]).collect();
         let buttons = button_row_height(ui, &labels, width);
         let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + title_h + theme::SPACE_S + theme::SPACE_M + buttons;
         let max_h = (screen.height() - chrome).max(48.0);
@@ -1531,7 +1559,7 @@ fn dialog_choice(
                     choice = Some(Some(i));
                 }
             }
-            let cancel = if danger { primary_button(ui, "Cancel") } else { button(ui, "Cancel") };
+            let cancel = if danger { primary_button(ui, cancel) } else { button(ui, cancel) };
             if danger {
                 // Focus Cancel on the dialog's first pass (it wasn't shown the pass before).
                 let key = Id::new(id).with("cancel-focus");

@@ -104,6 +104,8 @@ impl GroundView {
         };
         let mut op = None;
         let hidden = prefs.hidden_ground_items();
+        // Read only (see `Session::read_only`): nothing to add to.
+        let enabled = session.read_only(FileKind::Preferences2).is_none();
         // In the top bar's slot there is no room for why an add was refused: it goes
         // under the search field.
         let on_top = room.top_slot.is_some();
@@ -113,7 +115,7 @@ impl GroundView {
                 if !on_top {
                     self.add_error(ui);
                 }
-                self.add_bar(ui);
+                ui.add_enabled_ui(enabled, |ui| self.add_bar(ui));
             });
         });
         let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_S as i8, bottom: 0 };

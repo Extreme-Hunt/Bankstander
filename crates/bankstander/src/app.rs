@@ -668,6 +668,22 @@ impl App {
         }
     }
 
+    /// Under the top bar of Swaps, Bank and Ground items: that a file the screen shows is
+    /// read only (in a version bankstander doesn't know), and "Edit anyway…", which asks
+    /// again.
+    fn read_only_strip(&mut self, ui: &mut egui::Ui) {
+        let kinds: &[FileKind] = match self.screen {
+            Screen::Swaps => &[FileKind::EntrySwaps, FileKind::EntrySwapsAlt],
+            Screen::Bank => &[FileKind::Preferences2, FileKind::EntrySwaps],
+            Screen::Ground => &[FileKind::Preferences2],
+            Screen::Accounts | Screen::Settings => return,
+        };
+        let Some(note) = self.ctl.read_only_note(&self.ws, kinds) else { return };
+        if session_bar::read_only_strip(ui, &note.text) {
+            self.ctl.ask_version_again(&note.ask);
+        }
+    }
+
     /// Desktop, while a close waits for a job: what it waits for.
     fn close_note(&self, ui: &mut egui::Ui) {
         #[cfg(not(target_os = "android"))]
@@ -779,6 +795,7 @@ impl App {
         self.apply(ui.ctx(), out);
         self.accounts.backups_dialog(ui.ctx(), &mut self.ctl, &self.ws);
         self.accounts.force_close_dialog(ui.ctx(), &mut self.ctl);
+        self.accounts.version_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
         // A remove or reorder made this frame offers its Undo.
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {
@@ -1075,6 +1092,7 @@ impl App {
             });
             return;
         }
+        self.read_only_strip(ui);
         match self.screen {
             Screen::Accounts => {
                 session_bar::job_strip(ui, &self.room);

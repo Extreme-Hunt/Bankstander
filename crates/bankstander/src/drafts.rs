@@ -299,6 +299,10 @@ pub(crate) enum Skip {
     Gone,
     /// The draft's bytes of it don't read as its format.
     Damaged,
+    /// The file read now is in a version bankstander doesn't know, and read only.
+    ReadOnly(String),
+    /// The draft is in one version (`draft`), the file read now in another (`now`).
+    Version { draft: String, now: String },
 }
 
 impl Skip {
@@ -309,6 +313,8 @@ impl Skip {
             Skip::Locked(why) => format!("{name} is not restored: it can't be edited now ({why})."),
             Skip::Gone => format!("{name} is not restored: the file is no longer there."),
             Skip::Damaged => format!("{name} is not restored: its draft is damaged."),
+            Skip::ReadOnly(v) => format!("{name} is not restored: it is read only (version {v})."),
+            Skip::Version { draft, now } => format!("{name} is not restored: the draft is version {draft}; the file is version {now} now."),
         }
     }
 }
@@ -350,6 +356,10 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
             Some(Skip::Locked(r.to_string()))
         } else if now.original(f.kind).is_none() && f.base.is_some() {
             Some(Skip::Gone)
+        } else if let Some(v) = now.read_only(f.kind) {
+            Some(Skip::ReadOnly(v))
+        } else if let Some((now, draft)) = now.version_clash(f.kind, &f.bytes).filter(|_| reads_cleanly(f.kind, &f.bytes)) {
+            Some(Skip::Version { draft, now })
         } else if !now.clone().apply_edits([(f.kind, f.bytes.as_slice())]).is_empty() {
             Some(Skip::Damaged)
         } else {
@@ -374,6 +384,15 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
         }
     }
     Found::Ready { changed, apply, skip, merged }
+}
+
+/// Whether `b`, a `kind` file, reads cleanly in its version (any): a draft in another
+/// version than the file's, rather than a damaged one.
+fn reads_cleanly(kind: FileKind, b: &[u8]) -> bool {
+    match kind {
+        FileKind::Preferences2 => osrs_formats::Prefs::parse_any_version(b).is_ok(),
+        FileKind::EntrySwaps | FileKind::EntrySwapsAlt => osrs_formats::SwapFile::parse_any_version(b).is_ok(),
+    }
 }
 
 /// The bytes `f`'s edits were made over, when the file as read `now` differs from them
@@ -1229,5 +1248,24 @@ pub(crate) mod tests {
         d.files = vec![file(FileKind::EntrySwaps, b"\xff\xfe not swaps", base), file(FileKind::Preferences2, PREFS, Some(hash(PREFS)))];
         let skip = vec![(FileKind::EntrySwaps, Skip::Damaged), (FileKind::Preferences2, Skip::Locked("unknown file version".into()))];
         assert_eq!(check(&d, &now), Found::Nothing(skip));
+    }
+
+    /// A draft goes only into the version it was made in, and never into a read-only
+    /// file: each is named, with the versions.
+    #[test]
+    fn check_names_another_version_and_a_read_only_file() {
+        let file = |kind, bytes: &[u8]| DraftFile { kind, bytes: bytes.to_vec(), base: Some(hash(bytes)), opened: None };
+        let v2 = b"2\nAltar,Pray-at\n";
+        let mut d = sample();
+        d.files = vec![file(FileKind::EntrySwaps, SWAPS), file(FileKind::EntrySwapsAlt, v2)];
+        // entryswaps.dat is version 2 now (read only); entryswapsalt.dat is version 1.
+        let now = session_with(&[(FileKind::EntrySwaps, v2), (FileKind::EntrySwapsAlt, SWAPS_ALT)]);
+        let skip = vec![
+            (FileKind::EntrySwaps, Skip::ReadOnly("2".into())),
+            (FileKind::EntrySwapsAlt, Skip::Version { draft: "2".into(), now: "1".into() }),
+        ];
+        assert_eq!(check(&d, &now), Found::Nothing(skip.clone()));
+        assert_eq!(skip[0].1.line(FileKind::EntrySwaps), "entryswaps.dat is not restored: it is read only (version 2).");
+        assert_eq!(skip[1].1.line(FileKind::EntrySwapsAlt), "entryswapsalt.dat is not restored: the draft is version 2; the file is version 1 now.");
     }
 }

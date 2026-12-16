@@ -227,6 +227,23 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, room: &Room) {
     widgets::claim_bottom(ui.ctx(), r.response.rect.top());
 }
 
+/// The strip under the top bar while a file the screen shows is read only (in a version
+/// bankstander doesn't know, not accepted): what it says, and "Edit anyway…", which asks
+/// again. True when that is tapped.
+pub(crate) fn read_only_strip(ui: &mut egui::Ui, text: &str) -> bool {
+    let mut again = false;
+    egui::Panel::top(Id::new("read-only-strip"))
+        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
+        .resizable(false)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(text).color(theme::TEXT));
+                again = widgets::button(ui, "Edit anyway…").clicked();
+            });
+        });
+    again
+}
+
 /// What a toast's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToastAction {

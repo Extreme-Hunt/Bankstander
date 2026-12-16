@@ -21,6 +21,7 @@ mod restart;
 pub(crate) mod session;
 pub(crate) mod swaps_state;
 pub(crate) mod text_input;
+pub(crate) mod versions;
 #[cfg(test)]
 #[path = "../build_sdk.rs"]
 mod build_sdk;

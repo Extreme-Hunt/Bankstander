@@ -4,7 +4,7 @@
 use super::*;
 use osrs_sync::retention::Keep;
 
-use crate::controller::{retention_rows, DraftAnswer};
+use crate::controller::{retention_rows, DraftAnswer, VersionAsk};
 use crate::drafts::Found;
 
 /// The red "Delete…" of the account `label` (accessible name "Delete <label>"), on a row of
@@ -202,6 +202,19 @@ impl AccountsScreen {
         });
         if let Some(go) = choice {
             ctl.force_close_answered(go);
+        }
+    }
+
+    /// The question about a file of the open session read in a version bankstander doesn't
+    /// know (on any screen, once nothing runs and no other dialog is open): "Continue"
+    /// edits it, "Not now" (or Back) leaves it read only.
+    pub(crate) fn version_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &mut Option<Workspace>) {
+        if !ctl.idle() {
+            return;
+        }
+        let Some(ask) = ctl.version_ask(ws) else { return };
+        if let Some(edit) = widgets::ask(ctx, "version-ask", VersionAsk::TITLE, &ask.lines(), "Continue", "Not now") {
+            ctl.version_answered(ws, ask, edit);
         }
     }
 

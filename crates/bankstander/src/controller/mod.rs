@@ -40,6 +40,7 @@ mod save;
 #[cfg(test)]
 mod test_hooks;
 mod toasts;
+mod versions;
 
 use accounts::*;
 use jobs::*;
@@ -51,6 +52,7 @@ pub(crate) use accounts::{place_label, Accounts};
 pub(crate) use jobs::jobs_running;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
 pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, Prompts, RetentionAsk};
+pub(crate) use versions::VersionAsk;
 #[cfg(test)]
 pub(crate) use prompts::{set_time_calls, set_time_calls_reset};
 
@@ -360,6 +362,12 @@ pub(crate) struct Controller {
     remove_undo: RemoveUndo,
     /// What waits for no job to run and no dialog to be open.
     due: Deferred,
+    /// The file versions bankstander doesn't know that the user said to edit anyway
+    /// ("Continue"), kept beside the display settings.
+    accepted: crate::versions::Accepted,
+    /// The versions answered "Not now" in this run: not asked about again until "Edit
+    /// anyway…".
+    declined: Vec<VersionAsk>,
 }
 
 impl Controller {
@@ -373,6 +381,7 @@ impl Controller {
         drafts: Arc<Keeper>,
         last_account: Option<AccountId>,
     ) -> Controller {
+        let accepted = crate::versions::Accepted::load(&fonts_dir);
         Controller {
             fs,
             repaint,
@@ -393,15 +402,17 @@ impl Controller {
             error: None,
             toasts: Vec::new(),
             saved_at: Vec::new(),
-            fonts_dir,
             phone: cfg!(target_os = "android"),
             drafts,
             draft_queue: VecDeque::new(),
             keep: None,
             start_dir: None,
             reopen: StartReopen { last: last_account, ..StartReopen::default() },
+            fonts_dir,
             remove_undo: RemoveUndo::Idle,
             due: Deferred::default(),
+            accepted,
+            declined: Vec::new(),
         }
     }
 
