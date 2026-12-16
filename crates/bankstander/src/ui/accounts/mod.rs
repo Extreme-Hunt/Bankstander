@@ -99,6 +99,25 @@ enum More {
 }
 
 /// A [`widgets::button`], enabled only if `enabled`: whether it was clicked.
+/// Opens `a` live, as its card's tap does: already open, nothing to do (true: show it);
+/// else read through the controller, which asks first about unsaved edits.
+pub(crate) fn open_account(ctl: &mut Controller, ws: &Option<Workspace>, a: AccountId) -> bool {
+    // Already open live (edited or not): nothing to read again, nothing to ask.
+    if Controller::live_for(ws, &a) {
+        return true;
+    }
+    if let Some(l) = ctl.sync_layout() {
+        ctl.request_open(ws, SaveTarget::Game(a), l);
+    }
+    false
+}
+
+/// The accounts whose card a tap opens (a game folder here), listed as on the Accounts
+/// screen, but the one open live.
+pub(crate) fn openable(ctl: &Controller, ws: &Option<Workspace>) -> Vec<AccountId> {
+    ctl.accounts.listed().into_iter().filter(|a| ctl.accounts.found.contains(a) && !Controller::live_for(ws, a)).collect()
+}
+
 pub(crate) fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button(ui, text)).clicked()
 }
@@ -253,13 +272,7 @@ impl AccountsScreen {
             }
         }
         match tap {
-            // Already open live (edited or not): nothing to read again, nothing to ask.
-            Some((a, CardTap::Open)) if Controller::live_for(ws, &a) => out.edit = true,
-            Some((a, CardTap::Open)) => {
-                if let Some(l) = ctl.sync_layout() {
-                    ctl.request_open(ws, SaveTarget::Game(a), l);
-                }
-            }
+            Some((a, CardTap::Open)) => out.edit |= open_account(ctl, ws, a),
             Some((a, CardTap::More(m))) => self.more(ctl, ws, a, m),
             None => {}
         }

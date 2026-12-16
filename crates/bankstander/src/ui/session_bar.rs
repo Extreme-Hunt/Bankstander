@@ -10,8 +10,11 @@ use crate::ui::{theme, widgets};
 /// What a tap on the session bar asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BarTap {
-    /// The account chip: go to the accounts.
+    /// The account chip with nothing open, or its menu's "All accounts": go to the
+    /// accounts.
     Account,
+    /// The account chip's menu: open [`Bar::others`]`[i]`.
+    Switch(usize),
     /// The change count: open the change sheet.
     Changes,
     Save,
@@ -22,6 +25,10 @@ pub(crate) enum BarTap {
 pub(crate) struct Bar<'a> {
     /// The open account as described, or "No account open".
     pub account: &'a str,
+    /// An account is open: the chip opens the account menu (else it goes to the accounts).
+    pub open: bool,
+    /// The other accounts the menu offers to open, as described.
+    pub others: &'a [String],
     /// Edits not saved yet.
     pub changes: usize,
     /// Why Save is disabled, if it is.
@@ -153,9 +160,26 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         let chip_w = (whole.size().x + 2.0 * theme::SPACE_S).max(widgets::min_touch());
         crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w);
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            if account_chip(ui, b.account, ink).clicked() {
-                tap = Some(BarTap::Account);
+            let chip = account_chip(ui, b.account, ink);
+            if !b.open {
+                if chip.clicked() {
+                    tap = Some(BarTap::Account);
+                }
+                return;
             }
+            // A Choose Option menu under the chip: the open account (marked), the others,
+            // then "All accounts".
+            let entries = || {
+                let mut v = vec![widgets::MenuEntry::selected(b.account)];
+                v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
+                v.push(widgets::MenuEntry::new("All accounts", None));
+                v
+            };
+            tap = match widgets::dropdown_menu(&chip, entries) {
+                Some(i) if i > b.others.len() => Some(BarTap::Account),
+                Some(i) if i > 0 => Some(BarTap::Switch(i - 1)),
+                _ => tap,
+            };
         });
     });
     tap

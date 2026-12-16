@@ -1557,18 +1557,25 @@ pub struct MenuEntry {
     pub target: Option<String>,
     /// The verb is in danger ink ("Delete").
     pub danger: bool,
+    /// The one in use (the open account): gold on the selection fill, and not pickable.
+    pub selected: bool,
 }
 
 impl MenuEntry {
     /// `verb` has no "…": the game's own menus never use one.
     pub fn new(verb: &str, target: Option<&str>) -> MenuEntry {
         debug_assert!(!verb.ends_with('\u{2026}'), "a Choose Option entry with a \"…\": {verb:?}");
-        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false }
+        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false, selected: false }
     }
 
     /// An entry that destroys something: its verb is red.
     pub fn danger(verb: &str) -> MenuEntry {
         MenuEntry { danger: true, ..MenuEntry::new(verb, None) }
+    }
+
+    /// The entry for what is in use now: marked, and not pickable.
+    pub fn selected(verb: &str) -> MenuEntry {
+        MenuEntry { selected: true, ..MenuEntry::new(verb, None) }
     }
 
     /// "Verb target", as read out.
@@ -1812,9 +1819,17 @@ pub fn more_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> O
     menu(resp, MenuOpen::Tap, entries)
 }
 
+/// [`more_menu`] for a dropdown (the session bar's account chip): it opens under `resp`,
+/// at its left edge, whatever opened it (a tap, a click, Enter or Space).
+pub fn dropdown_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, MenuOpen::Dropdown, entries)
+}
+
 /// How a touch opens a [`menu`] (a secondary click always does).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuOpen {
+    /// [`MenuOpen::Tap`], opening under the widget.
+    Dropdown,
     /// A still hold of [`theme::LONG_PRESS`], while the finger is down.
     WhileHeld,
     /// The release of such a hold (see [`choose_option_on_release`]).
@@ -1869,7 +1884,7 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
     let ctx = &resp.ctx;
     let popup = Popup::default_response_id(resp);
     let hold = hold_id(resp);
-    let tap_opens = open == MenuOpen::Tap;
+    let tap_opens = matches!(open, MenuOpen::Tap | MenuOpen::Dropdown);
     let (down, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_pressed(), i.pointer.any_released()));
     // A new press starts over, in case no frame ran between the hold's release and it.
     let holding = !pressed && ctx.data(|d| d.get_temp::<bool>(hold)).unwrap_or(false);
@@ -1906,6 +1921,9 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
         }
         cmd = Some(if tap_opens { SetOpenCommand::Toggle } else { SetOpenCommand::Bool(false) });
     }
+    if open == MenuOpen::Dropdown && cmd.is_some() {
+        open_at = Some(resp.rect.left_bottom());
+    }
     if let Some(at) = open_at {
         ctx.data_mut(|d| d.insert_temp(menu_pos_id(popup), at));
     }
@@ -1940,7 +1958,14 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
             .map(|e| {
                 let mut job = LayoutJob::default();
                 let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
-                job.append(&e.verb, 0.0, fmt(if e.danger { theme::DANGER } else { theme::MENU_VERB }));
+                let verb = if e.danger {
+                    theme::DANGER
+                } else if e.selected {
+                    theme::GOLD_INK
+                } else {
+                    theme::MENU_VERB
+                };
+                job.append(&e.verb, 0.0, fmt(verb));
                 if let Some(t) = &e.target {
                     job.append(t, 6.0, fmt(theme::GOLD_INK));
                 }
@@ -1957,14 +1982,20 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
         for (i, g) in galleys.into_iter().enumerate() {
             let h = min_touch().max(theme::SPACE_XXL).max(g.size().y + theme::SPACE_S);
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-            let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
-            row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
-            if row.hovered() {
+            let selected = rows[i].selected;
+            let row = ui.interact(rect, menu_row_id(popup, i), if selected { Sense::hover() } else { Sense::click() });
+            if selected {
+                row.widget_info(|| WidgetInfo::selected(WidgetType::Label, true, true, rows[i].label()));
+                ui.painter().rect_filled(rect, 0.0, theme::SELECTED_FILL);
+            } else {
+                row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
+            }
+            if row.hovered() && !selected {
                 ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
             }
             let pos = pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
             ui.painter().galley(pos, g, theme::TEXT);
-            if row.clicked() && i < n {
+            if row.clicked() && i < n && !selected {
                 picked = Some(i);
             }
         }

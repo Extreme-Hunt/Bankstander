@@ -47,14 +47,121 @@ fn bar_shows_account_and_count() {
     assert!(h.query_by_label("• 1 change").is_some());
     edit(&mut h);
     assert!(h.query_by_label("• 2 changes").is_some());
-    // The chip goes to the accounts.
-    h.state_mut().as_mut().unwrap().screen = Screen::Bank;
-    h.run_steps(2);
-    press_button(&mut h, "Test Main · Personal");
-    assert_eq!(app(&h).screen, Screen::Accounts);
     h.state_mut().as_mut().unwrap().ws = None;
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "No account open").is_some());
+    // With nothing open, the chip goes to the accounts.
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, "No account open");
+    h.run_steps(1);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    assert!(!account_menu_open(&h), "no menu");
+}
+
+/// Whether the account chip's Choose Option menu is open.
+fn account_menu_open(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::Button, "All accounts").is_some()
+}
+
+/// The main account open, Bank shown, the chip's menu opened by a tap.
+fn chip_menu(tag: &str) -> AppHarness {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on(tag, fs, l);
+    open_main_game(&mut h);
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, "Test Main · Personal");
+    h.run_steps(2);
+    h
+}
+
+/// The chip opens a Choose Option menu under it: the open account first (marked, not a
+/// second button of its name), the others by name, then "All accounts".
+#[test]
+fn account_chip_opens_an_account_menu() {
+    let h = chip_menu("chip-menu");
+    assert_eq!(app(&h).screen, Screen::Bank, "the screen stays");
+    assert!(account_menu_open(&h), "the menu is open");
+    assert!(h.query_by_label("Choose Option").is_some());
+    let chip = points(&h, h.get_by_role_and_label(Role::Button, "Test Main · Personal").rect());
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "Test Main · Personal").count(), 1, "the open account is no button in it");
+    let open = points(&h, h.get_by_role_and_label(Role::Label, "Test Main · Personal").rect());
+    let others: Vec<Rect> = ["Test Alt · Work", "All accounts"].iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
+    assert!(open.top() >= chip.bottom() - 1.0, "under the chip: {open:?} {chip:?}");
+    assert!(open.top() < others[0].top() && others[0].top() < others[1].top(), "open one first, All accounts last");
+    for l in super::accounts_tests::four_labels() {
+        if l != "Test Main · Personal" {
+            assert!(h.query_by_role_and_label(Role::Button, &l).is_some(), "{l}");
+        }
+    }
+}
+
+/// Picking another account opens it as its card does.
+#[test]
+fn account_menu_switches_account() {
+    let mut h = chip_menu("chip-switch");
+    press_button(&mut h, "Test Alt · Work");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Alt · Work");
+    assert!(!account_menu_open(&h), "the menu closed");
+}
+
+/// With unsaved edits, switching asks first, as a card's tap does.
+#[test]
+fn account_menu_switch_with_edits_asks() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-switch-edits", fs, l);
+    open_main_game(&mut h);
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, "Test Main · Personal");
+    h.run_steps(2);
+    press_button(&mut h, "Test Alt · Work");
+    h.run_steps(2);
+    assert!(modal_open(&h), "the unsaved-edits question");
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_some());
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Main · Personal", "not switched yet");
+}
+
+#[test]
+fn account_menu_all_accounts_shows_accounts() {
+    let mut h = chip_menu("chip-all");
+    press_button(&mut h, "All accounts");
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+    assert!(!account_menu_open(&h));
+}
+
+/// Enter or Space on the focused chip opens the menu; Escape closes it.
+#[test]
+fn account_menu_by_keyboard() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-keys", fs, l);
+    open_main_game(&mut h);
+    show(&mut h, Screen::Bank);
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        h.get_by_role_and_label(Role::Button, "Test Main · Personal").focus();
+        h.run_steps(1);
+        h.key_press(key);
+        h.run_steps(2);
+        assert!(account_menu_open(&h), "{key:?} opens it");
+        assert_eq!(app(&h).screen, Screen::Bank);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(!account_menu_open(&h), "Escape closes it");
+        assert_eq!(app(&h).screen, Screen::Bank, "Escape only closes the menu");
+    }
+}
+
+/// A tap outside closes the menu.
+#[test]
+fn account_menu_closes_on_a_tap_outside() {
+    let h = chip_menu("chip-outside");
+    let r = h.ctx.content_rect();
+    click(&h, egui::pos2(r.center().x, r.bottom() - 200.0), PointerButton::Primary);
+    let mut h = h;
+    h.run_steps(2);
+    assert!(!account_menu_open(&h));
+    assert_eq!(app(&h).screen, Screen::Bank);
 }
 
 #[test]
@@ -1672,7 +1779,7 @@ fn account_chip_reports_the_bars_enabled_state() {
     use crate::ui::session_bar::{bar, Bar};
     let chip_disabled = |enabled: bool| {
         let mut h = egui_kittest::Harness::new_ui(move |ui| {
-            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: "Test Main", changes: 0, blocker: None, undo: false, busy: false }));
+            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: "Test Main", open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false }));
         });
         h.run();
         h.get_by_role_and_label(Role::Button, "Test Main").accesskit_node().is_disabled()

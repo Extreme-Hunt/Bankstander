@@ -651,9 +651,18 @@ impl App {
         let blocker = self.ctl.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let undo = self.ws.as_ref().is_some_and(|w| w.session.can_undo());
-        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy() };
+        // The accounts a card's tap would open, but the open one; none while one can't be.
+        let others: Vec<osrs_sync::AccountId> = if self.ctl.idle() { crate::ui::accounts::openable(&self.ctl, &self.ws) } else { Vec::new() };
+        let names: Vec<String> = others.iter().map(|a| self.ctl.accounts.label(a)).collect();
+        let open = self.ws.is_some();
+        let bar = session_bar::Bar { account: &account, open, others: &names, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy() };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
+            Some(BarTap::Switch(i)) => {
+                if crate::ui::accounts::open_account(&mut self.ctl, &self.ws, others[i].clone()) {
+                    self.screen = Screen::Swaps;
+                }
+            }
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.ctl.save_now(&mut self.ws),
             Some(BarTap::Undo) => self.undo(false),
