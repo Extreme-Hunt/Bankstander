@@ -484,7 +484,11 @@ impl BankView {
                     let size = (h * 0.45).max(200.0).max((keyboard + KEYBOARD_GAP).min(h - 100.0));
                     egui::Panel::bottom("bank-side").exact_size(size)
                 };
+                let below = !room.size.bank_side_beside();
                 let r = panel.frame(frame).resizable(false).show(ui, |ui| {
+                    if below {
+                        widgets::note_chrome(ui);
+                    }
                     if let Some(o) = self.side_ui(ui, session, items, st) {
                         op = Some(o);
                     }

@@ -466,7 +466,9 @@ fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
             // The bank's grid cells are square slots whose hit areas touch (as in the game):
             // only the open tag's items are let off, no other small square.
             let grid_cell = app(h).screen == Screen::Bank && n.accesskit_node().role() == Role::Button && grid_items.contains(&label.to_string()) && (r.width() - r.height()).abs() < 1.0;
-            let row_slot = row_slots.contains(&label.to_string()) && r.height() >= row_min && r.width() >= min;
+            // The very node: its name and its slot.
+            let filed = row_slots.iter().any(|(n, s)| *n == label && (s.min - r.min).length() < 0.5 && (s.max - r.max).length() < 0.5);
+            let row_slot = filed && r.height() >= row_min && r.width() >= min;
             (r.height() < min && !grid_cell && !row_slot).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
         })
         .collect()
@@ -583,28 +585,32 @@ fn painted_sizes_follow_the_compact_spec() {
 
 /// The buttons, ticks and tabs of the last frame whose hit areas overlap. What scrolls
 /// under the bottom chrome (an action bar, the navigation) is hidden there: cut at its
-/// top, and two rects wholly in the chrome are not compared (one may be content scrolled
-/// out of sight; the chrome's own are laid out by panels). The rects are the unclipped
-/// slots accesskit reads (egui hit-tests the clipped ones, which are no larger), so an
-/// overlap that straddles the chrome's top is not seen.
-fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
+/// top, or left out when wholly under it. The chrome's own controls (inside a `Ui` filed
+/// by `widgets::note_chrome`) are checked as they are, against each other too. The rects
+/// are the unclipped slots accesskit reads (egui hit-tests the clipped ones, which are no
+/// larger), so an overlap that straddles the chrome's top is not seen.
+fn overlapping_targets<S>(h: &Harness<'_, S>, scene: &str) -> Vec<String> {
     let chrome = crate::ui::widgets::bottom_chrome(&h.ctx);
+    let ppp = h.ctx.pixels_per_point();
+    let own: Vec<_> = crate::ui::widgets::chrome_for_test(&h.ctx).iter().map(|id| id.accesskit_id()).collect();
+    let in_chrome = |n: &egui_kittest::Node<'_>| std::iter::successors(n.parent(), |p| p.parent()).any(|p| own.contains(&p.accesskit_node().locate().0));
     let nodes: Vec<(String, Rect)> = h
         .query_all_by(|n| matches!(n.role(), Role::Button | Role::Tab | Role::CheckBox))
-        .map(|n| {
-            let mut r = points(h, n.rect());
-            if r.top() < chrome {
+        .filter_map(|n| {
+            let mut r = n.rect();
+            r = Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2());
+            if !in_chrome(&n) {
+                if r.top() >= chrome - 0.5 {
+                    return None;
+                }
                 r.max.y = r.max.y.min(chrome);
             }
-            (n.accesskit_node().label().unwrap_or_default().to_string(), r)
+            Some((n.accesskit_node().label().unwrap_or_default().to_string(), r))
         })
         .collect();
     let mut out = Vec::new();
     for (i, (a, ra)) in nodes.iter().enumerate() {
         for (b, rb) in &nodes[i + 1..] {
-            if ra.top() >= chrome - 0.5 && rb.top() >= chrome - 0.5 {
-                continue;
-            }
             let o = ra.intersect(*rb);
             if o.width() > 0.5 && o.height() > 0.5 {
                 out.push(format!("{scene}: {a:?} at {ra:?} overlaps {b:?} at {rb:?}"));
@@ -612,6 +618,34 @@ fn overlapping_targets(h: &AppHarness, scene: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The overlap sweep still sees two of the bottom chrome's own controls overlapping, and
+/// lets off a list's button scrolled out of sight under the chrome.
+#[test]
+fn overlap_sweep_checks_the_chrome() {
+    let mut h = Harness::new_ui(|ui| {
+        let bar = egui::Panel::bottom("test-bar").exact_size(60.0).resizable(false).show(ui, |ui| {
+            crate::ui::widgets::note_chrome(ui);
+            let at = ui.max_rect().min;
+            ui.put(Rect::from_min_size(at, vec2(80.0, 48.0)), egui::Button::new("One"));
+            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(80.0, 48.0)), egui::Button::new("Two"));
+        });
+        let top = bar.response.rect.top();
+        crate::ui::widgets::claim_bottom(ui.ctx(), top);
+        egui::ScrollArea::vertical().max_height(ui.available_height()).show(ui, |ui| {
+            // Below the list's view: under the bar, out of sight.
+            let left = ui.max_rect().left();
+            ui.put(Rect::from_min_size(egui::pos2(left, top + 2.0), vec2(200.0, 48.0)), egui::Button::new("Hidden"));
+        });
+    });
+    h.run_steps(2);
+    let hidden = h.get_by_label("Hidden").rect();
+    let chrome = crate::ui::widgets::bottom_chrome(&h.ctx) * h.ctx.pixels_per_point();
+    assert!(hidden.top() >= chrome - 0.5, "the list's button is under the chrome: {hidden:?}, chrome at {chrome}");
+    let out = overlapping_targets(&h, "synthetic");
+    assert!(out.iter().any(|o| o.contains("\"One\"") && o.contains("\"Two\"")), "the chrome's own overlap is seen: {out:?}");
+    assert!(out.iter().all(|o| !o.contains("Hidden")), "content under the chrome is let off: {out:?}");
 }
 
 /// The hit slots are laid side by side: no two tap targets overlap on the phone.

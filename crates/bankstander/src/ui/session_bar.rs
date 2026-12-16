@@ -194,6 +194,7 @@ pub(crate) fn job_strip(ui: &mut egui::Ui, room: &Room) {
         .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
+            widgets::note_chrome(ui);
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.add(egui::Label::new(RichText::new(label).color(theme::TEXT)).truncate());

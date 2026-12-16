@@ -67,29 +67,29 @@ pub fn row_touch() -> f32 {
     min_touch().min(theme::TOUCH_ROW)
 }
 
-/// Tests: files `name` as a slot [`row_touch`] high (a chip, a filter pill), which the
-/// touch sweep lets be [`theme::TOUCH_ROW`] rather than [`min_touch`]. Does nothing
-/// outside tests.
+/// Tests: files the hit slot `slot` of `name` as one [`row_touch`] high (a chip, a filter
+/// pill), which the touch sweep lets be [`theme::TOUCH_ROW`] rather than [`min_touch`].
+/// Does nothing outside tests.
 #[cfg_attr(not(test), allow(unused_variables))]
-pub(crate) fn note_row_slot(ui: &Ui, name: &str) {
+pub(crate) fn note_row_slot(ui: &Ui, name: &str, slot: Rect) {
     #[cfg(test)]
     {
         let pass = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| {
-            let (at, names) = d.get_temp_mut_or_default::<(u64, Vec<String>)>(Id::new("widgets-row-slots"));
+            let (at, slots) = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(Id::new("widgets-row-slots"));
             if *at != pass {
                 *at = pass;
-                names.clear();
+                slots.clear();
             }
-            names.push(name.to_owned());
+            slots.push((name.to_owned(), slot));
         });
     }
 }
 
-/// Tests: the names [`note_row_slot`] filed in the last pass that filed any.
+/// Tests: the slots [`note_row_slot`] filed in the last pass that filed any, by name.
 #[cfg(test)]
-pub(crate) fn row_slots_for_test(ctx: &egui::Context) -> Vec<String> {
-    ctx.data(|d| d.get_temp::<(u64, Vec<String>)>(Id::new("widgets-row-slots"))).map(|(_, n)| n).unwrap_or_default()
+pub(crate) fn row_slots_for_test(ctx: &egui::Context) -> Vec<(String, Rect)> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<(String, Rect)>)>(Id::new("widgets-row-slots"))).map(|(_, n)| n).unwrap_or_default()
 }
 
 /// The least height of a list row that is a tap target (a ground or picker row): the
@@ -194,6 +194,33 @@ pub fn set_safe_rect(ctx: &egui::Context, rect: Rect) {
 
 fn bottom_chrome_id() -> Id {
     Id::new("widgets-bottom-chrome")
+}
+
+/// Tests: files `ui` (the content of a bottom panel: the navigation, an action bar, the
+/// job strip, the bank's panel below the grid) as the bottom chrome's own, so the overlap
+/// sweep can tell its controls from list content scrolled under it. Does nothing outside
+/// tests.
+#[cfg_attr(not(test), allow(unused_variables))]
+pub(crate) fn note_chrome(ui: &Ui) {
+    #[cfg(test)]
+    {
+        let pass = ui.ctx().cumulative_pass_nr();
+        let id = ui.unique_id();
+        ui.ctx().data_mut(|d| {
+            let (at, ids) = d.get_temp_mut_or_default::<(u64, Vec<Id>)>(Id::new("widgets-chrome"));
+            if *at != pass {
+                *at = pass;
+                ids.clear();
+            }
+            ids.push(id);
+        });
+    }
+}
+
+/// Tests: the `Ui`s [`note_chrome`] filed in the last pass that filed any.
+#[cfg(test)]
+pub(crate) fn chrome_for_test(ctx: &egui::Context) -> Vec<Id> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<Id>)>(Id::new("widgets-chrome"))).map(|(_, n)| n).unwrap_or_default()
 }
 
 /// The navigation, an action bar or the job strip drawn this frame reaches up to `top`.
@@ -429,7 +456,7 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     let rect = Rect::from_center_size(slot.center(), size);
     let name = chip_name(text, kind);
     note_painted(ui, &name, rect);
-    note_row_slot(ui, &name);
+    note_row_slot(ui, &name, slot);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, &name));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -777,6 +804,12 @@ pub fn pencil_button(ui: &mut Ui, band: Rect, id: Id, name: &str) -> Response {
     paint_pencil(ui, rect, resp, name)
 }
 
+/// How far a [`pencil_button`]'s slot reaches above a band `band_h` high: what the band's
+/// container must leave free above it.
+pub fn pencil_reach(band_h: f32) -> f32 {
+    (pencil_width() - band_h).max(0.0)
+}
+
 /// Paints the pencil into `rect` (with its hover fill and focus ring) and names `resp`.
 fn paint_pencil(ui: &Ui, rect: Rect, resp: Response, name: &str) -> Response {
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
@@ -1080,7 +1113,7 @@ pub fn filter_pills<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[
         let resp = ui.interact(slot, segment_id(base, i), Sense::click());
         let label = name(options[i].1);
         note_painted(ui, &label, r);
-        note_row_slot(ui, &label);
+        note_row_slot(ui, &label, slot);
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, &label));
         if resp.clicked() && *value != *v {
             *value = *v;
@@ -1161,6 +1194,7 @@ pub fn action_bar(ui: &mut Ui, room: &Room, id: &str, add: impl FnOnce(&mut Ui))
             .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
             .resizable(false)
             .show(ui, |ui| {
+                note_chrome(ui);
                 ui.horizontal(add);
             });
         claim_bottom(ui.ctx(), r.response.rect.top());
@@ -1178,6 +1212,7 @@ pub fn bottom_nav_height() -> f32 {
 /// cell) and read out by its name. The shown one has gold ink
 /// and a 2 pt gold line on top. Returns true if the value changed.
 pub fn bottom_nav<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &str, &str)]) -> bool {
+    note_chrome(ui);
     let base = ui.next_auto_id();
     let h = bottom_nav_height();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());

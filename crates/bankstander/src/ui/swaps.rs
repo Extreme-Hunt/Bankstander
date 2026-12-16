@@ -1180,6 +1180,11 @@ fn pane_frame() -> egui::Frame {
     egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8))
 }
 
+/// The height of a swap card's name band: a chip row's, or the sprite's if taller.
+fn card_band() -> f32 {
+    widgets::row_touch().max(widgets::ROW_ICON)
+}
+
 /// A swap line's card: PANEL with a 1 px BORDER edge, its rows SPACE_S in from the
 /// sides; `open` (its editor is open elsewhere), SELECTED_FILL with a GOLD edge. On the
 /// phone the rows' touch slots leave air above and below what they paint; on the
@@ -1187,8 +1192,8 @@ fn pane_frame() -> egui::Frame {
 fn line_card(open: bool) -> egui::Frame {
     let (fill, edge) = if open { (theme::SELECTED_FILL, theme::GOLD) } else { (theme::PANEL, theme::BORDER) };
     // On the phone the rows' slots meet the edges, the name band's ✎ reaching up into
-    // the top margin; on the desktop SPACE_XS above and below.
-    let (top, bottom) = if widgets::finger_sized() { (widgets::min_touch() - widgets::row_touch(), 0.0) } else { (theme::SPACE_XS, theme::SPACE_XS) };
+    // the top margin (so it stays in the card); on the desktop SPACE_XS above and below.
+    let (top, bottom) = if widgets::finger_sized() { (widgets::pencil_reach(card_band()), 0.0) } else { (theme::SPACE_XS, theme::SPACE_XS) };
     let x = theme::SPACE_S as i8;
     egui::Frame::new().fill(fill).stroke(Stroke::new(1.0, edge)).corner_radius(theme::RADIUS).inner_margin(Margin { left: x, right: x, top: top as i8, bottom: bottom as i8 })
 }
@@ -1390,7 +1395,7 @@ impl LineEditor {
         ui.spacing_mut().item_spacing.y = 0.0;
         // Row 1, one band a chip row high: the sprite, the name and context, the ✎ at the
         // end (its touch slot grows upwards into the card's top margin).
-        let band_h = widgets::row_touch().max(widgets::ROW_ICON);
+        let band_h = card_band();
         let (band, _) = ui.allocate_exact_size(vec2(ui.available_width(), band_h), Sense::hover());
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
         // Item lines show their sprite; other lines keep the empty slot, so names align.
