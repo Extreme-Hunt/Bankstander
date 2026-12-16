@@ -486,6 +486,19 @@ fn wait_idle(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
+/// [`wait_idle`] with the app's clock held still: each poll is a frame, and each frame
+/// would add the harness's 0.1 s, so a slow job (a loaded machine) would age a toast
+/// past its time while the test only waits. For tests that keep a toast across a job.
+fn wait_idle_still(h: &mut AppHarness) {
+    let now = h.ctx.input(|i| i.time);
+    crate::test_support::wait_until("Accounts screen still busy", || {
+        h.input_mut().time = Some(now);
+        h.run_steps(1);
+        !app(h).ctl.busy_for_test()
+    });
+    h.run_steps(2);
+}
+
 #[test]
 fn panicking_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-panic", vec2(1000.0, 720.0));

@@ -1457,7 +1457,8 @@ fn snack_undo_after_save_does_nothing() {
     to_swaps(&mut h);
     let name = delete_first_line(&mut h);
     ctrl(&mut h, egui::Key::S);
-    wait_idle(&mut h);
+    // The snack lasts 5 s of frames: the save's wait must not use them up.
+    wait_idle_still(&mut h);
     let saved = swaps(&h);
     assert!(dirty(&h).is_empty(), "saved");
     assert!(h.query_by_label(&format!("Removed \"{name}\"")).is_some(), "the snack still shows");
@@ -1485,12 +1486,13 @@ fn snack_undo_after_another_accounts_save_says_nothing() {
     press_label(&mut h, "Open Test Alt · Work");
     h.run_steps(2);
     press_button(&mut h, "Discard and open");
-    wait_idle(&mut h);
+    // The snack lasts 5 s of frames: the waits must not use them up.
+    wait_idle_still(&mut h);
     let alt = SaveTarget::Game(AccountId::fixture(Place::U10));
     assert_eq!(open_source(&h), alt, "the other account is open");
     edit_bank_tags(&mut h, "alt");
     press_button(&mut h, "Save");
-    wait_idle(&mut h);
+    wait_idle_still(&mut h);
     assert!(dirty(&h).is_empty(), "the other account is saved");
     let saved = open_prefs(&h);
     assert!(h.query_by_label(&snack).is_some(), "the snack still shows");

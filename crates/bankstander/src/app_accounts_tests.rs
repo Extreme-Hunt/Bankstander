@@ -1628,7 +1628,7 @@ fn bring_back_of_another_account_keeps_the_undo() {
     assert!(app(&h).ws.is_none(), "closed with the remove");
     unfold_removed(&mut h, 2);
     press_label(&mut h, "Bring back Test Alt · Work");
-    wait_idle(&mut h);
+    wait_idle_still(&mut h);
     assert!(app(&h).ws.is_none(), "Bring back opens nothing");
     press_last(&mut h, "Undo Removed Test Main · Personal from the list");
     for _ in 0..3 {
@@ -1653,7 +1653,7 @@ fn two_removes_each_undo_puts_back_its_own() {
     assert!(shown(&h, main) && shown(&h, alt), "both toasts stay");
     press_last(&mut h, &format!("Undo {main}"));
     for _ in 0..3 {
-        wait_idle(&mut h);
+        wait_idle_still(&mut h);
     }
     show(&mut h, Screen::Accounts);
     assert!(h.query_by_label("Open Test Main · Personal").is_some(), "the first is back");
