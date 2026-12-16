@@ -116,8 +116,9 @@ fn visible_text_has_no_old_words() {
     // A failure toast: Save while the game runs, and the force close it offers.
     show(&mut h, Screen::Accounts);
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
-    w.session.prefs_mut().unwrap().hidden_ground_items_mut().push("Wording test".into());
-    w.session.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(&mut w.session, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Wording test".into());
+    });
     h.run_steps(2);
     fs.set_running(true);
     press_button(&mut h, "Save");

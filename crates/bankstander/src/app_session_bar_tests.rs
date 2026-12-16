@@ -26,8 +26,9 @@ fn open_main_game(h: &mut AppHarness) {
 /// One edit, counted as the swaps screen counts it: the first swap line goes.
 fn edit(h: &mut AppHarness) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines.remove(0);
-    s.note_edit(Area::Swaps);
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
     h.run_steps(2);
 }
 
@@ -87,8 +88,9 @@ fn save_disabled_reason() {
     assert!(!button_enabled(&h, "Save"), "nothing to save");
     assert_eq!(app(&h).accounts.save_blocker(&app(&h).ws).as_deref(), Some("Nothing to save"));
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
-    s.note_edit(Area::Swaps);
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines[0].options[0] = "a,b".into();
+    });
     h.run_steps(2);
     assert!(!button_enabled(&h, "Save"), "can't be written");
     press_button(&mut h, "• 1 change");
@@ -302,7 +304,7 @@ fn restore_puts_backup_into_the_game() {
     assert!(h.query_by_label(&format!("Restored Test Main · Personal from {time}")).is_some(), "the toast");
     let w = app(&h).ws.as_ref().unwrap();
     assert_eq!(w.session.changes(), 0);
-    assert_eq!(w.session.original.get(&FileKind::EntrySwaps).map(|b| b.as_slice()), Some(original.as_slice()), "the open game folder was read again");
+    assert_eq!(w.session.original(FileKind::EntrySwaps), Some(original.as_slice()), "the open game folder was read again");
 }
 
 #[test]
@@ -581,8 +583,7 @@ fn rename_first_tag(h: &mut AppHarness, name: &str) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     let mut tags = crate::bank_state::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
     tags.tags[0].name = name.into();
-    tags.apply(s.prefs_mut().unwrap()).unwrap();
-    s.note_edit(Area::BankTags);
+    crate::test_support::edit_prefs(s, Area::BankTags, |p| tags.apply(p).unwrap());
     h.run_steps(2);
 }
 
@@ -591,8 +592,7 @@ fn edit_bank_tags(h: &mut AppHarness, name: &str) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     let mut tags = crate::bank_state::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
     tags.add_tag(name.into(), 995).unwrap();
-    tags.apply(s.prefs_mut().unwrap()).unwrap();
-    s.note_edit(Area::BankTags);
+    crate::test_support::edit_prefs(s, Area::BankTags, |p| tags.apply(p).unwrap());
     h.run_steps(2);
 }
 
@@ -724,7 +724,7 @@ fn toast_buttons_hold_still_when_an_older_toast_expires() {
 }
 
 fn open_prefs(h: &AppHarness) -> Option<Vec<u8>> {
-    app(h).ws.as_ref().unwrap().session.original.get(&FileKind::Preferences2).cloned()
+    app(h).ws.as_ref().unwrap().session.original(FileKind::Preferences2).map(<[u8]>::to_vec)
 }
 
 /// The backups of the main account's preferences2.dat, as their bytes.
@@ -1179,8 +1179,9 @@ fn a_partly_failed_save_is_not_taken_for_a_game_change() {
     edit(&mut h);
     {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
-        s.note_edit(Area::GroundItems);
+        crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+            p.hidden_ground_items_mut().push("Mine".into());
+        });
     }
     fs.fail_writes_under(&game_file(&l, FileKind::Preferences2));
     press_button(&mut h, "Save");
@@ -1201,8 +1202,9 @@ fn save_over_a_half_written_edited_file_asks_first() {
     open_main_game(&mut h);
     {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
-        s.note_edit(Area::GroundItems);
+        crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+            p.hidden_ground_items_mut().push("Mine".into());
+        });
     }
     let prefs = game_file(&l, FileKind::Preferences2);
     let whole = fs.get(&prefs).unwrap();
@@ -1228,8 +1230,9 @@ fn toast_restore_with_a_backup_already_there() {
     fs.put(&format!("{dir}/preferences2_20260101_000000Z.dat"), &old_prefs);
     {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Mine".into());
-        s.note_edit(Area::GroundItems);
+        crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+            p.hidden_ground_items_mut().push("Mine".into());
+        });
     }
     edit_and_save(&mut h);
     assert_ne!(fs.get(&prefs).unwrap(), old_prefs, "saved");
@@ -1256,9 +1259,9 @@ fn undo_to_baseline_disables_save() {
     let mut h = phone_on("bar-undo-baseline", fs, l);
     open_main_game(&mut h);
     let s = session_mut(&mut h);
-    s.push_undo(FileKind::EntrySwaps, Area::Swaps, None);
-    s.swaps_mut().unwrap().lines.remove(0);
-    s.note_edit(Area::Swaps);
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
     h.run_steps(2);
     assert!(button_enabled(&h, "Save"));
     assert!(h.query_by_label("• 1 change").is_some());
@@ -1276,12 +1279,14 @@ fn open_another_after_hand_revert_asks_nothing() {
     let mut h = phone_on("bar-open-after-revert", fs, l);
     open_main_game(&mut h);
     let s = session_mut(&mut h);
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    s.note_edit(Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved test".into());
+    });
     h.run_steps(2);
     let s = session_mut(&mut h);
-    s.prefs_mut().unwrap().hidden_ground_items_mut().pop();
-    s.note_edit(Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().pop();
+    });
     show(&mut h, Screen::Accounts);
     press_label(&mut h, "Open Test Alt · Work");
     h.run_steps(3);

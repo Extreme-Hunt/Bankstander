@@ -23,8 +23,9 @@ fn phone_workspace() -> Workspace {
     let main = AccountId::fixture(Place::U0);
     let target = SaveTarget::current(&l, &main);
     let mut session = Session::load(&fs, &l, target);
-    session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
-    session.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::unsaved_prefs_edit(&mut session, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Layout test".into());
+    });
     Workspace { session, layout: l }
 }
 
@@ -211,8 +212,9 @@ fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: boo
     a.accounts.use_fs_for_test(fs.clone(), l.clone());
     if edited {
         let mut session = Session::load(fs.as_ref(), &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
-        session.prefs_mut().expect("prefs").hidden_ground_items_mut().push("Layout test".into());
-        session.note_edit(crate::session::Area::GroundItems);
+        crate::test_support::edit_prefs(&mut session, crate::session::Area::GroundItems, |p| {
+            p.hidden_ground_items_mut().push("Layout test".into());
+        });
         a.ws = Some(Workspace { session, layout: l });
         a.session_changed();
     }
@@ -318,8 +320,9 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_all_by_label_contains(LONG).next().is_some(), "long names");
     // Remove, refused: the open card has unsaved edits.
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved".into());
+    });
     h.run_steps(2);
     super::accounts_tests::more(h, "Test Main · Personal", "Remove from list");
     wait_idle(h);

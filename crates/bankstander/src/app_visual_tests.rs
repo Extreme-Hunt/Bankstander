@@ -457,8 +457,9 @@ fn card_harness(tag: &str, n: usize) -> super::AppHarness {
     super::accounts_tests::open_game(&mut h, "Test Main · Personal");
     for _ in 0..n {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-        s.swaps_mut().unwrap().lines.remove(0);
-        s.note_edit(crate::session::Area::Swaps);
+        crate::test_support::edit_swaps(s, false, |f| {
+            f.lines.remove(0);
+        });
     }
     h.state_mut().as_mut().unwrap().screen = super::Screen::Accounts;
     h.run_steps(3);

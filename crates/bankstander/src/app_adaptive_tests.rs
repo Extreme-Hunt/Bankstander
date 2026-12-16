@@ -857,8 +857,9 @@ fn expanded_accounts_has_two_columns() {
     press_label(&mut h, "Open Test Main · Personal");
     bank_tests::wait_sync_idle(&mut h);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved test".into());
+    });
     super::accounts_tests::back(&mut h);
     assert_eq!(app(&h).screen, Screen::Accounts);
     h.run_steps(2);
@@ -925,7 +926,7 @@ fn expanded_ground_remove_and_undo() {
     let mut h = harness("adaptive-ground-undo", vec2(DESKTOP.0, DESKTOP.1));
     bank_tests::wait_sync_idle(&mut h);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().truncate(10);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().truncate(10));
     super::ground_tests::to_ground(&mut h);
     let before = bank_tests::session_prefs(&h).hidden_ground_items().to_vec();
     let name = before[3].clone();
@@ -949,7 +950,7 @@ fn ground_uses_columns_on_desktop() {
     let mut h = harness("adaptive-ground-columns", vec2(DESKTOP.0, DESKTOP.1));
     bank_tests::wait_sync_idle(&mut h);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().truncate(10);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().truncate(10));
     super::ground_tests::to_ground(&mut h);
     let names = bank_tests::session_prefs(&h).hidden_ground_items().to_vec();
     assert_eq!(names.len(), 10);
@@ -1197,9 +1198,9 @@ fn short_medium_top_bar_fits() {
     for size in [(600.0, 400.0), (640.0, 360.0), (760.0, 400.0), (939.0, 400.0), (940.0, 400.0)] {
         let mut h = phone_harness(&format!("adaptive-short-bar-{}x{}", size.0, size.1), size);
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-        s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
-        s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
-        s.note_edit(crate::session::Area::GroundItems);
+        crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+            p.hidden_ground_items_mut().push("Second".into());
+        });
         to_swaps(&mut h);
         let out = overflows(&h, "short top bar");
         assert!(out.is_empty(), "{size:?}: {}", out.join("\n"));
@@ -1416,9 +1417,9 @@ fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
 /// An edit in `h`'s session (Undo and the change count show), then Swaps.
 fn with_an_edit(h: &mut AppHarness) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Second".into());
+    });
     to_swaps(h);
 }
 
@@ -1481,9 +1482,9 @@ fn landscape_phone_top_bar_is_one_row_when_it_fits() {
     assert!(need_save <= row, "Save alone fits: needs {need_save:.0} of {row:.0}");
     assert!(save.center().y < tab.bottom(), "one row: tabs {tab:?}, Save {save:?}");
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Second".into());
+    });
     h.run_steps(3);
     let (one_row, _) = top_bar_rows(&h, "915x412 with an edit", true);
     let need_all = need(&h, "Undo");

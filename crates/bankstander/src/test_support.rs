@@ -68,3 +68,32 @@ impl Gate {
         self.changed.notify_all();
     }
 }
+
+/// An edit to `s`'s preferences2 in `area`, through [`Session::commit`] as the screens
+/// make it (undoable, counted, a new revision).
+pub fn edit_prefs(s: &mut Session, area: crate::session::Area, f: impl FnOnce(&mut osrs_formats::Prefs)) {
+    s.commit(area, |_, p: &mut osrs_formats::Prefs| {
+        f(p);
+        Ok::<_, std::convert::Infallible>(None)
+    })
+    .unwrap();
+}
+
+/// An edit to `s`'s entryswaps (`alt`: entryswapsalt), through [`Session::commit`].
+pub fn edit_swaps(s: &mut Session, alt: bool, f: impl FnOnce(&mut osrs_formats::SwapFile)) {
+    let area = if alt { crate::session::Area::ShiftSwaps } else { crate::session::Area::Swaps };
+    s.commit(area, |_, sw: &mut osrs_formats::SwapFile| {
+        f(sw);
+        Ok::<_, std::convert::Infallible>(None)
+    })
+    .unwrap();
+}
+
+/// An unsaved edit to `s`'s preferences2 with no undo step, as a draft put back leaves
+/// it (`Session::apply_edits`): for layouts measured with Save alone in the session bar.
+pub fn unsaved_prefs_edit(s: &mut Session, area: crate::session::Area, f: impl FnOnce(&mut osrs_formats::Prefs)) {
+    let mut edited = s.clone();
+    edit_prefs(&mut edited, area, f);
+    let files = edited.encode().unwrap();
+    assert!(s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice()))).is_empty());
+}

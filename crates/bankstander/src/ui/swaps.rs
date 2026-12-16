@@ -206,29 +206,23 @@ struct Dragging {
     pos: Option<Pos2>,
 }
 
-/// Applies `e` to the session's entryswaps (`alt`: entryswapsalt) if it changes the
-/// file; only then is the file taken through its `_mut` accessor (which marks it
-/// changed). An edit that would make a second withdraw or deposit line of a name is
-/// not applied (the screens don't offer one; see `st::second_bank_line`). Returns true
-/// if line numbers may have moved (lines added or removed).
+/// Applies `e` to the session's entryswaps (`alt`: entryswapsalt) through
+/// [`Session::commit`]: only an edit that changes the file is one. An edit that would make
+/// a second withdraw or deposit line of a name is not applied (the screens don't offer
+/// one; see `st::second_bank_line`). Returns true if line numbers may have moved (lines
+/// added or removed).
 pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
-    let file = if alt { session.swaps_alt() } else { session.swaps() };
-    let Some(file) = file.ok() else { return false };
-    let mut trial = file.clone();
-    e.apply(&mut trial);
-    if &trial == file || st::adds_second_bank_line(file, &trial) {
-        return false;
-    }
-    let shifted = trial.lines.len() != file.lines.len();
-    let (kind, area) = if alt { (FileKind::EntrySwapsAlt, Area::ShiftSwaps) } else { (FileKind::EntrySwaps, Area::Swaps) };
-    let snack = e.snack(file);
-    session.push_undo(kind, area, snack);
-    let target = if alt { session.swaps_alt_mut() } else { session.swaps_mut() };
-    if let Some(f) = target {
-        *f = trial;
-    }
-    session.note_edit(area);
-    shifted
+    let area = if alt { Area::ShiftSwaps } else { Area::Swaps };
+    let mut shifted = false;
+    let committed = session.commit(area, |file: &SwapFile, trial: &mut SwapFile| {
+        e.apply(trial);
+        if st::adds_second_bank_line(file, trial) {
+            return Err(());
+        }
+        shifted = trial.lines.len() != file.lines.len();
+        Ok(e.snack(file))
+    });
+    committed == Ok(true) && shifted
 }
 
 pub struct SwapsView {

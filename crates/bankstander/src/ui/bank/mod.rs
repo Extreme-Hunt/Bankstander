@@ -9,7 +9,7 @@
 //! `Session::prefs_mut` (which marks the file changed) when it really changes the file.
 
 use eframe::egui::{self, vec2, Frame, Id, Margin, Pos2, Rect, RichText, Ui};
-use osrs_formats::BankTag;
+use osrs_formats::{BankTag, Prefs};
 use osrs_sync::FileKind;
 
 use crate::add_dialog::AddDialog;
@@ -416,22 +416,18 @@ impl BankView {
             self.error = Some(e);
             return;
         }
-        let Some(p) = session.prefs().ok() else { return };
-        let mut trial = p.clone();
-        if let Err(e) = next.apply(&mut trial) {
-            self.error = Some(format!("Not changed: {e}"));
+        let committed = session.commit(Area::BankTags, |_, trial: &mut Prefs| match next.apply(trial) {
+            Ok(()) => Ok(snack),
+            Err(e) => Err(format!("Not changed: {e}")),
+        });
+        if let Err(e) = committed {
+            self.error = Some(e);
             return;
         }
-        if &trial != p {
-            session.push_undo(FileKind::Preferences2, Area::BankTags, snack);
-            if let Some(m) = session.prefs_mut() {
-                *m = trial.clone();
-            }
-            session.note_edit(Area::BankTags);
-        }
+        let Some(p) = session.prefs().ok() else { return };
         // Read back, so a new tag knows the slot it was written to.
         let open = next.open;
-        self.state = BankState::from_prefs(&trial)
+        self.state = BankState::from_prefs(p)
             .map(|mut s| {
                 s.open = open.min(s.tags.len().saturating_sub(1));
                 s

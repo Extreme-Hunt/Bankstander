@@ -69,7 +69,7 @@ fn unsaved_edits_are_drafted_at_most_every_30_s() {
     assert!(steps <= 310, "within 30 s ({steps} steps)");
     let first = draft(&h).unwrap().files;
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Newer edit".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Newer edit".into()));
     h.run_steps(200);
     assert_eq!(draft(&h).unwrap().files, first, "not again within 30 s");
     crate::test_support::wait_until("the newer edits are drafted", || {
@@ -281,7 +281,7 @@ fn remove_main_game(fs: &MemFs, l: &Layout) {
 #[test]
 fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     const UNKNOWN: &[u8] = b"\x06\x00\x00rest of an unknown file";
-    let swap = |w: &mut Workspace| w.session.swaps_mut().unwrap().upsert(osrs_formats::SwapLine::from_csv("Zz drafted,Drop"));
+    let swap = |w: &mut Workspace| crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz drafted,Drop")));
     let (mut h, fs, l, d) = restart_with_draft_of("draft-locked", swap, |fs, l| fs.put(&game_file(l, FileKind::Preferences2), UNKNOWN));
     assert_eq!(d.files.len(), 2);
     assert!(h.query_by_label(&question(&d)).is_some());
@@ -374,7 +374,7 @@ fn cancel_keeps_the_draft_when_another_source_is_edited() {
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
     open_game(&mut h, "Test Alt · Work");
-    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    crate::test_support::edit_prefs(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
     close(&mut h);
     let b_file = file_of(&h, &SaveTarget::Game(AccountId::fixture(Place::U10)));

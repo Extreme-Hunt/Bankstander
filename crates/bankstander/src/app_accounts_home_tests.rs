@@ -76,8 +76,9 @@ fn open_card_tap_keeps_edits() {
     press_label(&mut h, "Open Test Main · Personal");
     wait_idle(&mut h);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved test".into());
+    });
     let revision = s.revision();
     back(&mut h);
     assert_eq!(app(&h).screen, Screen::Accounts);

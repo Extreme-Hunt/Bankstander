@@ -223,31 +223,19 @@ impl GroundView {
         op
     }
 
-    /// Applies `op` to a copy of the prefs; only a real change is written to the session.
+    /// Applies `op` to the prefs through [`Session::commit`]: only a real change is an edit.
     pub(crate) fn commit(&mut self, session: &mut Session, op: Op) {
-        let Some(p) = session.prefs().ok() else { return };
-        let mut trial = p.clone();
-        match &op {
-            Op::Add(name) => {
-                if let Err(e) = add_ground_item(&mut trial, name) {
-                    self.error = Some(e);
-                    return;
-                }
-            }
-            Op::Remove(i) => remove_ground_item(&mut trial, *i),
+        if session.prefs().ok().is_none() {
+            return;
         }
-        self.error = None;
-        if &trial != p {
-            let snack = match op {
-                Op::Remove(i) => p.hidden_ground_items().get(i).map(|n| format!("Removed \"{n}\"")),
-                Op::Add(_) => None,
-            };
-            session.push_undo(FileKind::Preferences2, Area::GroundItems, snack);
-            if let Some(m) = session.prefs_mut() {
-                *m = trial;
+        let committed = session.commit(Area::GroundItems, |p: &Prefs, trial: &mut Prefs| match &op {
+            Op::Add(name) => add_ground_item(trial, name).map(|()| None),
+            Op::Remove(i) => {
+                remove_ground_item(trial, *i);
+                Ok(p.hidden_ground_items().get(*i).map(|n| format!("Removed \"{n}\"")))
             }
-            session.note_edit(Area::GroundItems);
-        }
+        });
+        self.error = committed.err();
     }
 }
 

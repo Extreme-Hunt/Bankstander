@@ -390,8 +390,9 @@ pub(super) fn dirty_main_copy(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     open_copy_folder(&mut h, &l, &AccountId::fixture(Place::U0));
     let a = h.state_mut().as_mut().unwrap();
     let s = &mut a.ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved test".into());
+    });
     h.run_steps(2);
     (h, fs, l)
 }
@@ -512,8 +513,7 @@ fn save_and_copy_asks_when_the_game_changed_an_edited_file() {
         osrs_formats::write_tags(p, &t).unwrap();
     };
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    rename(s.prefs_mut().unwrap(), "Mine");
-    s.note_edit(crate::session::Area::BankTags);
+    crate::test_support::edit_prefs(s, crate::session::Area::BankTags, |p| rename(p, "Mine"));
     let mut p = Prefs::parse(&main_game(&fs, &l)).unwrap();
     p.hidden_ground_items_mut().push("From the game".into());
     rename(&mut p, "Theirs");
@@ -703,7 +703,7 @@ fn delete_refused_with_unsaved_edits() {
             open_game(&mut h, "Test Main · Personal");
         }
         let a = h.state_mut().as_mut().unwrap();
-        a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+        crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
         h.run_steps(2);
         more(&mut h, "Test Main · Personal", "Delete…");
         wait_idle(&mut h);
@@ -718,7 +718,7 @@ fn delete_refused_with_unsaved_edits() {
     // Another account's unsaved edits don't stop it.
     open_game(&mut h, "Test Alt · Work");
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
     ask_delete(&mut h, "Test Main · Personal");
     assert!(h.query_by_label("Delete for good").is_some());
@@ -1305,7 +1305,7 @@ fn backups_dialog_lists_and_confirms() {
     // The clean open account was read again.
     let w = app(&h).ws.as_ref().expect("still open");
     assert_eq!(w.session.source, SaveTarget::Game(main.clone()));
-    assert_eq!(w.session.original.get(&FileKind::EntrySwaps).map(|b| b.as_slice()), Some(SWAPS_ALT));
+    assert_eq!(w.session.original(FileKind::EntrySwaps), Some(SWAPS_ALT));
     assert!(w.session.dirty().is_empty());
 }
 
@@ -1314,7 +1314,7 @@ fn restore_asks_about_an_open_account_with_unsaved_edits() {
     let (mut h, fs, _l) = main_with_backups("acct-backups-unsaved");
     let main = AccountId::fixture(Place::U0);
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
     show_backups(&mut h, "Test Main · Personal");
@@ -1373,7 +1373,7 @@ fn session_edited_during_restore_is_not_reloaded() {
     let reloaded = Workspace { session: bankstander_session_load(&fs, &l, &main), layout: l.clone() };
     let a = h.state_mut().as_mut().unwrap();
     let revision = a.ws.as_ref().unwrap().session.revision();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     a.accounts.finish_restore_for_test(main.clone(), osrs_sync::Report::default(), reloaded, revision);
     wait_idle(&mut h);
     let note = "Test Main · Personal: your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
@@ -1659,7 +1659,7 @@ fn remove_refused_with_unsaved_edits() {
     let mut h = phone_on("acct-remove-unsaved", fs.clone(), l.clone());
     open_game(&mut h, "Test Main · Personal");
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
     more(&mut h, "Test Main · Personal", "Remove from list");
     wait_idle(&mut h);
@@ -1892,7 +1892,7 @@ fn hides(h: &AppHarness, name: &str) -> bool {
 /// Hides one more ground item in the open session, as an edit on the Ground screen does.
 fn hide_in_session(h: &mut AppHarness, name: &str) {
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push(name.into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push(name.into()));
 }
 
 /// `bytes` (a preferences2.dat) with `name` hidden too.
@@ -1932,6 +1932,25 @@ fn save_keeps_edits_made_meanwhile_on_another_screen() {
     let copy = Prefs::parse(&main_copy(&fs, &l)).unwrap();
     assert!(copy.hidden_ground_items().iter().any(|n| n == "Meanwhile"));
     assert!(session_clean(&h), "read back after a save with no edits meanwhile");
+}
+
+/// An edit committed (by the Ground screen's one commit path) while a save job runs is
+/// not overwritten when the save finishes: the commit gave the session a new revision.
+#[test]
+fn edit_during_save_survives() {
+    let (mut h, fs, l) = dirty_main_copy("acct-save-commit-meanwhile");
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.accounts.save_for_test(&ctx, &a.ws);
+    let revision = a.ws.as_ref().unwrap().session.revision();
+    a.ground.commit(&mut a.ws.as_mut().unwrap().session, crate::ui::ground::Op::Add("Committed meanwhile".into()));
+    assert_ne!(app(&h).ws.as_ref().unwrap().session.revision(), revision, "the commit is a new revision");
+    wait_idle(&mut h);
+    assert!(hides_unsaved(&main_copy(&fs, &l)), "the save wrote its snapshot");
+    assert!(!Prefs::parse(&main_copy(&fs, &l)).unwrap().hidden_ground_items().iter().any(|n| n == "Committed meanwhile"));
+    assert!(hides(&h, "Committed meanwhile"), "the edit committed meanwhile is kept");
+    assert!(!session_clean(&h), "and still unsaved");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "counted once");
 }
 
 /// An open finishing after the open session was edited meanwhile keeps that session.
@@ -2090,8 +2109,9 @@ fn open_another_offers_save_first() {
 /// Hides "Unsaved test" in the open session, counted as the Ground screen counts it.
 fn edit_open(h: &mut AppHarness) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.prefs_mut().unwrap().hidden_ground_items_mut().push("Unsaved test".into());
-    s.note_edit(crate::session::Area::GroundItems);
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().push("Unsaved test".into());
+    });
     h.run_steps(2);
 }
 
@@ -2237,7 +2257,7 @@ fn copy_into_open_account_with_edits_asks_first() {
     assert!(matches!(&w.session.source, SaveTarget::Game(a) if *a == alt));
     assert_eq!(w.session.changes(), 0, "read again: no edits");
     assert!(w.session.dirty().is_empty());
-    assert_eq!(w.session.original.get(&FileKind::EntrySwapsAlt).map(|b| b.as_slice()), Some(main_swaps.as_slice()));
+    assert_eq!(w.session.original(FileKind::EntrySwapsAlt), Some(main_swaps.as_slice()));
     // Save first: the edit is saved (and backed up), then the copy goes on.
     h.run_steps(50);
     edit_open(&mut h);
@@ -2333,8 +2353,9 @@ fn card_shows_last_saved() {
     open_game(&mut h, "Test Main · Personal");
     assert_eq!(last_saved_lines(&h), ["Last saved 7 Dec · backed up"], "the open card too");
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines.remove(0);
-    s.note_edit(crate::session::Area::Swaps);
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
     show(&mut h, Screen::Swaps);
     press_button(&mut h, "Save");
     wait_idle(&mut h);

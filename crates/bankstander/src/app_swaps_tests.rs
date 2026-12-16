@@ -285,8 +285,8 @@ fn add_swap_menu_follows_menus_that_arrive_later() {
 fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     let mut h = swaps_harness("swaps-add-switch", vec2(412.0, 915.0), None);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines = vec![SwapLine::from_csv("Zulrah scales,Use")];
-    s.swaps_alt_mut().unwrap().lines = vec![SwapLine::from_csv("Zamorak brew,Drink")];
+    crate::test_support::edit_swaps(s, false, |f| f.lines = vec![SwapLine::from_csv("Zulrah scales,Use")]);
+    crate::test_support::edit_swaps(s, true, |f| f.lines = vec![SwapLine::from_csv("Zamorak brew,Drink")]);
     h.run_steps(2);
     let pick = |h: &mut AppHarness| {
         tap_on(h, "+ New swap", PointerButton::Primary);
@@ -507,8 +507,9 @@ fn swap_line_shows_item_sprite_not_for_npc() {
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
         // "Rake" is an item and an NPC; Spade an item; Zzz unknown.
-        let f = a.ws.as_mut().unwrap().session.swaps_mut().unwrap();
-        f.lines = ["Rake,Talk-to", "Spade,Dig", "Zzz,Use", "Ranarr seed,Withdraw-5"].map(SwapLine::from_csv).into();
+        crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| {
+            f.lines = ["Rake,Talk-to", "Spade,Dig", "Zzz,Use", "Ranarr seed,Withdraw-5"].map(SwapLine::from_csv).into();
+        });
         a.icons.insert_for_test(&ctx, 5341);
         a.icons.insert_for_test(&ctx, 952);
         a.icons.insert_for_test(&ctx, 5295);
@@ -585,7 +586,7 @@ fn clear_button_absent_when_empty() {
 fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
     let mut h = swaps_harness("swaps-panel-in-view", vec2(360.0, 560.0), None);
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines = (0..60).map(|i| SwapLine::from_csv(&format!("Zed {i:02},Use"))).collect();
+    crate::test_support::edit_swaps(s, false, |f| f.lines = (0..60).map(|i| SwapLine::from_csv(&format!("Zed {i:02},Use"))).collect());
     h.run_steps(3);
     let list = app(&h).swaps_view.list_rect_for_test();
     h.hover_at(list.center());
@@ -649,7 +650,7 @@ fn context_labels_by_data() {
 #[test]
 fn moving_to_bottom_keeps_the_context() {
     let mut h = swaps_harness("swaps-move-context", vec2(412.0, 915.0), None);
-    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap().lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")];
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")]);
     h.run_steps(2);
     let at = points(&h, h.get_all_by_label("Coal").next().unwrap().rect()).center();
     tap(&mut h, at, PointerButton::Secondary);
@@ -858,7 +859,7 @@ fn escape_during_a_chip_drag_moves_nothing() {
 fn long_name_keeps_pencil_on_row() {
     let long = "Zamorakian hasta of the very long name that never fits on a phone";
     let mut h = swaps_harness("swaps-long-name", vec2(360.0, 800.0), None);
-    h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap().lines = vec![SwapLine::from_csv(&format!("{long},Use"))];
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv(&format!("{long},Use"))]);
     h.run_steps(2);
     let name = points(&h, h.get_all_by_label(long).next().expect("the name, read out whole").rect());
     let pencil = button(&h, &format!("Edit {long}"));

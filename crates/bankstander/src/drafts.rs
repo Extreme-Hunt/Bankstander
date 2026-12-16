@@ -314,14 +314,14 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
         let why = FileKind::ALL.into_iter().find_map(|k| now.locked_reason(k)).unwrap_or_default();
         return Found::Unreadable(why.to_string());
     }
-    if now.original.is_empty() && (now.source != draft.source || draft.files.iter().any(|f| f.base.is_some())) {
+    if !now.read_any() && (now.source != draft.source || draft.files.iter().any(|f| f.base.is_some())) {
         return Found::Gone;
     }
     let (mut apply, mut skip) = (Vec::new(), Vec::new());
     for f in &draft.files {
         let why = if let Some(r) = now.locked_reason(f.kind) {
             Some(Skip::Locked(r.to_string()))
-        } else if !now.original.contains_key(&f.kind) && f.base.is_some() {
+        } else if now.original(f.kind).is_none() && f.base.is_some() {
             Some(Skip::Gone)
         } else if !now.clone().apply_edits([(f.kind, f.bytes.as_slice())]).is_empty() {
             Some(Skip::Damaged)
@@ -336,7 +336,7 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
     if apply.is_empty() {
         return Found::Nothing(skip);
     }
-    let changed = draft.files.iter().filter(|f| apply.contains(&f.kind)).any(|f| now.original.get(&f.kind).map(|b| hash(b)) != f.base);
+    let changed = draft.files.iter().filter(|f| apply.contains(&f.kind)).any(|f| now.original(f.kind).map(hash) != f.base);
     Found::Ready { changed, apply, skip }
 }
 
@@ -463,7 +463,7 @@ impl Keeper {
         if let Some(w) = ws.filter(|w| (!w.session.dirty().is_empty() || kept(w, &st)) && w.session.revision() > st.floor) {
             let rev = w.session.revision();
             if st.pending.as_ref().map(|p| p.ws.session.revision()) != Some(rev) {
-                st.pending = Some(Snapshot { ws: w.clone(), shown: shown(w) });
+                st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown: shown(w) });
             }
         }
         let new = st.pending.as_ref().is_some_and(|p| st.stale || st.last != Some(p.ws.session.revision()));
@@ -535,7 +535,7 @@ impl Keeper {
             at: chrono::Local::now().naive_local(),
             source: s.source.clone(),
             layout: snap.ws.layout.clone(),
-            files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original.get(&kind).map(|b| hash(b)) }).collect(),
+            files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash) }).collect(),
         };
         let bytes = match draft.to_bytes() {
             Ok(b) => b,
@@ -741,7 +741,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn edit(w: &mut Workspace, name: &str) {
-        w.session.swaps_mut().unwrap().upsert(SwapLine::from_csv(&format!("{name},Drop")));
+        crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(SwapLine::from_csv(&format!("{name},Drop"))));
     }
 
     /// The one draft on disk.
@@ -774,12 +774,29 @@ pub(crate) mod tests {
         assert_eq!(d.files[0].base, Some(hash(SWAPS)));
     }
 
+    /// The kept snapshot is the session without its undo steps (each a whole model): it
+    /// is cloned on every edit while unsaved. What it writes is the same.
+    #[test]
+    fn draft_snapshot_excludes_undo_stack() {
+        let k = Keeper::new(scratch("no-undo-stack"));
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        edit(&mut w, "Zz two");
+        assert!(w.session.can_undo());
+        k.offer(Some(&w), shown, 0.0);
+        let kept = k.state().pending.as_ref().map(|p| p.ws.session.clone()).unwrap();
+        assert!(!kept.can_undo(), "no undo steps in the draft's snapshot");
+        assert_eq!(kept.revision(), w.session.revision());
+        assert!(w.session.can_undo(), "the open session keeps its own");
+        assert!(k.flush());
+        assert_eq!(only(&k).files[0].bytes, w.session.encode().unwrap()[0].1);
+    }
+
     /// Edits undone (or edited back by hand) to the files as opened: the draft goes.
     #[test]
     fn edited_back_removes_the_draft() {
         let k = Keeper::new(scratch("edited-back"));
         let mut w = open();
-        w.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
         edit(&mut w, "Zz one");
         k.offer(Some(&w), shown, 0.0);
         assert!(k.flush());
@@ -798,7 +815,6 @@ pub(crate) mod tests {
     fn edited_back_then_replaced_removes_the_draft() {
         let k = Keeper::new(scratch("edited-back-replaced"));
         let mut x = open();
-        x.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
         edit(&mut x, "Zz one");
         k.offer(Some(&x), shown, 0.0);
         assert!(k.flush());
@@ -813,7 +829,6 @@ pub(crate) mod tests {
         assert_eq!(only(&k).source, other_source(), "only the edited account's draft");
         // Closed instead of replaced: the same.
         let mut z = open();
-        z.session.push_undo(FileKind::EntrySwaps, crate::session::Area::Swaps, None);
         edit(&mut z, "Zz three");
         k.offer(Some(&z), shown, 200.0);
         assert!(k.flush());

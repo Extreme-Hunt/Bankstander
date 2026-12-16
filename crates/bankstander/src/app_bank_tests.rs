@@ -1043,11 +1043,13 @@ fn secateurs_panel(tag: &str, lines: &[&str]) -> AppHarness {
 pub(super) fn secateurs_panel_at(tag: &str, size: egui::Vec2, lines: &[&str]) -> AppHarness {
     let mut h = bank_harness(tag, size);
     {
-        let f = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap();
-        for l in lines {
-            let l = osrs_formats::SwapLine::from_csv(l);
-            crate::swaps_state::add_short_line(f, &l.name, l.options);
-        }
+        let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+        crate::test_support::edit_swaps(s, false, |f| {
+            for l in lines {
+                let l = osrs_formats::SwapLine::from_csv(l);
+                crate::swaps_state::add_short_line(f, &l.name, l.options);
+            }
+        });
     }
     to_bank(&mut h);
     let cell = bank(&h).cell_center_for_test(0, 2);

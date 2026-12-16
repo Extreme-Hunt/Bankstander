@@ -246,8 +246,9 @@ fn sprite_harness(tag: &str, loaded: bool) -> AppHarness {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.db = sprite_db();
-    let list = a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut();
-    list.splice(0..0, ["  bucket ".to_owned(), "Gold*".to_owned(), "Zzz".to_owned()]);
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| {
+        p.hidden_ground_items_mut().splice(0..0, ["  bucket ".to_owned(), "Gold*".to_owned(), "Zzz".to_owned()]);
+    });
     if loaded {
         a.icons.insert_for_test(&ctx, 1925);
     }
@@ -314,7 +315,7 @@ fn save_finishing_keeps_the_open_add_dialog() {
     assert_eq!(typed(&h), 1);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.ws.as_mut().unwrap().session.prefs_mut().unwrap().hidden_ground_items_mut().push("Saved meanwhile".into());
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Saved meanwhile".into()));
     a.accounts.save_for_test(&ctx, &a.ws);
     wait_sync_idle(&mut h);
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved and read back");

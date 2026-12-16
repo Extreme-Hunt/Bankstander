@@ -82,6 +82,7 @@ impl<T> Parsed<T> {
             _ => None,
         }
     }
+    #[cfg(test)]
     fn ok_mut(&mut self) -> Option<&mut T> {
         match self {
             Parsed::Ok(v) => Some(v),
@@ -123,6 +124,44 @@ impl Model {
     }
 }
 
+/// A model as an undo step keeps it; made only in this module (see [`Editable`]).
+pub struct Kept(Model);
+
+/// A file's parsed model that [`Session::commit`] edits: [`SwapFile`] (entryswaps and
+/// entryswapsalt) or [`Prefs`] (preferences2). Its two functions take or make what only
+/// a `Session` holds, so outside this module they are of no use: the one way to change a
+/// model is `commit`.
+pub trait Editable: Clone + PartialEq + Sized {
+    /// `kind`'s model of these, if `kind` is a file of this type.
+    fn pick<'a>(swaps: &'a mut Parsed<SwapFile>, swaps_alt: &'a mut Parsed<SwapFile>, prefs: &'a mut Parsed<Prefs>, kind: FileKind) -> Option<&'a mut Parsed<Self>>;
+    /// `kind`'s model `p`, as an undo step keeps it.
+    fn kept(p: Parsed<Self>, kind: FileKind) -> Kept;
+}
+
+impl Editable for SwapFile {
+    fn pick<'a>(swaps: &'a mut Parsed<SwapFile>, swaps_alt: &'a mut Parsed<SwapFile>, _: &'a mut Parsed<Prefs>, kind: FileKind) -> Option<&'a mut Parsed<Self>> {
+        match kind {
+            FileKind::EntrySwaps => Some(swaps),
+            FileKind::EntrySwapsAlt => Some(swaps_alt),
+            FileKind::Preferences2 => None,
+        }
+    }
+
+    fn kept(p: Parsed<Self>, kind: FileKind) -> Kept {
+        Kept(if kind == FileKind::EntrySwapsAlt { Model::SwapsAlt(p) } else { Model::Swaps(p) })
+    }
+}
+
+impl Editable for Prefs {
+    fn pick<'a>(_: &'a mut Parsed<SwapFile>, _: &'a mut Parsed<SwapFile>, prefs: &'a mut Parsed<Prefs>, kind: FileKind) -> Option<&'a mut Parsed<Self>> {
+        (kind == FileKind::Preferences2).then_some(prefs)
+    }
+
+    fn kept(p: Parsed<Self>, _: FileKind) -> Kept {
+        Kept(Model::Prefs(p))
+    }
+}
+
 /// What undo (or redo) puts back: one file's model and the edit counts of that moment.
 #[derive(Debug, Clone)]
 struct Step {
@@ -145,8 +184,8 @@ pub struct Session {
     swaps: Parsed<SwapFile>,
     swaps_alt: Parsed<SwapFile>,
     prefs: Parsed<Prefs>,
-    /// The bytes of every file that was read.
-    pub original: HashMap<FileKind, Vec<u8>>,
+    /// The bytes of every file that was read (or, after a save, written).
+    original: HashMap<FileKind, Vec<u8>>,
     /// What each parsed file encodes to as loaded. The model normalises CRLF, blank
     /// lines and a missing final newline, so this (not `original`) is what "unchanged"
     /// means: an unedited file is never dirty and never written.
@@ -298,6 +337,44 @@ impl Session {
         s
     }
 
+    /// This session without its undo and redo steps (each a whole model): what a draft
+    /// keeps of it. The same revision, files, edits and counts.
+    pub fn snapshot(&self) -> Session {
+        Session {
+            source: self.source.clone(),
+            swaps: self.swaps.clone(),
+            swaps_alt: self.swaps_alt.clone(),
+            prefs: self.prefs.clone(),
+            original: self.original.clone(),
+            baseline: self.baseline.clone(),
+            dirty: self.dirty.clone(),
+            revision: self.revision,
+            unread: self.unread.clone(),
+            counts: self.counts.clone(),
+            undo: VecDeque::new(),
+            redo: Vec::new(),
+            snack: None,
+        }
+    }
+
+    /// `kind`'s bytes as read (or as a save wrote them); `None` if it was missing or
+    /// couldn't be read.
+    pub fn original(&self, kind: FileKind) -> Option<&[u8]> {
+        self.original.get(&kind).map(Vec::as_slice)
+    }
+
+    /// Whether any file was read.
+    pub fn read_any(&self) -> bool {
+        !self.original.is_empty()
+    }
+
+    /// A save wrote `bytes` to `kind`, and its read-back is not taken in (it failed on
+    /// another file): they are what is on disk now, so the next check doesn't take them
+    /// for the game's changes. Not an edit: the model and what is unsaved stay.
+    pub fn note_written(&mut self, kind: FileKind, bytes: Vec<u8>) {
+        self.original.insert(kind, bytes);
+    }
+
     /// Whether `other` is the same source and reads the same: every file encodes to the
     /// same bytes and is locked (or missing) alike. Swapping one for the other changes
     /// nothing the screens show.
@@ -344,8 +421,8 @@ impl Session {
         }
     }
 
-    /// Counts one edit in `area`; call it right after the change was made.
-    pub fn note_edit(&mut self, area: Area) {
+    /// Counts one edit in `area`; see `commit`.
+    fn note_edit(&mut self, area: Area) {
         *self.counts.entry(area).or_insert(0) += 1;
         // An unencodable file is unsaved only once edited (see `dirty`).
         self.dirty = OnceLock::new();
@@ -470,15 +547,9 @@ impl Session {
         self.merge_with_disk(kind, &disk)
     }
 
-    /// Records that `kind`'s parsed model is being edited: a new revision. Anything that
-    /// mutates a model must go through `swaps_mut` / `swaps_alt_mut` / `prefs_mut`
-    /// (which call this) or call this itself, since `dirty()` is worked out once per
-    /// revision (it runs every frame).
-    pub fn mark_changed(&mut self) {
-        self.bump();
-    }
-
-    /// A new revision: the models (or what they are measured against) changed.
+    /// A new revision: the models (or what they are measured against) changed. Everything
+    /// that changes a model calls it, since `dirty()` is worked out once per revision (it
+    /// runs every frame) and jobs compare revisions before replacing the session.
     fn bump(&mut self) {
         self.revision = next_revision();
         self.dirty = OnceLock::new();
@@ -531,7 +602,7 @@ impl Session {
                 FileKind::Preferences2 => Prefs::parse(b).map(|p| self.prefs = Parsed::Ok(p)).is_ok(),
             };
             if ok {
-                self.mark_changed();
+                self.bump();
                 let as_read = || self.baseline.get(&kind).and_then(|b| Prefs::parse(b).ok());
                 let areas = match (kind, self.prefs.ok()) {
                     (FileKind::Preferences2, Some(mine)) => as_read().map_or_else(|| vec![Area::of_file(kind)], |theirs| prefs_areas(mine, &theirs)),
@@ -547,11 +618,47 @@ impl Session {
         bad
     }
 
-    /// Keeps `kind`'s model and the edit counts as they are now, as an undo step; a write
-    /// point calls it right before it edits `kind` (in `area`). The steps undone can't be
-    /// redone after a new edit. `snack`: the text of the Undo toast a remove or reorder
-    /// offers (see `take_snack`).
-    pub fn push_undo(&mut self, kind: FileKind, area: Area, snack: Option<String>) {
+    /// The one way to edit a model. `edit` gets `area`'s file's model as it is and a copy
+    /// to change, and returns the snack (the Undo toast's text of a remove or reorder;
+    /// see `take_snack`) or refuses (`Err`, returned as is). Only a copy that differs from
+    /// the model is an edit, made whole here: the model as it was becomes an undo step
+    /// (the steps undone can't be redone after it), the copy takes its place, the session
+    /// gets a new revision (so a job started before never replaces it) and the edit is
+    /// counted in `area`. Returns whether it was. A locked or missing file is never edited
+    /// (`edit` doesn't run).
+    ///
+    /// The models change otherwise only by a new reading of the files, never an edit of
+    /// the user's: load, `reload_kinds`, `merge_with_disk` (Keep my edits), `discard`,
+    /// `apply_edits` (a draft put back), `undo` and `redo`. Each is in this module and
+    /// gets a new revision too.
+    pub fn commit<M: Editable, E>(&mut self, area: Area, edit: impl FnOnce(&M, &mut M) -> Result<Option<String>, E>) -> Result<bool, E> {
+        let kind = area.file();
+        let Some(slot) = M::pick(&mut self.swaps, &mut self.swaps_alt, &mut self.prefs, kind) else {
+            debug_assert!(false, "{area:?} is not an edit to a {}", std::any::type_name::<M>());
+            return Ok(false);
+        };
+        let Some(now) = slot.ok() else { return Ok(false) };
+        let mut trial = now.clone();
+        let snack = edit(now, &mut trial)?;
+        if trial == *now {
+            return Ok(false);
+        }
+        let was = std::mem::replace(slot, Parsed::Ok(trial));
+        self.undo.push_back(Step { model: M::kept(was, kind).0, counts: self.counts.clone() });
+        if self.undo.len() > UNDO_STEPS {
+            self.undo.pop_front();
+        }
+        self.redo.clear();
+        self.snack = snack.map(|text| Snack { text });
+        self.bump();
+        self.note_edit(area);
+        Ok(true)
+    }
+
+    /// Test-only: keeps `kind`'s model and counts as an undo step, as `commit` does, for
+    /// the tests of undo itself.
+    #[cfg(test)]
+    fn push_undo(&mut self, kind: FileKind, area: Area, snack: Option<String>) {
         debug_assert_eq!(area.file(), kind, "{area:?} is not an edit to {kind:?}");
         self.undo.push_back(Step { model: self.model(kind), counts: self.counts.clone() });
         if self.undo.len() > UNDO_STEPS {
@@ -641,26 +748,24 @@ impl Session {
         self.dirty = OnceLock::new();
     }
 
-    // The `*_mut` accessors are the only way outside this module to get `&mut` to a
-    // model. Each marks the file changed *when called*, so call them only when
-    // actually editing, never every frame for rendering (use `swaps()`, `swaps_alt()`,
-    // `prefs()` for that).
+    // Test-only: the models for editing in place, for this module's tests (each a new
+    // revision). Everything else edits through `commit`.
 
-    /// The entryswaps model for editing; marks it changed.
-    pub fn swaps_mut(&mut self) -> Option<&mut SwapFile> {
-        self.mark_changed();
+    #[cfg(test)]
+    fn swaps_mut(&mut self) -> Option<&mut SwapFile> {
+        self.bump();
         self.swaps.ok_mut()
     }
 
-    /// The entryswapsalt model for editing; marks it changed. Call only when editing.
-    pub fn swaps_alt_mut(&mut self) -> Option<&mut SwapFile> {
-        self.mark_changed();
+    #[cfg(test)]
+    fn swaps_alt_mut(&mut self) -> Option<&mut SwapFile> {
+        self.bump();
         self.swaps_alt.ok_mut()
     }
 
-    /// The preferences2 model for editing; marks it changed. Call only when editing.
-    pub fn prefs_mut(&mut self) -> Option<&mut Prefs> {
-        self.mark_changed();
+    #[cfg(test)]
+    fn prefs_mut(&mut self) -> Option<&mut Prefs> {
+        self.bump();
         self.prefs.ok_mut()
     }
 
@@ -1116,7 +1221,7 @@ mod tests {
     fn marked_but_unchanged_file_is_not_written() {
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
-        s.mark_changed();
+        s.bump();
         assert!(s.dirty().is_empty(), "taken for editing but not changed: nothing unsaved");
         assert!(s.encode().unwrap().is_empty());
     }
@@ -1673,6 +1778,122 @@ mod tests {
         s.note_edit(Area::GroundItems);
         assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);
+    }
+
+    // ---- One commit path (review fixes, task 2) ---------------------------------------
+
+    /// `commit` is the whole edit: a new revision, an undo step, one count and the snack,
+    /// with the model replaced by the edited copy.
+    #[test]
+    fn commit_is_one_undoable_counted_edit() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let before = s.revision();
+        let changed = s.commit(Area::GroundItems, |_, p: &mut Prefs| {
+            p.hidden_ground_items_mut().push("Zz committed".into());
+            Ok::<_, ()>(Some("Hid \"Zz committed\"".into()))
+        });
+        assert_eq!(changed, Ok(true));
+        assert_ne!(s.revision(), before, "a new revision: a job started before can't replace it");
+        assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
+        assert_eq!(s.take_snack().map(|x| x.text).as_deref(), Some("Hid \"Zz committed\""));
+        assert!(hidden(&s).contains(&"Zz committed".to_string()));
+        assert_eq!(s.undo(), Some(FileKind::Preferences2));
+        assert!(!hidden(&s).contains(&"Zz committed".to_string()), "undo puts back the model as it was");
+        assert!(s.dirty().is_empty());
+        // The swaps files too, each its own area.
+        s.commit(Area::ShiftSwaps, |_, f: &mut SwapFile| {
+            f.upsert(SwapLine::from_csv("Zz shift,Drop"));
+            Ok::<_, ()>(None)
+        })
+        .unwrap();
+        assert_eq!(s.dirty(), vec![FileKind::EntrySwapsAlt]);
+        assert_eq!(s.changes_by_area(), vec![(Area::ShiftSwaps, 1)]);
+    }
+
+    /// An edit that changes nothing, or is refused, is no edit: same revision, no undo
+    /// step, nothing counted, the model untouched.
+    #[test]
+    fn commit_of_no_change_or_refused_is_no_edit() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let before = s.revision();
+        assert_eq!(s.commit(Area::Swaps, |_, _: &mut SwapFile| Ok::<_, ()>(Some("x".into()))), Ok(false));
+        let refused = s.commit(Area::Swaps, |_, f: &mut SwapFile| {
+            f.upsert(SwapLine::from_csv("Zz refused,Drop"));
+            Err("no")
+        });
+        assert_eq!(refused, Err("no"));
+        assert_eq!(s.revision(), before);
+        assert!(!s.can_undo());
+        assert_eq!(s.changes(), 0);
+        assert!(s.take_snack().is_none());
+        assert!(s.swaps().ok().unwrap().lines.iter().all(|x| x.name != "Zz refused"));
+    }
+
+    /// The edit sees the model as it is (`now`) beside the copy it changes.
+    #[test]
+    fn commit_shows_the_edit_the_model_as_it_is() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let n = s.swaps().ok().unwrap().lines.len();
+        s.commit(Area::Swaps, |now, f: &mut SwapFile| {
+            assert_eq!(now.lines.len(), n);
+            f.lines.clear();
+            assert_eq!(now.lines.len(), n, "the copy is edited, not the model");
+            Ok::<_, ()>(None)
+        })
+        .unwrap();
+        assert!(s.swaps().ok().unwrap().lines.is_empty());
+    }
+
+    /// A locked file is never edited: the edit isn't even run.
+    #[test]
+    fn commit_to_a_locked_file_is_no_edit() {
+        let (fs, l) = seeded(b"\x06\x00\x00rest of an unknown file");
+        let mut s = Session::load(&fs, &l, game());
+        let before = s.revision();
+        let r = s.commit(Area::BankTags, |_, _: &mut Prefs| -> Result<Option<String>, ()> { panic!("run on a locked file") });
+        assert_eq!(r, Ok(false));
+        assert_eq!(s.revision(), before);
+    }
+
+    /// A snapshot (for a draft) is the session without its undo and redo steps: same
+    /// revision, same files and edits, so the draft holds exactly what the user had.
+    #[test]
+    fn snapshot_leaves_out_undo_steps() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        for name in ["Zz a", "Zz b"] {
+            s.commit(Area::GroundItems, |_, p: &mut Prefs| {
+                p.hidden_ground_items_mut().push(name.into());
+                Ok::<_, ()>(None)
+            })
+            .unwrap();
+        }
+        s.undo();
+        let snap = s.snapshot();
+        assert!(!snap.can_undo() && !snap.can_redo());
+        assert_eq!(snap.revision(), s.revision());
+        assert_eq!(snap.encode().unwrap(), s.encode().unwrap());
+        assert_eq!(snap.changes_by_area(), s.changes_by_area());
+        assert_eq!(snap.original(FileKind::Preferences2), s.original(FileKind::Preferences2));
+        assert!(snap.same_as(&s));
+    }
+
+    /// A save that failed part way: the files it wrote are noted as what is on disk, so
+    /// the next check doesn't take them for the game's.
+    #[test]
+    fn note_written_is_what_is_on_disk() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        edit_ground(&mut s, "Zz written");
+        let bytes = s.encode().unwrap().remove(0).1;
+        fs.put(&game_file(&l, FileKind::Preferences2), &bytes);
+        assert_eq!(s.changed_on_disk(&fs, &l), vec![FileKind::Preferences2]);
+        s.note_written(FileKind::Preferences2, bytes.clone());
+        assert_eq!(s.original(FileKind::Preferences2), Some(&bytes[..]));
+        assert!(s.changed_on_disk(&fs, &l).is_empty());
     }
 
     /// A merge is a new reading of that file only: undo steps of the other files stay.

@@ -401,13 +401,15 @@ fn save_disabled_without_changes() {
     let before = swaps(&h);
     let first = before.lines[0].name.clone();
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
-    w.session.swaps_mut().unwrap().lines[0].name = format!("{first}x");
-    w.session.note_edit(crate::session::Area::Swaps);
+    crate::test_support::edit_swaps(&mut w.session, false, |f| {
+        f.lines[0].name = format!("{first}x");
+    });
     h.run_steps(2);
     assert!(button_enabled(&h, "Save"), "an edit");
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
-    w.session.swaps_mut().unwrap().lines[0].name = first;
-    w.session.note_edit(crate::session::Area::Swaps);
+    crate::test_support::edit_swaps(&mut w.session, false, |f| {
+        f.lines[0].name = first;
+    });
     h.run_steps(2);
     assert_eq!(swaps(&h), before);
     assert!(!button_enabled(&h, "Save"), "edited back: nothing to save");
@@ -418,8 +420,9 @@ fn cant_save_disables_the_save_button() {
     let mut h = harness("cant-save", vec2(1000.0, 720.0));
     to_accounts(&mut h);
     let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
-    w.session.swaps_mut().unwrap().lines[0].options[0] = "a,b".into();
-    w.session.note_edit(crate::session::Area::Swaps);
+    crate::test_support::edit_swaps(&mut w.session, false, |f| {
+        f.lines[0].options[0] = "a,b".into();
+    });
     h.run_steps(2);
     assert!(app(&h).ws.as_ref().unwrap().session.encode().is_err(), "the edit can't be encoded");
     assert!(!button_enabled(&h, "Save"), "Save is greyed");
@@ -1074,8 +1077,9 @@ fn close_when_idle_is_not_cancelled() {
 /// One edit on the open session, so there is something to save.
 fn edit_swaps(h: &mut AppHarness) {
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
-    s.swaps_mut().unwrap().lines.remove(0);
-    s.note_edit(crate::session::Area::Swaps);
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
     h.run_steps(2);
 }
 

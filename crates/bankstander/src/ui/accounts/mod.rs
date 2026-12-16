@@ -2079,7 +2079,7 @@ impl AccountsScreen {
                 // so the next check doesn't take them for the game's changes.
                 if let Some(w) = ws.as_mut().filter(|w| w.session.source == source) {
                     for (kind, bytes) in written {
-                        w.session.original.insert(kind, bytes);
+                        w.session.note_written(kind, bytes);
                     }
                 }
                 if let Some(new) = reloaded {
