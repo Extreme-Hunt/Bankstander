@@ -49,7 +49,7 @@ fn bar_shows_account_and_count() {
     h.state_mut().as_mut().unwrap().screen = Screen::Bank;
     h.run_steps(2);
     press_button(&mut h, "Test Main · u0 game");
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     h.state_mut().as_mut().unwrap().ws = None;
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "No account open").is_some());
@@ -125,7 +125,7 @@ fn job_strip_on_every_screen() {
     let mut h = harness("bar-job-strip", vec2(412.0, 915.0));
     wait_idle(&mut h);
     let held = h.state_mut().as_mut().unwrap().sync.start_held_job_for_test();
-    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Sync] {
+    for screen in [Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Accounts] {
         h.state_mut().as_mut().unwrap().screen = screen;
         h.run_steps(2);
         assert!(h.query_by_label("Holding…").is_some(), "{screen:?}: the strip");

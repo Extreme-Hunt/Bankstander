@@ -1005,6 +1005,6 @@ fn back_cancels_the_restore_confirm() {
     assert!(h.query_by_label(&title).is_none(), "the confirm closed");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "no other dialog");
     assert!(!app(&h).sync.busy_for_test(), "nothing restored");
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 0, "one step per press");
 }

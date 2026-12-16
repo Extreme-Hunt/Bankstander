@@ -140,7 +140,7 @@ fn screen_tabs_switch_screens() {
     assert!(h.query_by_label("Entry swaps").is_some());
     h.get_by_label("Sync").click();
     h.run_steps(2);
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
 }
 
 #[test]
@@ -148,7 +148,7 @@ fn back_goes_to_sync_tab() {
     let mut h = harness("back-tab", vec2(412.0, 915.0));
     to_swaps(&mut h);
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 0, "one step per press");
     assert!(dirty(&h).is_empty(), "nothing changed");
 }
@@ -158,7 +158,7 @@ fn back_on_sync_requests_background() {
     let mut h = harness("back-background", vec2(412.0, 915.0));
     h.run_steps(2);
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 1);
     accounts_tests::back(&mut h);
     assert_eq!(app(&h).backgrounded, 2, "each press");
@@ -189,7 +189,7 @@ fn job_finishing_on_another_screen_frees_back() {
     wait_idle(&mut h);
     assert_eq!(app(&h).screen, Screen::Swaps, "never shown Sync");
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).screen, Screen::Sync, "Back works");
+    assert_eq!(app(&h).screen, Screen::Accounts, "Back works");
 }
 
 /// Back closes an open Choose Option menu, and only that.
@@ -208,7 +208,7 @@ fn back_closes_menu_first() {
     assert_eq!(swaps(&h), before, "nothing picked");
     assert!(dirty(&h).is_empty());
     accounts_tests::back(&mut h);
-    assert_eq!(app(&h).screen, Screen::Sync, "the next press goes to Sync");
+    assert_eq!(app(&h).screen, Screen::Accounts, "the next press goes to Sync");
 }
 
 #[test]
@@ -281,7 +281,7 @@ fn to_sync(h: &mut AppHarness) {
     h.run_steps(1);
     h.get_by_label("Sync").click();
     h.run_steps(3);
-    assert_eq!(app(h).screen, Screen::Sync);
+    assert_eq!(app(h).screen, Screen::Accounts);
 }
 
 #[test]
@@ -806,7 +806,7 @@ mod ground_tests;
 fn sync_shows_build_label() {
     let mut h = harness("sync-build-label", vec2(412.0, 915.0));
     h.run_steps(2);
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     let want = format!("v{} · ", env!("CARGO_PKG_VERSION"));
     let text = crate::BUILD_LABEL;
     assert!(h.query_by_label(text).is_some(), "{text:?} is shown");
@@ -996,7 +996,7 @@ fn ctrl_digits_switch_screens() {
         (egui::Key::Num2, Screen::Swaps),
         (egui::Key::Num3, Screen::Bank),
         (egui::Key::Num4, Screen::Ground),
-        (egui::Key::Num1, Screen::Sync),
+        (egui::Key::Num1, Screen::Accounts),
     ] {
         ctrl(&mut h, key);
         assert_eq!(app(&h).screen, screen);

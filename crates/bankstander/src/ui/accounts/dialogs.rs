@@ -225,7 +225,7 @@ pub(super) fn delete_row(ui: &mut egui::Ui, idle: bool, label: &str) -> bool {
     .inner
 }
 
-impl SyncScreen {
+impl AccountsScreen {
     /// The Copy dialog: what is copied, and a tick per target; Next (with one ticked) checks
     /// that the game is closed, then goes on (see `check_copy_closed`).
     pub(super) fn copy_dialog(&mut self, ctx: &egui::Context) {

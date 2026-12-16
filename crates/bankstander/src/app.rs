@@ -21,7 +21,7 @@ use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, ToastAction, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
-use crate::ui::sync::{FsMaker, ItemsInfo, MenusInfo, Outcome, SyncScreen};
+use crate::ui::accounts::{FsMaker, ItemsInfo, MenusInfo, Outcome, AccountsScreen};
 use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.
@@ -43,7 +43,7 @@ enum Back {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
-    Sync,
+    Accounts,
     Swaps,
     Bank,
     Ground,
@@ -51,7 +51,7 @@ pub enum Screen {
 
 impl Screen {
     const ALL: [(Screen, &'static str); 4] =
-        [(Screen::Sync, "Sync"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
+        [(Screen::Accounts, "Sync"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
 }
 
 /// "16 265 items": thousands grouped, joined by no-break spaces so it never wraps.
@@ -120,7 +120,7 @@ pub(crate) fn spawn<T: Send + 'static>(
 pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
-    sync: SyncScreen,
+    sync: AccountsScreen,
     /// Desktop: the window was asked to close while a job ran; it closes when that ends.
     #[cfg(not(target_os = "android"))]
     close_when_idle: bool,
@@ -191,9 +191,9 @@ impl App {
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            sync: SyncScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),
+            sync: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone()),
             drafts,
-            screen: Screen::Sync,
+            screen: Screen::Accounts,
             swaps_view: SwapsView::default(),
             bank: BankView::default(),
             ground: GroundView::default(),
@@ -318,7 +318,7 @@ impl App {
     }
 
     /// The start's file work: a draft of unsaved edits is asked about first, then
-    /// `start_dir` is opened and the accounts read (see [`SyncScreen::begin`]).
+    /// `start_dir` is opened and the accounts read (see [`AccountsScreen::begin`]).
     fn begin(&mut self, ctx: &egui::Context, start_dir: Option<PathBuf>) {
         self.sync.begin(ctx, &self.ws, start_dir);
     }
@@ -397,7 +397,7 @@ impl App {
             ToastAction::ForceClose => self.sync.ask_force_close(),
             ToastAction::RetrySave => self.sync.save_now(ctx, &mut self.ws),
             ToastAction::ShowResults => {
-                self.screen = Screen::Sync;
+                self.screen = Screen::Accounts;
                 self.sync.show_results();
             }
         }
@@ -457,7 +457,7 @@ impl App {
         let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref() };
         match session_bar::bar(ui, &bar) {
             // Accounts, once the Sync screen is renamed.
-            Some(BarTap::Account) => self.screen = Screen::Sync,
+            Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.sync.save_now(ui.ctx(), &mut self.ws),
             None => {}
@@ -568,7 +568,7 @@ impl App {
             match self.screen {
                 Screen::Swaps => self.swaps_view.focus_search = true,
                 Screen::Ground => self.ground.focus_search = true,
-                Screen::Sync | Screen::Bank => {}
+                Screen::Accounts | Screen::Bank => {}
             }
         }
     }
@@ -611,8 +611,8 @@ impl App {
             return;
         }
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        if self.screen != Screen::Sync {
-            self.screen = Screen::Sync;
+        if self.screen != Screen::Accounts {
+            self.screen = Screen::Accounts;
             ctx.request_repaint();
         } else {
             self.send_to_background();
@@ -660,7 +660,7 @@ impl App {
             session_bar::job_strip(ui, label);
         }
         match self.screen {
-            Screen::Sync => {
+            Screen::Accounts => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                     let items = ItemsInfo {
                         count: self.db.len(),

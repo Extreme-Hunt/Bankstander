@@ -1106,13 +1106,13 @@ fn backups_dialog_words_a_long_list_once() {
         fs.put(&backup_file(&l, &main, &name), b"x");
     }
     let mut h = phone_on("acct-backups-long", fs.clone(), l.clone());
-    crate::ui::sync::set_time_calls_reset();
+    crate::ui::accounts::set_time_calls_reset();
     show_backups(&mut h, "Test Main · u0");
     assert!(shown(&h, "Backups of Test Main · u0"), "the dialog renders");
-    let words = crate::ui::sync::set_time_calls();
+    let words = crate::ui::accounts::set_time_calls();
     assert_eq!(words, 2000, "each set worded once");
     h.run_steps(10);
-    assert_eq!(crate::ui::sync::set_time_calls(), words, "no wording per frame");
+    assert_eq!(crate::ui::accounts::set_time_calls(), words, "no wording per frame");
     // Only the rows in view are laid out: the newest is there, the oldest is not.
     let buttons = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).count();
     assert!((1..100).contains(&buttons), "{buttons} rows laid out");
@@ -1294,7 +1294,7 @@ fn stopped_restore_line_names_the_account() {
             backups: vec!["entryswaps_20261207_185204.dat".into()],
         }),
     };
-    let text = crate::ui::sync::line_text(&line, Path::new("/s"), &|_| "Test Main · u0".to_string());
+    let text = crate::ui::accounts::line_text(&line, Path::new("/s"), &|_| "Test Main · u0".to_string());
     assert_eq!(
         text,
         format!("Test Main · u0: restore stopped at entryswapsalt.dat; restored entryswaps.dat. Your previous files are in osrs_backups/{MAIN_KEY}/ (entryswaps_20261207_185204.dat). Don't push until this is fixed.")
@@ -1323,7 +1323,7 @@ fn back_closes_dialog_without_confirming() {
     wait_idle(&mut h);
     assert_eq!(game_files(&fs, &l, &main), before, "nothing deleted");
     assert!(results(&h).is_empty(), "nothing ran");
-    assert_eq!(app(&h).screen, Screen::Sync);
+    assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 0, "one step per press: the app stays");
 }
 

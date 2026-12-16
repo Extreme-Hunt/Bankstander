@@ -515,7 +515,7 @@ pub struct ItemsInfo<'a> {
     pub labels: LabelSettings,
 }
 
-pub struct SyncScreen {
+pub struct AccountsScreen {
     fs: FsMaker,
     /// The sync folder (holds `current/` and `osrs_backups/`), desktop only.
     #[cfg(not(target_os = "android"))]
@@ -688,14 +688,14 @@ fn modified(row: &StatusRow) -> String {
     }
 }
 
-impl SyncScreen {
+impl AccountsScreen {
     pub fn new(
         fs: FsMaker,
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
         drafts: Arc<Keeper>,
-    ) -> SyncScreen {
-        SyncScreen {
+    ) -> AccountsScreen {
+        AccountsScreen {
             fs,
             #[cfg(not(target_os = "android"))]
             sync_dir,
@@ -2309,7 +2309,7 @@ impl SyncScreen {
 }
 
 #[cfg(test)]
-impl SyncScreen {
+impl AccountsScreen {
     /// Shows these status rows and a finished run, as if read and run (UI tests).
     pub(crate) fn show_for_test(&mut self, status: Vec<StatusRow>, title: &str, at: &str, base: PathBuf, report: Report) {
         let mut found: Vec<AccountId> = Vec::new();

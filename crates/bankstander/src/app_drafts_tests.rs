@@ -134,7 +134,7 @@ fn question(d: &Draft) -> String {
 fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     let (mut h, _fs, l, d) = restart_with_draft("draft-restore", |_, _| {});
     assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
-    assert!(h.query_by_label(crate::ui::sync::DRAFT_CHANGED).is_none(), "the files are as the draft found them");
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_none(), "the files are as the draft found them");
     assert!(app(&h).ws.is_none(), "nothing opened before the answer");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
@@ -159,7 +159,7 @@ fn start_up_says_when_the_source_changed_since() {
         fs.put(&p.to_string_lossy().replace('\\', "/"), &prefs.to_bytes().unwrap());
     });
     assert!(h.query_by_label(&question(&d)).is_some());
-    assert!(h.query_by_label(crate::ui::sync::DRAFT_CHANGED).is_some(), "the note");
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_some(), "the note");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().unwrap().session;
@@ -258,7 +258,7 @@ fn a_file_gone_since_is_not_restored() {
     let title = format!("Unsaved edits to Test Main · u0's copy from {}", d.at.format("%Y-%m-%d %H:%M"));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());
-    assert!(h.query_by_label(crate::ui::sync::DRAFT_NOTHING).is_some());
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_NOTHING).is_some());
     assert!(h.query_by_label("Restore").is_none());
 }
 
@@ -362,7 +362,7 @@ fn a_restore_never_replaces_other_unsaved_edits() {
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().begin(&ctx, None);
     wait_idle(&mut h);
-    assert!(h.query_by_label(crate::ui::sync::DRAFT_BUSY).is_some());
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_BUSY).is_some());
     assert!(h.query_by_label("Restore").is_none());
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the open edits stay");
 }
@@ -381,7 +381,7 @@ fn an_older_legacy_draft_is_not_restorable_beside_a_newer_one() {
     std::fs::write(&legacy_file, old.to_bytes().unwrap()).unwrap();
     let named = std::fs::read(file_of(&h, &d.source)).unwrap();
     restart(&mut h);
-    assert!(h.query_by_label(crate::ui::sync::DRAFT_OLDER).is_some());
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_OLDER).is_some());
     assert!(h.query_by_label("Restore").is_none());
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
