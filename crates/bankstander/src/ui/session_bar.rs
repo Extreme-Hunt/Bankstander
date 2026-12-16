@@ -61,8 +61,8 @@ pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'sta
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
     let h = widgets::min_touch();
-    widgets::disabled_look(ui);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
+        widgets::disabled_look(ui);
         let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
         let save = match b.blocker {
             Some(why) => save.on_disabled_hover_text(why),

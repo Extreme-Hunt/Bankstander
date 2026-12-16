@@ -262,7 +262,7 @@ pub fn apply(ctx: &egui::Context) {
     w.inactive.fg_stroke = edge(LABEL);
     w.hovered.bg_fill = HOVER_FILL;
     w.hovered.weak_bg_fill = HOVER_FILL;
-    w.hovered.bg_stroke = edge(HOVER_EDGE);
+    w.hovered.bg_stroke = edge(LABEL);
     w.hovered.fg_stroke = edge(GOLD_INK);
     w.active.bg_fill = INSET;
     w.active.weak_bg_fill = INSET;

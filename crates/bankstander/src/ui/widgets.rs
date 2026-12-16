@@ -237,9 +237,9 @@ pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response
     focus_ring(ui, &resp);
     let (fill, border, ink) = match kind {
         _ if selected => (theme::SELECTED_FILL, theme::GOLD, theme::GOLD_INK),
-        _ if hovered => (theme::HOVER_FILL, theme::HOVER_EDGE, theme::TEXT),
+        _ if hovered => (theme::HOVER_FILL, theme::LABEL, theme::TEXT),
         ChipKind::LeftClick => (theme::BG, theme::EDGE_CONTROL, theme::GOLD_INK),
-        ChipKind::Deprioritised => (theme::INSET, theme::HOVER_EDGE, theme::MUTED),
+        ChipKind::Deprioritised => (theme::INSET, theme::EDGE_CONTROL, theme::MUTED),
         ChipKind::Normal => (theme::BG, theme::EDGE_CONTROL, theme::LABEL),
     };
     let p = ui.painter();
@@ -305,7 +305,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let (fill, border) = match kind {
         _ if target => (SELECTED_FILL, GOLD),
         _ if lifted => (INSET, BORDER),
-        ChipKind::Deprioritised => (INSET, HOVER_EDGE),
+        ChipKind::Deprioritised => (INSET, EDGE_CONTROL),
         _ => (BG, EDGE_CONTROL),
     };
     let p = ui.painter();
@@ -390,8 +390,6 @@ enum Look {
     Danger,
 }
 
-/// Plain, primary and danger buttons; `min_width` widens it (text stays centred). `name`
-/// is what assistive tech (and the UI tests) read; usually `text`.
 /// The ui's painter, but without the fade `Ui::disable` puts on everything: a disabled
 /// widget paints its own disabled colours (see [`disabled_look`]), and a faded copy of
 /// them would be darker than the palette says.
@@ -420,6 +418,8 @@ pub fn disabled_look(ui: &mut Ui) {
     }
 }
 
+/// Plain, primary and danger buttons; `min_width` widens it (text stays centred). `name`
+/// is what assistive tech (and the UI tests) read; usually `text`.
 fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -> Response {
     let g = galley(ui, text, font(ui, label_style()), 0.0);
     let (rect, resp) = ui.allocate_exact_size(button_size(&g, min_width), Sense::click());
@@ -445,10 +445,10 @@ fn any_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32) -
         (true, Look::Danger) if pressed => (INSET, DANGER, DANGER),
         (true, Look::Danger) if hovered => (DANGER_HOVER, DANGER, HEADING),
         (true, Look::Danger) => (DANGER_FILL, DANGER, HEADING),
-        (true, _) if pressed => (INSET, HOVER_EDGE, if primary { HEADING } else { GOLD_INK }),
+        (true, _) if pressed => (INSET, LABEL, if primary { HEADING } else { GOLD_INK }),
         (true, Look::Primary) if hovered => (PRIMARY_HOVER, LABEL, HEADING),
         (true, Look::Primary) => (PRIMARY_FILL, PRIMARY_EDGE, HEADING),
-        (true, Look::Plain) if hovered => (HOVER_FILL, HOVER_EDGE, GOLD_INK),
+        (true, Look::Plain) if hovered => (HOVER_FILL, LABEL, GOLD_INK),
         (true, Look::Plain) => (BG, EDGE_CONTROL, LABEL),
     };
     let p = paint_as_is(ui);

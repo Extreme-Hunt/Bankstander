@@ -257,7 +257,6 @@ fn item_tooltip_title_uses_sans() {
 // ---- One primary, one disabled and one unsaved look (UX step 4, task 2) ----
 
 use eframe::egui::epaint::RectShape;
-use eframe::egui::Stroke;
 
 /// The last frame's painted rects.
 fn rects<S>(h: &Harness<'_, S>) -> Vec<RectShape> {
@@ -315,47 +314,72 @@ fn primary_button_colours() {
 
 #[test]
 fn disabled_button_is_transparent_with_disabled_ink() {
+    type Add = fn(&mut egui::Ui, &str);
+    let looks: [(&str, Add, Color32); 3] = [
+        ("Plain", |ui, t| { widgets::button(ui, t); }, theme::EDGE_CONTROL),
+        ("Primary", |ui, t| { widgets::primary_button(ui, t); }, theme::PRIMARY_EDGE),
+        ("Danger", |ui, t| { widgets::danger_button(ui, t); }, theme::DANGER),
+    ];
     for (case, rs) in both() {
-        let h = themed(&rs, |ui| {
-            ui.add_enabled_ui(false, |ui| {
-                widgets::button(ui, "Plain");
-                widgets::primary_button(ui, "Primary");
-                widgets::danger_button(ui, "Danger");
+        for (text, add, normal) in looks {
+            // One button alone: its own rect is the only one painted.
+            let h = themed(&rs, move |ui| {
+                ui.add_enabled_ui(false, |ui| add(ui, text));
             });
-        });
-        let edges = [("Plain", theme::EDGE_CONTROL), ("Primary", theme::PRIMARY_EDGE), ("Danger", theme::DANGER)];
-        let transparent: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == Color32::TRANSPARENT).map(|r| r.stroke.color).collect();
-        for (text, normal) in edges {
             assert_eq!(ink_of(&h, text), (theme::DISABLED_INK, 1.0), "{case}: {text} ink, unfaded");
-            assert!(transparent.contains(&normal.gamma_multiply(0.5)), "{case}: {text} edge at half alpha, got {transparent:?}");
+            let own: Vec<(Color32, Color32)> = rects(&h).iter().filter(|r| r.stroke.width > 0.0).map(|r| (r.fill, r.stroke.color)).collect();
+            assert_eq!(own, vec![(Color32::TRANSPARENT, normal.gamma_multiply(0.5))], "{case}: {text}: no fill, half-strength edge");
+            let shapes: Vec<_> = h.output().shapes.iter().map(|s| format!("{:?}", s.shape)).collect();
+            assert!(shapes.iter().all(|s| !s.contains(&format!("{:?}", theme::PRIMARY_TOP))), "{case}: {text}: no top highlight");
         }
-        assert_eq!(transparent.len(), 3, "{case}: no fill on any disabled button");
-        for r in rects(&h) {
-            assert_ne!(r.fill, theme::PRIMARY_FILL, "{case}");
+    }
+}
+
+#[test]
+fn hovered_control_edges_are_brighter_than_idle() {
+    for (case, rs) in both() {
+        let mut h = themed(&rs, |ui| {
+            widgets::button(ui, "Refresh");
+            widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
+        });
+        for label in ["Refresh", "Talk-to"] {
+            h.get_by_label(label).hover();
+            h.run_steps(3);
+            let stroked: Vec<Color32> = rects(&h).iter().filter(|r| r.stroke.width > 0.0 && r.rect.width() < 300.0).map(|r| r.stroke.color).collect();
+            assert!(stroked.len() == 2 && stroked.contains(&theme::LABEL) && stroked.contains(&theme::EDGE_CONTROL), "{stroked:?} {case}: hovered {label} brighter than its idle neighbour");
+            assert!(rects(&h).iter().any(|r| r.fill == theme::HOVER_FILL), "{case}: {label} is hovered");
         }
-        let lines: Vec<_> = h.output().shapes.iter().map(|s| format!("{:?}", s.shape)).collect();
-        assert!(lines.iter().all(|s| !s.contains(&format!("{:?}", theme::PRIMARY_TOP))), "{case}: no top highlight");
+        let v = h.ctx.global_style().visuals.clone();
+        assert_eq!(v.widgets.hovered.bg_stroke.color, theme::LABEL, "{case}: hovered text field");
+        assert!(contrast(theme::LABEL, theme::BG) > contrast(theme::EDGE_CONTROL, theme::BG));
+        let h = themed(&rs, |ui| {
+            widgets::chip(ui, "Pickpocket", ChipKind::Deprioritised, false);
+            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Deprioritised, false, false);
+        });
+        let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == theme::INSET).map(|r| r.stroke.color).collect();
+        assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: deprioritised row edge {edges:?}");
+        assert!(!edges.contains(&theme::HOVER_EDGE), "{case}");
     }
 }
 
 #[test]
 fn controls_use_edge_control() {
+    type Add = fn(&mut egui::Ui);
+    let controls: [(&str, Add); 6] = [
+        ("button", |ui| { widgets::button(ui, "Refresh"); }),
+        ("chip", |ui| { widgets::chip(ui, "Talk-to", ChipKind::Normal, false); }),
+        ("option row", |ui| { widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false, false); }),
+        ("segmented", |ui| { widgets::segmented(ui, &mut 0, &[(0, "One"), (1, "Two")]); }),
+        ("desktop field", |ui| { crate::text_input::field_in(ui, false, "f", &mut String::new(), "Name", 200.0); }),
+        ("phone field", |ui| { crate::text_input::field_in(ui, true, "g", &mut String::new(), "Name", 200.0); }),
+    ];
     for (case, rs) in both() {
-        let mut text = String::new();
-        let mut sel = 0;
-        let h = themed(&rs, move |ui| {
-            widgets::button(ui, "Refresh");
-            widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false, false);
-            widgets::segmented(ui, &mut sel, &[(0, "One"), (1, "Two")]);
-            crate::text_input::field_in(ui, false, "f", &mut text, "Name", 200.0);
-            crate::text_input::field_in(ui, true, "g", &mut text, "Name", 200.0);
-        });
-        let edge = |r: &RectShape| r.stroke == Stroke::new(1.0, theme::EDGE_CONTROL);
-        let n = rects(&h).iter().filter(|r| edge(r)).count();
-        // button, chip, option row, segmented box, desktop field, phone field.
-        assert!(n >= 6, "{case}: {n} control edges in EDGE_CONTROL");
-        assert!(rects(&h).iter().all(|r| r.stroke.color != theme::BORDER || r.fill == theme::PANEL || r.fill == Color32::TRANSPARENT), "{case}: no control left on BORDER");
+        for (name, add) in controls {
+            let h = themed(&rs, move |ui| add(ui));
+            let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.stroke.width > 0.0).map(|r| r.stroke.color).collect();
+            assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: {name} has an EDGE_CONTROL edge: {edges:?}");
+            assert!(!edges.contains(&theme::BORDER), "{case}: {name} keeps BORDER: {edges:?}");
+        }
     }
 }
 
