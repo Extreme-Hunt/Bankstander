@@ -211,9 +211,9 @@ pub(crate) fn look_of(ctx: &egui::Context, fonts_dir: &str) -> DialogLook {
     let title = size(crate::ui::theme::label_style()).unwrap_or(crate::ui::theme::LABEL_SIZE);
     // The buttons draw in RuneScape Plain 12: the game face's (crisp) size.
     let text = size(crate::ui::theme::game_style()).unwrap_or(crate::ui::theme::BODY_SIZE);
-    // Data and prose draw in the system sans at the app's body size (the target: in the
-    // RuneScape font the app's body text snaps to the pixel face's crisp size).
-    let body = crate::ui::theme::BODY_SIZE;
+    // Data and prose draw in the system sans at the app's body size (as resolved: in the
+    // RuneScape faces their crisp size), the size of the field text they come from.
+    let body = size(egui::TextStyle::Body).unwrap_or(crate::ui::theme::BODY_SIZE);
     DialogLook::new(fonts_dir, ctx.pixels_per_point(), ctx.content_rect().width(), title, text, body)
 }
 

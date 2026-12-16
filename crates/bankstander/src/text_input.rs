@@ -125,7 +125,7 @@ pub fn inline_rects(field: egui::Rect, visible: egui::Rect, ppp: f32) -> Option<
 pub struct FieldLook {
     pub fonts_dir: String,
     pub px_per_point: f32,
-    /// The text size (the app's body size), drawn in the system sans.
+    /// The text size (the idle field's button text), drawn in the system sans.
     pub text_px: f32,
     /// The text's left margin.
     pub pad_px: i32,
@@ -149,10 +149,10 @@ impl FieldLook {
     pub fn of(ui: &egui::Ui) -> FieldLook {
         let ppp = ui.ctx().pixels_per_point();
         let v = ui.visuals();
-        // The native field draws the system sans at the app's body size (the target:
-        // in Noto Sans the size of the idle field's text, so typing keeps it; in the
-        // RuneScape font that text snaps to the pixel face's crisp size instead).
-        let size = crate::ui::theme::BODY_SIZE;
+        // The native field draws the system sans at the size of the text it covers (the
+        // idle field's button text, as resolved: in the RuneScape faces their crisp
+        // size), so typing keeps the size.
+        let size = egui::TextStyle::Button.resolve(ui.style()).size;
         FieldLook {
             fonts_dir: fonts_dir(),
             px_per_point: ppp,
@@ -758,24 +758,45 @@ mod tests {
         ctx
     }
 
-    /// The native field and the native dialog's data and prose draw in the sans at the
-    /// app's body size: the field keeps its face and size when typing starts.
+    /// The native field draws the system sans at the size of the text it covers (the idle
+    /// field's button text), and the native dialog's data and prose at the app's body
+    /// size: typing keeps the size, for both fonts and at every scale (the phone's, and
+    /// each Interface size on top of 1 px per point), wherever the pixel faces snap to.
     #[test]
-    fn native_text_is_the_sans_body_size() {
+    fn native_text_is_the_size_of_the_text_it_covers() {
         use crate::ui::theme;
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
+        for choice in [theme::FontChoice::RuneScape, theme::FontChoice::NotoSans] {
+            for ppp in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                theme::install_fonts(&ctx, &rs, choice);
+                ctx.set_pixels_per_point(ppp);
+                theme::size_text(&ctx, &rs, choice);
+                let (mut field, mut dialog, mut covered) = (None, None, None);
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    assert_eq!(ui.ctx().pixels_per_point(), ppp);
+                    field = Some(FieldLook::of(ui));
+                    dialog = Some(look_of(ui.ctx(), ""));
+                    covered = Some(egui::TextStyle::Button.resolve(ui.style()).size);
+                });
+                let (field, dialog, covered) = (field.unwrap(), dialog.unwrap(), covered.unwrap());
+                let body = ctx.global_style().text_styles[&egui::TextStyle::Body].size;
+                let case = format!("{choice:?} at {ppp}");
+                assert!((field.text_px - covered * ppp).abs() < 1e-3, "{case}: field {} over {}", field.text_px, covered * ppp);
+                assert!((dialog.body_px - body * ppp).abs() < 1e-3, "{case}: dialog body {} vs {}", dialog.body_px, body * ppp);
+                let game = ctx.global_style().text_styles[&theme::game_style()].size;
+                assert!((dialog.text_px - game * ppp).abs() < 1e-3, "{case}: buttons stay the game face's size");
+            }
+        }
+        // The phone with the RuneScape faces: the case that used to jump.
         let ctx = crisp_phone_ctx();
-        let (mut field, mut dialog) = (None, None);
-        let _ = ctx.run_ui(Default::default(), |ui| {
-            assert_eq!(ui.ctx().pixels_per_point(), 2.625);
-            field = Some(FieldLook::of(ui));
-            dialog = Some(look_of(ui.ctx(), ""));
-        });
-        let (field, dialog) = (field.unwrap(), dialog.unwrap());
-        let game = ctx.global_style().text_styles[&theme::game_style()].size;
-        assert_ne!(game, theme::BODY_SIZE, "the game face snaps to another size here");
-        assert!((field.text_px - theme::BODY_SIZE * 2.625).abs() < 1e-3, "field {}", field.text_px);
-        assert!((dialog.body_px - theme::BODY_SIZE * 2.625).abs() < 1e-3, "dialog body {}", dialog.body_px);
-        assert!((dialog.text_px - game * 2.625).abs() < 1e-3, "buttons stay the game face's size");
+        let body = ctx.global_style().text_styles[&egui::TextStyle::Button].size;
+        assert_ne!(body, theme::BODY_SIZE, "the body face snaps to another size here");
+        let mut field = None;
+        let _ = ctx.run_ui(Default::default(), |ui| field = Some(FieldLook::of(ui)));
+        assert!((field.unwrap().text_px - body * 2.625).abs() < 1e-3);
     }
 
     #[test]
