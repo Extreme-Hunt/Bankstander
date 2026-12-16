@@ -10,6 +10,7 @@ use eframe::egui::{self, RichText};
 use crate::herb_labels::{LabelLength, LabelSettings};
 use crate::session::Workspace;
 use crate::ui::accounts::{button_if, AccountsScreen, Outcome};
+use crate::ui::layout::Room;
 use crate::ui::{theme, widgets};
 
 /// Space between sections.
@@ -47,7 +48,7 @@ pub struct SettingsScreen {
 
 impl SettingsScreen {
     #[cfg_attr(target_os = "android", allow(unused_variables))]
-    pub fn ui(&mut self, ui: &mut egui::Ui, accounts: &mut AccountsScreen, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
+    pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, accounts: &mut AccountsScreen, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             accounts.error_line(ui);

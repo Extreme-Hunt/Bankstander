@@ -18,6 +18,7 @@ use crate::text_input;
 use crate::ui::bank::BankView;
 use crate::ui::ground::GroundView;
 use crate::ui::insets;
+use crate::ui::layout::Room;
 use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
 use crate::ui::swaps::SwapsView;
@@ -171,6 +172,8 @@ pub struct App {
     icons: Icons,
     /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
     safe_area: [f32; 4],
+    /// The room the screens were laid out in (from the safe area), this frame or last.
+    room: Room,
     /// When to read the insets again (after start, rotation or resize).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     insets_watch: insets::Watch,
@@ -256,6 +259,7 @@ impl App {
             db_rx: None,
             db_error: None,
             safe_area: [0.0; 4],
+            room: Room::of(egui::Vec2::ZERO),
             insets_watch: insets::Watch::default(),
             menus: None,
             menus_load: None,
@@ -861,8 +865,17 @@ impl App {
         }
     }
 
+    /// The room the screens were laid out in last frame.
+    #[cfg(test)]
+    pub(crate) fn room_for_test(&self) -> Room {
+        self.room.clone()
+    }
+
+    /// `ui`: the safe area (insets removed), which the size class is measured on.
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
+        self.room = Room::of(ui.max_rect().size());
+        let room = self.room.clone();
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
@@ -881,7 +894,7 @@ impl App {
         match self.screen {
             Screen::Accounts => {
                 egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-                    let out = self.accounts.ui(ui, &mut self.ws);
+                    let out = self.accounts.ui(ui, &room, &mut self.ws);
                     self.apply(ui.ctx(), out);
                 });
             }
@@ -908,7 +921,7 @@ impl App {
                             available: self.menus_available,
                         },
                     };
-                    let out = self.settings.ui(ui, &mut self.accounts, &self.ws, items);
+                    let out = self.settings.ui(ui, &room, &mut self.accounts, &self.ws, items);
                     self.apply(ui.ctx(), out);
                 });
             }
@@ -923,21 +936,21 @@ impl App {
                             error: self.db_error.as_deref(),
                             menus: self.menus.as_deref(),
                         };
-                    self.bank.ui(ui, self.ws.as_mut().map(|w| &mut w.session), &mut items);
+                    self.bank.ui(ui, &room, self.ws.as_mut().map(|w| &mut w.session), &mut items);
                 });
             }
             Screen::Swaps => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &mut self.ws {
-                        self.swaps_view.ui(ui, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
+                        self.swaps_view.ui(ui, &room, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
                     }
                 });
             }
             Screen::Ground => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    self.ground.ui(ui, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
+                    self.ground.ui(ui, &room, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
                 });
             }
         }

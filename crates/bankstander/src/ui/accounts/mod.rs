@@ -24,6 +24,7 @@ use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
 use crate::herb_labels::LabelSettings;
 use crate::session::{self, Session, Workspace};
+use crate::ui::layout::Room;
 use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
 use crate::ui::theme::{self, RsFonts, DANGER as FAIL, SUCCESS as OK};
 use osrs_fonts::Face;
@@ -2309,7 +2310,7 @@ impl AccountsScreen {
     /// The Accounts home: the no-root note, a card per account, Refresh, and the removed
     /// accounts, folded. `edit` when the open account's own card was tapped (the app then
     /// shows its swaps; nothing is opened again).
-    pub fn ui(&mut self, ui: &mut egui::Ui, ws: &mut Option<Workspace>) -> Outcome {
+    pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, ws: &mut Option<Workspace>) -> Outcome {
         let ctx = ui.ctx().clone();
         let idle = self.idle();
         let mut out = Outcome::default();

@@ -41,7 +41,7 @@ fn phone_fs() -> MemFs {
 
 /// The phone layout with an account open and a finished copy in Results.
 /// With `BANKSTANDER_FONTS` set, in the RuneScape fonts (as on the phone).
-fn phone_harness(tag: &str, (w, h): (f32, f32)) -> AppHarness {
+pub(super) fn phone_harness(tag: &str, (w, h): (f32, f32)) -> AppHarness {
     let mut h = harness(tag, vec2(w, h));
     phone_setup(&mut h);
     h
@@ -101,7 +101,7 @@ thread_local! {
 }
 
 /// Everything in the last frame that reaches past the screen's left or right edge.
-fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
+pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
     if SWEEP.with(|s| s.borrow().is_some()) {
         let size = h.ctx.content_rect().size();
         let small = small_targets(h, &format!("{size:?} {scene}"));
@@ -254,7 +254,7 @@ fn change_sheet_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
 }
 
-fn accounts_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+pub(super) fn accounts_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "accounts"));
     change_sheet_scene(h, out);
     // The copy scenes open the main account's game folder: the screens after them keep
@@ -496,7 +496,7 @@ fn account_controls_are_touch_sized() {
 /// Settings, and the game menus in it: built, then a refresh running (its spinner and the
 /// disabled "Refresh menus") with a failed refresh's long error in Results. The menus
 /// stay in place for the later screens.
-fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     super::to_settings(h);
     out.extend(overflows(h, "settings"));
     let a = h.state_mut().as_mut().unwrap();
@@ -521,7 +521,7 @@ fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(1);
 }
 
-fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Swaps", Screen::Swaps);
     out.extend(overflows(h, "swaps"));
     let name = swaps(h).lines[0].name.clone();
@@ -566,7 +566,7 @@ fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
 }
 
-fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Bank", Screen::Bank);
     out.extend(overflows(h, "bank"));
     let tag = bank_tag(h, 5);
@@ -618,13 +618,13 @@ fn bank_tag(h: &AppHarness, i: usize) -> String {
 }
 
 /// The cell of the open tag's first item.
-fn tags0_cell(h: &AppHarness) -> (i32, i32) {
+pub(super) fn tags0_cell(h: &AppHarness) -> (i32, i32) {
     let st = bank(h).state().unwrap();
     let it = &st.open_tag().unwrap().items[0];
     (it.col, it.row)
 }
 
-fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     screen_tab(h, "Ground items", Screen::Ground);
     out.extend(overflows(h, "ground"));
     let search = points(h, h.get_by_role(Role::TextInput).rect()).center();

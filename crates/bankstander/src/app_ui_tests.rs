@@ -957,6 +957,9 @@ fn settings_licences_shows_the_notices() {
 #[path = "app_layout_tests.rs"]
 mod layout_tests;
 
+#[path = "app_adaptive_tests.rs"]
+mod adaptive_tests;
+
 #[path = "app_swaps_tests.rs"]
 mod swaps_tests;
 

@@ -13,6 +13,7 @@ use osrs_sync::FileKind;
 use crate::add_dialog::AddDialog;
 use crate::bank_state::{BankState, GRID_COLS};
 use crate::session::{Area, Parsed, Session};
+use crate::ui::layout::Room;
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
 use crate::ui::theme;
@@ -21,8 +22,6 @@ use crate::ui::widgets::{self, MenuEntry};
 mod grid;
 mod side;
 
-/// From this width the picker and swaps panel sit beside the grid, not below it.
-const WIDE: f32 = 720.0;
 /// How much of the narrow layout's bottom panel shows above the phone's keyboard while
 /// typing in it, in points.
 const KEYBOARD_GAP: f32 = 140.0;
@@ -306,7 +305,7 @@ impl BankView {
         self.state.as_ref().map_err(String::as_str)
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, items: &mut Items) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, items: &mut Items) {
         let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let st = match std::mem::replace(&mut self.state, Err(String::new())) {
             Ok(s) => s,
@@ -316,7 +315,7 @@ impl BankView {
                 return;
             }
         };
-        let (op, open) = self.draw(ui, session, items, &st);
+        let (op, open) = self.draw(ui, room, session, items, &st);
         self.state = Ok(st);
         if let (Some(i), Ok(s)) = (open, self.state.as_mut()) {
             if s.open != i {
@@ -408,7 +407,7 @@ impl BankView {
     }
 
     /// Draws everything; returns the edit and the tag to open, if any.
-    fn draw(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
+    fn draw(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
         let mut op = None;
         let mut open = None;
         if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
@@ -434,8 +433,8 @@ impl BankView {
         });
         if self.side != Side::None {
             let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
-            let wide = ui.available_width() >= WIDE;
-            let panel = if wide {
+            // Beside the grid when it leaves the grid touch-sized cells, else below it.
+            let panel = if room.size.bank_side_beside() {
                 egui::Panel::right("bank-side").exact_size(340.0)
             } else {
                 // While typing on the phone it reaches well above the keyboard, so its
@@ -791,7 +790,7 @@ mod tests {
         for _ in 0..2 {
             let _ = ctx.run_ui(input(), |ui| {
                 let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
-                v.ui(ui, Some(&mut s), &mut items);
+                v.ui(ui, &Room::of(ui.max_rect().size()), Some(&mut s), &mut items);
             });
         }
         let built = |idx: usize| ctx.read_response(Id::new(("bank-item", 0usize, idx))).is_some();
@@ -821,7 +820,7 @@ mod tests {
         let mut run = |v: &mut BankView, s: &mut Session| {
             let _ = ctx.run_ui(input(), |ui| {
                 let mut items = Items { db: &db, icons: &mut icons, loading: false, error: None, menus: None };
-                v.ui(ui, Some(s), &mut items);
+                v.ui(ui, &Room::of(ui.max_rect().size()), Some(s), &mut items);
             });
         };
         for _ in 0..3 {

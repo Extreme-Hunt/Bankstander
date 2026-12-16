@@ -17,6 +17,7 @@ use crate::app::count_label;
 use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::text_input;
+use crate::ui::layout::Room;
 use crate::ui::picker::{first_matches, ItemSearch};
 use crate::ui::theme;
 use crate::ui::widgets::{self, MenuEntry};
@@ -84,7 +85,7 @@ impl GroundView {
         false
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
+    pub fn ui(&mut self, ui: &mut Ui, _room: &Room, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
         let Some(session) = session else { return widgets::note(ui, RichText::new(NO_SESSION).color(theme::MUTED)) };
         let name = FileKind::Preferences2.file_name();

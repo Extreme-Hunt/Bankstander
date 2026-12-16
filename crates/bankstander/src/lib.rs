@@ -58,18 +58,25 @@ pub fn run_desktop() -> eframe::Result<()> {
         file_log::install(base);
     }
     install_panic_hook();
-    let options = eframe::NativeOptions {
+    eframe::run_native(
+        TITLE,
+        native_options(),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, cache, start)))),
+    )
+}
+
+/// The desktop window: opens at 1000x720; never narrower than the smallest phone (360)
+/// nor shorter than `short` starts (480), so it is never Compact and short at once.
+#[cfg(not(target_os = "android"))]
+fn native_options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_icon(window_icon())
-            .with_inner_size([1000.0, 720.0]),
+            .with_inner_size([1000.0, 720.0])
+            .with_min_inner_size([360.0, 480.0]),
         ..Default::default()
-    };
-    eframe::run_native(
-        TITLE,
-        options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, cache, start)))),
-    )
+    }
 }
 
 /// The icon of the window and its taskbar button. (The exe's own icon, which Explorer

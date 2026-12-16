@@ -20,6 +20,7 @@ use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
+use crate::ui::layout::{Room, Size};
 use crate::ui::picker::{first_matches, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
@@ -154,13 +155,6 @@ pub(crate) const KINDS: [(NewKind, &str); 7] = [
     (NewKind::NpcObject, "NPC/object"),
 ];
 
-/// From this width the search field and the category filter share a row.
-const WIDE_HEADER: f32 = 720.0;
-
-/// Below this height (a phone in landscape) the header scrolls away with the list, so
-/// the list keeps the room.
-const SHORT_VIEW: f32 = 480.0;
-
 /// What a Choose Option entry of a line does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LineAction {
@@ -279,7 +273,7 @@ impl SwapsView {
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
     /// `db`: the item list, for name suggestions in "+ New swap".
-    pub fn ui(&mut self, ui: &mut egui::Ui, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, room: &Room, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
         self.lines.base = egui::Id::new(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
         let parsed = if self.alt { session.swaps_alt() } else { session.swaps() };
@@ -296,7 +290,7 @@ impl SwapsView {
                 return;
             }
         };
-        if let Some(e) = self.view(ui, file, menus, db, icons) {
+        if let Some(e) = self.view(ui, room.size, file, menus, db, icons) {
             if apply_edit(session, self.alt, &e) {
                 self.lines.reset();
             }
@@ -319,7 +313,7 @@ impl SwapsView {
         }
     }
 
-    fn view(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
+    fn view(&mut self, ui: &mut egui::Ui, size: Size, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {
         let mut edit = None;
         // First, so the list is laid out above it, never under it.
         // Not while the panel is open: it has its own controls, and a second way in is clutter.
@@ -331,12 +325,13 @@ impl SwapsView {
                 }
             });
         }
-        let short = ui.available_height() < SHORT_VIEW;
         let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
-            let mut visible = (!short).then(|| self.header(ui, f, menus));
+            // Short (a phone in landscape): the header scrolls away with the list, so the
+            // list keeps the room.
+            let mut visible = (!size.short).then(|| self.header(ui, size, f, menus));
             let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let visible = visible.take().unwrap_or_else(|| self.header(ui, f, menus));
+                let visible = visible.take().unwrap_or_else(|| self.header(ui, size, f, menus));
                 if self.new_swap.open {
                     if let Some(e) = self.new_swap.ui(ui, f, menus) {
                         edit = Some(e);
@@ -359,17 +354,17 @@ impl SwapsView {
     }
 
     /// The Entry/Alt tabs, search, category filter and hint; returns the lines to show.
-    fn header(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Vec<usize> {
+    fn header(&mut self, ui: &mut egui::Ui, size: Size, f: &SwapFile, menus: Option<&MenuIndex>) -> Vec<usize> {
         self.tabs(ui);
         ui.add_space(theme::SPACE_XS);
-        // Side by side when there is room (landscape), saving a row for the lines.
+        // Side by side when there is room (not Compact), saving a row for the lines.
         let search = |ui: &mut egui::Ui, filter: &mut String, focus: &mut bool| {
             let r = text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
             if std::mem::take(focus) {
                 r.request_focus();
             }
         };
-        if ui.available_width() >= WIDE_HEADER {
+        if !size.compact() {
             ui.horizontal(|ui| {
                 search(ui, &mut self.state.filter, &mut self.focus_search);
                 widgets::filter_pills(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
@@ -1048,7 +1043,7 @@ mod tests {
 
     fn frame(view: &mut SwapsView, s: &mut Session) {
         let ctx = themed();
-        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+        let _ = ctx.run_ui(Default::default(), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
     }
 
     #[test]
@@ -1098,7 +1093,7 @@ not a swap file
         let mut view = SwapsView::default();
         let ctx = themed();
         for t in [0.1, 0.2] {
-            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), &mut s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         }
         let hit = ctx.read_response(view.lines.name_id(0)).expect("line 0's name is drawn").rect;
         assert!(hit.height() >= widgets::min_touch(), "{hit:?}");
@@ -1133,7 +1128,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
-            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
+            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &ItemDb::default(), &mut Icons::new(&std::env::temp_dir().join("bankstander-swaps-unit"), crate::icons::offline)));
         };
         run(&mut view, &mut s, vec![]);
         run(&mut view, &mut s, vec![]); // chips are laid out from the previous frame
@@ -1171,7 +1166,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session, events| {
             t += 0.1;
-            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, s, None, &db, &mut icons));
+            let _ = ctx.run_ui(raw(events, t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
         };
         // The first frame measures every line; the next two build only those in view
         // (a widget is found in this frame's widgets or the one before's).
@@ -1204,7 +1199,7 @@ Zaff,Trade,Talk-to
         let mut t = 0.0;
         let mut run = |view: &mut SwapsView, s: &mut Session| {
             t += 1.0;
-            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, s, None, &db, &mut icons));
+            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
         };
         for _ in 0..3 {
             run(&mut view, &mut s);
