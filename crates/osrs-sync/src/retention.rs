@@ -298,7 +298,8 @@ pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// Removes, from `a`'s `osrs_backups/<key>/`, the temporary files a crash left there mid
 /// backup: plain files named exactly `<a parsed backup name>.osrs-tmp` (see
-/// `fs::TMP_SUFFIX`) last modified at least [`STALE_TMP_AGE`] before `now`. One whose
+/// `fs::TMP_SUFFIX`), or `….osrs-tmp.<digits>` (a root write's, named per shell: see
+/// `rootfs::write_script`), last modified at least [`STALE_TMP_AGE`] before `now`. One whose
 /// age can't be told is kept. Only logged: they are in no listing the user sees.
 pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
     let dir = l.backup_dir_for(a);
@@ -313,7 +314,7 @@ pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: Sy
         }
     };
     for name in names {
-        let leftover = name.strip_suffix(crate::fs::TMP_SUFFIX).is_some_and(|b| crate::backup::parse_backup_name(b).is_some());
+        let leftover = temp_of(&name).is_some_and(|b| crate::backup::parse_backup_name(b).is_some());
         let path = dir.join(&name);
         // Lenient on purpose: this is clean-up, and a leftover that can't be confirmed
         // as a file is kept for the next run.
@@ -332,6 +333,17 @@ pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: Sy
             Err(e) => log::warn!("{}", log_safe(&format!("could not remove the leftover temporary file {}: {e}", path.display()))),
         }
     }
+}
+
+/// The file name a temporary file `name` was for: `<it>.osrs-tmp` or
+/// `<it>.osrs-tmp.<digits>` (a shell's pid).
+fn temp_of(name: &str) -> Option<&str> {
+    if let Some(b) = name.strip_suffix(crate::fs::TMP_SUFFIX) {
+        return Some(b);
+    }
+    let (rest, pid) = name.rsplit_once('.')?;
+    let digits = !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit());
+    rest.strip_suffix(crate::fs::TMP_SUFFIX).filter(|_| digits)
 }
 
 /// The accounts and kinds of `backups` in which a backup in `made` (the running
@@ -608,6 +620,29 @@ mod tests {
         after(&fs, &l, &mut rep);
         assert!(fs.get(&locked).is_some());
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+    }
+
+    /// A root write's temporary file is named per shell (`<name>.osrs-tmp.<pid>`): a stale
+    /// one of a backup is removed like the plain kind. The game folder is never cleaned.
+    #[test]
+    fn stale_per_shell_temps_are_removed() {
+        let fs = MemFs::new();
+        let l = layout();
+        let dir = norm(&l.backup_dir_for(&a()));
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(11 * 60);
+        let put = |p: &str| {
+            fs.put(p, b"part");
+            fs.set_modified(p, old);
+            p.to_string()
+        };
+        let stale = put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp.4242"));
+        let kept = [put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp.42x")), put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp."))];
+        let game = put(&format!("{}.osrs-tmp.1", crate::accounts::tests::game_file(&l, &a(), FileKind::EntrySwaps)));
+        remove_stale_temps(&fs, &l, &a(), now);
+        assert!(fs.get(&stale).is_none(), "removed");
+        assert!(kept.iter().all(|p| fs.get(p).is_some()), "not a pid");
+        assert!(fs.get(&game).is_some(), "the game folder is left alone");
     }
 
     /// N counts per account and per kind: each keeps its own newest N.

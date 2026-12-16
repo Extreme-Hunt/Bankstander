@@ -156,8 +156,11 @@ fn in_app_data(dst: &str) -> bool {
 
 /// Puts the bytes of `staged` (the app's own scratch file) in place of `dst` so that
 /// `dst` is always either the old file or the whole new one:
-/// - written to `<dst>.osrs-tmp` in the same folder: a stale one from a crash is removed
-///   first, and the new one is created private (umask 077, so mode 600) with `set -C`;
+/// - written to `<dst>.osrs-tmp.<pid>` in the same folder, `<pid>` the shell's own (`$$`):
+///   a stale one of this shell's is removed first, and the new one is created private
+///   (umask 077, so mode 600) with `set -C`. Another shell's (one stuck in a write that
+///   timed out) is never touched, so it can't rename this write's half-written file over
+///   `dst`; a stale one of a backup is removed by retention (`remove_stale_temps`);
 /// - checked to be a plain file, not a link, before anything else touches it;
 /// - in app data, given its folder's owner and the SELinux context `restorecon` gives it
 ///   (else its folder's) before it is visible, whether or not `dst` exists: as the old
@@ -229,7 +232,7 @@ fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String 
     let dir = d.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     let mut s = no_symlinks(&d);
     s += &format!(
-        "d={}; t={}; f() {{ rm -f -- \"$t\"; exit 1; }}; rm -f -- \"$t\" || f; ( umask 077; set -C; cat -- {} > \"$t\" ) || f; {{ [ -L \"$t\" ] || [ ! -f \"$t\" ]; }} && f; ",
+        "d={}; t={}.$$; f() {{ rm -f -- \"$t\"; exit 1; }}; rm -f -- \"$t\" || f; ( umask 077; set -C; cat -- {} > \"$t\" ) || f; {{ [ -L \"$t\" ] || [ ! -f \"$t\" ]; }} && f; ",
         sh_quote(&d),
         sh_quote(&format!("{d}{}", crate::fs::TMP_SUFFIX)),
         q(staged)
@@ -700,6 +703,9 @@ struct RootState {
     /// Set when a root shell never said it was ready (see [`FIRST_ANSWER_WAIT`]): each
     /// command then runs as its own `su -c`.
     per_call: AtomicBool,
+    /// How writes flush their file, once the first write found out (see
+    /// [`write_script_with`]).
+    flush: Mutex<Option<Flush>>,
 }
 
 const ROOT_UNKNOWN: u8 = 0;
@@ -713,7 +719,16 @@ impl RootState {
             root: AtomicU8::new(ROOT_UNKNOWN),
             hung: Hung(AtomicBool::new(false)),
             per_call: AtomicBool::new(false),
+            flush: Mutex::new(None),
         }
+    }
+
+    fn flush(&self) -> Option<Flush> {
+        *self.flush.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set_flush(&self, f: Option<Flush>) {
+        *self.flush.lock().unwrap_or_else(|e| e.into_inner()) = f;
     }
 
     fn pick(&self) -> Option<Pick> {
@@ -734,6 +749,7 @@ impl RootState {
         self.root.store(ROOT_UNKNOWN, Ordering::Relaxed);
         self.hung.clear();
         self.per_call.store(false, Ordering::Relaxed);
+        self.set_flush(None);
     }
 }
 
@@ -777,9 +793,6 @@ struct Shell {
     /// Where the shell keeps command output (the app's scratch folder, which only the
     /// app and root can write).
     shell_tmp: String,
-    /// How writes flush their file, once the first write of this job's shell found out
-    /// (see [`write_script_with`]).
-    flush: Option<Flush>,
 }
 
 impl Shell {
@@ -961,7 +974,7 @@ impl RootFs {
     /// what it learns in `state`; command output kept under `shell_tmp`.
     fn with(tmp_dir: PathBuf, launch: Launcher, state: &'static RootState, timeout: Duration, shell_tmp: &str) -> RootFs {
         let first_wait = timeout.min(FIRST_ANSWER_WAIT);
-        RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string(), flush: None }) }
+        RootFs { tmp_dir, shell: Mutex::new(Shell { launch, state, session: None, timeout, first_wait, shell_tmp: shell_tmp.to_string() }) }
     }
 
     fn shell(&self) -> std::sync::MutexGuard<'_, Shell> {
@@ -994,7 +1007,7 @@ impl Fs for RootFs {
         let tmp = self.tmp_dir.join(format!("osrs-{}-{n}.tmp", std::process::id()));
         let result = std::fs::write(&tmp, data).and_then(|_| {
             let mut shell = self.shell();
-            let flush = shell.flush;
+            let flush = shell.state.flush();
             let out = shell.run_ok(&write_script_with(&tmp, p, flush))?;
             if flush.is_none() {
                 let found = parse_flush(&out.stdout);
@@ -1003,8 +1016,9 @@ impl Fs for RootFs {
                     Flush::File(i) => flush_cmd(i, "FILE").unwrap_or_default(),
                     Flush::Global => "sync (no per-file flush found)".into(),
                 };
+                // Once per process (and after each "Check again").
                 log::info!("{}", log_safe(&format!("root writes flush with {how}")));
-                shell.flush = Some(found);
+                shell.state.set_flush(Some(found));
             }
             Ok(())
         });
@@ -1151,7 +1165,7 @@ mod tests {
     #[test]
     fn write_script_quotes_paths() {
         let s = write_script("/cache/it's.tmp".as_ref(), "/a/it's/entry swaps.dat".as_ref());
-        assert!(s.starts_with(r"d='/a/it'\''s/entry swaps.dat'; t='/a/it'\''s/entry swaps.dat.osrs-tmp'; "), "{s}");
+        assert!(s.starts_with(r"d='/a/it'\''s/entry swaps.dat'; t='/a/it'\''s/entry swaps.dat.osrs-tmp'.$$; "), "{s}");
         assert!(s.contains(r"cat -- '/cache/it'\''s.tmp' > "), "{s}");
     }
     const GAME_FILE: &str = "/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1/entryswaps.dat";
@@ -1233,15 +1247,26 @@ mod tests {
         assert!(interpret_is_dir(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
     }
 
+    /// Each shell names its temporary file with its own pid (`$$`): a shell stuck in a
+    /// write that timed out never renames, or removes, a newer shell's temporary file.
+    #[test]
+    fn write_script_names_its_temp_per_shell() {
+        for flush in [None, Some(Flush::Global), Some(Flush::File(0))] {
+            let s = write_script_with("/c/s.tmp".as_ref(), "/d/x.dat".as_ref(), flush);
+            assert!(s.contains("t='/d/x.dat.osrs-tmp'.$$; "), "{s}");
+            assert_eq!(s.matches("osrs-tmp").count(), 1, "no other name: {s}");
+        }
+    }
+
     /// A write never changes the target until the new file is whole: it is written to
-    /// `<target>.osrs-tmp` in the same folder (a stale one removed first, a new one made
+    /// `<target>.osrs-tmp.<shell pid>` in the same folder (a stale one removed first, a new one made
     /// exclusively), given its folder's owner, mode 600 and SELinux context, synced, and only
     /// then renamed over the target. Any failure removes the temporary file and stops.
     #[test]
     fn rootfs_write_is_atomic() {
         let s = write_script("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref());
         let at = |part: &str| s.find(part).unwrap_or_else(|| panic!("{part:?} not in {s}"));
-        let vars = format!("d='{GAME_FILE}'; t='{GAME_FILE}.osrs-tmp'; f() {{ rm -f -- \"$t\"; exit 1; }}; ");
+        let vars = format!("d='{GAME_FILE}'; t='{GAME_FILE}.osrs-tmp'.$$; f() {{ rm -f -- \"$t\"; exit 1; }}; ");
         let steps = [
             vars.as_str(),
             "rm -f -- \"$t\" || f; ",
@@ -1377,6 +1402,36 @@ mod tests {
         assert_eq!(started(&counts), (1, 0));
     }
 
+    /// The flush found by one job's first write is kept for the process: the next job's
+    /// shell doesn't probe again (nor log it again), until "Check again".
+    #[test]
+    fn the_flush_is_probed_once_per_state() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let probes = Arc::new(AtomicUsize::new(0));
+        let job = || {
+            let seen = probes.clone();
+            let (launch, _) = fakes(move |_, s| {
+                if s.contains("for __osrs_i in") {
+                    seen.fetch_add(1, Ordering::Relaxed);
+                    ok("OSRS_FSYNC=1\n")
+                } else {
+                    ok("")
+                }
+            });
+            root_fs(launch, state, Duration::from_secs(10))
+        };
+        for _ in 0..2 {
+            let fs = job();
+            fs.write(Path::new(GAME_FILE), b"x").unwrap();
+            fs.write(Path::new(GAME_FILE), b"y").unwrap();
+        }
+        assert_eq!(probes.load(Ordering::Relaxed), 1, "one probe for two jobs");
+        state.recheck();
+        state.set_pick(Some(Pick::Use(NsMode::MountMaster)));
+        job().write(Path::new(GAME_FILE), b"z").unwrap();
+        assert_eq!(probes.load(Ordering::Relaxed), 2, "probed again after Check again");
+    }
+
     /// Runs the scripts in a real POSIX `sh` (`/tmp` must exist; on Windows, Git Bash).
     /// Ignored by default: it needs a shell. `cargo test -p osrs-sync -- --ignored sh_`.
     #[test]
@@ -1419,14 +1474,20 @@ mod tests {
         assert!(sh(&format!("printf one > {}", sh_quote(&staged))).0);
         let (ok, _, err) = sh(&write_script(&p(&staged), &p(&file)));
         assert!(ok, "{err}");
-        assert!(sh(&format!("printf stale > {}", sh_quote(&format!("{file}.osrs-tmp")))).0);
+        // The shell's own stale temporary file is replaced; another shell's is left alone.
+        let own_stale = format!("printf stale > {}.$$; ", sh_quote(&format!("{file}.osrs-tmp")));
+        let other = format!("{file}.osrs-tmp.1");
+        assert!(sh(&format!("printf other > {}", sh_quote(&other))).0);
         assert!(sh(&format!("printf two > {}", sh_quote(&staged))).0);
-        let (ok, _, err) = sh(&write_script(&p(&staged), &p(&file)));
+        let (ok, _, err) = sh(&format!("{own_stale}{}", write_script(&p(&staged), &p(&file))));
         assert!(ok, "{err}");
         let (ok, out, err) = sh(&read_script(&p(&file)));
         assert_eq!(interpret_read(ok, out.into_bytes(), &err).unwrap(), b"two");
         let (_, out, _) = sh(&list_dir_script(&p(&dir)));
-        assert_eq!(parse_ls(&out), vec!["f.dat"], "no temporary file left");
+        assert_eq!(parse_ls(&out), vec!["f.dat", "f.dat.osrs-tmp.1"], "no temporary file of its own left");
+        let (ok, out, err) = sh(&read_script(&p(&other)));
+        assert_eq!(interpret_read(ok, out.into_bytes(), &err).unwrap(), b"other");
+        assert!(sh(&format!("rm -f -- {}", sh_quote(&other))).0);
         // The staged file can't be read: the write fails and the old file stays.
         let (ok, _, _) = sh(&write_script(&p(&format!("{root}/nope")), &p(&file)));
         assert!(!ok);
