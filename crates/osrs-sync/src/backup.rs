@@ -85,10 +85,12 @@ pub struct Backed {
 /// nothing is written and that backup is returned (not `made`). Returns `None` if `file`
 /// is missing.
 pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: DateTime<Utc>) -> io::Result<Option<Backed>> {
-    if fs.info(file)?.is_none() {
-        return Ok(None);
-    }
-    let data = fs.read(file)?;
+    // A read says a missing file is missing (never for a read that failed otherwise).
+    let data = match fs.read(file) {
+        Ok(d) => d,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let kind = FileKind::ALL.into_iter().find(|k| file.file_name().is_some_and(|n| n == k.file_name()));
     if let Some(newest) = kind.and_then(|k| newest_first(fs, to.dir, k).into_iter().next()) {
         // One that can't be read (or is a folder so named) is no copy: back up anew.

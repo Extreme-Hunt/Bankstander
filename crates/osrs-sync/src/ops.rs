@@ -108,8 +108,8 @@ pub fn check_closed(fs: &dyn Fs) -> Result<(), Refused> {
     }
 }
 
-/// Backs up `dst` (into `bk`'s folder, in the operation's round), writes `data` over it
-/// and fixes permissions. Problems are recorded in `rep` rather than aborting. Returns
+/// Backs up `dst` (into `bk`'s folder, in the operation's round) and writes `data` over
+/// it (owner, mode and context set by the write itself). Problems are recorded in `rep` rather than aborting. Returns
 /// whether the write happened. `from` names the source and `to` names `dst`; `label` is
 /// `dst` for people; `base` is the sync folder (see `Subject::text`).
 #[allow(clippy::too_many_arguments)]
@@ -152,14 +152,11 @@ fn write_target(
             return false;
         }
     }
+    // The write gives a game file its owner, mode (600) and SELinux context before it is
+    // renamed into place (see `rootfs::write_script_with`): no second command after it.
     if let Err(e) = fs.write(dst, data) {
         rep.fail(format!("Could not copy {name} -> {label}: {}", why(&e)));
         return false;
-    }
-    match fs.fix_app_perms(dst) {
-        Ok(Some(w)) => rep.ok(format!("Warning: {w}")),
-        Ok(None) => {}
-        Err(e) => rep.ok(format!("Warning: couldn't set the owner and permissions of {}: {}", shown(dst), why(&e))),
     }
     rep.lines.push(ReportLine::about(true, Subject::Copied { from, to }, base));
     true

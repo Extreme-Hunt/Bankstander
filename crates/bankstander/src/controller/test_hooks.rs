@@ -111,6 +111,17 @@ impl Controller {
         self.layout_override = Some(l);
     }
 
+    /// Every job uses `fs` (one that counts its calls, say), and copies and status use `l`.
+    pub(crate) fn use_shared_fs_for_test(&mut self, fs: Arc<dyn Fs + Send + Sync>, l: Layout) {
+        self.fs.shared = Some(fs);
+        self.layout_override = Some(l);
+    }
+
+    /// How many jobs have made their files (`Fs`) so far: on the phone, root shells.
+    pub(crate) fn jobs_made_for_test(&self) -> usize {
+        self.fs.made.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Names for the accounts, as if read.
     pub(crate) fn set_names_for_test(&mut self, names: Vec<(AccountId, Option<String>)>) {
         self.accounts.names = names.into_iter().collect();

@@ -85,8 +85,8 @@ fn in_app_data(dst: &str) -> bool {
 /// - checked to be a plain file, not a link, before anything else touches it;
 /// - in app data, given `dst`'s owner and SELinux context (a new file: its folder's owner)
 ///   before it is visible. There is no `chmod` on the temporary name: it is 600 from the
-///   start, and every write into app data (`ops::write_target`) runs `fix_app_perms`
-///   (600, on the final name) right after;
+///   start (the umask), and the rename keeps that, so the file needs no `fix_app_perms`
+///   after;
 /// - flushed to storage, then renamed over `dst` (atomic on one filesystem). This is the
 ///   fallback flush, `sync` (see [`write_script_with`] for the per-file one).
 ///

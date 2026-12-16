@@ -1,4 +1,5 @@
 mod accounts;
+mod cache;
 mod backup;
 mod delete;
 mod fs;
@@ -15,10 +16,11 @@ mod synced;
 pub use accounts::{accounts_with_backups, accounts_with_copies, discover, short_names, read_names, Discovered};
 #[cfg(any(test, feature = "testing"))]
 pub use accounts::{with_name_of, NAME_KEY};
+pub use cache::CachedFs;
 pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
 pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
-pub use fs::MemFs;
+pub use fs::{counting::Counting, MemFs};
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{

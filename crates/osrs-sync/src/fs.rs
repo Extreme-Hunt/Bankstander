@@ -643,8 +643,8 @@ mod mem {
 /// An `Fs` that counts the calls made through it, by method: on the phone each call
 /// (but `root_ok`, `recheck_root` and `root_note`, which are remembered) is one root
 /// command, so a listing's cost is pinned by counting.
-#[cfg(test)]
-pub(crate) mod counting {
+#[cfg(any(test, feature = "testing"))]
+pub mod counting {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::Mutex;

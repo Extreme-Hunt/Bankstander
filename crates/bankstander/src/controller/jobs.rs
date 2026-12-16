@@ -39,6 +39,9 @@ pub(crate) struct FsMaker {
     /// Hands every job this one `Fs` instead (the UI tests' in-memory folders).
     #[cfg(test)]
     pub(super) shared: Option<Arc<dyn Fs + Send + Sync>>,
+    /// How many `Fs` were made: on the phone each is a root shell (one `su`).
+    #[cfg(test)]
+    pub(super) made: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for FsMaker {
@@ -53,21 +56,27 @@ impl FsMaker {
             tmp_dir,
             #[cfg(test)]
             shared: None,
+            #[cfg(test)]
+            made: Arc::new(AtomicUsize::new(0)),
         }
     }
 
+    /// One job's files, remembering what the job read (`CachedFs`: on the phone each
+    /// file operation is a root command, and a job checks the same files many times).
     pub(crate) fn make(&self) -> Box<dyn Fs> {
         #[cfg(test)]
+        self.made.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
         if let Some(fs) = &self.shared {
-            return Box::new(fs.clone());
+            return Box::new(osrs_sync::CachedFs::new(fs.clone()));
         }
         #[cfg(target_os = "android")]
         {
-            Box::new(osrs_sync::RootFs::new(self.tmp_dir.clone()))
+            Box::new(osrs_sync::CachedFs::new(osrs_sync::RootFs::new(self.tmp_dir.clone())))
         }
         #[cfg(not(target_os = "android"))]
         {
-            Box::new(osrs_sync::LocalFs)
+            Box::new(osrs_sync::CachedFs::new(osrs_sync::LocalFs))
         }
     }
 }

@@ -86,13 +86,14 @@ pub(crate) fn read(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Record {
 }
 
 /// `a`'s record before a run writes it: empty when there is none or it is damaged, an
-/// error when it can't be read (missing is told by `Fs::info`, never by a failed read).
+/// error when it can't be read (only a read's `NotFound` is "none": every `Fs` says that
+/// only for a file that is surely missing).
 pub(crate) fn read_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> io::Result<Record> {
-    let p = record_path(l, a);
-    if fs.info(&p)?.is_none() {
-        return Ok(Record::new());
+    match fs.read(&record_path(l, a)) {
+        Ok(b) => Ok(parse(&b).unwrap_or_default()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Record::new()),
+        Err(e) => Err(e),
     }
-    Ok(parse(&fs.read(&p)?).unwrap_or_default())
 }
 
 /// Writes `a`'s record (atomically, as every `Fs::write`).

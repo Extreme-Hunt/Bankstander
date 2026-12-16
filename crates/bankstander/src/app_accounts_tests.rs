@@ -2433,3 +2433,6 @@ fn card_status_not_found() {
     wait_idle(&mut h);
     assert_eq!(h.query_all_by_label("Not found in the game on this device").count(), 1);
 }
+
+#[path = "app_perf_tests.rs"]
+mod perf_tests;
