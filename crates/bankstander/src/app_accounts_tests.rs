@@ -1598,6 +1598,12 @@ fn undo_of_a_later_remove_does_not_reopen_an_old_session() {
     press_label(&mut h, "Bring back Test Main · Personal");
     wait_idle(&mut h);
     assert!(app(&h).ws.is_none(), "Bring back opens nothing");
+    // The first remove's toast runs out first: two toasts of the same name would leave it
+    // to timing which one goes under the tap (the stack moves the frame one goes).
+    crate::test_support::wait_until("the first remove's toast still shows", || {
+        h.run_steps(1);
+        !shown(&h, "Removed Test Main · Personal from the list")
+    });
     remove(&mut h, "Test Main · Personal");
     press_last(&mut h, "Undo Removed Test Main · Personal from the list");
     for _ in 0..3 {
@@ -1606,6 +1612,35 @@ fn undo_of_a_later_remove_does_not_reopen_an_old_session() {
     show(&mut h, Screen::Accounts);
     assert!(h.query_by_label("Open Test Main · Personal").is_some(), "its card is back");
     assert!(app(&h).ws.is_none(), "the first remove's session is not opened");
+}
+
+/// Two removes, two toasts: each Undo puts back its own account, in any order. The open
+/// account removed first is put back by its (older) Undo but not opened again: a later
+/// remove came between, and each remove notes only what it closed.
+#[test]
+fn two_removes_each_undo_puts_back_its_own() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-remove-undo-two", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    remove(&mut h, "Test Main · Personal");
+    assert!(app(&h).ws.is_none(), "closed with the remove");
+    remove(&mut h, "Test Alt · Work");
+    let (main, alt) = ("Removed Test Main · Personal from the list", "Removed Test Alt · Work from the list");
+    assert!(shown(&h, main) && shown(&h, alt), "both toasts stay");
+    press_last(&mut h, &format!("Undo {main}"));
+    for _ in 0..3 {
+        wait_idle(&mut h);
+    }
+    show(&mut h, Screen::Accounts);
+    assert!(h.query_by_label("Open Test Main · Personal").is_some(), "the first is back");
+    assert!(h.query_by_label("Open Test Alt · Work").is_none(), "the second stays removed");
+    assert!(app(&h).ws.is_none(), "not opened again: a later remove came between");
+    assert!(!shown(&h, main) && shown(&h, alt), "only the pressed toast went");
+    press_last(&mut h, &format!("Undo {alt}"));
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Open Test Alt · Work").is_some(), "the second is back too");
+    assert_eq!(removed_file(&fs, &l).unwrap(), "");
+    assert!(app(&h).ws.is_none(), "nothing opened");
 }
 
 #[test]

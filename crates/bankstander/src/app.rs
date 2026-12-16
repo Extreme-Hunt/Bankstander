@@ -205,7 +205,7 @@ pub struct App {
     toasts: Toasts,
     /// A snack's Undo pressed while a job ran: done (if its edit is still the last) once
     /// none runs.
-    undo_due: Option<u64>,
+    undo_due: Option<(u64, osrs_sync::SaveTarget)>,
     /// The change sheet (the session bar's count was tapped) is open.
     sheet: bool,
     /// Whether the window had the focus last frame (`None` before the first frame): it
@@ -499,10 +499,10 @@ impl App {
         if self.accounts.busy() {
             return;
         }
-        if let Some(revision) = self.undo_due.take() {
+        if let Some((revision, source)) = self.undo_due.take() {
             if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
                 self.undo(false);
-            } else if self.accounts.saved_since(revision) {
+            } else if self.accounts.saved_since(&source, revision) {
                 self.toasts.push(Toast::new("Nothing to undo: saved since".into(), ToastKind::Ok, Vec::new()));
             }
         }
@@ -512,8 +512,8 @@ impl App {
     fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
         // The snack's own edit only: if the open session moved on since (another edit, an
         // undo, a save, another account), the Undo does nothing.
-        if let ToastAction::Undo(revision) = action {
-            self.undo_due = Some(revision);
+        if let ToastAction::Undo(revision, source) = action {
+            self.undo_due = Some((revision, source));
             self.undo_when_idle();
             return;
         }
@@ -661,7 +661,7 @@ impl App {
         // A remove or reorder made this frame offers its Undo.
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {
-                self.toasts.push(Toast::snack(snack.text, w.session.revision()));
+                self.toasts.push(Toast::snack(snack.text, w.session.revision(), w.session.source.clone()));
             }
         }
         if let Some(action) = self.toasts.ui(ui.ctx()) {

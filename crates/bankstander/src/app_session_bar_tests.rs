@@ -173,6 +173,27 @@ fn change_sheet_discard_beside_cancel() {
     assert!(!cancel.accesskit_node().is_focused(), "Cancel is not the sheet's default");
 }
 
+/// On a 360 pt phone with the phone's touch size, the change sheet's Discard and Cancel
+/// both show whole (they may wrap onto two rows): inside the screen, apart, and at
+/// least touch height.
+#[test]
+fn change_sheet_buttons_fit_360() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("bar-sheet-360", vec2(360.0, 800.0));
+    wait_idle(&mut h);
+    edit(&mut h);
+    press_button(&mut h, "• 1 change");
+    h.run_steps(2);
+    let rect = |h: &AppHarness, l: &str| points(h, h.query_by_role_and_label(Role::Button, l).expect(l).rect());
+    let (discard, cancel) = (rect(&h, "Discard"), rect(&h, "Cancel"));
+    for (l, r) in [("Discard", discard), ("Cancel", cancel)] {
+        assert!(r.left() >= 0.0 && r.right() <= 360.0, "{l} inside the screen: {r:?}");
+        assert!(r.top() >= 0.0 && r.bottom() <= 800.0, "{l} inside the screen: {r:?}");
+        assert!(r.height() >= crate::ui::theme::TOUCH - 0.5, "{l} touch height: {r:?}");
+    }
+    assert!(!discard.shrink(0.5).intersects(cancel.shrink(0.5)), "apart: {discard:?} {cancel:?}");
+}
+
 // ---- Restore straight to the game (UX step 2, task 4) ---------------------------------
 
 /// Edits and saves the open game folder, waiting out the save.
@@ -1150,6 +1171,39 @@ fn snack_undo_after_save_does_nothing() {
     assert_eq!(swaps(&h), edited, "nothing undone");
     assert_ne!(edited, saved);
     assert!(h.query_by_label("Nothing to undo: saved since").is_some(), "says why");
+}
+
+/// "Saved since" is per account: a save of another account does not count for a snack.
+/// The snack's session is gone (discarded when the other account opened), so its Undo
+/// does nothing, silently, and the open account is untouched.
+#[test]
+fn snack_undo_after_another_accounts_save_says_nothing() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("undo-snack-other-account", fs, l);
+    open_main_game(&mut h);
+    let name = delete_first_line(&mut h);
+    let snack = format!("Removed \"{name}\"");
+    h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
+    h.run_steps(2);
+    press_label(&mut h, "Open Test Alt · Work");
+    h.run_steps(2);
+    press_button(&mut h, "Discard and open");
+    wait_idle(&mut h);
+    let alt = SaveTarget::Game(AccountId::fixture(Place::U10));
+    assert_eq!(open_source(&h), alt, "the other account is open");
+    edit_bank_tags(&mut h, "alt");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "the other account is saved");
+    let saved = open_prefs(&h);
+    assert!(h.query_by_label(&snack).is_some(), "the snack still shows");
+    press_toast_undo(&mut h, &snack);
+    wait_idle(&mut h);
+    assert!(h.query_by_label(&snack).is_none(), "the snack went");
+    assert!(h.query_by_label("Nothing to undo: saved since").is_none(), "its own account was not saved");
+    assert_eq!(open_source(&h), alt, "still open");
+    assert!(dirty(&h).is_empty(), "nothing undone in the open account");
+    assert_eq!(open_prefs(&h), saved);
 }
 
 /// A snack's Undo undoes its own edit only: after a later edit it does nothing (the

@@ -642,8 +642,9 @@ pub struct AccountsScreen {
     fonts_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
     toasts: Vec<Toast>,
-    /// The revision of the session the last save went through for (see `saved_since`).
-    saved_at: Option<u64>,
+    /// For each source saved, the revision of its session the last save of it went
+    /// through for (see `saved_since`).
+    saved_at: Vec<(SaveTarget, u64)>,
     /// Show the phone's controls (game profiles, root): on Android, and in
     /// desktop tests of the phone layout.
     phone: bool,
@@ -869,7 +870,7 @@ impl AccountsScreen {
             error: None,
             show_result: false,
             toasts: Vec::new(),
-            saved_at: None,
+            saved_at: Vec::new(),
             fonts_dir,
             phone: cfg!(target_os = "android"),
             no_root: false,
@@ -1152,14 +1153,14 @@ impl AccountsScreen {
                 self.start_removal(ctx, ws, a, false, None)
             }
             // The open session's: the app does it.
-            ToastAction::Undo(_) => {}
+            ToastAction::Undo(..) => {}
         }
     }
 
-    /// Whether a save went through since the open session was at `revision`: an edit made
-    /// then is saved, and is not undone.
-    pub(crate) fn saved_since(&self, revision: u64) -> bool {
-        self.saved_at.is_some_and(|saved| saved >= revision)
+    /// Whether a save of `source` went through since its session was at `revision`: an
+    /// edit made then is saved, and is not undone. Another source's save doesn't count.
+    pub(crate) fn saved_since(&self, source: &SaveTarget, revision: u64) -> bool {
+        self.saved_at.iter().any(|(s, saved)| s == source && *saved >= revision)
     }
 
     /// Scrolls Results into view the next time this screen is shown (a toast's Details).
@@ -1963,7 +1964,8 @@ impl AccountsScreen {
                     }
                 }
                 if let Some(new) = reloaded {
-                    self.saved_at = Some(revision);
+                    self.saved_at.retain(|(s, _)| *s != source);
+                    self.saved_at.push((source.clone(), revision));
                     match ws.as_mut() {
                         // Edited while it saved (on another screen): the edits stay, and
                         // only the files edited since the snapshot are still unsaved.

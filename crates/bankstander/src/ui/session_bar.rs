@@ -149,9 +149,9 @@ pub(crate) enum ToastAction {
     /// Show the Results log.
     ShowResults,
     /// Undo the snackbar's edit: the open session's last edit, made at this revision (see
-    /// `Session::revision`). Once the session has moved on (another edit, an undo, a save,
-    /// another account), it does nothing.
-    Undo(u64),
+    /// `Session::revision`) in the session of this source. Once the session has moved on
+    /// (another edit, an undo, a save, another account), it does nothing.
+    Undo(u64, osrs_sync::SaveTarget),
     /// Put an account removed from the list back.
     PutBack(AccountId),
 }
@@ -185,14 +185,14 @@ impl Toast {
         Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR }
     }
 
-    /// The snackbar of a remove or reorder in the open session, which made it `revision`:
-    /// `text` and Undo.
-    pub(crate) fn snack(text: String, revision: u64) -> Toast {
-        Toast::undoable(text, ToastAction::Undo(revision))
+    /// The snackbar of a remove or reorder in the open session of `source`, which made it
+    /// `revision`: `text` and Undo.
+    pub(crate) fn snack(text: String, revision: u64, source: osrs_sync::SaveTarget) -> Toast {
+        Toast::undoable(text, ToastAction::Undo(revision, source))
     }
 
     fn is_snack(&self) -> bool {
-        self.actions.iter().any(|(_, a)| matches!(a, ToastAction::Undo(_)))
+        self.actions.iter().any(|(_, a)| matches!(a, ToastAction::Undo(..)))
     }
 }
 
@@ -405,9 +405,9 @@ mod tests {
     #[test]
     fn a_new_snack_replaces_the_old() {
         let mut t = Toasts::default();
-        t.push(Toast::snack("Removed \"A\"".into(), 1));
+        t.push(Toast::snack("Removed \"A\"".into(), 1, osrs_sync::SaveTarget::Game(osrs_sync::AccountId::fixture(osrs_sync::Place::U0))));
         t.push(toast("Saved", ToastKind::Ok));
-        t.push(Toast::snack("Removed \"B\"".into(), 2));
+        t.push(Toast::snack("Removed \"B\"".into(), 2, osrs_sync::SaveTarget::Game(osrs_sync::AccountId::fixture(osrs_sync::Place::U0))));
         assert_eq!(texts(&t), ["Saved", "Removed \"B\""]);
         assert_eq!(t.shown[1].toast.lasts, 5.0);
         assert_eq!(t.shown[0].toast.lasts, 4.0);

@@ -298,6 +298,39 @@ fn bring_back_asks_before_pruning_the_account() {
     assert_eq!(newest_run(&h), [format!("{label} is back.")]);
 }
 
+/// A remove's Undo that asks first and is cancelled leaves nothing behind: a later plain
+/// "Bring back" of the same account restores it without opening its old session.
+#[test]
+fn cancelled_undo_of_a_remove_does_not_reopen_later() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    seed(&fs, &l, &main, FileKind::EntrySwaps, 9);
+    fs.put(&setting_file(&l), b"last 5\n");
+    let mut h = super::accounts_tests::phone_on("keep-undo-remove-cancel", fs.clone(), l.clone());
+    super::accounts_tests::open_game(&mut h, "Test Main · Personal");
+    super::accounts_tests::more(&mut h, "Test Main · Personal", "Remove from list");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_none(), "closed with the remove");
+    press_last(&mut h, "Undo Removed Test Main · Personal from the list");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(shown(&h, "Bring back Test Main · Personal?"), "the Undo asks first");
+    press_last(&mut h, "Cancel");
+    wait_idle(&mut h);
+    assert!(osrs_sync::removed::read(fs.as_ref(), &l).contains(&main), "still removed");
+    press_label(&mut h, "Removed accounts (1)");
+    h.run_steps(3);
+    press_label(&mut h, "Bring back Test Main · Personal");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    press_last(&mut h, "Delete old backups");
+    for _ in 0..3 {
+        wait_idle(&mut h);
+    }
+    assert!(!osrs_sync::removed::read(fs.as_ref(), &l).contains(&main), "back");
+    assert!(app(&h).ws.is_none(), "Bring back opens nothing");
+}
+
 /// Custom's number takes digits only, typed or pasted, and at most 4 of them.
 #[test]
 fn custom_number_takes_digits_only() {

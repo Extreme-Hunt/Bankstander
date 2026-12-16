@@ -373,7 +373,12 @@ impl AccountsScreen {
                     None => self.start_retention(ctx, ask.keep, shown),
                 }
             }
-            Some(false) => self.retention_ask = None,
+            Some(false) => {
+                // A remove's Undo that asked first and was cancelled: a later plain Bring
+                // back must not open the session that remove closed.
+                self.retention_ask = None;
+                self.reopen_when_back = None;
+            }
             None => {}
         }
     }

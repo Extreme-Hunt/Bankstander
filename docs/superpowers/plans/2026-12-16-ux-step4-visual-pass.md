@@ -52,7 +52,7 @@
 
 **Interfaces:**
 - Primary: PRIMARY_FILL + 1 px PRIMARY_EDGE, HEADING ink (contrast test ≥ 4.5:1). Plain/controls: EDGE_CONTROL edges. Disabled (every look): no fill, edge at 50 % alpha of its normal edge, DISABLED_INK, no top highlight, no shadow.
-- Unsaved: the session-bar pill uses UNSAVED_FILL + WARNING edge/ink. The open account's card keeps the gold edge (selection) and, when it has unsaved changes, shows the same amber pill "● n changes" (no other unsaved colour anywhere).
+- Unsaved: the session-bar pill uses UNSAVED_FILL + WARNING edge/ink. The open account's card keeps the gold edge (selection) and, when it has unsaved changes, shows the same amber pill "• n changes" (no other unsaved colour anywhere).
 - Android Look carries EDGE_CONTROL and PRIMARY_FILL to the native dialogs.
 
 - [ ] **Step 1: Write the failing tests.** `primary_button_colours` (fill PRIMARY_FILL, edge GOLD); `disabled_button_is_transparent_with_disabled_ink`; `controls_use_edge_control`; `unsaved_pill_colours`; `card_shows_unsaved_pill`; contrast tests for HEADING on PRIMARY_FILL and WARNING on UNSAVED_FILL; native look carries the new tokens.

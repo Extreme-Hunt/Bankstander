@@ -239,8 +239,8 @@ Accounts                                     (phone: u0 "Personal", u10 "Work"; 
 ### Session bar (on every screen)
 
 ```
-phone:    [Test Main · Personal ▾]        ● 3 changes   [Save]
-desktop:  [Test Main · Personal ▾]  ● 3 changes   (Undo, step 3)   [Save  Ctrl+S]
+phone:    [Test Main · Personal ▾]        • 3 changes   [Save]
+desktop:  [Test Main · Personal ▾]  • 3 changes   (Undo, step 3)   [Save  Ctrl+S]
 ```
 
 - **Account chip.** It shows the open account. Tapping it goes to Accounts. With nothing open
@@ -284,7 +284,7 @@ desktop:  [Test Main · Personal ▾]  ● 3 changes   (Undo, step 3)   [Save  C
 | Push… | Copy settings to accounts… |
 | Remove… | Remove from list… |
 | u0 / u10 / PC | Personal / Work / PC |
-| 1 unsaved | ● 3 changes |
+| 1 unsaved | • 3 changes |
 | Unsaved: preferences2.dat | (change sheet) Bank tags: 2 · Ground items: 1 |
 | Open a folder on the Sync screen first. | No account open · [Choose account] |
 | Alt swaps | Shift-click swaps |
