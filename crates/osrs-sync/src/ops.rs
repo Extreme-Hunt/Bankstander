@@ -677,22 +677,12 @@ pub fn push_conflicts(fs: &dyn Fs, l: &Layout, targets: &[AccountId], src: &Push
         return Err(Refused::NoRoot);
     }
     let mut found = Found::default();
-    let mut seen: Vec<&AccountId> = Vec::new();
     let mut shared = None;
-    for t in targets {
-        if seen.contains(&t) {
-            continue;
-        }
-        seen.push(t);
-        let Some(base) = t.base(l) else { continue };
+    for t in distinct(targets) {
         let from = match src {
             PushSource::Each => t,
             PushSource::From(a) => a,
         };
-        let record = crate::synced::read(fs, l, t);
-        if record.is_empty() {
-            continue;
-        }
         let own;
         let srcs: &Copies = match src {
             PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from)),
@@ -701,20 +691,67 @@ pub fn push_conflicts(fs: &dyn Fs, l: &Layout, targets: &[AccountId], src: &Push
                 &own
             }
         };
-        let Ok(data) = push_data(fs, &base, t, from, srcs) else { continue };
-        for (kind, _, data) in data {
-            let Some(was) = record.get(&kind) else { continue };
-            let Some(data) = data else { continue };
-            let Ok(Some(game)) = read_checked(fs, &base.join(kind.file_name()), t, kind, &mut found) else { continue };
-            if content_hash(&game) == was.game {
-                continue;
-            }
-            if data != game {
-                found.conflicts.push(Conflict { account: t.clone(), kind, side: Side::Game });
-            }
-        }
+        target_conflicts(fs, l, t, from, srcs, &mut found);
     }
     Ok(found)
+}
+
+/// As `push_conflicts` from `from`, for a copy of `from`'s settings (`pull_account` of
+/// `from`, then a push of its copy): what the push writes is what that pull leaves in the
+/// copy, so each file is compared with `from`'s game file, or, where the pull keeps the
+/// copy as it is (the game file missing or damaged), with the copy. A game file of `from`
+/// that can't be read stops the copy before the push, so nothing is flagged for it.
+pub fn copy_conflicts(fs: &dyn Fs, l: &Layout, from: &AccountId, targets: &[AccountId]) -> Result<Found, Refused> {
+    if !fs.root_ok() {
+        return Err(Refused::NoRoot);
+    }
+    let Some(base) = from.base(l) else { return Ok(Found::default()) };
+    let srcs: Copies = read_copies(fs, l, from)
+        .into_iter()
+        .map(|(k, p, d)| match read_if_there(fs, &base.join(k.file_name())) {
+            Ok(Some(game)) if damaged(k, &game).is_none() => (k, p, Ok(Some(game))),
+            Ok(_) => (k, p, d),
+            Err(e) => (k, p, Err(e)),
+        })
+        .collect();
+    let mut found = Found::default();
+    for t in distinct(targets) {
+        target_conflicts(fs, l, t, from, &srcs, &mut found);
+    }
+    Ok(found)
+}
+
+/// `targets` without repeats, in order.
+fn distinct(targets: &[AccountId]) -> Vec<&AccountId> {
+    let mut seen: Vec<&AccountId> = Vec::new();
+    for t in targets {
+        if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    seen
+}
+
+/// Adds to `found` the game files of `t` a push of `srcs` (`from`'s) would replace
+/// although they changed since the last sync (see `push_conflicts`).
+fn target_conflicts(fs: &dyn Fs, l: &Layout, t: &AccountId, from: &AccountId, srcs: &Copies, found: &mut Found) {
+    let Some(base) = t.base(l) else { return };
+    let record = crate::synced::read(fs, l, t);
+    if record.is_empty() {
+        return;
+    }
+    let Ok(data) = push_data(fs, &base, t, from, srcs) else { return };
+    for (kind, _, data) in data {
+        let Some(was) = record.get(&kind) else { continue };
+        let Some(data) = data else { continue };
+        let Ok(Some(game)) = read_checked(fs, &base.join(kind.file_name()), t, kind, found) else { continue };
+        if content_hash(&game) == was.game {
+            continue;
+        }
+        if data != game {
+            found.conflicts.push(Conflict { account: t.clone(), kind, side: Side::Game });
+        }
+    }
 }
 
 /// The copies a pull would replace although they changed since the last sync, of the
@@ -2388,6 +2425,37 @@ pub(crate) mod tests {
         fs.put(&prefs, &bytes("played", &a(), FileKind::Preferences2));
         fs.remove(&cur_file(&l, &a(), FileKind::Preferences2));
         assert!(push_conflicts(&fs, &l, &[a()], &PushSource::Each).unwrap().conflicts.is_empty());
+    }
+
+    /// A copy's check compares with the source's game files, which the copy writes (its
+    /// first step pulls them into the copy), not with the copy as it is: a source without
+    /// a copy, or with a stale one, still gets its target's changes named.
+    #[test]
+    fn copy_conflicts_compare_with_the_sources_game_files() {
+        let k = FileKind::EntrySwaps;
+        let (fs, l) = seeded();
+        // a synced once; b never was, so it has no copy.
+        assert_eq!(pull_account(&fs, &l, &a(), now()).unwrap().failures, 0);
+        assert!(fs.get(&cur_file(&l, &b(), k)).is_none());
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
+        let want = vec![conflict(a(), k, Side::Game)];
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
+        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts.is_empty(), "a push has no copy to write");
+        // A stale copy of b's that holds what a's game has now: b's game file is what goes.
+        fs.put(&cur_file(&l, &b(), k), b"1\nplayed\n");
+        assert!(push_conflicts(&fs, &l, &[a()], &PushSource::From(b())).unwrap().conflicts.is_empty());
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
+        // b's game file holding it too: nothing is lost.
+        fs.put(&game_file(&l, &b(), k), b"1\nplayed\n");
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().is_empty());
+        // A damaged game file of b's is not pulled: its copy is what goes.
+        fs.put(&game_file(&l, &b(), k), b"1\ncut sh");
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().is_empty(), "the copy holds a's bytes");
+        fs.put(&cur_file(&l, &b(), k), &bytes("copy", &b(), k));
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]).unwrap().conflicts, want);
+        // Without root nothing is checked.
+        fs.set_root(false);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()]), Err(Refused::NoRoot));
     }
 
     /// A target Push refuses as a whole (a copy unreadable or damaged, a name that can't be

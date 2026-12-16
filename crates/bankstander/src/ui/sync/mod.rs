@@ -1223,9 +1223,10 @@ impl SyncScreen {
     /// last copy, then shows the confirm.
     fn check_copy(&mut self, ctx: &egui::Context, d: CopyDialog) {
         let Some(l) = self.known_layout() else { return };
-        let (src, to) = (PushSource::From(d.from.clone()), d.ticked());
+        let to = d.ticked();
         self.start(ctx, CHECKING, move |fs| {
-            let found = osrs_sync::push_conflicts(fs, &l, &to, &src);
+            // Against the source's game files: what the copy writes (see `sync_op`).
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to);
             Job::CopyChecked { dialog: d, found }
         });
     }

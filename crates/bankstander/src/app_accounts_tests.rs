@@ -225,6 +225,29 @@ fn copy_confirm_names_game_files_changed_since_the_last_copy() {
     h.run_steps(3);
 }
 
+/// The check compares with what the copy writes, the source's game files: a source that
+/// has never been copied (no copy in current/) still gets the target's changes named.
+#[test]
+fn copy_from_a_source_without_a_copy_names_the_targets_changes() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-copy-conflict-no-copy", fs.clone(), l.clone());
+    // Every account synced once (the target's sync record); then the source's copy goes.
+    make_copies(&mut h, &fs, &l);
+    let source = alt_u0();
+    for k in FileKind::ALL {
+        fs.remove(&norm(&l.current_path(&source, k)));
+    }
+    // Played on Test Alt · u10 since.
+    fs.put(&game_file(&l, &AccountId::fixture(Place::U10), FileKind::EntrySwaps), b"1\nplayed\n");
+    let from = format!("{LONG} 6789 · u0");
+    open_copy(&mut h, &from);
+    copy_next(&mut h, &["Test Alt · u10"]);
+    assert!(shown(&h, &format!("Copy {from} to Test Alt · u10?")));
+    assert!(shown(&h, &format!("Test Alt · u10: entryswaps.dat {CHANGED_IN_GAME}")));
+    press_last(&mut h, "Cancel");
+    h.run_steps(3);
+}
+
 /// A game file the check can't read is named in the confirm, and the copy is still offered.
 #[test]
 fn a_game_file_that_cannot_be_checked_is_named_in_the_copy_confirm() {

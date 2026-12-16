@@ -22,7 +22,7 @@ pub use fs::MemFs;
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
-    check_closed, force_close_game, pull, pull_account, pull_conflicts, pull_pc, push, push_conflicts, push_pc, save_profile, status_for, PushSource, SaveTarget,
+    check_closed, copy_conflicts, force_close_game, pull, pull_account, pull_conflicts, pull_pc, push, push_conflicts, push_pc, save_profile, status_for, PushSource, SaveTarget,
     StatusRow,
 };
 pub use report::{rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
