@@ -539,6 +539,7 @@ impl Controller {
                 };
                 self.start_removal(ws, a, false, None)
             }
+            ToastAction::EditAnyway(ask) => self.ask_version_again(&ask),
             // The open session's: the app does it.
             ToastAction::Undo(..) => {}
         }

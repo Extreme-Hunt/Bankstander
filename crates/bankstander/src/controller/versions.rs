@@ -64,6 +64,13 @@ impl Controller {
         }
     }
 
+    /// What a tap on an edit control of `kind`, read only, shows: why, and "Edit anyway…".
+    pub(crate) fn read_only_toast(&self, ws: &Option<Workspace>, kind: FileKind) -> Option<Toast> {
+        let ReadOnly { ask, .. } = self.read_only_note(ws, &[kind])?;
+        let text = format!("Read only: {} is version {}.", kind.file_name(), ask.version);
+        Some(Toast::new(text, ToastKind::Ok, vec![("Edit anyway…", ToastAction::EditAnyway(ask))]))
+    }
+
     /// "Edit anyway…" on a read-only strip: the question is asked again.
     pub(crate) fn ask_version_again(&mut self, ask: &VersionAsk) {
         self.declined.retain(|d| d != ask);

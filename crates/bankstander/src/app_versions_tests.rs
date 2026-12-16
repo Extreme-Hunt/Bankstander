@@ -5,9 +5,11 @@
 //! desktop's size.
 
 use super::accounts_tests::{accounts_fs, open_game, phone_on, show};
+use super::bank_tests::{centre_of, tap};
 use super::layout_tests::overflows;
 use super::*;
 use eframe::egui::accesskit::Role;
+use eframe::egui::PointerButton;
 use osrs_sync::{BackupSet, SaveTarget};
 use std::sync::Arc;
 
@@ -134,6 +136,60 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     press_button(&mut h, "Edit anyway…");
     h.run_steps(2);
     assert!(asked(&h));
+}
+
+/// The toast's "Edit anyway…" (the lowest of the two on screen; the strip's is at the top).
+fn toast_edit_anyway(h: &AppHarness) -> egui::Pos2 {
+    let all = h.query_all_by_role_and_label(Role::Button, "Edit anyway…").map(|n| points(h, n.rect()));
+    all.max_by(|a, b| a.center().y.total_cmp(&b.center().y)).expect("Edit anyway…").center()
+}
+
+/// Read only, the ✎ and the chips look inactive (see the review shots): a drag of a chip
+/// or a tap on the ✎ changes nothing, opens nothing, and says why in one toast, whose
+/// "Edit anyway…" asks again. On the Bank screen the same, for a new tag.
+#[test]
+fn a_read_only_edit_says_why_and_changes_nothing() {
+    let (mut h, _fs, _l) = opened_v2("versions-tried");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    show(&mut h, Screen::Swaps);
+    let before = session(&h).swaps().ok().cloned();
+    let toast = "Read only: entryswaps.dat is version 2.";
+    assert!(h.query_by_label(toast).is_none());
+    let chips = line_rects(&h, 1).1;
+    finger_drag(&mut h, chips[1].center(), chips[0].center(), 3);
+    h.run_steps(2);
+    assert_eq!(session(&h).swaps().ok().cloned(), before, "nothing moved");
+    assert!(h.query_by_label(toast).is_some(), "the drag says why");
+    let pencil = centre_of(&h, "Edit Banker");
+    tap(&mut h, pencil, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(toast).count(), 1, "one toast, however many taps");
+    assert!(h.query_by_role_and_label(Role::Button, "Done").is_none(), "no editor opened");
+    assert!(session(&h).dirty().is_empty());
+    let again = toast_edit_anyway(&h);
+    tap(&mut h, again, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(asked(&h), "asked again");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    // Bank: Test Main's preferences2.dat in version 6 too.
+    let (fs, l) = accounts_fs();
+    let mut v6 = super::accounts_tests::prefs_named("Test Main");
+    v6[0] = 6;
+    fs.put(&game_path(&l, &main_account(), FileKind::Preferences2), &v6);
+    let mut h = phone_on("versions-tried-bank", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    show(&mut h, Screen::Bank);
+    let tags = session(&h).prefs().ok().cloned();
+    let new_tag = centre_of(&h, "New tag");
+    tap(&mut h, new_tag, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Read only: preferences2.dat is version 6.").is_some(), "the tap says why");
+    assert_eq!(session(&h).prefs().ok().cloned(), tags);
+    assert!(session(&h).dirty().is_empty(), "nothing changed");
 }
 
 /// A copy from an account that isn't open, whose preferences2.dat is in a version not

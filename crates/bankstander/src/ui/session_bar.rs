@@ -260,6 +260,8 @@ pub(crate) enum ToastAction {
     Undo(u64, osrs_sync::SaveTarget),
     /// Put an account removed from the list back.
     PutBack(AccountId),
+    /// "Edit anyway…" on a read-only file's toast: its question again.
+    EditAnyway(crate::controller::VersionAsk),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,6 +348,8 @@ impl Toasts {
         if t.is_snack() {
             self.shown.retain(|s| !s.toast.is_snack());
         }
+        // The same toast again (a second tap on a read-only control) replaces the first.
+        self.shown.retain(|s| s.toast.text != t.text);
         self.shown.push(Shown { toast: t, since: None, drawn: false });
         if self.shown.len() > MOST {
             // A failure stays until dismissed: the oldest Ok toast goes first.

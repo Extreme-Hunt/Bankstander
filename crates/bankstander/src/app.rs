@@ -802,6 +802,12 @@ impl App {
                 self.toasts.push(Toast::snack(snack.text, w.session.revision(), w.session.source.clone()));
             }
         }
+        // An edit tried on a read-only file says why, and offers to edit it anyway.
+        if let Some(kind) = self.ws.as_mut().and_then(|w| w.session.take_tried()) {
+            if let Some(t) = self.ctl.read_only_toast(&self.ws, kind) {
+                self.toasts.push(t);
+            }
+        }
         if let Some(action) = self.toasts.ui(ui.ctx()) {
             self.toast_action(action);
         }

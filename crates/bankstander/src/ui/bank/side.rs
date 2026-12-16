@@ -147,7 +147,7 @@ impl BankView {
                         }
                     });
                 }
-                if widgets::drag_gesture_held(ui, &resp, hold) == DragGesture::Started {
+                if widgets::drag_gesture_held(ui, &resp, hold) == DragGesture::Started && self.may_edit() {
                     self.drag = Some(Drag { src: Source::New(id), pos: resp.interact_pointer_pos() });
                 }
                 if resp.clicked() {
@@ -290,6 +290,11 @@ impl BankView {
         // rule and the game's menus see it).
         let rows: Vec<usize> = st::indices_named(f, &name).into_iter().filter(|&i| is_bank_line(&f.lines[i])).collect();
         let mut edit = None;
+        let read_only = session.read_only(FileKind::EntrySwaps).is_some();
+        self.lines.set_read_only(read_only);
+        if read_only {
+            self.new_swap = false;
+        }
         widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let hint = if rows.is_empty() {
                 format!("No bank swaps for {name} yet.")
@@ -317,7 +322,7 @@ impl BankView {
                 self.new_swap = false;
             } else {
                 let label = if self.new_swap { "Cancel" } else { "+ New bank swap" };
-                if widgets::button(ui, label).clicked() {
+                if ui.add_enabled_ui(!read_only, |ui| widgets::button(ui, label)).inner.clicked() {
                     self.new_swap = !self.new_swap;
                     self.swap_text.clear();
                     if self.new_swap {
@@ -354,6 +359,9 @@ impl BankView {
             ui.add_space(text_input::keyboard_room(ui.ctx()));
         }));
         self.lines.overlay(ui, f);
+        if self.lines.take_tried() {
+            session.tried_read_only(FileKind::EntrySwaps);
+        }
         if let Some(e) = edit {
             if matches!(e, Edit::AddLine { .. }) {
                 self.new_swap = false;

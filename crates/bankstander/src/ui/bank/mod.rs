@@ -244,6 +244,11 @@ pub struct BankView {
     pub focus_search: bool,
     new_tag_name: String,
     error: Option<String>,
+    /// preferences2.dat is read only (see `Session::read_only`): edit controls look
+    /// inactive, and starting a drag, a rename or a new tag is only noted (`tried`).
+    read_only: bool,
+    /// An edit was tried while read only, until the session is told.
+    tried: bool,
 }
 
 impl Default for BankView {
@@ -273,6 +278,8 @@ impl Default for BankView {
             focus_search: false,
             new_tag_name: String::new(),
             error: None,
+            read_only: false,
+            tried: false,
         }
     }
 }
@@ -383,6 +390,16 @@ impl BankView {
         if let Some(op) = op {
             self.commit(session, op, &|id| items.label(id));
         }
+        if std::mem::take(&mut self.tried) {
+            session.tried_read_only(FileKind::Preferences2);
+        }
+    }
+
+    /// A drag, rename or new tag was asked for: read only, it is only noted. Whether it
+    /// may go on.
+    pub(super) fn may_edit(&mut self) -> bool {
+        self.tried |= self.read_only;
+        !self.read_only
     }
 
     /// Applies `op` to a copy of the tags and writes them to a copy of the prefs; only
@@ -456,6 +473,11 @@ impl BankView {
     fn draw(&mut self, ui: &mut Ui, room: &Room, session: &mut Session, items: &mut Items, st: &BankState) -> (Option<Op>, Option<usize>) {
         let mut op = None;
         let mut open = None;
+        self.read_only = session.read_only(FileKind::Preferences2).is_some();
+        if self.read_only {
+            self.drag = None;
+            self.renaming = None;
+        }
         if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
             self.drag = None;
         }
@@ -471,8 +493,7 @@ impl BankView {
                 op = self.inspector_ui(ui, session, items, st);
             });
         } else {
-            let read_only = session.read_only(FileKind::Preferences2).is_some();
-            self.add_bar(ui, room, items, st, read_only);
+            self.add_bar(ui, room, items, st, self.read_only);
             if self.side != Side::None {
                 // Beside the grid when it leaves the grid touch-sized cells, else below it.
                 let panel = if room.size.bank_side_beside() {

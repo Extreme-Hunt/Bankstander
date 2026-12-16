@@ -45,20 +45,23 @@ impl BankView {
                 });
                 if let Some(k) = widgets::choose_option_on_release(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
                     match tag_menu(t)[k].0 {
-                        TagAction::Rename => {
+                        TagAction::Rename if self.may_edit() => {
                             open = Some(i);
                             self.open_rename(i, &t.name);
                         }
-                        TagAction::Icon => {
+                        TagAction::Icon if self.may_edit() => {
                             self.set_side(Side::Picker(PickFor::Icon(i)));
                             self.picker.focus = true;
                         }
+                        TagAction::Rename | TagAction::Icon => {}
                         TagAction::Delete => op = Some(Op::DeleteTag(i)),
                     }
                 }
                 let resp = widgets::game_tooltip(resp, name, &count_label(t.items.len(), "item"));
                 if widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).bank_drag_hold) == DragGesture::Started {
-                    self.drag = Some(Drag { src: Source::Tag(i), pos: resp.interact_pointer_pos() });
+                    if self.may_edit() {
+                        self.drag = Some(Drag { src: Source::Tag(i), pos: resp.interact_pointer_pos() });
+                    }
                 } else if widgets::tapped(&resp) {
                     open = Some(i);
                 }
@@ -68,17 +71,21 @@ impl BankView {
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
                 // Not a tag: a dashed control edge (a hovered fill, the edge brighter).
+                // Read only it looks inactive; a tap on it says why.
                 if ui.is_rect_visible(rect) {
-                    let p = ui.painter();
+                    let mut p = ui.painter().clone();
+                    if self.read_only {
+                        p.multiply_opacity(ui.visuals().disabled_alpha());
+                    }
                     let hovered = resp.hovered();
                     if hovered {
                         p.rect_filled(rect, 0.0, theme::HOVER_FILL);
                     }
-                    widgets::dashed_edge(p, rect, if hovered { theme::LABEL } else { theme::EDGE_CONTROL });
+                    widgets::dashed_edge(&p, rect, if hovered { theme::LABEL } else { theme::EDGE_CONTROL });
                     let font = egui::FontId::proportional(theme::TITLE_SIZE);
                     p.text(rect.center(), Align2::CENTER_CENTER, "+", font, theme::LABEL);
                 }
-                if widgets::tooltip(resp, "New tag", "").clicked() {
+                if widgets::tooltip(resp, "New tag", "").clicked() && self.may_edit() {
                     self.open_new_tag_picker();
                 }
             }
@@ -206,7 +213,9 @@ impl BankView {
                 let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
                 let resp = widgets::item_tooltip(resp, &label, &body);
                 if widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).bank_drag_hold) == DragGesture::Started {
-                    self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
+                    if self.may_edit() {
+                        self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
+                    }
                 } else if widgets::tapped(&resp) {
                     self.open_swaps(idx, it.id);
                 }

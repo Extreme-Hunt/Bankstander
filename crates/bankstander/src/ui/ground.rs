@@ -153,7 +153,7 @@ impl GroundView {
                 for r in range {
                     let cells = &shown[r * cols..shown.len().min((r + 1) * cols)];
                     if cols == 1 {
-                        if let Some(o) = row(ui, cells[0], &hidden[cells[0]], &mut sprites, false) {
+                        if let Some(o) = row(ui, cells[0], &hidden[cells[0]], &mut sprites, false, !enabled) {
                             op = Some(o);
                         }
                         continue;
@@ -162,7 +162,7 @@ impl GroundView {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_M;
                         let w = (ui.available_width() - theme::SPACE_M * (cols - 1) as f32) / cols as f32;
                         for &i in cells {
-                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true)).inner {
+                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true, !enabled)).inner {
                                 op = Some(o);
                             }
                         }
@@ -257,7 +257,7 @@ fn columns(room: &Room) -> usize {
 /// One hidden name and its Remove button, at the row's right end or, `beside`, right
 /// after the name (a column's cell: the name and its button read together); the name
 /// also opens a Choose Option menu.
-fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool) -> Option<Op> {
+fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool, read_only: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     let mut op = None;
@@ -283,6 +283,10 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     let right = if beside { (pos.x + g.size().x + theme::SPACE_S + widgets::button_width(ui, "Remove")).min(rect.right()) } else { rect.right() };
     let room = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
     let button = ui.scope_builder(UiBuilder::new().max_rect(room).layout(Layout::right_to_left(Align::Center)), |ui| {
+        // Read only it looks inactive; a tap on it says why (see `GroundView::commit`).
+        if read_only {
+            ui.multiply_opacity(ui.visuals().disabled_alpha());
+        }
         widgets::button_named(ui, "Remove", &format!("Remove {name}"))
     });
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - theme::SPACE_S, rect.max.y));

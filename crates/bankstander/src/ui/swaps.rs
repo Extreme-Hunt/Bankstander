@@ -360,6 +360,7 @@ impl SwapsView {
         self.lines.base = egui::Id::new(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
         self.read_only = session.read_only(kind).is_some();
+        self.lines.set_read_only(self.read_only);
         let parsed = if self.alt { session.swaps_alt() } else { session.swaps() };
         let file = match parsed {
             Parsed::Ok(f) => f,
@@ -374,7 +375,11 @@ impl SwapsView {
                 return;
             }
         };
-        let Some(e) = self.view(ui, room, file, menus, db, icons) else { return };
+        let e = self.view(ui, room, file, menus, db, icons);
+        if self.lines.take_tried() {
+            session.tried_read_only(kind);
+        }
+        let Some(e) = e else { return };
         let shifted = apply_edit(session, self.alt, &e);
         if shifted {
             self.lines.reset();
@@ -1284,6 +1289,11 @@ pub struct LineEditor {
     /// Each line's height when last drawn, with the [`line_key`] it was drawn for: a
     /// line out of view with an unchanged key takes that much room, undrawn.
     heights: HashMap<usize, (u64, f32)>,
+    /// The file is read only (see `Session::read_only`): the ✎ and the chips look
+    /// inactive, and opening a line or dragging a chip is only noted (`tried`).
+    read_only: bool,
+    /// An edit was tried while read only, until taken.
+    tried: bool,
 }
 
 impl Default for LineEditor {
@@ -1307,7 +1317,17 @@ fn line_key(l: &SwapLine, width: f32, ppp: f32, sprites: bool, open: bool, inlin
 
 impl LineEditor {
     pub fn new(base: egui::Id) -> LineEditor {
-        LineEditor { base, editing: None, list: OptionList::default(), inline: true, drag: None, chips: HashMap::new(), heights: HashMap::new() }
+        LineEditor {
+            base,
+            editing: None,
+            list: OptionList::default(),
+            inline: true,
+            drag: None,
+            chips: HashMap::new(),
+            heights: HashMap::new(),
+            read_only: false,
+            tried: false,
+        }
     }
 
     /// A line editor that never expands a line in the list: the caller draws the open
@@ -1321,8 +1341,27 @@ impl LineEditor {
         self.editing
     }
 
-    /// Opens line `line`'s editor (`None`: closes it).
+    /// Whether the file shown is read only: an open line closes, a drag ends.
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if read_only && !self.read_only {
+            self.edit(None);
+            self.drag = None;
+        }
+        self.read_only = read_only;
+    }
+
+    /// Whether an edit was tried while read only (once).
+    pub fn take_tried(&mut self) -> bool {
+        std::mem::take(&mut self.tried)
+    }
+
+    /// Opens line `line`'s editor (`None`: closes it). Read only, none opens: the try is
+    /// noted.
     pub fn edit(&mut self, line: Option<usize>) {
+        if self.read_only && line.is_some() {
+            self.tried = true;
+            return;
+        }
         if self.editing != line {
             self.list.reset();
         }
@@ -1473,6 +1512,11 @@ impl LineEditor {
         if let Some(e) = self.name_row(&mut row, l, i, self.name_id(i), menus, pencil_w) {
             edit = Some(e);
         }
+        // Read only, the edit controls look inactive; a tap on one says why.
+        let faded = ui.visuals().disabled_alpha();
+        if self.read_only {
+            row.multiply_opacity(faded);
+        }
         let pencil = widgets::pencil_button(&mut row, band, self.name_id(i).with("pencil"), &format!("Edit {}", l.name));
         if pencil.clicked() {
             self.edit(Some(i));
@@ -1481,6 +1525,9 @@ impl LineEditor {
         ui.horizontal_wrapped(|ui| {
             // Each chip row a touch slot high, the next right under it.
             ui.spacing_mut().item_spacing = vec2(theme::SPACE_S, 0.0);
+            if self.read_only {
+                ui.multiply_opacity(faded);
+            }
             for (o, text) in l.options.iter().enumerate() {
                 let kind = chip_kind(&l.options, o);
                 let dragging = self.is_dragging(i, o);
@@ -1501,7 +1548,9 @@ impl LineEditor {
                     ChipKind::Normal | ChipKind::Add => resp,
                 };
                 let g = widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).swaps_drag_hold);
-                if g == DragGesture::Started {
+                if g == DragGesture::Started && self.read_only {
+                    self.tried = true;
+                } else if g == DragGesture::Started {
                     self.drag = Some(Dragging { line: i, opt: o, pos: resp.interact_pointer_pos() });
                 }
                 if g == DragGesture::Released && self.is_dragging(i, o) {

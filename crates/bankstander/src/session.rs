@@ -241,6 +241,8 @@ pub struct Session {
     /// The versions the user said to edit anyway: a file in another version the formats
     /// crate doesn't know is read only (see [`Session::read_only`]).
     accepted: Accepted,
+    /// A read-only file an edit was tried on (see [`Session::tried_read_only`]), until taken.
+    tried: Option<FileKind>,
 }
 
 /// A three-way merge of a file's edits with the file on disk now (see
@@ -362,6 +364,7 @@ impl Session {
             redo: Vec::new(),
             snack: None,
             accepted: Accepted::default(),
+            tried: None,
         };
         s.baseline = FileKind::ALL
             .into_iter()
@@ -391,6 +394,7 @@ impl Session {
             redo: Vec::new(),
             snack: None,
             accepted: self.accepted.clone(),
+            tried: None,
         }
     }
 
@@ -709,7 +713,7 @@ impl Session {
     /// gets a new revision too.
     pub fn commit<M: Editable, E>(&mut self, area: Area, edit: impl FnOnce(&M, &mut M) -> Result<Option<String>, E>) -> Result<bool, E> {
         let kind = area.file();
-        if self.read_only(kind).is_some() {
+        if self.tried_read_only(kind) {
             return Ok(false);
         }
         let Some(slot) = M::pick(&mut self.swaps, &mut self.swaps_alt, &mut self.prefs, kind) else {
@@ -778,6 +782,22 @@ impl Session {
     /// The snack of the latest remove or reorder, once.
     pub fn take_snack(&mut self) -> Option<Snack> {
         self.snack.take()
+    }
+
+    /// Whether `kind` is read only (see [`Session::read_only`]); if it is, an edit was
+    /// tried on it, which the screen then says (see [`Session::take_tried`]). Every edit
+    /// asks this first: a refused one is never silent.
+    pub fn tried_read_only(&mut self, kind: FileKind) -> bool {
+        let refused = self.read_only(kind).is_some();
+        if refused {
+            self.tried = Some(kind);
+        }
+        refused
+    }
+
+    /// The read-only file an edit was last tried on, once.
+    pub fn take_tried(&mut self) -> Option<FileKind> {
+        self.tried.take()
     }
 
     /// `kind`'s model as it is now.
@@ -2203,6 +2223,21 @@ mod tests {
         let s = Session::load(&fs, &l, game());
         assert_eq!(s.version_clash(FileKind::EntrySwaps, b"\xef\xbb\xbf1\nA,x\n"), None, "a BOM");
         assert_eq!(s.version_clash(FileKind::EntrySwaps, b"01\nA,x\n"), None);
+    }
+
+    /// An edit refused because its file is read only is noted once, for the screen to
+    /// say so; a tap on an edit control of it too (`tried_read_only`).
+    #[test]
+    fn a_refused_read_only_edit_is_noted() {
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS_V2)]);
+        let mut s = Session::load(&fs, &l, game());
+        crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
+        assert_eq!(s.take_tried(), Some(FileKind::EntrySwaps));
+        assert_eq!(s.take_tried(), None, "once");
+        assert!(s.tried_read_only(FileKind::EntrySwaps));
+        assert_eq!(s.take_tried(), Some(FileKind::EntrySwaps));
+        assert!(!s.tried_read_only(FileKind::Preferences2), "not read only");
+        assert_eq!(s.take_tried(), None);
     }
 
     /// A draft's bytes go in only in the version of the file read now, and never into a
