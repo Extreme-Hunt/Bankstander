@@ -147,6 +147,31 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add).inner
 }
 
+/// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
+pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
+/// From this window width (in points at 100 %), the size never picked is 125 %.
+pub const WIDE_SCALE_FROM: f32 = 2200.0;
+
+/// The interface size of a window `width_at_100` points wide at 100 %, until one is
+/// picked: 125 % on a wide desktop (elements read as tiny there at 100 %), else 100 %.
+pub fn auto_scale(width_at_100: f32) -> u16 {
+    if width_at_100 >= WIDE_SCALE_FROM {
+        125
+    } else {
+        100
+    }
+}
+
+/// The next interface size up (`up`) or down from `pct` (a step, or between steps),
+/// staying at the ends.
+pub fn step_scale(pct: u16, up: bool) -> u16 {
+    if up {
+        UI_SCALES.into_iter().find(|&s| s > pct).unwrap_or(UI_SCALES[UI_SCALES.len() - 1])
+    } else {
+        UI_SCALES.into_iter().rev().find(|&s| s < pct).unwrap_or(UI_SCALES[0])
+    }
+}
+
 /// `add` in a column at most `max_w` wide at the left of the available width: a detail
 /// pane beside a list keeps its content (and its header's buttons) next to the list,
 /// and the room past it stays plain background.
@@ -240,6 +265,20 @@ mod tests {
         assert_eq!(inner.width(), READABLE_W);
         assert!((inner.center().x - outer.center().x).abs() < 0.5, "centred: {inner:?} in {outer:?}");
         assert_eq!(narrow, outer.width(), "never wider than the room");
+    }
+
+    #[test]
+    fn interface_size_steps_and_default() {
+        assert_eq!(auto_scale(2199.0), 100);
+        assert_eq!(auto_scale(2200.0), 125);
+        assert_eq!(auto_scale(3440.0), 125);
+        assert_eq!(step_scale(100, true), 125);
+        assert_eq!(step_scale(150, true), 200);
+        assert_eq!(step_scale(200, true), 200, "stays at the top");
+        assert_eq!(step_scale(100, false), 100, "stays at the bottom");
+        assert_eq!(step_scale(150, false), 125);
+        assert_eq!(step_scale(110, true), 125, "between steps: the next one");
+        assert_eq!(step_scale(110, false), 100);
     }
 
     #[test]

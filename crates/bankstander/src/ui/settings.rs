@@ -363,11 +363,28 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     });
 }
 
-/// "Display": the herb labels on item slots.
+/// "Interface size" (desktop): the zoom steps, the one in use selected (the default
+/// until one is picked, see `layout::auto_scale`). Android keeps the system's density.
+#[cfg(not(target_os = "android"))]
+fn interface_size(ui: &mut egui::Ui, s: &mut LabelSettings) {
+    ui.label(RichText::new("Interface size").color(theme::TEXT));
+    let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
+    let steps = layout::UI_SCALES.map(|p| (p, format!("{p}%")));
+    let options: Vec<(u16, &str)> = steps.iter().map(|(p, l)| (*p, l.as_str())).collect();
+    if widgets::segmented_named(ui, &mut pct, &options, |l| format!("Interface size {l}")) {
+        s.ui_scale = Some(pct);
+    }
+    widgets::muted(ui, "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).");
+    ui.add_space(theme::SPACE_S);
+}
+
+/// "Display": the interface size (desktop) and the herb labels on item slots.
 fn display_section(ui: &mut egui::Ui, labels: LabelSettings, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
             let mut s = labels;
+            #[cfg(not(target_os = "android"))]
+            interface_size(ui, &mut s);
             widgets::muted(ui, "Labels on item slots for herbs, herb seeds and potted trees, like RuneLite's Item Identification.");
             widgets::checkbox(ui, &mut s.seeds, "Herb seeds");
             widgets::checkbox(ui, &mut s.herbs, "Herbs");

@@ -75,11 +75,14 @@ pub struct LabelSettings {
     /// chips). Kept with the display settings; a file without them: Short.
     pub bank_drag_hold: DragHold,
     pub swaps_drag_hold: DragHold,
+    /// "Interface size" in percent (one of `layout::UI_SCALES`; desktop), `None` until
+    /// the user picks one (then it follows the window, see `layout::auto_scale`).
+    pub ui_scale: Option<u16>,
 }
 
 impl Default for LabelSettings {
     fn default() -> Self {
-        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default() }
+        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None }
     }
 }
 
@@ -231,7 +234,7 @@ pub fn save(dir: &Path, s: &LabelSettings) -> io::Result<()> {
 
 fn render(s: &LabelSettings) -> String {
     let length = if s.length == LabelLength::Short { "short" } else { "medium" };
-    format!(
+    let mut text = format!(
         "seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\nbank_drag_hold={}\nswaps_drag_hold={}\n",
         s.seeds,
         s.herbs,
@@ -239,7 +242,11 @@ fn render(s: &LabelSettings) -> String {
         s.plants,
         s.bank_drag_hold.ms(),
         s.swaps_drag_hold.ms()
-    )
+    );
+    if let Some(pct) = s.ui_scale {
+        text.push_str(&format!("ui_scale={pct}\n"));
+    }
+    text
 }
 
 fn parse(text: &str) -> Option<LabelSettings> {
@@ -276,10 +283,15 @@ fn parse(text: &str) -> Option<LabelSettings> {
                     s.swaps_drag_hold = h;
                 }
             }
+            "ui_scale" => {
+                let pct = v.trim().parse::<u16>().ok()?;
+                s.ui_scale = Some(pct).filter(|p| crate::ui::layout::UI_SCALES.contains(p));
+                s.ui_scale?;
+            }
             _ => return None,
         }
         // Keys added later may be missing from an older file.
-        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold") {
+        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold" | "ui_scale") {
             seen += 1;
         }
     }
@@ -365,7 +377,7 @@ mod tests {
         assert_eq!(load(&dir), LabelSettings::default(), "missing");
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
-            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold };
+            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None };
             save(&dir, &s).unwrap();
             assert_eq!(load(&dir), s, "each kept on its own");
         }
@@ -392,6 +404,24 @@ mod tests {
         assert_eq!(load(&dir), LabelSettings::default(), "corrupt");
         std::fs::write(dir.join("display.txt"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(load(&dir), LabelSettings::default(), "binary");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Interface size": saved only once picked, one of the four steps; another number
+    /// (edited by hand) makes the file unreadable, as any bad value does.
+    #[test]
+    fn ui_scale_is_saved_once_picked() {
+        let dir = std::env::temp_dir().join(format!("bankstander-ui-scale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        save(&dir, &LabelSettings::default()).unwrap();
+        assert!(!std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("ui_scale"), "never picked");
+        for pct in crate::ui::layout::UI_SCALES {
+            let s = LabelSettings { ui_scale: Some(pct), ..LabelSettings::default() };
+            save(&dir, &s).unwrap();
+            assert_eq!(load(&dir), s);
+        }
+        let text = render(&LabelSettings::default()).replace("length=short\n", "length=short\nui_scale=137\n");
+        assert_eq!(parse(&text), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

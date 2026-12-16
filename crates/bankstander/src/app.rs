@@ -172,6 +172,9 @@ pub struct App {
     fonts: theme::RsFonts,
     /// The `pixels_per_point` the text sizes were picked for (see `theme::crisp_size`).
     fonts_ppp: f32,
+    /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    zoom_set: Option<f32>,
     /// The start's rebuild of fonts saved by an older build, while it runs.
     fonts_rx: Option<Receiver<crate::fonts::Built>>,
     /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
@@ -236,6 +239,9 @@ impl App {
     /// not cached are got with `fetch`. `last_account` is the account opened live last.
     fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, last_account: Option<osrs_sync::AccountId>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
+        // "Interface size" has its own steps and keys (see `App::zoom_keys`); egui's
+        // 10 % zoom keys would apply on top of them.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
         crate::native_bus::set_fonts_dir(&fonts_dir);
         let fonts = crate::fonts::load(&fonts_dir);
@@ -278,6 +284,7 @@ impl App {
             close_when_idle: false,
             fonts,
             fonts_ppp: ctx.pixels_per_point(),
+            zoom_set: None,
             fonts_rx: None,
             fonts_fetch: osrs_fonts::fetch_fonts,
             labels: herb_labels::load(&crate::fonts::fonts_dir(&cache_dir)),
@@ -719,6 +726,8 @@ impl App {
         self.came_back(ui.ctx());
         #[cfg(target_os = "android")]
         self.remember_last_account();
+        #[cfg(not(target_os = "android"))]
+        self.apply_zoom(ui.ctx(), ui.max_rect().width());
         // Crisp RuneScape text depends on the scale: re-pick the sizes when it changes.
         let ppp = ui.ctx().pixels_per_point();
         if ppp != self.fonts_ppp {
@@ -734,6 +743,7 @@ impl App {
         let safe = insets::shrink(full, self.safe_area);
         widgets::set_safe_rect(ui.ctx(), safe);
         let back = self.begin_back(ui.ctx());
+        self.zoom_keys(ui.ctx(), full.width());
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
@@ -772,6 +782,50 @@ impl App {
             self.back_fallback(ui.ctx(), back == Back::Unclaimed);
         }
         self.typing = ui.ctx().text_edit_focused();
+    }
+
+    /// The interface size in use, in percent: the one picked, else the window's default
+    /// (`layout::auto_scale` of its width at 100 %; `width` is in points at the zoom in use).
+    fn ui_scale(&self, ctx: &egui::Context, width: f32) -> u16 {
+        self.labels.ui_scale.unwrap_or_else(|| layout::auto_scale(width * ctx.zoom_factor()))
+    }
+
+    /// Desktop: zooms the app to its interface size when that changes (Android keeps the
+    /// system's density). Only a change is applied, so anything else that sets the zoom
+    /// (a test's scale) stands until the size changes. The size classes follow by
+    /// themselves: they are measured in points, at the zoom in use.
+    #[cfg(not(target_os = "android"))]
+    fn apply_zoom(&mut self, ctx: &egui::Context, width: f32) {
+        let z = f32::from(self.ui_scale(ctx, width)) / 100.0;
+        if self.zoom_set != Some(z) {
+            self.zoom_set = Some(z);
+            ctx.set_zoom_factor(z);
+        }
+    }
+
+    /// Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0: the next interface size up, down, or 100 %;
+    /// saved as a pick in Settings is. Not on Android.
+    fn zoom_keys(&mut self, ctx: &egui::Context, width: f32) {
+        use egui::{Key, Modifiers};
+        if cfg!(target_os = "android") {
+            return;
+        }
+        let (up, down, reset) = ctx.input_mut(|i| {
+            let up = i.consume_key(Modifiers::COMMAND, Key::Equals) | i.consume_key(Modifiers::COMMAND, Key::Plus);
+            (up, i.consume_key(Modifiers::COMMAND, Key::Minus), i.consume_key(Modifiers::COMMAND, Key::Num0))
+        });
+        let now = self.ui_scale(ctx, width);
+        let pct = if reset {
+            100
+        } else if up {
+            layout::step_scale(now, true)
+        } else if down {
+            layout::step_scale(now, false)
+        } else {
+            return;
+        };
+        let labels = herb_labels::LabelSettings { ui_scale: Some(pct), ..self.labels };
+        self.apply(ctx, Outcome { labels: Some(labels), ..Outcome::default() });
     }
 
     /// When the window gets the focus back (the app comes back to the foreground; Android

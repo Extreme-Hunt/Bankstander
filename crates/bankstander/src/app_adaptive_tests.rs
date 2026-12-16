@@ -654,7 +654,7 @@ fn list_pane_grows_with_the_window() {
         assert!((width(&h) - want).abs() <= 2.0, "{w}: {} not {want}", width(&h));
     }
     let mut h = swaps_at("adaptive-swaps-list-follows", (1280.0, 800.0));
-    for (w, want) in [(1600.0, 640.0), (1100.0, 440.0), (2200.0, 720.0)] {
+    for (w, want) in [(1600.0, 640.0), (1100.0, 440.0), (2100.0, 720.0)] {
         h.set_size(vec2(w, 800.0));
         h.run_steps(3);
         assert!((width(&h) - want).abs() <= 2.0, "resized to {w}: {} not {want}", width(&h));
@@ -1588,4 +1588,87 @@ fn desktop_option_row_height_is_unchanged() {
     let font = theme::game_style().resolve(&h.ctx.global_style());
     let text = h.ctx.fonts_mut(|f| f.row_height(&font));
     assert!((row.height() - (text + 12.0).max(28.0)).abs() < 0.5, "{} for a {text} text", row.height());
+}
+
+// ---- Interface size (desktop zoom) ----------------------------------------------------
+
+fn display_file(h: &AppHarness) -> String {
+    let dir = crate::fonts::fonts_dir(&app(h).cache_dir);
+    std::fs::read_to_string(dir.join("display.txt")).unwrap_or_default()
+}
+
+/// Never set: 125 % on a window at least 2200 pt wide at 100 %, else 100 %; nothing is
+/// saved until the user picks a size.
+#[test]
+fn interface_size_defaults_by_window_width() {
+    for (w, want) in [(1920.0, 1.0), (2199.0, 1.0), (2200.0, 1.25), (2560.0, 1.25)] {
+        let mut h = harness(&format!("zoom-default-{w}"), vec2(w, 1000.0));
+        h.run_steps(3);
+        assert_eq!(h.ctx.zoom_factor(), want, "{w} pt wide");
+        assert_eq!(app(&h).labels.ui_scale, None, "{w}: never set");
+        assert!(!display_file(&h).contains("ui_scale"), "{w}: nothing saved");
+    }
+}
+
+/// Ctrl+= (or Ctrl++) and Ctrl+- step through 100/125/150/200 %, Ctrl+0 resets to 100 %;
+/// egui's own zoom keys (10 % steps) don't apply on top. Each step is saved.
+#[test]
+fn interface_size_keys_step_and_are_saved() {
+    let mut h = harness("zoom-keys", vec2(1280.0, 800.0));
+    h.run_steps(2);
+    for (key, want) in [
+        (egui::Key::Equals, 1.25),
+        (egui::Key::Plus, 1.5),
+        (egui::Key::Equals, 2.0),
+        (egui::Key::Equals, 2.0),
+        (egui::Key::Minus, 1.5),
+        (egui::Key::Minus, 1.25),
+        (egui::Key::Num0, 1.0),
+        (egui::Key::Minus, 1.0),
+    ] {
+        ctrl(&mut h, key);
+        assert_eq!(h.ctx.zoom_factor(), want, "after Ctrl+{key:?}");
+        let pct = (want * 100.0) as u16;
+        assert_eq!(app(&h).labels.ui_scale, Some(pct));
+        assert!(display_file(&h).contains(&format!("ui_scale={pct}\n")), "saved: {}", display_file(&h));
+    }
+}
+
+/// Settings > Display > "Interface size": the four steps, the one in use selected; a
+/// pick zooms the app and is saved.
+#[test]
+fn settings_interface_size_sets_the_zoom() {
+    let mut h = harness("zoom-settings", vec2(1280.0, 800.0));
+    bank_tests::wait_sync_idle(&mut h);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    assert!(h.query_by_label("Interface size").is_some(), "the control's title");
+    for pct in ["100%", "125%", "150%", "200%"] {
+        assert!(h.query_by_label(&format!("Interface size {pct}")).is_some(), "{pct}");
+    }
+    assert!(toggled(&h.get_by_label("Interface size 100%")), "the size in use");
+    let at = points(&h, h.get_by_label("Interface size 150%").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.5);
+    assert_eq!(app(&h).labels.ui_scale, Some(150));
+    assert!(display_file(&h).contains("ui_scale=150\n"));
+    assert!(toggled(&h.get_by_label("Interface size 150%")));
+}
+
+/// The RuneScape faces' crisp sizes follow the zoom: at each step the game text is a
+/// whole multiple of the face's pixel em.
+#[test]
+fn interface_size_keeps_game_text_crisp() {
+    let mut h = harness("zoom-crisp", vec2(1280.0, 800.0));
+    let rs = theme::RsFonts { plain12: Some(osrs_fonts::testutil::sample_ttf()), ..Default::default() };
+    theme::install_fonts(&h.ctx, &rs);
+    h.state_mut().as_mut().unwrap().fonts = rs;
+    h.run_steps(2);
+    for key in [egui::Key::Equals, egui::Key::Equals, egui::Key::Equals] {
+        ctrl(&mut h, key);
+        let ppp = h.ctx.pixels_per_point();
+        let size = theme::game_style().resolve(&h.ctx.global_style()).size;
+        assert_eq!(size, theme::crisp_size(theme::BODY_SIZE, ppp), "at {ppp}");
+    }
 }
