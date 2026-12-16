@@ -1112,11 +1112,11 @@ pub fn fold_button_width(ui: &Ui, text: &str) -> f32 {
 }
 
 /// A button that shows or folds what it names (the swaps filters): `text` in a box
-/// painted [`theme::CONTROL_L`] tall in a touch-sized slot, filled while `open`. Read out
-/// as `name`, its expanded state with it.
-pub fn fold_button(ui: &mut Ui, text: &str, name: &str, open: bool) -> Response {
+/// painted `height` tall (the height of the field beside it) in a touch-sized slot, filled
+/// while `open`. Read out as `name`, its expanded state with it.
+pub fn fold_button(ui: &mut Ui, text: &str, name: &str, open: bool, height: f32) -> Response {
     let g = galley(ui, text, font(ui, TextStyle::Body), 0.0);
-    let visual = vec2(fold_button_width(ui, text), painted_h(theme::CONTROL_L, g.size().y));
+    let visual = vec2(fold_button_width(ui, text), height);
     let (rect, resp) = touch_slot(ui, visual, Sense::click());
     note_painted(ui, name, rect);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));

@@ -1095,6 +1095,24 @@ fn phone_search_spans_the_width() {
     assert!((button.left() - field.right() - gap).abs() <= 0.5, "the search runs up to the button: {field:?} {button:?}");
 }
 
+/// The folded filter button is painted as tall as the search field, top and bottom edges
+/// level with it, its hit area still at least a touch slot and clear of the field.
+#[test]
+fn filter_button_matches_the_search_field() {
+    for (tag, phone, size) in [("swaps-filter-h-phone", true, vec2(412.0, 915.0)), ("swaps-filter-h-desktop", false, vec2(1280.0, 800.0))] {
+        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let h = card_harness(tag, size);
+        let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        let painted = crate::ui::widgets::painted_for_test(&h.ctx).into_iter().find(|(n, _)| n == "Filter: All").expect("the painted button").1;
+        let (slot, _) = filter_button(&h, "Filter: All").expect("the filter button");
+        assert!((painted.height() - field.height()).abs() <= 0.5, "{tag}: painted {painted:?} vs field {field:?}");
+        assert!((painted.top() - field.top()).abs() <= 0.5 && (painted.bottom() - field.bottom()).abs() <= 0.5, "{tag}: edges level: {painted:?} vs {field:?}");
+        let touch = crate::ui::widgets::min_touch();
+        assert!(slot.height() >= touch - 0.5 && slot.width() >= touch - 0.5, "{tag}: hit area {slot:?}");
+        assert!(!slot.shrink(0.5).intersects(field.shrink(0.5)), "{tag}: {slot:?} overlaps {field:?}");
+    }
+}
+
 /// Shows the filter pills if they are folded (the phone), as a tap on their button does.
 pub(super) fn show_filters(h: &mut AppHarness) {
     if h.query_by_label("Show All").is_none() {

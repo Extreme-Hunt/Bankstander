@@ -779,7 +779,7 @@ impl SwapsView {
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
-            if widgets::fold_button(ui, &text, &name, open).clicked() {
+            if widgets::fold_button(ui, &text, &name, open, r.rect.height()).clicked() {
                 open = !open;
             }
             if open && !stacked {
