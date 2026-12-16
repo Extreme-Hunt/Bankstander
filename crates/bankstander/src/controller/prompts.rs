@@ -1,0 +1,569 @@
+//! The questions the controller asks (the dialogs' contents, which the Accounts screen
+//! draws): what each holds, the confirms' wording, and what each answer does.
+
+use super::*;
+
+/// The dialogs of Accounts and Settings, open while set: what a job found to ask about,
+/// or what a button opened.
+#[derive(Default)]
+pub(crate) struct Prompts {
+    pub(crate) copy: Option<CopyDialog>,
+    pub(crate) delete: Option<DeleteDialog>,
+    pub(crate) backups: Option<BackupsDialog>,
+    pub(crate) confirm: Option<Confirm>,
+    /// The "Force close Old School RuneScape?" dialog is open (phone).
+    pub(crate) force_close: bool,
+    /// The start-up question about a draft, while it is asked.
+    pub(crate) draft: Option<DraftAsk>,
+    /// The confirm before a smaller N deletes backups.
+    pub(crate) retention: Option<RetentionAsk>,
+}
+
+impl Prompts {
+    /// Whether one of them is open.
+    pub(super) fn open(&self) -> bool {
+        self.copy.is_some()
+            || self.delete.is_some()
+            || self.backups.is_some()
+            || self.confirm.is_some()
+            || self.force_close
+            || self.draft.is_some()
+            || self.retention.is_some()
+    }
+}
+
+pub(crate) struct Confirm {
+    pub(crate) title: String,
+    pub(crate) lines: Vec<String>,
+    /// Lines folded under "Files" (a copy's per-file list), after `lines`.
+    pub(crate) folded: Vec<String>,
+    pub(crate) button: &'static str,
+    pub(super) action: Action,
+    /// A second way to go on, shown after the main button (before Cancel).
+    pub(super) alt: Option<(&'static str, Action)>,
+    /// False greys every button but Cancel (nothing to confirm).
+    pub(crate) can_confirm: bool,
+    /// The main button is red and Cancel the default (Enter cancels).
+    pub(crate) danger: bool,
+    /// The `alt` button is red (it throws something away), Cancel not the default.
+    pub(crate) red_alt: bool,
+}
+
+/// The start-up question about a draft: the draft, its source as read now, and what
+/// that holds.
+pub(crate) struct DraftAsk {
+    pub(crate) stored: Box<Stored>,
+    pub(crate) ws: Box<Workspace>,
+    pub(crate) found: Found,
+}
+
+/// The open Copy dialog: whose settings, and the other accounts on this device, each with
+/// its tick (none ticked when it opens).
+#[derive(Debug, Clone)]
+pub(crate) struct CopyDialog {
+    pub(crate) from: AccountId,
+    pub(crate) targets: Vec<(AccountId, bool)>,
+}
+
+impl CopyDialog {
+    /// The ticked accounts.
+    pub(crate) fn ticked(&self) -> Vec<AccountId> {
+        self.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect()
+    }
+}
+
+/// One folder a delete removes: where, and what is in it.
+pub(crate) struct DeletePart {
+    /// The folder's full path, as shown.
+    pub(crate) path: String,
+    /// Its names (a folder's ending in `/`), or why they couldn't be listed.
+    pub(crate) files: Result<Vec<String>, String>,
+    /// For a folder too long to list (the backups): "<n> backup files, <oldest> … <newest>"
+    /// instead of its names (`backups_summary`).
+    pub(crate) summary: Option<String>,
+}
+
+/// The open delete dialog: whose folders (the game folder, the copy in `current/`, the
+/// backups in `osrs_backups/`, those that exist: osrs-sync's `delete_plan`), and the tick.
+/// Exactly the folders shown are what a confirm deletes (`parts`); its line in
+/// `removed-accounts.txt` goes too.
+pub(crate) struct DeleteDialog {
+    pub(crate) account: AccountId,
+    /// The plan's folders, which a confirm deletes.
+    pub(crate) parts: DeleteParts,
+    pub(crate) game: Option<DeletePart>,
+    pub(crate) copy: Option<DeletePart>,
+    pub(crate) backups: Option<DeletePart>,
+    /// It has a line in `removed-accounts.txt`.
+    pub(crate) listed: bool,
+    /// A copy-only account of the other side: where its game folder is ("PC", "phone"),
+    /// which the delete doesn't touch.
+    pub(crate) elsewhere: Option<&'static str>,
+    /// "I understand this can't be undone" is ticked.
+    pub(crate) understood: bool,
+}
+
+/// One backup set of the Backups list, worded once when the list is opened (a list of
+/// thousands is not worded again every frame).
+pub(crate) struct BackupRow {
+    /// When it was made, as shown (`set_time`).
+    pub(crate) time: String,
+    /// Its files, each as `set_file` shows it.
+    pub(crate) files: Vec<String>,
+}
+
+/// The open Backups list: one account's backup sets, newest first.
+pub(crate) struct BackupsDialog {
+    pub(crate) account: AccountId,
+    /// The backup folder, as shown.
+    pub(crate) folder: String,
+    pub(crate) sets: Vec<BackupSet>,
+    /// `sets`, worded; the same order.
+    pub(crate) rows: Vec<BackupRow>,
+}
+
+impl BackupsDialog {
+    pub(crate) fn new(account: AccountId, folder: String, sets: Vec<BackupSet>) -> Self {
+        let rows = sets
+            .iter()
+            .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
+            .collect();
+        Self { account, folder, sets, rows }
+    }
+}
+
+/// `sets` (newest first) with the sets taken in the same second that hold the same files
+/// (same kinds, same bytes) as one, the lowest round kept: a save or a restore backs up the
+/// game's files of the kinds it writes, then the copy's of those same kinds. The copy
+/// mirrors only the kinds last written through it, so the two sets often hold the same
+/// bytes, and are then one state to go back to; when they differ both stay. Sets that
+/// can't be read stay as they are.
+pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
+    type Files = Vec<(FileKind, Vec<u8>)>;
+    let content = |s: &BackupSet| -> Option<Files> {
+        s.files.iter().map(|(k, p, _)| fs.read(p).ok().map(|d| (*k, d))).collect()
+    };
+    // Each kept set with its files' bytes (read only when another set shares its second).
+    let mut kept: Vec<(BackupSet, Option<Files>)> = Vec::new();
+    for s in sets {
+        let same_second: Vec<usize> = (0..kept.len()).filter(|&i| kept[i].0.at == s.at).collect();
+        if same_second.is_empty() {
+            kept.push((s, None));
+            continue;
+        }
+        let Some(mine) = content(&s) else {
+            kept.push((s, None));
+            continue;
+        };
+        let mut twin = None;
+        for i in same_second {
+            if kept[i].1.is_none() {
+                kept[i].1 = content(&kept[i].0);
+            }
+            if kept[i].1.as_ref() == Some(&mine) {
+                twin = Some(i);
+                break;
+            }
+        }
+        match twin {
+            Some(i) if s.round < kept[i].0.round => kept[i].0 = s,
+            Some(_) => {}
+            None => kept.push((s, Some(mine))),
+        }
+    }
+    kept.into_iter().map(|(s, _)| s).collect()
+}
+
+/// The folder line of the Delete dialog for a folder of `names` that is too long to list:
+/// "<folder>: <n> backup files, <oldest> … <newest>", the times of those names that
+/// are backup names. None (no line) for no names; with no time to show, just the count.
+pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> {
+    if names.is_empty() {
+        return None;
+    }
+    let times = names.iter().filter_map(|n| osrs_sync::parse_backup_name(n)).map(|p| p.1);
+    let range = times.clone().min().zip(times.max());
+    let n = names.len();
+    let s = if n == 1 { "" } else { "s" };
+    Some(match range {
+        Some((a, b)) => format!("{folder}: {n} backup file{s}, {} … {}", osrs_sync::shown_time(a), osrs_sync::shown_time(b)),
+        None => format!("{folder}: {n} backup file{s}"),
+    })
+}
+
+/// The confirm before backups are deleted for the setting: the setting, the backups it
+/// would delete (what a confirm deletes, at most), and the removed account being brought
+/// back, if that is what asks.
+pub(crate) struct RetentionAsk {
+    pub(crate) keep: Keep,
+    pub(crate) doomed: Vec<retention::Backup>,
+    pub(crate) back: Option<AccountId>,
+}
+
+/// What would be deleted, as the confirm lists it: a line per account and file kind,
+/// "<account>, <file>: <n> files, from <date> and older" (the date of the newest of
+/// them, in local time), in the order planned.
+pub(crate) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&AccountId) -> String) -> Vec<String> {
+    let mut groups: Vec<(&AccountId, FileKind, usize, chrono::DateTime<chrono::Utc>)> = Vec::new();
+    for b in doomed {
+        match groups.iter_mut().find(|g| *g.0 == b.account && g.1 == b.kind) {
+            Some(g) => {
+                g.2 += 1;
+                g.3 = g.3.max(b.at);
+            }
+            None => groups.push((&b.account, b.kind, 1, b.at)),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(a, k, n, newest)| {
+            let s = if n == 1 { "" } else { "s" };
+            format!("{}, {}: {n} file{s}, from {} and older", label(a), k.file_name(), osrs_sync::shown_time(newest))
+        })
+        .collect()
+}
+
+/// `part`, the backups folder of `a`, with its names replaced by their summary
+/// (`backups_summary`), made once here (off the UI thread), not every frame.
+pub(super) fn backups_part(mut part: DeletePart, a: &AccountId) -> DeletePart {
+    if let Ok(files) = &mut part.files {
+        part.summary = backups_summary(&format!("osrs_backups/{}/", a.key()), files);
+        if part.summary.is_some() {
+            files.clear();
+        }
+    }
+    part
+}
+
+/// When a backup set was made, as shown: in local time, "2026-12-07 18:52:04", with
+/// " (2)" for a second set in the same second.
+pub(super) fn set_time(s: &BackupSet) -> String {
+    #[cfg(test)]
+    SET_TIME_CALLS.with(|c| c.set(c.get() + 1));
+    let at = osrs_sync::shown_time(s.at);
+    if s.round > 1 {
+        format!("{at} ({})", s.round)
+    } else {
+        at
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `set_time` ran on this thread, for the test that it is not once a frame.
+    static SET_TIME_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn set_time_calls() -> usize {
+    SET_TIME_CALLS.with(|c| c.get())
+}
+
+#[cfg(test)]
+pub(crate) fn set_time_calls_reset() {
+    SET_TIME_CALLS.with(|c| c.set(0));
+}
+
+/// A backup's file as listed: "entryswaps.dat (1234 B)".
+pub(super) fn set_file(kind: FileKind, size: u64) -> String {
+    format!("{} ({size} B)", kind.file_name())
+}
+
+impl Controller {
+    /// The conflict dialog about the first file of `resolve`: the game changed it, and it
+    /// has unsaved edits (listed by area); what both changed, and what each answer does.
+    pub(super) fn conflict_confirm(&mut self, ws: &Option<Workspace>, resolve: Resolve) {
+        let (Some(w), Some(Conflict { kind, clashes, gone })) = (ws.as_ref(), resolve.left.first()) else { return };
+        let kind = *kind;
+        let mut lines = vec!["Your unsaved edits in it:".to_string()];
+        lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
+        match clashes {
+            Some(clashes) => {
+                lines.push("You both changed:".into());
+                lines.extend(clashes.iter().map(|c| format!("  {c}")));
+                lines.push("Keep my edits: yours of these are saved, with the game's other changes.".into());
+            }
+            None if *gone => {
+                lines.push("The game's file is gone: it was deleted since you opened it.".into());
+                lines.push("Keep my edits: your whole file is saved again.".into());
+            }
+            None => {
+                lines.push("The game's version can't be read to merge with yours.".into());
+                lines.push("Keep my edits: your whole file is saved; the game's version goes into a backup.".into());
+            }
+        }
+        lines.push("Use the game's: your edits to this file are dropped.".into());
+        self.prompts.confirm = Some(Confirm {
+            title: format!("The game changed {} since you opened it", kind.file_name()),
+            lines,
+            folded: Vec::new(),
+            button: "Keep my edits",
+            action: Action::Conflict { keep: true, resolve: resolve.clone() },
+            alt: Some(("Use the game's", Action::Conflict { keep: false, resolve })),
+            can_confirm: true,
+            danger: false,
+            red_alt: true,
+        });
+    }
+
+    /// The confirm lines for the files a check `found` couldn't check: "<account>: <file>
+    /// could not be checked: <why>".
+    pub(super) fn unchecked_lines(&self, found: &Checked) -> Vec<String> {
+        let line = |u: &osrs_sync::Unchecked| format!("{}: {} could not be checked: {}", self.accounts.label(&u.account), u.kind.file_name(), u.why);
+        found.unchecked.iter().map(line).collect()
+    }
+
+    /// The confirm of a copy: the game files it replaces although they changed since the
+    /// last copy, and those that could not be checked (`found`), first; the files, folded.
+    /// When the source is open with unsaved edits, it says they are not included, and
+    /// offers to save them first ("Save and copy").
+    pub(super) fn copy_confirm(&mut self, d: CopyDialog, ws: &Option<Workspace>, found: &Checked) {
+        let to = d.ticked();
+        let from = self.accounts.label(&d.from);
+        let names: Vec<String> = to.iter().map(|t| self.accounts.label(t)).collect();
+        let title = format!("Copy {from} to {}?", names.join(", "));
+        let mut lines: Vec<String> = found
+            .conflicts
+            .iter()
+            .map(|c| format!("{}: {} changed in the game since the last copy; copying replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
+            .collect();
+        lines.extend(self.unchecked_lines(found));
+        let unsaved = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && Self::is_game_of(w, &d.from));
+        let unsaved = unsaved.map(|w| self.describe(&w.session.source, &w.layout, true));
+        if let Some(open) = &unsaved {
+            lines.push(format!("Unsaved changes in {open} are not included."));
+        }
+        lines.push(BACKS_UP.into());
+        let folded = names.iter().flat_map(|t| FileKind::ALL.map(|k| format!("{from} -> {t}: {}", k.file_name()))).collect();
+        let op = SyncOp::Copy { from: d.from, to };
+        let (button, action, alt) = match unsaved {
+            Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
+            None => ("Copy", Action::Sync(op), None),
+        };
+        self.prompts.confirm = Some(Confirm { title, lines, folded, button, action, alt, can_confirm: true, danger: false, red_alt: false });
+    }
+
+    pub(super) fn discard_confirm(&mut self, w: &Workspace) {
+        let s = &w.session;
+        let lines = s.dirty().iter().map(|k| k.file_name().to_string()).collect();
+        self.prompts.confirm = Some(Confirm {
+            title: format!("Discard unsaved changes to {}?", self.describe(&s.source, &w.layout, true)),
+            lines,
+            folded: Vec::new(),
+            button: "Discard",
+            action: Action::Discard,
+            alt: None,
+            can_confirm: true,
+            danger: true,
+            red_alt: false,
+        });
+    }
+
+    /// The confirm before `set` (a backup of `a`'s game files) is put back into the game:
+    /// the files it holds, and that the game's current files are backed up first. If `a`
+    /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
+    /// restore" or Cancel.
+    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+        let name = self.accounts.label(&a);
+        let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
+        lines.push(BACKS_UP.into());
+        let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
+        self.prompts.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
+            Some(w) => {
+                lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
+                let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
+                Confirm { title, lines, folded: Vec::new(), button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false, red_alt: true }
+            }
+            None => Confirm { title, lines, folded: Vec::new(), button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false, red_alt: false },
+        });
+    }
+}
+
+/// The answer to the start-up question about a draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftAnswer {
+    Restore,
+    /// "Discard draft".
+    Discard,
+    /// Cancel: this draft and the ones still to ask about are kept for the next start.
+    Cancel,
+}
+
+impl Confirm {
+    /// The second button's text, if it has one.
+    pub(crate) fn alt_label(&self) -> Option<&'static str> {
+        self.alt.as_ref().map(|a| a.0)
+    }
+}
+
+impl Controller {
+    /// The Copy dialog's Next (with one ticked): checks that the game is closed, then goes
+    /// on (see `check_copy_closed`).
+    pub(crate) fn copy_next(&mut self) {
+        if let Some(d) = self.prompts.copy.take() {
+            self.check_copy_closed(d);
+        }
+    }
+
+    /// The `i`th backup set tapped in the Backups list: asks to restore it to the game.
+    pub(crate) fn backup_chosen(&mut self, ws: &Option<Workspace>, i: usize) {
+        let Some(d) = self.prompts.backups.take() else { return };
+        let set = d.sets[i].clone();
+        self.ask_restore_to_game(ws, d.account, set);
+    }
+
+    /// The retention confirm's answer. "Delete old backups" (`go`) saves the setting and
+    /// deletes the backups it listed, or brings the removed account back; Cancel keeps the
+    /// old setting and every backup.
+    pub(crate) fn retention_answered(&mut self, go: bool) {
+        let Some(ask) = self.prompts.retention.take() else { return };
+        if go {
+            let shown = ask.doomed.into_iter().map(|b| b.path).collect();
+            match ask.back {
+                Some(a) => self.start_removal(&None, a, false, Some(shown)),
+                None => self.start_retention(ask.keep, shown),
+            }
+        } else if matches!(self.remove_undo, RemoveUndo::PuttingBack(_)) {
+            // A remove's Undo that asked first and was cancelled: a later plain Bring
+            // back must not open the session that remove closed.
+            self.remove_undo = RemoveUndo::Idle;
+        }
+    }
+
+    /// The delete dialog's "Delete for good": refused if the account is open with unsaved
+    /// changes; else it deletes, and only once that is done is the account's session
+    /// closed (see `poll`).
+    pub(crate) fn delete_confirmed(&mut self, ws: &Option<Workspace>) {
+        let Some(d) = self.prompts.delete.take() else { return };
+        if !self.refuse_if_unsaved(ws, &d.account) {
+            self.start_delete(d.account, d.parts);
+        }
+    }
+
+    /// The Force close confirm's answer: `go` force-stops the game in a job. Only the
+    /// result is shown; the refused action is not retried.
+    pub(crate) fn force_close_answered(&mut self, go: bool) {
+        self.prompts.force_close = false;
+        if go {
+            self.names_next = false;
+            self.start("Closing the game…", |fs| {
+                let report = osrs_sync::force_close_game(fs);
+                Job::Ran(Run { title: "Force close game".into(), at: stamp(), base: PathBuf::new(), result: Ok(report) }, None)
+            });
+        }
+    }
+
+    /// The confirm's answer: `choice`, the button chosen (0 the main one, 1 the `alt`), or
+    /// `None` for Cancel, which only closes it. Discard drops the open session's edits here
+    /// (it needs the workspace itself).
+    pub(crate) fn confirm_answered(&mut self, ws: &mut Option<Workspace>, choice: Option<usize>, out: &mut Outcome) {
+        let Some(c) = self.prompts.confirm.take() else { return };
+        let action = match choice {
+            Some(0) => c.action,
+            Some(_) => c.alt.unwrap().1,
+            None => return,
+        };
+        match action {
+            Action::Discard => {
+                if let Some(w) = ws {
+                    self.drafts.discarded(&w.session.source, w.session.revision());
+                    w.session.discard();
+                    out.opened = true;
+                    // A run may have written its files since they were loaded.
+                    let (target, layout) = (w.session.source.clone(), w.layout.clone());
+                    let shown = self.describe(&target, &layout, true);
+                    let label = format!("Reading {shown} again…");
+                    self.start_open(ws, target, layout, &label, format!("Discard changes to {shown}"), false);
+                }
+            }
+            Action::DiscardThenCheckCopy(d) => {
+                // The edits go now; the copy reads the target again once it has run.
+                if let Some(w) = ws {
+                    self.drafts.discarded(&w.session.source, w.session.revision());
+                    w.session.discard();
+                    out.opened = true;
+                }
+                self.check_copy(d);
+            }
+            a => self.run(ws, a),
+        }
+    }
+
+    /// The start-up question about a draft was answered (`prompts.draft`). Each answer but
+    /// Cancel goes on to the next draft; Cancel keeps this draft and the rest.
+    pub(crate) fn draft_answered(&mut self, ws: &mut Option<Workspace>, answer: DraftAnswer, out: &mut Outcome) {
+        let Some(ask) = self.prompts.draft.take() else { return };
+        match answer {
+            DraftAnswer::Restore => {
+                let Found::Ready { apply, .. } = &ask.found else { unreachable!("Restore is offered only when ready") };
+                let mut new = *ask.ws;
+                let files = ask.stored.draft.files.iter().filter(|f| apply.contains(&f.kind));
+                let bad = new.session.apply_edits(files.map(|f| (f.kind, f.bytes.as_slice())));
+                for k in bad {
+                    log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
+                }
+                self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
+                match self.replace(ws, new, out) {
+                    Some(note) => self.error = Some(note),
+                    // Open now as an Open makes it: the next start opens it.
+                    None => {
+                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
+                            self.reopen.last = Some(a.clone());
+                        }
+                    }
+                }
+                self.start_dir = None;
+                self.next_draft(ws);
+            }
+            DraftAnswer::Discard => {
+                self.drafts.remove(&ask.stored);
+                self.next_draft(ws);
+            }
+            DraftAnswer::Cancel => {
+                // Cancel: this draft and the rest stay for the next start.
+                self.draft_queue.clear();
+                self.after_draft(ws);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No names, no line; names none of which is a backup's, only the count; else the
+    /// count and the oldest and newest times.
+    #[test]
+    pub(super) fn backups_summary_wording() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(backups_summary("f/", &[]), None);
+        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 backup files"));
+        let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_name(n).unwrap().1);
+        let (a, b) = ("entryswaps_20261101_100000Z.dat", "entryswapsalt_20261205_100000Z.dat");
+        let got = backups_summary("f/", &names(&[b, "notes.txt", a])).unwrap();
+        assert_eq!(got, format!("f/: 3 backup files, {} … {}", t(a), t(b)));
+        assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup file, {} … {}", t(a), t(a)));
+    }
+
+    /// Sets of one second with the same files are one row (the lowest round); different
+    /// bytes, another second or another kind of file keep them apart.
+    #[test]
+    pub(super) fn same_second_same_files_collapse() {
+        let (l, a) = (Layout::android_default(), AccountId::fixture(osrs_sync::Place::U0));
+        let fs = osrs_sync::MemFs::new();
+        let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
+        let put = |name: &str, bytes: &[u8]| fs.put(&format!("{dir}/{name}"), bytes);
+        put("entryswaps_20261207_100000Z.dat", b"same");
+        put("entryswaps_20261207_100000Z_2.dat", b"same");
+        put("entryswaps_20261207_100001Z.dat", b"same");
+        put("entryswaps_20261207_100002Z.dat", b"one");
+        put("entryswaps_20261207_100002Z_2.dat", b"two");
+        let rows = collapse_same_state(&fs, osrs_sync::list_backups(&fs, &l, &a));
+        let got: Vec<(String, u32)> = rows.iter().map(|s| (osrs_sync::shown_time(s.at), s.round)).collect();
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":00")).collect::<Vec<_>>().len(), 1, "{got:?}");
+        assert!(got.iter().any(|(t, r)| t.ends_with(":00") && *r == 1), "{got:?}");
+        assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":02")).count(), 2, "different bytes stay: {got:?}");
+    }
+}

@@ -208,7 +208,7 @@ fn back_on_accounts_requests_background() {
 fn back_ignored_while_busy() {
     let mut h = harness("back-busy", vec2(412.0, 915.0));
     wait_idle(&mut h);
-    let _held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    let _held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     accounts_tests::back(&mut h);
     assert_eq!(app(&h).backgrounded, 0, "on Accounts: stays");
     to_swaps(&mut h);
@@ -224,8 +224,7 @@ fn job_finishing_on_another_screen_frees_back() {
     let mut h = harness("job-other-screen", vec2(412.0, 915.0));
     wait_idle(&mut h);
     to_swaps(&mut h);
-    let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().accounts.refresh_status(&ctx);
+    h.state_mut().as_mut().unwrap().ctl.refresh_status();
     wait_idle(&mut h);
     assert_eq!(app(&h).screen, Screen::Swaps, "never shown Accounts");
     accounts_tests::back(&mut h);
@@ -427,7 +426,7 @@ fn cant_save_disables_the_save_button() {
     assert!(app(&h).ws.as_ref().unwrap().session.encode().is_err(), "the edit can't be encoded");
     assert!(!button_enabled(&h, "Save"), "Save is greyed");
     ctrl(&mut h, egui::Key::S);
-    assert!(!app(&h).accounts.busy_for_test(), "Ctrl+S doesn't save it either");
+    assert!(!app(&h).ctl.busy_for_test(), "Ctrl+S doesn't save it either");
 }
 
 #[test]
@@ -470,7 +469,7 @@ fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
     assert!(h.query_by_label("Refresh fonts").is_some(), "button in Settings");
     let before = h.ctx.fonts(|f| f.definitions().clone());
     let e = "Could not build the fonts: download failed: archive.openrs2.org: timed out";
-    h.state_mut().as_mut().unwrap().accounts.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
+    h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
     h.run_steps(3);
     assert_eq!(h.query_all_by_label(e).count(), 2, "error in Results, and in a toast");
     assert!(h.query_by_label("The current fonts are kept; Refresh fonts tries again.").is_some());
@@ -482,7 +481,7 @@ fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
 fn wait_idle(h: &mut AppHarness) {
     crate::test_support::wait_until("Accounts screen still busy", || {
         h.run_steps(1);
-        !app(h).accounts.busy_for_test()
+        !app(h).ctl.busy_for_test()
     });
     h.run_steps(2);
 }
@@ -491,8 +490,7 @@ fn wait_idle(h: &mut AppHarness) {
 fn panicking_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-panic", vec2(1000.0, 720.0));
     wait_idle(&mut h); // the start-up status read
-    let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().accounts.start_panicking_job_for_test(&ctx, "boom in a job");
+    h.state_mut().as_mut().unwrap().ctl.start_panicking_job_for_test("boom in a job");
     wait_idle(&mut h);
     assert!(h.query_by_label("Stopped with an error: boom in a job").is_some(), "failure in Results");
 }
@@ -501,7 +499,7 @@ fn panicking_job_leaves_screen_idle_and_shows_failure() {
 fn vanished_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-vanished", vec2(1000.0, 720.0));
     wait_idle(&mut h);
-    h.state_mut().as_mut().unwrap().accounts.start_vanished_job_for_test();
+    h.state_mut().as_mut().unwrap().ctl.start_vanished_job_for_test();
     wait_idle(&mut h);
     assert!(h.query_by_label("Stopped without a result.").is_some(), "failure in Results");
 }
@@ -513,7 +511,7 @@ fn successful_font_refresh_installs_the_fonts() {
     h.run_steps(1);
     let ttf = include_bytes!("../assets/fonts/PixelifySans-Regular.ttf").to_vec();
     let line = format!("Built RuneScape-Plain-12.ttf ({} KB)", ttf.len().div_ceil(1024));
-    h.state_mut().as_mut().unwrap().accounts.finish_fonts_for_test(Ok(vec![(osrs_fonts::Face::Plain12, ttf)]));
+    h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(vec![(osrs_fonts::Face::Plain12, ttf)]));
     h.run_steps(3);
     assert!(h.query_by_label(&line).is_some(), "{line} in Results");
     assert_eq!(app(&h).fonts.count(), 1);
@@ -712,7 +710,7 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     assert!(h.query_by_label("Checking for newer game menus…").is_some(), "busy line");
     CHECK_GATE.open();
     wait_menus(&mut h);
-    assert_eq!(app(&h).accounts.log_len_for_test(), 0, "nothing in Results");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
     assert!(h.query_by_label(STATUS_2778).is_some());
 }
 
@@ -732,13 +730,13 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     a.menus_source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     wait_menus(&mut h);
-    assert_eq!(app(&h).accounts.log_len_for_test(), 0, "nothing in Results");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
     assert!(h.query_by_label("Couldn't check for newer menus").is_some(), "quiet note");
     assert!(h.query_by_label(STATUS_2778).is_some(), "the menus are kept");
 
     press_label(&mut h, "Refresh menus");
     wait_menus(&mut h);
-    assert_eq!(app(&h).accounts.log_len_for_test(), 1, "a failed Refresh is reported");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 1, "a failed Refresh is reported");
 
     // Without menus there is nothing to check: no download, nothing reported.
     let mut h = harness("menus-offline-none", vec2(1000.0, 1400.0));
@@ -749,7 +747,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     a.refresh_menus(&ctx, false);
     assert!(!app(&h).menus_busy(), "no job");
     h.run_steps(2);
-    assert_eq!(app(&h).accounts.log_len_for_test(), 0);
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0);
     assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
 }
 
@@ -767,7 +765,7 @@ fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
     let offer = "Newer game menus are out (cache 2778). Updating downloads a few MB.";
     assert!(h.query_by_label(offer).is_some(), "offered");
     assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "nothing built unasked");
-    assert_eq!(app(&h).accounts.log_len_for_test(), 0, "nothing in Results");
+    assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
     press_label(&mut h, "Update menus");
     wait_menus(&mut h);
     assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)), "built when asked");
@@ -827,7 +825,7 @@ fn with_sync_content(app: &mut App) {
         .iter()
         .map(|&kind| StatusRow { account: AccountId::fixture(Place::Pc), kind, info: Ok(Some(FileInfo { size: 1234, modified: None })) })
         .collect();
-    app.accounts.show_for_test(status, "Pull", "22:45:05", l.sync_dir.clone(), report);
+    app.ctl.show_for_test(status, "Pull", "22:45:05", l.sync_dir.clone(), report);
 }
 
 fn shot_harness(tag: &str, size: egui::Vec2, ppp: f32) -> AppHarness {
@@ -850,7 +848,7 @@ fn screenshots() {
     let mut h = shot_harness("shot-wide", vec2(1000.0, 720.0), 1.0);
     h.run_steps(2);
     save(&mut h, "task-10b-sync.png");
-    h.state_mut().as_mut().unwrap().accounts.scroll_to_results_for_test();
+    h.state_mut().as_mut().unwrap().ctl.scroll_to_results_for_test();
     h.run_steps(3);
     save(&mut h, "task-10b-sync-results.png");
     to_swaps(&mut h);
@@ -908,7 +906,7 @@ fn font_screenshots() {
         save(&mut h, &format!("task-10c-fonts-sync{suffix}.png"));
         // A failed refresh in Results, below the Refresh buttons.
         let e = "Could not build the fonts: download failed: archive.openrs2.org: timed out";
-        h.state_mut().as_mut().unwrap().accounts.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
+        h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Err(crate::fonts::RefreshError { message: e.into(), kept: true }));
         h.run_steps(4);
         save(&mut h, &format!("task-10c-fonts-results{suffix}.png"));
         to_swaps(&mut h);
@@ -1047,7 +1045,7 @@ fn request_close(h: &mut AppHarness) {
 fn close_while_busy_waits_then_closes() {
     let mut h = harness("close-busy", vec2(1000.0, 720.0));
     wait_idle(&mut h);
-    let held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     request_close(&mut h);
     assert!(viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose), "{:?}", viewport_commands(&h));
     h.run_steps(1);
@@ -1109,10 +1107,10 @@ fn ctrl_s_saves_at_once() {
 fn ctrl_s_does_nothing_without_changes() {
     let mut h = harness("ctrl-s-none", vec2(1000.0, 720.0));
     wait_idle(&mut h);
-    let runs = app(&h).accounts.log_len_for_test();
+    let runs = app(&h).ctl.log_len_for_test();
     ctrl(&mut h, egui::Key::S);
-    assert!(!app(&h).accounts.busy_for_test(), "no changes: nothing runs");
-    assert_eq!(app(&h).accounts.log_len_for_test(), runs);
+    assert!(!app(&h).ctl.busy_for_test(), "no changes: nothing runs");
+    assert_eq!(app(&h).ctl.log_len_for_test(), runs);
 }
 
 #[test]
@@ -1120,9 +1118,9 @@ fn ctrl_s_does_nothing_while_busy() {
     let mut h = harness("ctrl-s-busy", vec2(1000.0, 720.0));
     wait_idle(&mut h);
     edit_swaps(&mut h);
-    let _held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    let _held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     ctrl(&mut h, egui::Key::S);
-    assert_eq!(app(&h).accounts.job_label_any(), Some("Holding…"), "the running job is left alone");
+    assert_eq!(app(&h).ctl.job_label_any(), Some("Holding…"), "the running job is left alone");
     assert!(!dirty(&h).is_empty(), "not saved");
 }
 
@@ -1189,7 +1187,7 @@ fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
     ground_tests::open_ground_add(&mut h, "Gold");
     assert!(h.query_by_label(crate::ui::ground::ADD_TITLE).is_some(), "the add dialog is open");
     ctrl(&mut h, egui::Key::S);
-    assert!(!app(&h).accounts.busy_for_test(), "no save under the add dialog");
+    assert!(!app(&h).ctl.busy_for_test(), "no save under the add dialog");
     assert!(!dirty(&h).is_empty());
 }
 

@@ -85,7 +85,7 @@ fn open_card_tap_keeps_edits() {
     press_label(&mut h, "Open Test Main · Personal");
     h.run_steps(3);
     assert!(h.query_by_label("Discard and open").is_none(), "nothing asked");
-    assert!(!app(&h).accounts.busy_for_test(), "nothing read again");
+    assert!(!app(&h).ctl.busy_for_test(), "nothing read again");
     assert_eq!(app(&h).screen, Screen::Swaps);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert_eq!(s.revision(), revision, "the same session");
@@ -168,12 +168,11 @@ fn desktop_without_pc_client_points_to_open_folder() {
     const NO_CLIENT: &str = "No PC client found on this computer. To edit a folder of game files, use Open folder… in Settings.";
     let desktop = |tag: &str, fs: MemFs, pc_users: Option<&str>| {
         let mut h = harness(tag, vec2(1000.0, 720.0));
-        let ctx = h.ctx.clone();
         let mut l = Layout::windows_default("/s".into());
         l.pc_users = pc_users.map(Into::into);
         let a = h.state_mut().as_mut().unwrap();
-        a.accounts.use_fs_for_test(Arc::new(fs), l);
-        a.accounts.refresh_accounts(&ctx);
+        a.ctl.use_fs_for_test(Arc::new(fs), l);
+        a.ctl.refresh_accounts();
         wait_idle(&mut h);
         h
     };
@@ -222,13 +221,12 @@ fn gear_glyph_exists() {
 /// live last time; the start runs (draft question, then the account read) until idle.
 pub(super) fn start_with_last(tag: &str, fs: Arc<MemFs>, l: Layout, last: Option<AccountId>) -> AppHarness {
     let mut h = harness(tag, vec2(412.0, 915.0));
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
-    a.accounts.set_phone_for_test();
-    a.accounts.use_fs_for_test(fs, l);
-    a.accounts.set_last_account_for_test(last);
-    a.begin(&ctx, None);
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.set_last_account_for_test(last);
+    a.begin(None);
     wait_idle(&mut h);
     h
 }
@@ -288,11 +286,11 @@ fn opening_live_remembers_the_account() {
     }
     let (fs, l) = accounts_fs();
     let mut h = phone_on("start-remember", fs, l);
-    assert_eq!(app(&h).accounts.last_account(), None);
+    assert_eq!(app(&h).ctl.last_account(), None);
     press_label(&mut h, "Open Test Alt · Work");
     wait_idle(&mut h);
     let alt = AccountId::fixture(Place::U10);
-    assert_eq!(app(&h).accounts.last_account(), Some(&alt));
+    assert_eq!(app(&h).ctl.last_account(), Some(&alt));
     let mut storage = Mem::default();
     eframe::App::save(h.state_mut().as_mut().unwrap(), &mut storage);
     assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), Some(alt.key()));

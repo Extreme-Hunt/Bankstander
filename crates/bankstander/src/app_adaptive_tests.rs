@@ -837,11 +837,10 @@ fn accounts_at(tag: &str, size: (f32, f32)) -> AppHarness {
 /// [`accounts_at`] in the harness `h`.
 fn accounts_in(mut h: AppHarness) -> AppHarness {
     let (fs, l) = super::accounts_tests::accounts_fs();
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.set_phone_for_test();
-    a.accounts.use_fs_for_test(fs, l);
-    a.accounts.refresh_accounts(&ctx);
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
     bank_tests::wait_sync_idle(&mut h);
     h
 }
@@ -894,11 +893,10 @@ fn expanded_accounts_details_follow_the_open_account() {
     let (fs, l) = super::accounts_tests::accounts_fs();
     fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), b"backup");
     let mut h = harness("adaptive-accounts-follow", vec2(DESKTOP.0, DESKTOP.1));
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.set_phone_for_test();
-    a.accounts.use_fs_for_test(fs, l);
-    a.accounts.refresh_accounts(&ctx);
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
     bank_tests::wait_sync_idle(&mut h);
     let details = |h: &AppHarness| points(h, h.get_by_role_and_label(Role::Button, "Copy settings to accounts…").rect()).left();
     press_label(&mut h, "Open Test Main · Personal");
@@ -909,7 +907,7 @@ fn expanded_accounts_details_follow_the_open_account() {
     press_label(&mut h, "Open Test Alt · Work");
     bank_tests::wait_sync_idle(&mut h);
     super::accounts_tests::show(&mut h, Screen::Accounts);
-    assert_eq!(app(&h).accounts.open_label(&app(&h).ws), "Test Alt · Work", "the other account is open");
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Alt · Work", "the other account is open");
     let from = details(&h);
     for text in ["Test Alt", "Work"] {
         let r = rightmost(&h, text).unwrap_or_else(|| panic!("no {text:?}"));

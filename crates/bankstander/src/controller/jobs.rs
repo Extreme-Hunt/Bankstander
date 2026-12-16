@@ -1,0 +1,439 @@
+//! The job runner: one job at a time (and the quiet disk read beside it), each on its own
+//! thread with the files (`FsMaker`); what jobs send back (`Job`), the work they do, and
+//! the Results log they end in.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+
+/// File operations running now (each job counts from its start until its thread ends).
+pub(super) static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+/// How many file operations run now; a restart waits for them (see `restart`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn jobs_running() -> usize {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// Counts one running job while it lives (dropped when the job's thread ends, panic or not).
+struct Running;
+
+impl Running {
+    pub(super) fn start() -> Running {
+        RUNNING.fetch_add(1, Ordering::SeqCst);
+        Running
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Makes the `Fs` for a background job: root access on Android, plain files elsewhere.
+#[derive(Clone)]
+pub(crate) struct FsMaker {
+    /// App-writable scratch dir that root writes are staged in (Android).
+    pub tmp_dir: PathBuf,
+    /// Hands every job this one `Fs` instead (the UI tests' in-memory folders).
+    #[cfg(test)]
+    pub(super) shared: Option<Arc<dyn Fs + Send + Sync>>,
+}
+
+impl std::fmt::Debug for FsMaker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FsMaker").field("tmp_dir", &self.tmp_dir).finish_non_exhaustive()
+    }
+}
+
+impl FsMaker {
+    pub(crate) fn new(tmp_dir: PathBuf) -> FsMaker {
+        FsMaker {
+            tmp_dir,
+            #[cfg(test)]
+            shared: None,
+        }
+    }
+
+    pub(crate) fn make(&self) -> Box<dyn Fs> {
+        #[cfg(test)]
+        if let Some(fs) = &self.shared {
+            return Box::new(fs.clone());
+        }
+        #[cfg(target_os = "android")]
+        {
+            Box::new(osrs_sync::RootFs::new(self.tmp_dir.clone()))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Box::new(osrs_sync::LocalFs)
+        }
+    }
+}
+
+/// Why a run did nothing: osrs-sync refused, or the editor itself did.
+pub(crate) enum Refusal {
+    Sync(Refused),
+    /// The account (named so) is open in the editor with unsaved changes.
+    Unsaved(String),
+    /// The account (named so) has no game folder, copy, backups or removed line left to
+    /// delete.
+    NothingToDelete(String),
+    /// Removing the account (named so) while it is open with unsaved changes.
+    UnsavedRemove(String),
+    /// The open session (named so) was edited while an open ran, so it was kept.
+    EditedMeanwhile(String),
+}
+
+impl From<Refused> for Refusal {
+    fn from(r: Refused) -> Refusal {
+        Refusal::Sync(r)
+    }
+}
+
+pub(crate) struct Run {
+    pub(crate) title: String,
+    pub(crate) at: String,
+    /// The sync folder: paths under it are shown relative to it.
+    pub(crate) base: PathBuf,
+    pub(crate) result: Result<Report, Refusal>,
+}
+
+/// What an account read found: the accounts found on this side and their files, the
+/// accounts with copies, and (when asked for) every one's name; `root` is whether root
+/// access works (nothing is read without it).
+pub(crate) struct StatusData {
+    pub(crate) found: Vec<AccountId>,
+    pub(crate) rows: Vec<StatusRow>,
+    pub(crate) copies: Vec<AccountId>,
+    /// The accounts with backups to restore.
+    pub(crate) backups: Vec<AccountId>,
+    /// The time of each one's newest backup set.
+    pub(crate) last_backup: Vec<(AccountId, chrono::DateTime<chrono::Utc>)>,
+    /// The accounts removed from the app (left out of the lists above).
+    pub(crate) removed: Vec<AccountId>,
+    /// The removed accounts with a game folder on this side.
+    pub(crate) removed_found: Vec<AccountId>,
+    pub(crate) names: Option<Vec<(AccountId, Option<String>)>>,
+    pub(crate) root: bool,
+    /// "Keep backups" as saved in the sync folder (`None`: no sync folder, or no root).
+    pub(crate) keep: Option<Keep>,
+    /// What couldn't be read (a failed check is shown, never read as "nothing there").
+    pub(crate) problems: Vec<String>,
+    /// The game was running (an unreadable process list is not).
+    pub(crate) running: bool,
+    /// The PC client's users folder is there (a failed check counts as there).
+    pub(crate) pc_client: bool,
+}
+
+/// A save, the session read back from disk if every write succeeded, the copy run
+/// after it ("Save and copy", with its number of targets), the saved session's
+/// revision and source, and the instant the save ran at (its backups are named by it).
+/// `then`: what "Save first" asked for, run once the save has gone through (it travels
+/// with the save job, so a save that ends without a result drops it).
+pub(crate) struct Saved {
+    pub(crate) run: Run,
+    pub(crate) reloaded: Option<Box<Workspace>>,
+    pub(crate) copied: Option<(Run, usize)>,
+    pub(crate) revision: u64,
+    pub(crate) source: SaveTarget,
+    pub(crate) at: chrono::DateTime<chrono::Utc>,
+    pub(crate) then: Option<Then>,
+    /// What a save that failed on some files did write, by kind (see `save_run`).
+    pub(crate) written: Vec<(FileKind, Vec<u8>)>,
+}
+
+pub(crate) enum Job {
+    /// What an account read found (see [`StatusData`]).
+    Status(StatusData),
+    /// A smaller N, or bringing back the removed account `back`, would delete these
+    /// backups: the confirm asks first.
+    RetentionAsk { keep: Keep, doomed: Vec<retention::Backup>, back: Option<AccountId> },
+    /// A run, and the open session read again if the run wrote its files.
+    Ran(Run, Option<Reread>),
+    /// A copy to `n` accounts: its run, and the open session read again if it wrote its files.
+    Copied { run: Run, reread: Option<Reread>, n: usize },
+    /// A delete of this account's folders: its run (refused, failed or done).
+    Deleted(Run, AccountId),
+    /// A finished save (see [`Saved`]).
+    Saved(Saved),
+    /// A session read: the open session's revision when the read started (`None`: none
+    /// was open), the run's title, should it not replace that session, and whether it is
+    /// an open the user asked for (`edit`: the app then shows its swaps), not a re-read.
+    Opened { ws: Box<Workspace>, revision: Option<u64>, title: String, edit: bool },
+    /// "Refresh fonts": the run, and the fonts if they were built and saved.
+    Fonts(Run, Option<Vec<(Face, Vec<u8>)>>),
+    /// What deleting an account would remove, found afresh (or why it is refused), with
+    /// the files of each folder listed for the delete dialog: game folder, copy, backups.
+    DeleteAsk { account: AccountId, plan: Result<(DeletePlan, [Option<DeletePart>; 3]), Refused> },
+    /// An account's backup sets, listed afresh for the Backups list.
+    BackupsListed { account: AccountId, folder: String, sets: Vec<BackupSet> },
+    /// A restore of a backup (made `at`, as shown) into this account's game files: its
+    /// run, and the open session of the account read again (`reloaded`, when the restore
+    /// went through) if it is still at `revision`, the one it was at when the restore began.
+    Restored { run: Run, account: AccountId, at: String, reloaded: Option<Box<Workspace>>, revision: u64 },
+    /// The backups of a save's account, listed to find `backups`, the ones the save made
+    /// of the game files it wrote over (its restore point).
+    SaveBackupListed { account: AccountId, backups: Vec<PathBuf>, sets: Vec<BackupSet> },
+    /// Removing this account from the app (or bringing it back): its run, and whether
+    /// it is now removed (the removal was written).
+    Removed(Run, AccountId, bool),
+    /// The draft found at start-up, and its source read afresh.
+    DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
+    /// The Copy dialog's choice, and whether the game is closed (`check_closed`).
+    CopyClosed { dialog: CopyDialog, closed: Result<(), Refused> },
+    /// The Copy dialog's choice, and the game files it would replace although they
+    /// changed since the last copy, and those that couldn't be checked (or why nothing
+    /// could be).
+    CopyChecked { dialog: CopyDialog, found: Result<Checked, Refused> },
+    /// The open session (at `revision` when the job began) checked against its files on
+    /// disk: `ws` is it with the changed files that had no edits read again (`reloaded`).
+    /// Before a save, the changed files with edits are merged with the game's version
+    /// where nothing clashed (`merged`); `conflicts` are the others (on a return check,
+    /// every changed file with edits). `check` says what follows.
+    DiskChecked { ws: Box<Workspace>, revision: u64, reloaded: Vec<FileKind>, merged: Vec<FileKind>, conflicts: Vec<Conflict>, check: Check },
+}
+
+/// The open session after a run that wrote some of its files.
+pub(crate) struct Reread {
+    /// Its revision when the run started.
+    pub(crate) revision: u64,
+    /// Its files read again, if it had no unsaved changes then.
+    pub(crate) ws: Option<Box<Workspace>>,
+}
+
+/// The open session as a copy starts, to read it again afterwards if the run
+/// writes its files.
+pub(crate) struct OpenAtStart {
+    pub(crate) source: SaveTarget,
+    pub(crate) layout: Layout,
+    pub(crate) revision: u64,
+    pub(crate) clean: bool,
+}
+
+impl OpenAtStart {
+    pub(super) fn of(ws: &Option<Workspace>) -> Option<OpenAtStart> {
+        let w = ws.as_ref()?;
+        let s = &w.session;
+        Some(OpenAtStart { source: s.source.clone(), layout: w.layout.clone(), revision: s.revision(), clean: s.dirty().is_empty() })
+    }
+
+    /// After the run: `None` if it wrote none of the session's files.
+    pub(super) fn after(self, fs: &dyn Fs, result: &Result<Report, Refusal>) -> Option<Reread> {
+        if !result.as_ref().is_ok_and(|r| wrote_to(r, &self.source, &self.layout)) {
+            return None;
+        }
+        let ws = self.clean.then(|| Box::new(Workspace { session: Session::load(fs, &self.layout, self.source), layout: self.layout }));
+        Some(Reread { revision: self.revision, ws })
+    }
+}
+
+/// Whether `rep` says it wrote a file of `source`: its game folder, or the folder
+/// (such as a copy in `current/`) it was opened from.
+pub(super) fn wrote_to(rep: &Report, source: &SaveTarget, l: &Layout) -> bool {
+    rep.lines.iter().any(|x| wrote_line_to(x, source, l))
+}
+
+/// Whether the line `x` says a file of `source` was written (see [`wrote_to`]).
+pub(super) fn wrote_line_to(x: &osrs_sync::ReportLine, source: &SaveTarget, l: &Layout) -> bool {
+    let Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) = &x.subject else { return false };
+    match (to, source) {
+        (End::Game { account, .. }, SaveTarget::Game(g)) => account == g,
+        (End::Game { account, .. }, SaveTarget::Folder { dir, .. }) => account.base(l).as_deref() == Some(dir.as_path()),
+        (End::Copy { path, .. } | End::File(path), SaveTarget::Folder { dir, .. }) => path.parent() == Some(dir.as_path()),
+        _ => false,
+    }
+}
+
+/// Adds the failed line `text` to `run`'s report.
+pub(super) fn fail_in(run: &mut Run, text: String) {
+    if let Ok(rep) = &mut run.result {
+        rep.fail(text);
+    }
+}
+
+/// A run that failed without a report of its own (the job panicked or vanished).
+/// `label` is the job's busy label, e.g. "Saving…".
+pub(super) fn failed_run(label: &str, text: String) -> Run {
+    let mut report = Report::default();
+    report.fail(text);
+    let title = label.trim_end_matches('…').to_string();
+    Run { title, at: stamp(), base: PathBuf::new(), result: Ok(report) }
+}
+
+/// When a run finished, as Results shows it: local time.
+pub(super) fn stamp() -> String {
+    chrono::Local::now().format("%H:%M:%S").to_string()
+}
+
+/// `w`'s files read again from disk.
+pub(super) fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
+    Box::new(Workspace { session: Session::load(fs, &w.layout, w.session.source.clone()), layout: w.layout.clone() })
+}
+
+/// Saves `w`, and reads it back from disk if every write succeeded (an old backup that
+/// retention could not delete afterwards is a failed line, not a failed save). Then its
+/// edits are on disk, so their draft goes (here, so it goes even if the app never sees
+/// the result). `at` is the instant it runs at (its backups are named by it). A save that
+/// failed on some files gives the bytes of those it did write, by kind.
+pub(super) fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>) -> SaveRun {
+    let result = w.session.save(fs, &w.layout, at).map_err(Refusal::from);
+    let (reloaded, written) = match &result {
+        Ok(r) if r.op_failures() == 0 => {
+            drafts.saved(&w.session.source, w.session.revision());
+            (Some(reread(fs, w)), Vec::new())
+        }
+        Ok(r) => {
+            let kinds = written_kinds(r, &w.session.source, &w.layout);
+            let files = w.session.encode().unwrap_or_default();
+            (None, files.into_iter().filter(|(k, _)| kinds.contains(k)).collect())
+        }
+        Err(_) => (None, Vec::new()),
+    };
+    SaveRun { run: Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result }, reloaded, written }
+}
+
+/// What [`save_run`] did: its run, the session read back (every write succeeded), and the
+/// files written by a save that failed on others.
+pub(crate) struct SaveRun {
+    pub(crate) run: Run,
+    pub(crate) reloaded: Option<Box<Workspace>>,
+    pub(crate) written: Vec<(FileKind, Vec<u8>)>,
+}
+
+/// The kinds `rep`, a save's report, says it wrote to `source`'s own files.
+pub(super) fn written_kinds(rep: &Report, source: &SaveTarget, l: &Layout) -> Vec<FileKind> {
+    rep.lines
+        .iter()
+        .filter(|x| wrote_line_to(x, source, l))
+        .filter_map(|x| match &x.subject {
+            Some(Subject::Copied { to, .. } | Subject::Created { to, .. }) => FileKind::ALL.into_iter().find(|k| k.file_name() == to.name()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The backups a save made of the game files it wrote over (its restore point): each
+/// backup line just before a write to the game.
+pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
+    rep.lines
+        .windows(2)
+        .filter_map(|w| match (&w[0].subject, &w[1].subject) {
+            (Some(Subject::Backup(p) | Subject::BackupThere(p)), Some(Subject::Copied { to: End::Game { .. }, .. })) => Some(p.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Runs a copy: refused while the game runs; `from`'s copy refreshed from its game files
+/// (`pull_account`), and only if that went through, pushed to `to` (the PC client's
+/// accounts for a PC source). One report for both steps; a refusal or a failure of the
+/// first stops it there.
+pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp) -> Result<Report, Refused> {
+    let SyncOp::Copy { from, to } = op;
+    // Without root the steps say so themselves.
+    if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
+        return Err(Refused::GameRunning);
+    }
+    let at = now();
+    let mut rep = osrs_sync::pull_account(fs, l, &from, at)?;
+    if rep.op_failures() > 0 {
+        return Ok(rep);
+    }
+    let src = PushSource::From(from.clone());
+    let pushed = if from.place == Place::Pc { osrs_sync::push_pc(fs, l, &src, &to, at) } else { osrs_sync::push(fs, l, &src, &to, at) }?;
+    rep.lines.extend(pushed.lines);
+    rep.failures += pushed.failures;
+    rep.prune_failures += pushed.prune_failures;
+    rep.record_failures += pushed.record_failures;
+    Ok(rep)
+}
+
+/// The finished "Refresh fonts" run: one line per built face, or the error.
+pub(super) fn fonts_job(dir: PathBuf, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshError>) -> Job {
+    let mut report = Report::default();
+    match &result {
+        Ok(built) => {
+            for (face, ttf) in built {
+                let text = format!("Built {}.ttf ({} KB)", face.file_stem(), ttf.len().div_ceil(1024));
+                report.ok(text);
+            }
+        }
+        Err(e) => {
+            report.fail(e.message.clone());
+            let after = if e.kept {
+                "The current fonts are kept; Refresh fonts tries again."
+            } else {
+                "Some font files were already replaced; the fonts in use are unchanged until a restart. Refresh again."
+            };
+            report.ok(after);
+        }
+    }
+    Job::Fonts(Run { title: "Refresh fonts".into(), at: stamp(), base: dir, result: Ok(report) }, result.ok())
+}
+
+/// The one job slot, and the quiet disk read beside it.
+#[derive(Default)]
+pub(crate) struct JobSlot {
+    /// The running job and its busy label ("Saving…").
+    pub(crate) job: Option<(String, Receiver<Job>)>,
+    /// The quiet disk read on coming back (see [`Controller::check_disk`]): beside
+    /// `job`, not counted as busy (no strip; Save stays ready). Any job that starts drops
+    /// it.
+    pub(crate) quiet: Option<Receiver<Job>>,
+}
+
+/// The Results log: the last runs, newest first.
+#[derive(Default)]
+pub(crate) struct Results {
+    pub(crate) runs: Vec<Run>,
+    /// A run just finished: scroll its result into view.
+    pub(crate) scroll: bool,
+}
+
+impl Results {
+    /// Adds `run` as the newest (the oldest beyond [`LOG_LEN`] go); `scroll` brings it into
+    /// view.
+    pub(super) fn push(&mut self, run: Run, scroll: bool) {
+        self.runs.insert(0, run);
+        self.runs.truncate(LOG_LEN);
+        self.scroll |= scroll;
+    }
+}
+
+impl Controller {
+    /// Runs `f` as the one job. Only when none runs: a job started over another
+    /// would drop that one's result. It drops the quiet disk read, if one runs.
+    pub(super) fn start(&mut self, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
+        debug_assert!(self.jobs.job.is_none(), "a job started over {:?}", self.jobs.job.as_ref().map(|j| &j.0));
+        self.error = None;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.sync_dir_note = None;
+        }
+        let rx = self.spawn_job(label, f);
+        self.set_job(label, rx);
+    }
+
+    /// Fills the one job slot with `rx`, labelled `label`, dropping the quiet disk read:
+    /// any job that starts, Save included, runs its own check.
+    pub(super) fn set_job(&mut self, label: &str, rx: Receiver<Job>) {
+        self.jobs.quiet = None;
+        self.jobs.job = Some((label.to_string(), rx));
+    }
+
+    /// Runs `f` on a thread with the controller's files, counted as a running file operation;
+    /// a panic is a failed run titled `label`.
+    pub(super) fn spawn_job(&self, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) -> Receiver<Job> {
+        let maker = self.fs.clone();
+        let title = label.to_string();
+        let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
+        let running = Running::start();
+        let job = move || {
+            let _running = running;
+            f(maker.make().as_ref())
+        };
+        spawn(&self.repaint, job, on_panic)
+    }
+}

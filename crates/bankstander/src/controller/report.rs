@@ -8,7 +8,7 @@ use osrs_sync::{AccountId, Refused, ReportLine};
 use super::Refusal;
 
 /// A refused run's line in Results: "Refused: <why>", or "<name>: nothing to delete".
-pub(super) fn refusal_line(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
+pub(crate) fn refusal_line(r: &Refusal, label: &dyn Fn(&AccountId) -> String) -> String {
     match r {
         Refusal::NothingToDelete(_) | Refusal::UnsavedRemove(_) => refused_text(r, label),
         _ => format!("Refused: {}", refused_text(r, label)),

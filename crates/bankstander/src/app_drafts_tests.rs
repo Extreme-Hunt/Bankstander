@@ -150,13 +150,12 @@ fn restart_from(
     let file = file_of(&h, &source);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, d.to_bytes().unwrap()).unwrap();
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
-    a.accounts.set_phone_for_test();
-    a.accounts.use_fs_for_test(fs.clone(), l.clone());
-    a.accounts.set_last_account_for_test(last);
-    a.begin(&ctx, None);
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs.clone(), l.clone());
+    a.ctl.set_last_account_for_test(last);
+    a.begin(None);
     wait_idle(&mut h);
     (h, fs, l, d)
 }
@@ -190,10 +189,10 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
 #[test]
 fn restoring_a_draft_remembers_its_account() {
     let (mut h, _fs, _l, _d) = restart_with_draft("draft-last-account", |_, _| {});
-    assert_eq!(app(&h).accounts.last_account(), None, "none remembered before");
+    assert_eq!(app(&h).ctl.last_account(), None, "none remembered before");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
-    assert_eq!(app(&h).accounts.last_account(), Some(&AccountId::fixture(Place::U0)));
+    assert_eq!(app(&h).ctl.last_account(), Some(&AccountId::fixture(Place::U0)));
 }
 
 #[test]
@@ -254,11 +253,10 @@ fn a_damaged_draft_is_ignored_at_start() {
     let file = draft_file(&h);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, b"not a draft").unwrap();
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.set_phone_for_test();
-    a.accounts.use_fs_for_test(fs, l);
-    a.begin(&ctx, None);
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.begin(None);
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("Restore unsaved edits").is_none());
     assert!(h.query_all_by_label("Open Test Main · Personal").next().is_some(), "started as usual");
@@ -294,7 +292,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), UNKNOWN, "never written");
-    let lines = app(&h).accounts.run_lines_for_test(0);
+    let lines = app(&h).ctl.run_lines_for_test(0);
     assert!(lines.iter().any(|x| x.starts_with("Left as is (not understood): preferences2.dat")), "{lines:?}");
     assert!(lines.iter().any(|x| x.starts_with("edited entryswaps.dat -> current/")), "{lines:?}");
 }
@@ -322,9 +320,8 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
             fs.fail_reads_under(&main().base(&l).unwrap().to_string_lossy().replace('\\', "/"));
         }
         // The same source asked for again (as a draft or its card can).
-        let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.accounts.request_open(&ctx, &a.ws, main_source(), l.clone());
+        a.ctl.request_open(&a.ws, main_source(), l.clone());
         h.run_steps(2);
         press_last(&mut h, "Discard and open");
         wait_idle(&mut h);
@@ -354,10 +351,9 @@ fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
 
 /// Starts the app again on `h`'s files, with no session open.
 fn restart(h: &mut AppHarness) {
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.ws = None;
-    a.begin(&ctx, None);
+    a.begin(None);
     wait_idle(h);
 }
 
@@ -412,8 +408,7 @@ fn legacy_draft_bin_is_offered_and_then_removed() {
 fn a_restore_never_replaces_other_unsaved_edits() {
     let (mut h, _fs, _l) = dirty_main_copy("draft-busy");
     put_game_draft(&h, None);
-    let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().begin(&ctx, None);
+    h.state_mut().as_mut().unwrap().begin(None);
     wait_idle(&mut h);
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_BUSY).is_some());
     assert!(h.query_by_label("Restore").is_none());

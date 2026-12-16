@@ -2,19 +2,60 @@
 //! fonts and menus; Display; Keep backups; the Results log; on the desktop the backups
 //! folder and "Open folder…"; the build and Licences.
 //!
-//! The jobs, the Results log and "Keep backups" belong to [`AccountsScreen`], which runs
-//! them; Settings only shows them.
+//! The jobs, the Results log and "Keep backups" belong to the [`Controller`], which runs
+//! them; Settings shows them, and keeps only what is being typed.
 
 use eframe::egui::{self, RichText};
+use osrs_sync::retention::{self, Keep};
+use osrs_sync::{AccountId, Refused, Subject};
 
+use crate::controller::report::{line_text, refusal_line};
+use crate::controller::{Controller, Outcome, Refusal};
 use crate::herb_labels::{LabelLength, LabelSettings};
 use crate::session::Workspace;
-use crate::ui::accounts::{button_if, AccountsScreen, Outcome};
+use crate::ui::accounts::{button_if, error_line};
 use crate::ui::layout::{self, Room, READABLE_W};
+use crate::ui::theme::{DANGER as FAIL, SUCCESS as OK};
 use crate::ui::{theme, widgets};
 
 /// Space between sections.
 const GAP: f32 = theme::SPACE_S;
+
+/// Beside a run refused because the game runs (phone).
+const FORCE_BUTTON: &str = "Force close game";
+
+/// Under "Keep backups": what the Custom number counts.
+const KEEP_NOTE: &str = "Counted per account and per file (entryswaps, entryswapsalt, preferences2). With Custom, Save, Copy settings and Restore keep this many and delete older ones.";
+
+/// The most digits the Custom number takes: up to 9999 backups, well within what
+/// `retention` parses (a `u32`).
+const KEEP_DIGITS: usize = 4;
+
+/// "Keep backups" as it is being changed: "Custom" (`last`: keep the last `n`) or
+/// "Forever", and the number as typed (digits only).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct KeepEdit {
+    last: bool,
+    n: String,
+}
+
+impl KeepEdit {
+    /// The saved setting, as the controls show it (Forever offers Custom at its default).
+    fn of(k: Keep) -> KeepEdit {
+        match k {
+            Keep::Forever => KeepEdit { last: false, n: retention::DEFAULT_LAST.to_string() },
+            Keep::Last(n) => KeepEdit { last: true, n: n.to_string() },
+        }
+    }
+
+    /// The setting chosen, if it is one: Custom's number must be at least 5.
+    fn keep(&self) -> Option<Keep> {
+        if !self.last {
+            return Some(Keep::Forever);
+        }
+        self.n.parse().ok().and_then(Keep::last)
+    }
+}
 
 /// The game menus' state shown in Settings.
 pub struct MenusInfo {
@@ -44,25 +85,27 @@ pub struct ItemsInfo<'a> {
 pub struct SettingsScreen {
     /// The third-party notices are shown ("Licences").
     licences: bool,
+    /// "Keep backups" being changed, when it differs from the saved setting.
+    keep_edit: Option<KeepEdit>,
 }
 
 impl SettingsScreen {
     #[cfg_attr(target_os = "android", allow(unused_variables))]
-    pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, accounts: &mut AccountsScreen, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
+    pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, ctl: &mut Controller, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
         // One readable column at every size: the whole width when narrower.
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             layout::readable(ui, READABLE_W, |ui| {
-                accounts.error_line(ui);
-                items_section(ui, accounts, &items, &mut out);
+                error_line(ui, ctl);
+                items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
                 display_section(ui, items.labels, &mut out);
                 ui.add_space(GAP);
-                accounts.retention_section(ui);
-                accounts.log_section(ui);
+                self.retention_section(ui, ctl);
+                log_section(ui, ctl);
                 ui.add_space(GAP);
                 #[cfg(not(target_os = "android"))]
-                accounts.folders_section(ui, ws);
+                folders_section(ui, ctl, ws);
                 ui.horizontal_wrapped(|ui| {
                     widgets::muted(ui, crate::BUILD_LABEL);
                     if button_if(ui, true, "Licences") {
@@ -73,6 +116,47 @@ impl SettingsScreen {
         });
         self.licences_dialog(ui.ctx());
         out
+    }
+
+    /// "Keep backups": "Forever" or "Custom" (keep that many, at least 5), and Apply. A
+    /// setting that would delete backups asks first (see `ask_retention`).
+    fn retention_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller) {
+        let idle = ctl.idle();
+        let no_folder = ctl.layout().is_none();
+        let mut apply = None;
+        widgets::panel(ui, None, |ui| {
+            widgets::collapsible(ui, "sync-retention", "Keep backups", true, |ui| {
+                let Some(saved) = ctl.keep() else {
+                    let text = if no_folder {
+                        "Choose the Backups folder first: the setting is kept there."
+                    } else {
+                        "Not read yet: Refresh reads it."
+                    };
+                    widgets::muted(ui, text);
+                    return;
+                };
+                widgets::muted(ui, KEEP_NOTE);
+                let mut edit = self.keep_edit.clone().unwrap_or_else(|| KeepEdit::of(saved));
+                widgets::segmented(ui, &mut edit.last, &[(false, "Forever"), (true, "Custom")]);
+                if edit.last {
+                    let hint = format!("{} or more", retention::MIN_KEEP);
+                    crate::text_input::number_field(ui, "sync-keep-n", &mut edit.n, &hint, 90.0, KEEP_DIGITS);
+                    if edit.keep().is_none() {
+                        ui.label(RichText::new(format!("Keep at least {} backups.", retention::MIN_KEEP)).color(FAIL));
+                    }
+                }
+                let chosen = edit.keep();
+                if button_if(ui, idle && chosen.is_some_and(|k| k != saved), "Apply") {
+                    apply = chosen;
+                }
+                self.keep_edit = (edit != KeepEdit::of(saved)).then_some(edit);
+            });
+        });
+        if let Some(k) = apply {
+            if ctl.ask_retention(k) {
+                self.keep_edit = None;
+            }
+        }
     }
 
     /// "Licences": the third-party notices the app carries (`crate::notices`).
@@ -91,10 +175,98 @@ impl SettingsScreen {
     }
 }
 
+/// "Results": the last runs, newest first (absent before the first). A finished run
+/// (or a toast's Details) scrolls it into view.
+fn log_section(ui: &mut egui::Ui, ctl: &mut Controller) {
+    if ctl.results().is_empty() {
+        return;
+    }
+    ui.add_space(GAP);
+    let accounts = &ctl.accounts;
+    let label = |a: &AccountId| accounts.label(a);
+    // The game's process is often still cached after the user left it: offer to stop it.
+    let (phone, idle) = (ctl.phone(), !ctl.busy() && !ctl.prompts.force_close);
+    let mut ask_force = false;
+    let r = widgets::panel(ui, Some("Results"), |ui| {
+        for (n, run) in ctl.results().iter().enumerate() {
+            if n > 0 {
+                ui.separator();
+            }
+            ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
+            match &run.result {
+                Err(r) => {
+                    ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
+                    if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
+                        ask_force = true;
+                    }
+                }
+                Ok(rep) => {
+                    for l in &rep.lines {
+                        // Backups and skips are the quieter lines; copies and failures stand out.
+                        let color = match (&l.subject, l.ok) {
+                            (_, false) => FAIL,
+                            (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
+                            _ => theme::TEXT,
+                        };
+                        ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
+                    }
+                    if rep.failures > 0 {
+                        ui.label(RichText::new(format!("{} failed or missing", rep.failures)).color(FAIL));
+                    } else {
+                        ui.label(RichText::new("Done").color(OK));
+                    }
+                }
+            }
+        }
+    });
+    ctl.prompts.force_close |= ask_force;
+    if ctl.take_scroll() {
+        r.scroll_to_me(Some(egui::Align::TOP));
+    }
+}
+
+/// Desktop: the folder holding the backups (and the copies), "Backups folder", with its
+/// "Choose…"; and "Open folder…", to edit any folder holding the three files.
+#[cfg(not(target_os = "android"))]
+fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>) {
+    if ctl.phone() {
+        return;
+    }
+    let idle = ctl.idle();
+    widgets::panel(ui, Some("Backups folder"), |ui| {
+        if let Some(n) = ctl.sync_dir_note() {
+            widgets::muted(ui, n);
+        }
+        ui.horizontal_wrapped(|ui| {
+            match &ctl.sync_dir {
+                Some(d) => ui.label(RichText::new(d.display().to_string()).color(theme::TEXT)),
+                None => ui.label(RichText::new("not chosen").color(FAIL)),
+            };
+            if button_if(ui, idle, "Choose…") {
+                ctl.choose_sync_dir();
+            }
+        });
+        ui.separator();
+        widgets::muted(ui, "Advanced: edit any folder holding the three files.");
+        if button_if(ui, idle, "Open folder…") {
+            open_folder_dialog(ctl, ws);
+        }
+    });
+    ui.add_space(GAP);
+}
+
+/// "Open folder…": picks a folder of game files (desktop) and opens it.
+#[cfg(not(target_os = "android"))]
+fn open_folder_dialog(ctl: &mut Controller, ws: &Option<Workspace>) {
+    let Some(dir) = rfd::FileDialog::new().set_title("Open a folder of game files").pick_folder() else {
+        return;
+    };
+    ctl.open_folder(ws, &dir);
+}
+
 /// "Item list, fonts and menus": what is in use, and a refresh of each.
-fn items_section(ui: &mut egui::Ui, accounts: &mut AccountsScreen, items: &ItemsInfo, out: &mut Outcome) {
-    let ctx = ui.ctx().clone();
-    let idle = accounts.idle();
+fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out: &mut Outcome) {
+    let idle = ctl.idle();
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-items", "Item list, fonts and menus", true, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -139,7 +311,7 @@ fn items_section(ui: &mut egui::Ui, accounts: &mut AccountsScreen, items: &Items
                     out.refresh_items = true;
                 }
                 if button_if(ui, idle, "Refresh fonts") {
-                    accounts.refresh_fonts(&ctx);
+                    ctl.refresh_fonts();
                 }
                 if button_if(ui, items.menus.busy.is_none(), "Refresh menus") {
                     out.refresh_menus = true;

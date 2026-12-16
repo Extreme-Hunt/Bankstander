@@ -57,7 +57,7 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
     a.ws = Some(phone_workspace());
     a.session_changed();
     a.db = bank_db();
-    a.accounts.set_phone_for_test();
+    a.ctl.set_phone_for_test();
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_251_505);
     // Four accounts, two per profile, with long names.
     let four = super::accounts_tests::four();
@@ -83,8 +83,8 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
         ],
         ..Default::default()
     };
-    a.accounts.show_for_test(status, "Copy Test Main · Personal to 3 accounts", "22:45:05", l.sync_dir, report);
-    a.accounts.set_names_for_test(names);
+    a.ctl.show_for_test(status, "Copy Test Main · Personal to 3 accounts", "22:45:05", l.sync_dir, report);
+    a.ctl.set_names_for_test(names);
     h.run_steps(3);
 }
 
@@ -207,9 +207,8 @@ fn copy_targets() -> Vec<String> {
 /// Reads the accounts of `fs` (an in-memory phone); with `edited`, the main account's
 /// game folder is open with an unsaved edit.
 fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: bool) {
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.use_fs_for_test(fs.clone(), l.clone());
+    a.ctl.use_fs_for_test(fs.clone(), l.clone());
     if edited {
         let mut session = Session::load(fs.as_ref(), &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
         crate::test_support::edit_prefs(&mut session, crate::session::Area::GroundItems, |p| {
@@ -218,7 +217,7 @@ fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: boo
         a.ws = Some(Workspace { session, layout: l });
         a.session_changed();
     }
-    a.accounts.refresh_accounts(&ctx);
+    a.ctl.refresh_accounts();
     wait_idle(h);
 }
 
@@ -303,14 +302,13 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     fs.put(&l.current_path(&not_here, FileKind::Preferences2).to_string_lossy(), &prefs_named("Wwwwwwwwwwww Not Here"));
     fs.put(&l.current_path(&not_here, FileKind::EntrySwaps).to_string_lossy(), b"1\n");
     fs.set_running(true);
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.use_fs_for_test(fs.clone(), l.clone());
-    a.accounts.open_for_test(&ctx, &a.ws, SaveTarget::Game(main.clone()), l.clone());
+    a.ctl.use_fs_for_test(fs.clone(), l.clone());
+    a.ctl.open_for_test(&a.ws, SaveTarget::Game(main.clone()), l.clone());
     wait_idle(h);
     let a = h.state_mut().as_mut().unwrap();
     a.screen = Screen::Accounts;
-    a.accounts.refresh_accounts(&ctx);
+    a.ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
     for line in ["Files unreadable", "Missing shift-click swaps file", "Backups only", "Not found in the game on this device", "Game running: close it to save", "Last saved 7 Dec · backed up"] {
@@ -379,10 +377,9 @@ fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     let gone = super::accounts_tests::alt_u10();
     fs.put(&l.sync_dir.join("removed-accounts.txt").to_string_lossy(), format!("{}
 ", gone.key()).as_bytes());
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.accounts.use_fs_for_test(std::sync::Arc::new(fs), l);
-    a.accounts.refresh_accounts(&ctx);
+    a.ctl.use_fs_for_test(std::sync::Arc::new(fs), l);
+    a.ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
     let long = format!("{} 6789 · Personal", super::accounts_tests::LONG);
@@ -416,7 +413,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
         fs.put(&l.current_path(&a, k).to_string_lossy(), b"x");
     }
     fs.put(&l.backup_dir_for(&a).join("entryswaps_20261207_120000.dat").to_string_lossy(), b"x");
-    h.state_mut().as_mut().unwrap().accounts.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
+    h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
     let label = format!("{} 6543 · Work", super::accounts_tests::LONG);
     super::accounts_tests::more(h, &label, "Delete…");
     wait_idle(h);
@@ -518,7 +515,7 @@ pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let e = "Could not build the menus: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
     let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0, record_failures: 0 };
-    a.accounts.add_result("Refresh menus", report, false);
+    a.ctl.add_result("Refresh menus", report, false);
     h.run_steps(2);
     assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");
     assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled());
@@ -1075,7 +1072,7 @@ fn discard_needs_confirm() {
     h.run_steps(3);
     assert!(dirty_now(&h));
     // Discard reverts them, then reads the files again (from where they were opened).
-    h.state_mut().as_mut().unwrap().accounts.use_fs_only_for_test(std::sync::Arc::new(phone_fs()));
+    h.state_mut().as_mut().unwrap().ctl.use_fs_only_for_test(std::sync::Arc::new(phone_fs()));
     super::discard_changes(&mut h);
     assert!(!dirty_now(&h));
     super::wait_idle(&mut h);
@@ -1113,9 +1110,8 @@ fn open_many_backups(h: &mut AppHarness) -> String {
             fs.put(&format!("{dir}/{k}_202611{d:02}_235959.dat"), &vec![0; 123_456]);
         }
     }
-    h.state_mut().as_mut().unwrap().accounts.use_fs_for_test(std::sync::Arc::new(fs), l);
-    let ctx = h.ctx.clone();
-    h.state_mut().as_mut().unwrap().accounts.refresh_accounts(&ctx);
+    h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l);
+    h.state_mut().as_mut().unwrap().ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
     super::accounts_tests::more(h, &format!("{} · Work", super::accounts_tests::LONG), "Backups…");
@@ -1215,7 +1211,7 @@ fn back_cancels_the_restore_confirm() {
     super::accounts_tests::back(&mut h);
     assert!(h.query_by_label(&title).is_none(), "the confirm closed");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "no other dialog");
-    assert!(!app(&h).accounts.busy_for_test(), "nothing restored");
+    assert!(!app(&h).ctl.busy_for_test(), "nothing restored");
     assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 0, "one step per press");
 }

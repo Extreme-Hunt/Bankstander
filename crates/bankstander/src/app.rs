@@ -24,7 +24,8 @@ use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
-use crate::ui::accounts::{AccountsScreen, FsMaker, Outcome};
+use crate::controller::{Controller, FsMaker, Outcome};
+use crate::ui::accounts::AccountsScreen;
 use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen};
 use crate::ui::{theme, widgets};
 
@@ -143,6 +144,8 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
 pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
+    /// The accounts, their jobs and the open session's lifecycle (see `controller`).
+    ctl: Controller,
     accounts: AccountsScreen,
     settings: SettingsScreen,
     /// Desktop: the window was asked to close while a job ran; it closes when that ends.
@@ -218,7 +221,7 @@ impl App {
         app.load_menus(&cc.egui_ctx);
         // The Android lifecycle hook and the restart path write this app's draft.
         drafts::install(app.drafts.clone());
-        app.begin(&cc.egui_ctx, start_dir);
+        app.begin(start_dir);
         app
     }
 
@@ -233,7 +236,8 @@ impl App {
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            accounts: AccountsScreen::new(FsMaker::new(cache_dir.clone()), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
+            ctl: Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
+            accounts: AccountsScreen,
             settings: SettingsScreen::default(),
             drafts,
             screen: Screen::Accounts,
@@ -333,7 +337,7 @@ impl App {
         self.menus_rx = None;
         self.menus_unchecked = menus::unchecked(&job, self.menus.is_some());
         if let Some((title, report)) = menus::report(&job, self.menus.is_some()) {
-            self.accounts.add_result(title, report, job.forced);
+            self.ctl.add_result(title, report, job.forced);
         }
         match job.result {
             Ok(Refreshed::Built(ix)) => {
@@ -367,16 +371,16 @@ impl App {
     }
 
     /// The start's file work: a draft of unsaved edits is asked about first, then
-    /// `start_dir` is opened and the accounts read (see [`AccountsScreen::begin`]).
-    fn begin(&mut self, ctx: &egui::Context, start_dir: Option<PathBuf>) {
-        self.accounts.begin(ctx, &self.ws, start_dir);
+    /// `start_dir` is opened and the accounts read (see [`Controller::begin`]).
+    fn begin(&mut self, start_dir: Option<PathBuf>) {
+        self.ctl.begin(&self.ws, start_dir);
     }
 
     /// Keeps the draft of unsaved edits: the session is offered every frame, and written
     /// off the UI thread at most every 30 s while it has edits not drafted yet.
     fn keep_draft(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        match self.drafts.offer(self.ws.as_ref(), |w| self.accounts.draft_title(w), now) {
+        match self.drafts.offer(self.ws.as_ref(), |w| self.ctl.draft_title(w), now) {
             Offer::Idle => {}
             Offer::Wait(secs) => ctx.request_repaint_after_secs(secs as f32),
             Offer::Due => {
@@ -408,7 +412,7 @@ impl App {
     /// file read it again, keeping the screen and what is open where it still makes sense.
     /// Nothing while a job runs (a save or read works on the session as it was), as Save.
     fn undo(&mut self, redo: bool) {
-        if self.accounts.busy() {
+        if self.ctl.busy() {
             return;
         }
         let Some(w) = self.ws.as_mut() else { return };
@@ -431,7 +435,7 @@ impl App {
     /// Takes in what finished in the background: every frame, whichever screen is shown.
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_menus(ctx);
-        let out = self.accounts.poll(ctx, &mut self.ws);
+        let out = self.ctl.poll(&mut self.ws);
         self.apply(ctx, out);
         self.undo_when_idle();
         let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
@@ -486,20 +490,20 @@ impl App {
     /// The snack's Undo kept by [`Self::toast_action`], once no job runs; a toast says so
     /// when a save since leaves it nothing to undo.
     fn undo_when_idle(&mut self) {
-        if self.accounts.busy() {
+        if self.ctl.busy() {
             return;
         }
         if let Some((revision, source)) = self.undo_due.take() {
             if self.ws.as_ref().is_some_and(|w| w.session.revision() == revision) {
                 self.undo(false);
-            } else if self.accounts.saved_since(&source, revision) {
+            } else if self.ctl.saved_since(&source, revision) {
                 self.toasts.push(Toast::new("Nothing to undo: saved since".into(), ToastKind::Ok, Vec::new()));
             }
         }
     }
 
     /// Does what a toast's button asks.
-    fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
+    fn toast_action(&mut self, action: ToastAction) {
         // The snack's own edit only: if the open session moved on since (another edit, an
         // undo, a save, another account), the Undo does nothing.
         if let ToastAction::Undo(revision, source) = action {
@@ -510,7 +514,7 @@ impl App {
         if action == ToastAction::ShowResults {
             self.screen = Screen::Settings;
         }
-        self.accounts.toast_action(ctx, &mut self.ws, action);
+        self.ctl.toast_action(&mut self.ws, action);
     }
 
     /// The change sheet, while open: Discard closes it and asks first.
@@ -523,12 +527,12 @@ impl App {
             return;
         };
         let lines: Vec<String> = w.session.changes_by_area().iter().map(|(a, n)| format!("{}: {n}", a.label())).collect();
-        let blocker = self.accounts.save_blocker(&self.ws);
-        let can_discard = !self.accounts.busy() && !w.session.dirty().is_empty();
+        let blocker = self.ctl.save_blocker(&self.ws);
+        let can_discard = !self.ctl.busy() && !w.session.dirty().is_empty();
         match session_bar::change_sheet(ctx, &lines, blocker.as_deref(), can_discard) {
             Some(true) => {
                 self.sheet = false;
-                self.accounts.ask_discard(&self.ws);
+                self.ctl.ask_discard(&self.ws);
             }
             Some(false) => self.sheet = false,
             None => {}
@@ -590,7 +594,7 @@ impl App {
     /// Desktop, while a close waits for a job: what it waits for.
     fn close_note(&self, ui: &mut egui::Ui) {
         #[cfg(not(target_os = "android"))]
-        if let (true, Some(label)) = (self.close_when_idle, self.accounts.job_label_any()) {
+        if let (true, Some(label)) = (self.close_when_idle, self.ctl.job_label_any()) {
             widgets::muted(ui, format!("Will close when this finishes: {label}"));
         }
         #[cfg(target_os = "android")]
@@ -599,15 +603,15 @@ impl App {
 
     /// The open account, Undo, its change count and Save (on every screen).
     fn session_bar(&mut self, ui: &mut egui::Ui) {
-        let account = self.accounts.open_label(&self.ws);
-        let blocker = self.accounts.save_blocker(&self.ws);
+        let account = self.ctl.open_label(&self.ws);
+        let blocker = self.ctl.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let undo = self.ws.as_ref().is_some_and(|w| w.session.can_undo());
-        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo, busy: self.accounts.busy() };
+        let bar = session_bar::Bar { account: &account, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy() };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             Some(BarTap::Changes) => self.sheet = true,
-            Some(BarTap::Save) => self.accounts.save_now(ui.ctx(), &mut self.ws),
+            Some(BarTap::Save) => self.ctl.save_now(&mut self.ws),
             Some(BarTap::Undo) => self.undo(false),
             None => {}
         }
@@ -624,10 +628,10 @@ impl eframe::App for App {
     /// (eframe persistence).
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_os = "android"))]
-        if let Some(d) = &self.accounts.sync_dir {
+        if let Some(d) = &self.ctl.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
         }
-        if let Some(a) = self.accounts.last_account() {
+        if let Some(a) = self.ctl.last_account() {
             storage.set_string(LAST_ACCOUNT_KEY, a.key());
         }
     }
@@ -676,14 +680,14 @@ impl App {
         self.swaps_view.focus_search = false;
         self.ground.focus_search = false;
         self.bank.focus_search = false;
-        self.accounts.dialogs(ui.ctx(), &self.ws);
-        let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ws);
+        self.accounts.dialogs(ui.ctx(), &mut self.ctl, &self.ws);
+        let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
         self.apply(ui.ctx(), out);
         self.change_sheet(ui.ctx());
-        let out = self.accounts.confirm_dialog(ui.ctx(), &mut self.ws);
+        let out = self.accounts.confirm_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
         self.apply(ui.ctx(), out);
-        self.accounts.backups_dialog(ui.ctx(), &self.ws);
-        self.accounts.force_close_dialog(ui.ctx());
+        self.accounts.backups_dialog(ui.ctx(), &mut self.ctl, &self.ws);
+        self.accounts.force_close_dialog(ui.ctx(), &mut self.ctl);
         // A remove or reorder made this frame offers its Undo.
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {
@@ -691,7 +695,7 @@ impl App {
             }
         }
         if let Some(action) = self.toasts.ui(ui.ctx()) {
-            self.toast_action(ui.ctx(), action);
+            self.toast_action(action);
         }
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
@@ -704,18 +708,18 @@ impl App {
 
     /// When the window gets the focus back (the app comes back to the foreground; Android
     /// says so on resume), the open account's files are checked for changes the game made
-    /// meanwhile (see [`AccountsScreen::check_disk`]).
+    /// meanwhile (see [`Controller::check_disk`]).
     fn came_back(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.focused);
         if self.focused.replace(now) == Some(false) && now {
-            self.accounts.check_disk(ctx, &mut self.ws, false);
+            self.ctl.check_disk(&mut self.ws, false);
         }
     }
 
     /// Android: writes the account opened live last to `last_account.txt` when it changes.
     #[cfg(target_os = "android")]
     fn remember_last_account(&mut self) {
-        let Some(a) = self.accounts.last_account() else { return };
+        let Some(a) = self.ctl.last_account() else { return };
         if self.last_written.as_ref() == Some(a) {
             return;
         }
@@ -731,7 +735,7 @@ impl App {
     /// would end the process in the middle of a save, a copy, a restore or a delete.
     #[cfg(not(target_os = "android"))]
     fn hold_close(&mut self, ctx: &egui::Context) {
-        if self.accounts.busy() {
+        if self.ctl.busy() {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.close_when_idle = true;
@@ -773,7 +777,7 @@ impl App {
             self.undo(redo);
         }
         if save {
-            self.accounts.save_now(ctx, &mut self.ws);
+            self.ctl.save_now(&mut self.ws);
         }
         if let Some(n) = screen {
             self.screen = Screen::ALL[n].0;
@@ -799,7 +803,7 @@ impl App {
     /// unless a text field had the focus: egui spends that Escape on dropping the focus.
     fn begin_back(&mut self, ctx: &egui::Context) -> Back {
         let presses = ctx.input_mut(|i| i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack));
-        if self.accounts.busy() {
+        if self.ctl.busy() {
             return Back::None;
         }
         // Open last frame: a popup or menu (closes on Escape without consuming it), or
@@ -903,7 +907,7 @@ impl App {
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
         self.room = Room::of(ui.max_rect().size());
-        self.room.job = self.accounts.job_label_any().map(str::to_owned);
+        self.room.job = self.ctl.job_label_any().map(str::to_owned);
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
         if self.room.size.compact() {
@@ -921,7 +925,7 @@ impl App {
         // Compact no top bar, unless a close waits).
         let session = self.screen != Screen::Settings;
         #[cfg(not(target_os = "android"))]
-        let waiting = self.close_when_idle && self.accounts.busy();
+        let waiting = self.close_when_idle && self.ctl.busy();
         #[cfg(target_os = "android")]
         let waiting = false;
         if session || waiting || !self.room.size.compact() {
@@ -939,7 +943,7 @@ impl App {
         match self.screen {
             Screen::Accounts => {
                 session_bar::job_strip(ui, &self.room);
-                let out = egui::CentralPanel::default().frame(frame).show(ui, |ui| self.accounts.ui(ui, &self.room, &mut self.ws)).inner;
+                let out = egui::CentralPanel::default().frame(frame).show(ui, |ui| self.accounts.ui(ui, &self.room, &mut self.ctl, &mut self.ws)).inner;
                 self.apply(ui.ctx(), out);
             }
             Screen::Settings => {
@@ -968,7 +972,7 @@ impl App {
                                 available: self.menus_available,
                             },
                         };
-                        self.settings.ui(ui, &self.room, &mut self.accounts, &self.ws, items)
+                        self.settings.ui(ui, &self.room, &mut self.ctl, &self.ws, items)
                     })
                     .inner;
                 self.apply(ui.ctx(), out);

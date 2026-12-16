@@ -6,6 +6,7 @@ pub(crate) mod add_dialog;
 pub(crate) mod app;
 pub(crate) mod background;
 pub(crate) mod bank_state;
+pub(crate) mod controller;
 pub(crate) mod drafts;
 #[cfg(not(target_os = "android"))]
 pub(crate) mod file_log;
@@ -104,7 +105,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         log::warn!("a new activity in a running process: restarting the app");
         // Unsaved edits are drafted, and a running file operation (a save, say) may end.
         // The user leaving (Destroy) meanwhile means no restart: the app just ends.
-        let busy = || ui::accounts::jobs_running() > 0;
+        let busy = || controller::jobs_running() > 0;
         let restart_app = restart::before_restart_installed(busy, |d| {
             use winit::platform::android::activity::{InputStatus, MainEvent, PollEvent};
             // Answers Android's lifecycle calls; nothing is drawn, and nothing of the

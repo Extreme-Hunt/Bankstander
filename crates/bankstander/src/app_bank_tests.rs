@@ -86,7 +86,7 @@ pub(super) fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
 pub(super) fn wait_sync_idle(h: &mut AppHarness) {
     crate::test_support::wait_until("Accounts screen still busy", || {
         h.run_steps(1);
-        !app(h).accounts.busy_for_test()
+        !app(h).ctl.busy_for_test()
     });
     h.run_steps(2);
 }

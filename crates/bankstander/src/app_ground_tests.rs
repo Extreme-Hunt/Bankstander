@@ -313,10 +313,9 @@ fn save_finishing_keeps_the_open_add_dialog() {
     super::add_tests::dialog_type(&mut h, ADD_TITLE, "ranarr");
     let typed = |h: &AppHarness| h.query_all_by(|n| n.role() == Role::TextInput && n.value().as_deref() == Some("ranarr")).count();
     assert_eq!(typed(&h), 1);
-    let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Saved meanwhile".into()));
-    a.accounts.save_for_test(&ctx, &a.ws);
+    a.ctl.save_for_test(&a.ws);
     wait_sync_idle(&mut h);
     assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved and read back");
     assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog is still open");

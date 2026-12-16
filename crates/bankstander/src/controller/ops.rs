@@ -1,0 +1,369 @@
+//! The account operations the screens start: open, copy, restore, back up, remove,
+//! delete and "Keep backups", each checked first and run as a job.
+
+use super::*;
+
+impl Controller {
+    /// Opens `target`. If `ws` has unsaved changes, asks first: "Save first" (then open),
+    /// "Discard and open" (red) or Cancel.
+    pub(crate) fn request_open(&mut self, ws: &Option<Workspace>, target: SaveTarget, layout: Layout) {
+        let dirty = ws.as_ref().map(|w| w.session.dirty()).unwrap_or_default();
+        if dirty.is_empty() {
+            self.run(ws, Action::Open(target, layout));
+        } else {
+            let w = ws.as_ref().unwrap();
+            let shown = self.describe(&w.session.source, &w.layout, true);
+            let mut lines = vec![format!("Unsaved changes in {shown}:")];
+            lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
+            lines.push(format!("Opening {} discards them unless you save first.", self.describe(&target, &layout, true)));
+            self.prompts.confirm = Some(Confirm {
+                title: format!("{shown} has unsaved edits"),
+                lines,
+                folded: Vec::new(),
+                button: "Save first",
+                action: Action::SaveThenOpen(target.clone(), layout.clone()),
+                alt: Some(("Discard and open", Action::Open(target, layout))),
+                can_confirm: true,
+                danger: false,
+                red_alt: true,
+            });
+        }
+    }
+
+    pub(super) fn run(&mut self, ws: &Option<Workspace>, action: Action) {
+        match action {
+            Action::Open(target, layout) => {
+                let shown = self.describe(&target, &layout, true);
+                self.start_open(ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"), true);
+            }
+            // Needs the workspace itself: `confirm_dialog` does it.
+            Action::Discard => {}
+            Action::Restore { account, set } => self.start_restore(ws, account, set),
+            // "Save first": the save checks the game's files first, as Save does.
+            Action::SaveThenRestore { account, set } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set)))),
+            Action::SaveThenCheckCopy(d) => self.check_disk_for(ws, Check::Save(Some(Then::CheckCopy(d)))),
+            Action::SaveThenOpen(target, layout) => self.check_disk_for(ws, Check::Save(Some(Then::Open(target, layout)))),
+            Action::SaveThen(next) => self.check_disk_for(ws, Check::Save(Some(Then::Copy(next)))),
+            // `confirm_dialog` drops the edits (it has the workspace); then the check.
+            Action::DiscardThenCheckCopy(d) => self.check_copy(d),
+            Action::Conflict { keep, resolve } => self.resolve_conflict(ws, keep, resolve),
+            Action::Sync(op) => {
+                let Some(l) = self.known_layout() else { return };
+                let (label, title, n) = self.op_titles(&op);
+                // A copy writes the source's copy and the targets' game folders: the open
+                // session's files may be among them.
+                let open = OpenAtStart::of(ws);
+                self.start(label, move |fs| {
+                    let result = sync_op(fs, &l, op).map_err(Refusal::from);
+                    let reread = open.and_then(|o| o.after(fs, &result));
+                    Job::Copied { run: Run { title, at: stamp(), base: l.sync_dir.clone(), result }, reread, n }
+                });
+            }
+        }
+    }
+
+    /// Reads `target` in a job (`label` while it runs). It replaces the open session
+    /// only if that has not been edited since (else Results says so, under `title`).
+    /// `edit`: an open the user asked for, after which the app shows its swaps; a re-read
+    /// (Discard's) leaves the screen as it is.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start_open(&mut self, ws: &Option<Workspace>, target: SaveTarget, layout: Layout, label: &str, title: String, edit: bool) {
+        let revision = ws.as_ref().map(|w| w.session.revision());
+        self.start(label, move |fs| {
+            let ws = Box::new(Workspace { session: Session::load(fs, &layout, target), layout });
+            Job::Opened { ws, revision, title, edit }
+        });
+    }
+
+    /// The busy label, the Results title and the number of targets of a copy: "Copy
+    /// Test Main · Personal to 3 accounts".
+    pub(super) fn op_titles(&self, op: &SyncOp) -> (&'static str, String, usize) {
+        let SyncOp::Copy { from, to } = op;
+        let n = to.len();
+        let s = if n == 1 { "" } else { "s" };
+        ("Copying…", format!("Copy {} to {n} account{s}", self.accounts.label(from)), n)
+    }
+
+    /// "Copy settings…" on `from`'s row: the Copy dialog, with the other accounts on this
+    /// device as targets, none ticked.
+    pub(crate) fn open_copy(&mut self, from: AccountId) {
+        let targets = self.accounts.found.iter().filter(|a| **a != from).map(|a| (a.clone(), false)).collect();
+        self.prompts.copy = Some(CopyDialog { from, targets });
+    }
+
+    /// Next in the Copy dialog: first checks that the game is closed (a running game is a
+    /// toast, and nothing else happens); see `Job::CopyClosed`.
+    pub(super) fn check_copy_closed(&mut self, d: CopyDialog) {
+        if self.sync_layout().is_none() {
+            return;
+        }
+        self.start(CHECKING_CLOSED, move |fs| Job::CopyClosed { closed: osrs_sync::check_closed(fs), dialog: d });
+    }
+
+    /// The game is closed: if a target is open with unsaved edits, asks to save or discard
+    /// them first; else goes on to the change check.
+    pub(super) fn ask_copy_target(&mut self, ws: &Option<Workspace>, d: CopyDialog) {
+        let open = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && d.ticked().iter().any(|t| Self::is_game_of(w, t)));
+        let Some(w) = open else {
+            self.check_copy(d);
+            return;
+        };
+        let shown = self.describe(&w.session.source, &w.layout, true);
+        self.prompts.confirm = Some(Confirm {
+            title: format!("{shown} has unsaved edits"),
+            lines: vec!["Copying replaces its files. Save first writes your edits to the game (its backup keeps them); Discard drops them.".into()],
+            folded: Vec::new(),
+            button: "Save first",
+            action: Action::SaveThenCheckCopy(d.clone()),
+            alt: Some(("Discard", Action::DiscardThenCheckCopy(d))),
+            can_confirm: true,
+            danger: false,
+            red_alt: true,
+        });
+    }
+
+    /// Whether `w` is `a`'s game folder (as an account, or opened as a folder).
+    pub(super) fn is_game_of(w: &Workspace, a: &AccountId) -> bool {
+        match &w.session.source {
+            SaveTarget::Game(g) => g == a,
+            SaveTarget::Folder { dir, .. } => a.base(&w.layout).as_deref() == Some(dir.as_path()),
+        }
+    }
+
+    /// Whether `a`'s game folder is open (live). An old copy of it in `current/` is not:
+    /// its card opens the game folder.
+    pub(crate) fn live_for(ws: &Option<Workspace>, a: &AccountId) -> bool {
+        ws.as_ref().is_some_and(|w| Self::is_game_of(w, a))
+    }
+
+    /// Checks which game files the copy would replace although they changed since the
+    /// last copy, then shows the confirm.
+    pub(super) fn check_copy(&mut self, d: CopyDialog) {
+        let Some(l) = self.known_layout() else { return };
+        let to = d.ticked();
+        self.start(CHECKING, move |fs| {
+            // Against the source's game files: what the copy writes (see `sync_op`).
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to);
+            Job::CopyChecked { dialog: d, found }
+        });
+    }
+
+    /// "Delete Test Main · Personal": the Results title of a delete.
+    pub(super) fn delete_title(&self, a: &AccountId) -> String {
+        format!("Delete {}", self.accounts.label(a))
+    }
+
+    /// The open session if it is `a`'s: its game folder, or its copy in `current/`.
+    pub(super) fn open_for<'w>(ws: &'w Option<Workspace>, a: &AccountId) -> Option<&'w Workspace> {
+        ws.as_ref().filter(|w| match &w.session.source {
+            SaveTarget::Game(g) => g == a,
+            t @ SaveTarget::Folder { .. } => t.is_current_of(&w.layout, a),
+        })
+    }
+
+    /// The layout a delete uses. It needs only the game folders, not the sync
+    /// folder, so on the desktop it works before that folder is chosen (as reading the
+    /// accounts does); there is always one.
+    pub(super) fn delete_layout(&self) -> Layout {
+        self.layout().unwrap_or_else(|| Layout::windows_default(PathBuf::new()))
+    }
+
+    /// Shows in Results that deleting `a`'s folders was refused.
+    pub(super) fn refuse_delete(&mut self, a: &AccountId, why: Refusal) {
+        self.refuse(self.delete_title(a), why);
+    }
+
+    /// Shows in Results that the run `title` was refused, and says so in a toast (Results
+    /// is in Settings, not where the button was).
+    pub(super) fn refuse(&mut self, title: String, why: Refusal) {
+        let base = self.delete_layout().sync_dir;
+        self.finish_run(Run { title, at: stamp(), base, result: Err(why) });
+    }
+
+    /// "Backups…": lists `a`'s backup sets afresh, then opens the Backups list.
+    pub(crate) fn ask_backups(&mut self, a: AccountId) {
+        let Some(l) = self.known_layout() else { return };
+        let dir = l.backup_dir_for(&a);
+        let folder = if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) };
+        let label = format!("Reading the backups of {}…", self.accounts.label(&a));
+        self.start(&label, move |fs| {
+            let sets = collapse_same_state(fs, osrs_sync::list_backups(fs, &l, &a));
+            Job::BackupsListed { account: a, folder, sets }
+        });
+    }
+
+    /// A toast's Restore: finds `backups`, the save's own backups of the game files it
+    /// wrote over, and asks to restore them (see `ask_restore_to_game`).
+    pub(super) fn restore_save(&mut self, a: AccountId, backups: Vec<PathBuf>) {
+        let Some(l) = self.known_layout() else { return };
+        let label = format!("Reading the backups of {}…", self.accounts.label(&a));
+        self.start(&label, move |fs| {
+            let sets = osrs_sync::list_backups(fs, &l, &a);
+            Job::SaveBackupListed { account: a, backups, sets }
+        });
+    }
+
+    /// Restores `set` into `a`'s game files, in a job (see `osrs_sync::restore_to_game`:
+    /// only the set's kinds are written, the game's files backed up first; refused while
+    /// the game runs). The open session of `a` is read
+    /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
+    /// any (the confirm asked), are discarded with it.
+    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+        let title = format!("Restore {}", self.accounts.label(&a));
+        let (at, open) = (set_time(&set), Self::open_for(ws, &a));
+        let revision = open.map(|w| w.session.revision()).unwrap_or_default();
+        let reload = open.map(|w| (w.session.source.clone(), w.layout.clone()));
+        let Some(l) = self.known_layout() else { return };
+        // The name may come from the restored preferences2.dat.
+        self.names_next = true;
+        self.start("Restoring…", move |fs| {
+            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, now()).map_err(Refusal::from);
+            // Read again only once the restore went through: one that failed keeps the
+            // edits the user expected it to replace.
+            let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
+            let reloaded = reload.filter(|_| went_through).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
+            let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
+            Job::Restored { run, account: a, at, reloaded, revision }
+        });
+    }
+
+    /// Refuses the delete in Results if `a` is open with unsaved changes; true if so.
+    pub(super) fn refuse_if_unsaved(&mut self, ws: &Option<Workspace>, a: &AccountId) -> bool {
+        let dirty = Self::open_for(ws, a).is_some_and(|w| !w.session.dirty().is_empty());
+        if dirty {
+            self.refuse_delete(a, Refusal::Unsaved(self.accounts.label(a)));
+        }
+        dirty
+    }
+
+    /// Deletes `a`'s folders in a job, then its line in `removed-accounts.txt` (osrs-sync
+    /// refuses while the game runs if the game folder is part of it, and for an account or
+    /// path that isn't right). Every outcome is shown in Results; the accounts and the
+    /// removed ones are read again afterwards, so a deleted account leaves every list and
+    /// the Copy dialog at once. Only `parts`, the folders the dialog showed, are deleted.
+    pub(super) fn start_delete(&mut self, a: AccountId, parts: DeleteParts) {
+        let l = self.delete_layout();
+        let title = self.delete_title(&a);
+        self.names_next = false;
+        self.start("Deleting…", move |fs| {
+            let result = osrs_sync::delete_account(fs, &l, &a, parts).map_err(Refusal::from);
+            Job::Deleted(Run { title, at: stamp(), base: l.sync_dir.clone(), result }, a)
+        });
+    }
+
+    /// "Delete…": refused while `a` is open with unsaved changes; else finds afresh (not
+    /// from the account list, which may be out of date) what a delete would remove
+    /// (osrs-sync's `delete_plan`: its game folder on this side, its copy in `current/`,
+    /// its backups and its removed line), lists their files, then opens the delete dialog.
+    pub(crate) fn ask_delete(&mut self, ws: &Option<Workspace>, a: AccountId) {
+        if self.refuse_if_unsaved(ws, &a) {
+            return;
+        }
+        let l = self.delete_layout();
+        let phone = self.phone;
+        // Phone paths read with `/` (the game folder's always; the sync folder's on the
+        // phone side, which the desktop's tests of the phone layout show too).
+        let (game_slash, copy_slash) = (a.place.is_phone(), self.phone);
+        let label = format!("Reading {}…", self.accounts.label(&a));
+        self.start(&label, move |fs| {
+            let part = |dir: PathBuf, slash: bool| {
+                let path = if slash { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
+                // One listing, strict: an entry that can't be checked fails it.
+                let files = fs
+                    .list_entries(&dir)
+                    .map(|mut entries| {
+                        entries.sort_by(|x, y| x.name.cmp(&y.name));
+                        entries.into_iter().map(|e| if e.kind == EntryKind::Dir { format!("{}/", e.name) } else { e.name }).collect()
+                    })
+                    .map_err(|e| e.to_string());
+                DeletePart { path, files, summary: None }
+            };
+            let plan = osrs_sync::delete_plan(fs, &l, &a, phone).map(|p| {
+                let listed = [
+                    p.game.clone().map(|d| part(d, game_slash)),
+                    p.copy.clone().map(|d| part(d, copy_slash)),
+                    p.backups.clone().map(|d| backups_part(part(d, copy_slash), &a)),
+                ];
+                (p, listed)
+            });
+            Job::DeleteAsk { account: a, plan }
+        });
+    }
+
+    /// Refuses removing `a` in Results if it is open with unsaved changes; true if so.
+    pub(super) fn refuse_remove_if_unsaved(&mut self, ws: &Option<Workspace>, a: &AccountId) -> bool {
+        let dirty = Self::open_for(ws, a).is_some_and(|w| !w.session.dirty().is_empty());
+        if dirty {
+            let name = self.accounts.label(a);
+            self.refuse(format!("Remove {name}"), Refusal::UnsavedRemove(name));
+        }
+        dirty
+    }
+
+    /// Removes `a` from the app (`remove`) or brings it back, in a job
+    /// (`osrs_sync::removed::{remove, bring_back}`): only `removed-accounts.txt` in the
+    /// sync folder is written (through root on the phone). Every outcome is shown in
+    /// Results and the accounts are read again; a clean open session on a removed account
+    /// is closed (see `poll`).
+    ///
+    /// Bringing one back under Custom may ask first: the retention confirm
+    /// (`RetentionAsk` with `back`), and only its "Delete old backups" brings it back,
+    /// with `confirmed` the backups it listed. Cancel leaves it removed.
+    pub(crate) fn start_removal(&mut self, ws: &Option<Workspace>, a: AccountId, remove: bool, confirmed: Option<Vec<PathBuf>>) {
+        if remove && self.refuse_remove_if_unsaved(ws, &a) {
+            return;
+        }
+        let Some(l) = self.sync_layout() else { return };
+        let name = self.accounts.label(&a);
+        let (verb, busy) = if remove { ("Remove", "Removing…") } else { ("Bring back", "Bringing back…") };
+        let title = format!("{verb} {name}");
+        self.names_next = false;
+        self.start(busy, move |fs| {
+            let run = |report: Report| Run { title, at: stamp(), base: l.sync_dir.clone(), result: Ok(report) };
+            if remove {
+                let report = removed::remove(fs, &l, &a);
+                let now_removed = report.op_failures() == 0;
+                return Job::Removed(run(report), a, now_removed);
+            }
+            match removed::bring_back(fs, &l, &a, confirmed.as_deref()) {
+                BringBack::Ask { keep, doomed } => Job::RetentionAsk { keep, doomed, back: Some(a) },
+                BringBack::Done(report) => Job::Removed(run(report), a, false),
+            }
+        });
+    }
+
+    /// Saves `keep` as "Keep backups" in a job. If it would delete backups now, it asks
+    /// first (`RetentionAsk`); else it is saved at once. Results shows the outcome. False
+    /// (and said so) without a sync folder: nothing started.
+    pub(crate) fn ask_retention(&mut self, keep: Keep) -> bool {
+        let Some(l) = self.known_layout() else { return false };
+        self.names_next = false;
+        self.start("Checking the backups…", move |fs| {
+            let run = |result: Report| Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result: Ok(result) }, None);
+            let mut rep = Report::default();
+            if !fs.root_ok() {
+                rep.fail(osrs_sync::NO_ROOT.into());
+                return run(rep);
+            }
+            match retention::preview(fs, &l, keep) {
+                Ok(doomed) if doomed.is_empty() => run(retention::apply(fs, &l, keep, &[])),
+                Ok(doomed) => Job::RetentionAsk { keep, doomed, back: None },
+                Err(e) => {
+                    rep.fail(format!("{e}; the setting is not changed"));
+                    run(rep)
+                }
+            }
+        });
+        true
+    }
+
+    /// Saves `keep` and deletes the backups the confirm listed (`shown`), in a job.
+    pub(super) fn start_retention(&mut self, keep: Keep, shown: Vec<PathBuf>) {
+        let Some(l) = self.known_layout() else { return };
+        self.names_next = false;
+        self.start("Deleting old backups…", move |fs| {
+            let result = Ok(retention::apply(fs, &l, keep, &shown));
+            Job::Ran(Run { title: KEEP_TITLE.into(), at: stamp(), base: l.sync_dir.clone(), result }, None)
+        });
+    }
+}

@@ -1,0 +1,757 @@
+//! The app's controller: the accounts, their files and the jobs on them, apart from how
+//! the screens draw them. It finds the accounts, opens, saves (asking first when the game
+//! changed a file that has edits), copies, restores, removes and deletes; keeps the
+//! Results log and "Keep backups"; asks about drafts at start-up; and holds the questions
+//! (the dialogs' contents) its flows ask, which the Accounts screen draws and answers.
+//! [`Controller::poll`] takes in what finished; the app hands the [`Outcome`] on.
+//!
+//! Every file operation runs on a background thread (root commands and disk access
+//! can be slow); one at a time, with the buttons disabled meanwhile. That includes
+//! finding the Jagex accounts and reading their names. Nothing here draws: a finished
+//! job asks for a frame through [`Repaint`].
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+
+use osrs_fonts::Face;
+use osrs_sync::removed::{self, BringBack};
+use osrs_sync::retention::{self, Keep};
+use osrs_sync::{rel_to, AccountId, BackupSet, DeleteParts, DeletePlan, End, EntryKind, FileKind, Fs, Layout, Place, PushSource, Refused, Report, SaveTarget, StatusRow, Subject};
+// What a check before a copy found (`drafts::Found` is the start-up draft's).
+use osrs_sync::Found as Checked;
+
+use crate::background::{spawn, Repaint};
+use crate::drafts::{self, Found, Keeper, Stored};
+use crate::fonts;
+use crate::herb_labels::LabelSettings;
+use crate::session::{self, Session, Workspace};
+use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
+use crate::ui::theme::RsFonts;
+
+mod accounts;
+mod jobs;
+mod ops;
+mod poll;
+mod prompts;
+pub(crate) mod report;
+mod save;
+#[cfg(test)]
+mod test_hooks;
+mod toasts;
+
+use accounts::*;
+use jobs::*;
+use prompts::*;
+use report::{line_text, refusal_line};
+
+pub(crate) use accounts::{place_label, Accounts};
+#[cfg_attr(not(target_os = "android"), allow(unused_imports))]
+pub(crate) use jobs::jobs_running;
+pub(crate) use jobs::{FsMaker, Refusal, Run};
+pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, Prompts, RetentionAsk};
+#[cfg(test)]
+pub(crate) use prompts::{set_time_calls, set_time_calls_reset};
+
+/// Runs kept in the log, newest first.
+const LOG_LEN: usize = 12;
+
+/// After a restore, when the session open in the editor was edited while it ran.
+const NOT_RELOADED: &str = "your open session was edited while it restored and was not reloaded; Discard to see the restored files.";
+
+/// After a copy wrote files of the open session, which has unsaved edits.
+const NOT_RELOADED_RUN: &str =
+    "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+
+/// After a save, when the session was edited while it ran (on another screen).
+const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
+
+/// In the confirms of a restore and of a copy.
+const BACKS_UP: &str = "The game's current files are backed up first.";
+
+/// While Copy checks that the game is closed.
+const CHECKING_CLOSED: &str = "Checking that the game is closed…";
+
+/// While Copy checks what changed in the targets since the last copy.
+const CHECKING: &str = "Checking for changes since the last copy…";
+
+/// The Results title of a change to "Keep backups".
+const KEEP_TITLE: &str = "Keep backups";
+
+/// The instant an operation runs at: backups are named in UTC, to the second, so the
+/// instant is too (a save's `at` finds its own backups again, see `restore_save`).
+fn now() -> chrono::DateTime<chrono::Utc> {
+    use chrono::SubsecRound;
+    chrono::Utc::now().trunc_subsecs(0)
+}
+
+/// What [`sync_op`] runs, on its own or after a save.
+#[derive(Debug, Clone)]
+enum SyncOp {
+    /// "Copy settings to accounts…": `from`'s copy refreshed from its game files, then
+    /// pushed to exactly the accounts `to` the confirm listed (of `from`'s side).
+    Copy { from: AccountId, to: Vec<AccountId> },
+}
+
+/// What a confirmed dialog (or a button without one) runs.
+#[derive(Debug, Clone)]
+enum Action {
+    Sync(SyncOp),
+    /// Drop the open session's unsaved changes (writes nothing), then read its files
+    /// again: a run may have written them since they were loaded.
+    Discard,
+    /// Save the open session, then (only if every write succeeded) run the copy
+    /// ("Save and copy").
+    SaveThen(SyncOp),
+    /// A copy target is open with unsaved edits: save them, then (if that went through)
+    /// go on to the copy's confirm.
+    SaveThenCheckCopy(CopyDialog),
+    /// A copy target is open with unsaved edits: drop them, then go on to the confirm.
+    DiscardThenCheckCopy(CopyDialog),
+    Open(SaveTarget, Layout),
+    /// Restore the backups `set` into `account`'s game files (its copy follows for those
+    /// kinds only).
+    Restore { account: AccountId, set: BackupSet },
+    /// Save the open session, then (only if every write succeeded) the same restore.
+    SaveThenRestore { account: AccountId, set: BackupSet },
+    /// Save the open session, then (only if every write succeeded) open that.
+    SaveThenOpen(SaveTarget, Layout),
+    /// The conflict dialog's answer for the first file of `resolve`: keep my edits
+    /// (`keep`) or use the game's version.
+    Conflict { keep: bool, resolve: Resolve },
+}
+
+/// Before a save: the files the game changed that also have unsaved edits and couldn't be
+/// merged cleanly with the game's version, asked about one dialog at a time.
+#[derive(Debug, Clone)]
+struct Resolve {
+    /// Still to ask about, the one asked now first.
+    left: Vec<Conflict>,
+    /// Answered "Use the game's": read again (their edits dropped) before the save.
+    use_game: Vec<FileKind>,
+    /// Answered "Keep my edits" where the game's version can be merged with, and the
+    /// clashes asked about: merged (the user's version of what clashed) before the save,
+    /// or asked about again if the game's version has changed what clashes.
+    keep: Vec<(FileKind, Vec<String>)>,
+    /// What "Save first" goes on with after the save; Cancel drops it.
+    then: Option<Then>,
+}
+
+/// A file the game changed that has unsaved edits, before a save: what the user and the
+/// game both changed (see `Session::merge_with_disk`), or `None` when the game's version
+/// can't be merged with (it doesn't read, say, or is `gone`: deleted).
+#[derive(Debug, Clone)]
+struct Conflict {
+    kind: FileKind,
+    clashes: Option<Vec<String>>,
+    gone: bool,
+}
+
+impl Conflict {
+    /// `kind` merged with the game's version on a copy of `s`: the merged copy when it is
+    /// clean, or when its clashes are `asked` (already answered "Keep my edits"); else
+    /// what to ask about.
+    fn merge(s: &Session, fs: &dyn Fs, l: &Layout, kind: FileKind, asked: Option<&[String]>) -> Result<Session, Conflict> {
+        let mut trial = s.clone();
+        match trial.merge_from_disk(fs, l, kind) {
+            Some(m) if m.clean() || asked == Some(m.clashes.as_slice()) => Ok(trial),
+            m => {
+                let gone = session::file_path(l, &s.source, kind).is_some_and(|p| matches!(fs.info(&p), Ok(None)));
+                Err(Conflict { kind, clashes: m.map(|m| m.clashes), gone })
+            }
+        }
+    }
+}
+
+/// What "Save first" goes on with once the save has gone through.
+#[derive(Debug, Clone)]
+enum Then {
+    /// That restore.
+    Restore(AccountId, BackupSet),
+    /// The copy's change check and confirm.
+    CheckCopy(CopyDialog),
+    /// Opening that.
+    Open(SaveTarget, Layout),
+    /// That copy ("Save and copy"): saved and copied in one job (see `start_save_then_copy`).
+    Copy(SyncOp),
+}
+
+impl Then {
+    /// What a toast and Results say when it doesn't follow a save: "Not restored".
+    fn not_done(&self) -> &'static str {
+        match self {
+            Then::Restore(..) => "Not restored",
+            Then::CheckCopy(_) | Then::Copy(_) => "Not copied",
+            Then::Open(..) => "Not opened",
+        }
+    }
+}
+
+/// What a check of the open session's files on disk is for (see `check_disk`).
+#[derive(Debug, Clone)]
+enum Check {
+    /// The app came back to the foreground: changed files without edits are read again.
+    Return,
+    /// A save (and what "Save first" goes on with): changed files with edits are asked
+    /// about first.
+    Save(Option<Then>),
+}
+
+/// What changed this frame, for the rest of the app.
+#[derive(Debug, Default)]
+pub(crate) struct Outcome {
+    /// A new session replaced the old one.
+    pub opened: bool,
+    /// The open session's files of these kinds were read again (the game changed them):
+    /// only the views of those files start afresh.
+    pub reloaded: Vec<FileKind>,
+    /// An account (or folder) was opened as asked: show its swaps.
+    pub edit: bool,
+    /// Show Settings (desktop without the PC client: "Open folder…" is there).
+    pub settings: bool,
+    pub refresh_items: bool,
+    /// Freshly built RuneScape fonts to install.
+    pub fonts: Option<RsFonts>,
+    /// "Refresh menus" was pressed.
+    pub refresh_menus: bool,
+    /// The Display switches were changed.
+    pub labels: Option<LabelSettings>,
+    /// Toasts to show (a save, a restore or a copy finished).
+    pub toasts: Vec<Toast>,
+}
+
+/// The start's reopening of the account opened live last.
+#[derive(Default)]
+struct StartReopen {
+    /// The account opened live last (also in an earlier run): the start opens it again.
+    last: Option<AccountId>,
+    /// The start's account read is still to come: it opens `last`.
+    due: bool,
+    /// Why the start opened nothing ("… is no longer here"), until something is opened.
+    note: Option<String>,
+}
+
+/// A session "Remove from list" closed: the account, and its session's files.
+#[derive(Debug, Clone)]
+struct Closed {
+    account: AccountId,
+    source: SaveTarget,
+    layout: Layout,
+}
+
+/// The Undo of "Remove from list", one step at a time: the remove closed a session, its
+/// toast's Undo puts the account back, then the session opens again once the accounts
+/// are read again. Each remove notes what it closed (maybe nothing), so its Undo never
+/// opens what an earlier one closed.
+#[derive(Debug, Default)]
+enum RemoveUndo {
+    #[default]
+    Idle,
+    /// The last remove closed this session: its toast's Undo opens it again.
+    Closed(Closed),
+    /// The Undo is putting its account back (the job runs, or the retention confirm asks).
+    PuttingBack(Closed),
+    /// Its account is back: the session opens once the accounts are read again.
+    Reopen(Closed),
+}
+
+impl RemoveUndo {
+    /// The session to open again now that its account is back, if one is due (the state
+    /// is left as it is otherwise).
+    fn take_reopen(&mut self) -> Option<Closed> {
+        match std::mem::take(self) {
+            RemoveUndo::Reopen(c) => Some(c),
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
+/// What waits for no job to run and no dialog to be open (see `poll`).
+#[derive(Default)]
+struct Deferred {
+    /// The app came back to the foreground meanwhile: the disk check follows.
+    disk_check: bool,
+    /// A toast's button pressed meanwhile: done then.
+    toast: Option<ToastAction>,
+}
+
+/// The app's controller (see the module doc). The app owns it and hands it the open
+/// session (`ws`) for each call; the screens draw from it and call it.
+pub(crate) struct Controller {
+    fs: FsMaker,
+    /// Asks for a frame when a job finishes.
+    repaint: Repaint,
+    /// The sync folder (holds `current/` and `osrs_backups/`), desktop only.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) sync_dir: Option<PathBuf>,
+    /// Said when the picked folder was inside the sync folder and its parent was used.
+    #[cfg(not(target_os = "android"))]
+    sync_dir_note: Option<String>,
+    /// Used instead of opening the folder dialog (UI tests).
+    #[cfg(all(test, not(target_os = "android")))]
+    picked_for_test: Option<PathBuf>,
+    /// The accounts, and what the last account read found.
+    pub(crate) accounts: Accounts,
+    /// Read the names again when the running job is done (a restore).
+    names_next: bool,
+    /// Used instead of the platform's layout (the UI tests' in-memory folders).
+    #[cfg(test)]
+    layout_override: Option<Layout>,
+    jobs: JobSlot,
+    results: Results,
+    /// The questions asked now (the dialogs open), which the Accounts screen draws.
+    pub(crate) prompts: Prompts,
+    /// Why the last button did nothing, if it didn't.
+    error: Option<String>,
+    /// Where "Refresh fonts" saves the built fonts.
+    fonts_dir: PathBuf,
+    /// Failed toasts not handed to the app yet (see `poll`).
+    toasts: Vec<Toast>,
+    /// For each source saved, the revision of its session the last save of it went
+    /// through for (see `saved_since`).
+    saved_at: Vec<(SaveTarget, u64)>,
+    /// Show the phone's controls (game profiles, root): on Android, and in
+    /// desktop tests of the phone layout.
+    phone: bool,
+    /// The draft of unsaved edits.
+    drafts: Arc<Keeper>,
+    /// The drafts still to ask about, after the one asked about (`prompts.draft`), oldest
+    /// first.
+    draft_queue: VecDeque<Stored>,
+    /// "Keep backups" as last read (`None`: not read, or no sync folder).
+    keep: Option<Keep>,
+    /// The folder to open once the start-up question is answered (desktop).
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    start_dir: Option<PathBuf>,
+    /// The start's reopening of the account opened live last.
+    reopen: StartReopen,
+    /// The Undo of the last "Remove from list".
+    remove_undo: RemoveUndo,
+    /// What waits for no job to run and no dialog to be open.
+    due: Deferred,
+}
+
+impl Controller {
+    /// `repaint` asks for a frame when a job finishes; `last_account` is the account opened
+    /// live last (the start opens it again).
+    pub(crate) fn new(
+        fs: FsMaker,
+        repaint: Repaint,
+        #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
+        fonts_dir: PathBuf,
+        drafts: Arc<Keeper>,
+        last_account: Option<AccountId>,
+    ) -> Controller {
+        Controller {
+            fs,
+            repaint,
+            #[cfg(not(target_os = "android"))]
+            sync_dir,
+            #[cfg(not(target_os = "android"))]
+            sync_dir_note: None,
+            #[cfg(all(test, not(target_os = "android")))]
+            picked_for_test: None,
+            accounts: Accounts::default(),
+            names_next: true,
+            #[cfg(test)]
+            layout_override: None,
+            jobs: JobSlot::default(),
+            results: Results::default(),
+            prompts: Prompts::default(),
+            error: None,
+            toasts: Vec::new(),
+            saved_at: Vec::new(),
+            fonts_dir,
+            phone: cfg!(target_os = "android"),
+            drafts,
+            draft_queue: VecDeque::new(),
+            keep: None,
+            start_dir: None,
+            reopen: StartReopen { last: last_account, ..StartReopen::default() },
+            remove_undo: RemoveUndo::Idle,
+            due: Deferred::default(),
+        }
+    }
+
+    /// The layout for copies, backups and status, if one is known.
+    pub(crate) fn layout(&self) -> Option<Layout> {
+        #[cfg(test)]
+        if let Some(l) = &self.layout_override {
+            return Some(l.clone());
+        }
+        // The phone's controls (Android, or its layout in desktop tests).
+        if self.phone {
+            return Some(Layout::android_default());
+        }
+        #[cfg(not(target_os = "android"))]
+        let l = self.sync_dir.clone().map(Layout::windows_default);
+        #[cfg(target_os = "android")]
+        let l = None;
+        l
+    }
+
+    /// The layout for copies and opening, asking for the desktop sync folder if it isn't
+    /// chosen yet; `None` (and said so) if there still is none.
+    pub(crate) fn sync_layout(&mut self) -> Option<Layout> {
+        #[cfg(not(target_os = "android"))]
+        if self.layout().is_none() {
+            self.ask_sync_dir();
+        }
+        self.known_layout()
+    }
+
+    /// [`Self::layout`], or `None` and said so.
+    fn known_layout(&mut self) -> Option<Layout> {
+        let l = self.layout();
+        if l.is_none() {
+            self.error = Some("Choose the Backups folder first.".into());
+        }
+        l
+    }
+
+    /// The account only, "Test Main · Personal" (its game files, or its old copy in
+    /// `current/`), or a folder's path (relative to the sync folder when `rel`).
+    fn describe(&self, t: &SaveTarget, l: &Layout, rel: bool) -> String {
+        match t {
+            SaveTarget::Game(a) => self.accounts.label(a),
+            SaveTarget::Folder { dir, .. } => {
+                match self.accounts.all().iter().find(|a| t.is_current_of(l, a)) {
+                    Some(a) => self.accounts.label(a),
+                    None => describe_folder(dir, rel.then_some(l.sync_dir.as_path())),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.jobs.job.is_some()
+    }
+
+    /// What the running job says it is doing ("Copying…"), if one runs: the job strip
+    /// and the desktop's held close show it.
+    pub(crate) fn job_label_any(&self) -> Option<&str> {
+        self.jobs.job.as_ref().map(|(label, _)| label.as_str())
+    }
+
+    /// The open session as the session bar names it ("Test Main · Personal"), or "No
+    /// account open".
+    pub(crate) fn open_label(&self, ws: &Option<Workspace>) -> String {
+        match ws {
+            Some(w) => self.describe(&w.session.source, &w.layout, false),
+            None => "No account open".into(),
+        }
+    }
+
+    /// Why Save can't run now, if it can't: nothing to save, a job running, or an edit
+    /// that can't be written (said by kind: the text itself may be private). A file not
+    /// understood doesn't stop it: it is simply not written.
+    pub(crate) fn save_blocker(&self, ws: &Option<Workspace>) -> Option<String> {
+        let Some(w) = ws.as_ref().filter(|w| w.session.changes() > 0) else {
+            return Some("Nothing to save".into());
+        };
+        if let Some(job) = self.job_label_any() {
+            return Some(format!("Busy: {job}"));
+        }
+        match w.session.encode() {
+            Err(e) => Some(format!("Can't save: {}", session::error_kind(&e))),
+            Ok(_) => None,
+        }
+    }
+
+    /// The account opened live last, which the next start opens again.
+    pub(crate) fn last_account(&self) -> Option<&AccountId> {
+        self.reopen.last.as_ref()
+    }
+
+    /// Whether a save of `source` went through since its session was at `revision`: an
+    /// edit made then is saved, and is not undone. Another source's save doesn't count.
+    pub(crate) fn saved_since(&self, source: &SaveTarget, revision: u64) -> bool {
+        self.saved_at.iter().any(|(s, saved)| s == source && *saved >= revision)
+    }
+
+    /// Scrolls Results into view the next time Settings is shown (a toast's Details).
+    pub(crate) fn show_results(&mut self) {
+        self.results.scroll = true;
+    }
+
+    /// A toast's button: done now if nothing runs and no dialog is open, else kept and done
+    /// once that is so (see `poll`), so a tap while the read after a save runs is not lost.
+    pub(crate) fn toast_action(&mut self, ws: &mut Option<Workspace>, action: ToastAction) {
+        if !self.idle() {
+            self.due.toast = Some(action);
+            return;
+        }
+        match action {
+            ToastAction::RestoreSave { account, backups } => self.restore_save(account, backups),
+            ToastAction::ForceClose => self.prompts.force_close = true,
+            ToastAction::RetrySave => self.save_now(ws),
+            ToastAction::ShowResults => self.show_results(),
+            ToastAction::PutBack(a) => {
+                // Undo: the session the remove closed opens again (Bring back doesn't).
+                self.remove_undo = match std::mem::take(&mut self.remove_undo) {
+                    RemoveUndo::Closed(c) if c.account == a => RemoveUndo::PuttingBack(c),
+                    _ => RemoveUndo::Idle,
+                };
+                self.start_removal(ws, a, false, None)
+            }
+            // The open session's: the app does it.
+            ToastAction::Undo(..) => {}
+        }
+    }
+
+    /// The start: the drafts of unsaved edits are asked about one after another before
+    /// anything else (each source is read first, to tell whether it changed or is gone);
+    /// then `start_dir` (desktop: a folder from the command line) is opened, and the
+    /// accounts read.
+    pub(crate) fn begin(&mut self, ws: &Option<Workspace>, start_dir: Option<PathBuf>) {
+        self.start_dir = start_dir;
+        self.draft_queue = self.drafts.load().into();
+        self.next_draft(ws);
+    }
+
+    /// Starts reading the source of the next draft to ask about; with none left, goes on
+    /// with the start.
+    fn next_draft(&mut self, ws: &Option<Workspace>) {
+        match self.draft_queue.pop_front() {
+            Some(stored) => {
+                let stored = Box::new(stored);
+                self.start("Checking the unsaved edits…", move |fs| {
+                    let d = &stored.draft;
+                    let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.restore_target()), layout: d.layout.clone() });
+                    Job::DraftChecked { stored, ws }
+                });
+            }
+            None => self.after_draft(ws),
+        }
+    }
+
+    /// What the start does once there is no draft question (left): open the start
+    /// folder, and read the accounts.
+    #[cfg_attr(target_os = "android", allow(unused_variables))]
+    fn after_draft(&mut self, ws: &Option<Workspace>) {
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = self.start_dir.take() {
+            self.open_folder(ws, &dir);
+        }
+        // The account read opens the last account, if nothing else is open by then.
+        self.reopen.due = true;
+        if !self.busy() {
+            self.refresh_accounts();
+        }
+    }
+
+    /// How a draft of `w` names its source: its account ("Test Main · Personal"), or the
+    /// folder's path.
+    pub(crate) fn draft_title(&self, w: &Workspace) -> String {
+        self.describe(&w.session.source, &w.layout, false)
+    }
+
+    /// How the start-up question names a draft's source: its account, as the accounts
+    /// read name it, or (before they are read) by the name the draft was written with;
+    /// else the folder's path. An older version's "… game folder" or "… copy" is not
+    /// repeated.
+    pub(crate) fn draft_name(&self, d: &drafts::Draft) -> String {
+        let Some(a) = d.account() else { return d.shown.clone() };
+        if self.accounts.labels.contains_key(&a) {
+            return self.accounts.label(&a);
+        }
+        let short = d.shown.split_once(" · ").map_or_else(|| self.accounts.short(&a), |(name, _)| name.to_string());
+        format!("{short} · {}", place_label(a.place))
+    }
+
+    /// Finds the accounts again and reads their files; the names stay as last read.
+    #[cfg(test)]
+    pub(crate) fn refresh_status(&mut self) {
+        self.read_accounts(false, false);
+    }
+
+    /// Finds the accounts again, reads their files and their names (start-up, the
+    /// Refresh button).
+    pub(crate) fn refresh_accounts(&mut self) {
+        self.read_accounts(true, false);
+    }
+
+    /// "Check again": asks for root again, then reads the accounts and their names.
+    pub(crate) fn check_root_again(&mut self) {
+        self.read_accounts(true, true);
+    }
+
+    fn read_accounts(&mut self, names: bool, recheck_root: bool) {
+        // The game folders don't need the sync folder, so desktop works before it is set;
+        // only the copies in it do.
+        let l = self.layout();
+        let has_sync_dir = l.is_some();
+        let l = l.unwrap_or_else(|| Layout::windows_default(PathBuf::new()));
+        self.names_next &= !names;
+        let phone = self.phone;
+        let label = if names { "Reading accounts…" } else { "Reading status…" };
+        self.start(label, move |fs| {
+            if recheck_root {
+                fs.recheck_root();
+            }
+            if !fs.root_ok() {
+                return Job::Status(StatusData {
+                    found: Vec::new(),
+                    rows: Vec::new(),
+                    copies: Vec::new(),
+                    backups: Vec::new(),
+                    last_backup: Vec::new(),
+                    removed: Vec::new(),
+                    removed_found: Vec::new(),
+                    names: None,
+                    root: false,
+                    keep: None,
+                    problems: Vec::new(),
+                    running: false,
+                    pc_client: true,
+                });
+            }
+            // Removed accounts are left out of every list, and read again with them.
+            let mut problems = Vec::new();
+            let removed_set = if has_sync_dir {
+                removed::try_read(fs, &l).unwrap_or_else(|e| {
+                    // Shown, and every account is listed meanwhile; Copy refuses to run.
+                    problems.push(removed::unread(&e));
+                    Default::default()
+                })
+            } else {
+                Default::default()
+            };
+            let kept = |v: Vec<AccountId>| -> Vec<AccountId> { v.into_iter().filter(|a| !removed_set.contains(a)).collect() };
+            let d = osrs_sync::discover(fs, &l);
+            problems.extend(d.failed.iter().filter(|(p, _)| p.is_phone() == phone).map(|(p, e)| format!("Could not read the accounts on {}: {e}", place_label(*p))));
+            let discovered: Vec<AccountId> = d.accounts.into_iter().filter(|a| a.place.is_phone() == phone).collect();
+            let removed_found = discovered.iter().filter(|a| removed_set.contains(a)).cloned().collect();
+            let found = kept(discovered);
+            let rows = osrs_sync::status_for(fs, &l, &found);
+            let copies = if has_sync_dir { kept(osrs_sync::accounts_with_copies(fs, &l)) } else { Vec::new() };
+            let backups = if has_sync_dir { kept(osrs_sync::accounts_with_backups(fs, &l)) } else { Vec::new() };
+            let last_backup = backups.iter().filter_map(|a| Some((a.clone(), osrs_sync::list_backups(fs, &l, a).first()?.at))).collect();
+            let mut removed: Vec<AccountId> = removed_set.iter().cloned().collect();
+            removed.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
+            let names = names.then(|| {
+                let mut all = found.clone();
+                for a in copies.iter().chain(&backups).chain(&removed) {
+                    if !all.contains(a) {
+                        all.push(a.clone());
+                    }
+                }
+                osrs_sync::read_names(fs, &l, &all)
+            });
+            let keep = has_sync_dir.then(|| retention::read(fs, &l));
+            let running = matches!(fs.game_running(), Ok(true));
+            let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
+            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client })
+        });
+    }
+
+    /// Downloads and builds the RuneScape fonts, then saves them. A failure is shown in
+    /// Results and leaves the saved and installed fonts as they were.
+    pub(crate) fn refresh_fonts(&mut self) {
+        let dir = self.fonts_dir.clone();
+        self.start("Downloading the RuneScape fonts…", move |_fs| {
+            fonts_job(dir.clone(), fonts::refresh(&dir, osrs_fonts::fetch_fonts))
+        });
+    }
+
+    /// Adds a finished run from elsewhere in the app (the game menus) to Results;
+    /// `scroll` brings it into view.
+    pub(crate) fn add_result(&mut self, title: &str, report: Report, scroll: bool) {
+        self.results.push(Run { title: title.into(), at: stamp(), base: PathBuf::new(), result: Ok(report) }, scroll);
+    }
+
+    /// Whether nothing runs and none of the controller's dialogs is open: the buttons that
+    /// start jobs work.
+    pub(crate) fn idle(&self) -> bool {
+        self.jobs.job.is_none() && !self.prompts.open()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn ask_sync_dir(&mut self) -> bool {
+        #[cfg(test)]
+        let picked = self.picked_for_test.take();
+        #[cfg(not(test))]
+        let picked = rfd::FileDialog::new()
+            .set_title("Choose the Backups folder")
+            .pick_folder();
+        if let Some(d) = picked {
+            // current/ or osrs_backups/ picked: the folder holding them is the sync folder.
+            let root = osrs_sync::sync_root_for(&d);
+            self.sync_dir_note = (root != d).then(|| format!("Using {}: {} is inside the sync folder.", root.display(), d.display()));
+            self.sync_dir = Some(root);
+        }
+        self.sync_dir.is_some()
+    }
+
+    /// Opens `dir` (desktop).
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn open_folder(&mut self, ws: &Option<Workspace>, dir: &Path) {
+        let mut found = SaveTarget::for_folder(dir, self.sync_dir.as_deref());
+        if found.is_none() && self.ask_sync_dir() {
+            found = SaveTarget::for_folder(dir, self.sync_dir.as_deref());
+        }
+        match found {
+            Some((t, l)) => self.request_open(ws, t, l),
+            None => self.error = Some("Choose the Backups folder first: backups of this folder go there.".into()),
+        }
+    }
+
+    /// Whether the phone's controls show (game profiles, root): on Android, and in
+    /// desktop tests of the phone layout.
+    pub(crate) fn phone(&self) -> bool {
+        self.phone
+    }
+
+    /// Why the last button did nothing, if it didn't (on Accounts and Settings alike).
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Why the start opened nothing ("… is no longer here"), until something is opened.
+    pub(crate) fn reopen_note(&self) -> Option<&str> {
+        self.reopen.note.as_deref()
+    }
+
+    /// The Results log: the last runs, newest first.
+    pub(crate) fn results(&self) -> &[Run] {
+        &self.results.runs
+    }
+
+    /// Whether Results is to scroll into view (a run just finished, or a toast's
+    /// Details), once: asking takes it.
+    pub(crate) fn take_scroll(&mut self) -> bool {
+        std::mem::take(&mut self.results.scroll)
+    }
+
+    /// "Keep backups" as last read (`None`: not read, or no sync folder).
+    pub(crate) fn keep(&self) -> Option<Keep> {
+        self.keep
+    }
+
+    /// Whether a draft of `target` is kept under its own name (see `Keeper::has_named`).
+    pub(crate) fn has_named_draft(&self, target: &SaveTarget) -> bool {
+        self.drafts.has_named(target)
+    }
+
+    /// Said when the picked folder was inside the sync folder and its parent was used.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn sync_dir_note(&self) -> Option<&str> {
+        self.sync_dir_note.as_deref()
+    }
+
+    /// "Choose…" beside the Backups folder: asks for it, then lists its copies and
+    /// backups.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn choose_sync_dir(&mut self) {
+        if self.ask_sync_dir() {
+            // Its copies and backups are listed. The note outlives this refresh only.
+            let note = self.sync_dir_note.take();
+            self.refresh_accounts();
+            self.sync_dir_note = note;
+        }
+    }
+}

@@ -68,14 +68,14 @@ fn apply(h: &mut AppHarness) {
 }
 
 fn newest_run(h: &AppHarness) -> Vec<String> {
-    app(h).accounts.run_lines_for_test(0)
+    app(h).ctl.run_lines_for_test(0)
 }
 
 #[test]
 fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("keep-min", fs.clone(), l.clone());
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Forever), "no file: Forever");
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever), "no file: Forever");
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Forever") && !selected(&h, "Custom"));
     assert!(!apply_enabled(&h), "nothing changed");
@@ -104,7 +104,7 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     apply(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Last(5)));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(5)));
     assert_eq!(newest_run(&h), ["Keep backups: the last 5"]);
     assert!(selected(&h, "Custom") && !apply_enabled(&h));
     // Back to Forever: saved at once too.
@@ -123,7 +123,7 @@ fn a_corrupt_setting_shows_as_forever() {
     let (fs, l) = accounts_fs();
     fs.put(&setting_file(&l), b"last 3\n");
     let mut h = phone_on("keep-corrupt", fs.clone(), l.clone());
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Forever));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever));
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Forever"));
     assert!(crate::test_log::lines().iter().any(|x| x == "backup-retention.txt doesn't say a valid setting; keeping every backup"));
@@ -142,7 +142,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     let alt_swaps = seed(&fs, &l, &alt_u0(), FileKind::EntrySwaps, 5);
     fs.put(&setting_file(&l), b"last 20\n");
     let mut h = phone_on("keep-confirm", fs.clone(), l.clone());
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Last(20)));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Custom"), "a saved number shows as Custom on load");
     assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"));
@@ -163,17 +163,17 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(fs.paths(), before, "nothing deleted");
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 20\n", "the old setting");
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Last(20)));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
     assert_eq!(h.get_by_role(Role::TextInput).value().as_deref(), Some("20"), "shown as before");
-    assert!(app(&h).accounts.log_len_for_test() == 0 || !newest_run(&h).iter().any(|x| x.starts_with("Keep backups")));
+    assert!(app(&h).ctl.log_len_for_test() == 0 || !newest_run(&h).iter().any(|x| x.starts_with("Keep backups")));
     // Again, and confirm.
     set_n(&mut h, "5");
     apply(&mut h);
     press_last(&mut h, "Delete old backups");
     wait_idle(&mut h);
     assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Last(5)));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(5)));
     assert_eq!((kept(&fs, &main_swaps), kept(&fs, &main_prefs), kept(&fs, &alt_swaps)), (5, 5, 5));
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
     let lines = newest_run(&h);
@@ -243,7 +243,7 @@ fn a_failed_listing_changes_nothing() {
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(newest_run(&h), ["Could not read the backups: MemFs: stat blocked; the setting is not changed"]);
     assert!(fs.get(&setting_file(&l)).is_none(), "not saved");
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Forever));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever));
     assert_eq!(kept(&fs, &swaps), 8);
 }
 
@@ -366,7 +366,7 @@ fn a_saved_large_number_is_shown_as_it_is() {
     let mut h = phone_on("keep-large", fs, l);
     let _fake = crate::text_input::fake::install(&h.ctx);
     h.run_steps(3);
-    assert_eq!(app(&h).accounts.keep_for_test(), Some(Keep::Last(10000)));
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(10000)));
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Custom"));
     assert!(shown(&h, "10000"), "not cut to 4 digits");
