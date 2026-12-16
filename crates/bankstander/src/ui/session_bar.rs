@@ -317,6 +317,11 @@ impl Toasts {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
+                            let dismiss = t.kind == ToastKind::Failed;
+                            // No row for no buttons: an empty one still takes a line.
+                            if t.actions.is_empty() && !dismiss {
+                                return;
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 for (name, action) in &t.actions {
                                     // Undo is read out with what it undoes, apart from the bar's.
@@ -328,7 +333,7 @@ impl Toasts {
                                         pressed = Some((i, Some(action.clone())));
                                     }
                                 }
-                                if t.kind == ToastKind::Failed && widgets::button_named(ui, "×", "Dismiss").clicked() {
+                                if dismiss && widgets::button_named(ui, "×", "Dismiss").clicked() {
                                     pressed = Some((i, None));
                                 }
                             });
@@ -347,6 +352,12 @@ impl Toasts {
     #[cfg(test)]
     pub(crate) fn area_ids_for_test(&self) -> Vec<Id> {
         self.shown.iter().map(|s| s.toast.area()).collect()
+    }
+
+    /// The texts of the toasts shown (or waiting under a modal), oldest first.
+    #[cfg(test)]
+    pub(crate) fn texts_for_test(&self) -> Vec<String> {
+        self.shown.iter().map(|s| s.toast.text.clone()).collect()
     }
 }
 

@@ -1247,6 +1247,15 @@ impl LineEditor {
         self.base.with(("name", i))
     }
 
+    /// The name's hit area in the editor's head: in a pane the list beside it shows the
+    /// same line's name, under [`LineEditor::name_id`].
+    fn head_name_id(&self, i: usize, head: Head) -> egui::Id {
+        match head {
+            Head::Pane => self.base.with(("pane-name", i)),
+            _ => self.name_id(i),
+        }
+    }
+
     fn set_editing(&mut self, line: Option<usize>) {
         if self.editing != line {
             self.list.reset();
@@ -1342,7 +1351,7 @@ impl LineEditor {
                 s.slot(ui, &l.name, st::names_item(l, menus));
             }
             let pencil_w = widgets::pencil_width(ui) + ui.spacing().item_spacing.x;
-            if let Some(e) = self.name_row(ui, l, i, menus, pencil_w, open) {
+            if let Some(e) = self.name_row(ui, l, i, self.name_id(i), menus, pencil_w, open) {
                 edit = Some(e);
             }
             if widgets::pencil_button(ui, &format!("Edit {}", l.name)).clicked() {
@@ -1390,8 +1399,9 @@ impl LineEditor {
 
     /// The line's name (a hold or right-click opens its menu; a long one ends in "…",
     /// whole in its tooltip) and its context, keeping `after` of the row for what
-    /// follows them. `gold`: the name in gold ink (the line is open).
-    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, menus: Option<&MenuIndex>, after: f32, gold: bool) -> Option<Edit> {
+    /// follows them. `id`: its hit area's. `gold`: the name in gold ink (the line is open).
+    #[allow(clippy::too_many_arguments)]
+    fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32, gold: bool) -> Option<Edit> {
         // Where the line applies, as the filters and "+ New swap" word it.
         let kind = OptionsKind::of_line(l, menus);
         let context = RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED);
@@ -1408,7 +1418,7 @@ impl LineEditor {
         let shown = ui.allocate_ui_with_layout(vec2(room, widgets::min_touch()), centred, |ui| ui.add(name)).inner.rect;
         // The text stays as drawn; only its hit area grows to a touch target.
         let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));
-        let resp = ui.interact(hit, self.name_id(i), Sense::click());
+        let resp = ui.interact(hit, id, Sense::click());
         let edit = self.menu(&resp, l, i);
         // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
         if whole > room {
@@ -1437,7 +1447,7 @@ impl LineEditor {
                 // The page's top row names the line, and its action bar has Done.
                 let kind = OptionsKind::of_line(l, menus);
                 ui.label(RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED));
-            } else if let Some(e) = self.name_row(ui, l, i, menus, 0.0, false) {
+            } else if let Some(e) = self.name_row(ui, l, i, self.head_name_id(i, head), menus, 0.0, false) {
                 edit = Some(e);
             }
             if widgets::button_named(ui, "Delete line", &format!("Delete line {}", l.name)).clicked() {
@@ -1515,15 +1525,11 @@ impl LineEditor {
         let options_whole = ui.painter().layout_job(job.clone()).size().x;
         // The name takes what the options leave, and at least half when both are long.
         let name_w = name_whole.min(room - options_whole - theme::SPACE_M).max(name_whole.min(room * 0.5));
-        let one_row = |mut job: egui::text::LayoutJob, w: f32| {
-            job.wrap = egui::text::TextWrapping { max_width: w.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: Some('\u{2026}') };
-            ui.painter().layout_job(job)
-        };
-        let name = one_row(egui::text::LayoutJob::simple_singleline(l.name.clone(), body, theme::HEADING), name_w);
-        let options = one_row(job, room - name.size().x - theme::SPACE_M);
+        let (name, name_cut) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(l.name.clone(), body, theme::HEADING), name_w);
+        let (options, options_cut) = widgets::one_row(ui, job, room - name.size().x - theme::SPACE_M);
         let p = ui.painter();
         let mid = |g: &std::sync::Arc<egui::Galley>| rect.center().y - g.size().y / 2.0;
-        let cut = name.elided || options.elided;
+        let cut = name_cut || options_cut;
         p.galley(egui::pos2(left, mid(&name)), name.clone(), theme::HEADING);
         p.galley(egui::pos2(left + name.size().x + theme::SPACE_M, mid(&options)), options.clone(), theme::MUTED);
         p.galley(egui::pos2(context_x, mid(&context)), context, theme::MUTED);

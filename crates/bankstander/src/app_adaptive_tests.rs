@@ -674,8 +674,12 @@ fn painted_rects(h: &AppHarness, text: &str) -> Vec<Rect> {
 
 /// The phone's accounts (in memory) in a desktop window of `size`, after their first read.
 fn accounts_at(tag: &str, size: (f32, f32)) -> AppHarness {
+    accounts_in(harness(tag, vec2(size.0, size.1)))
+}
+
+/// [`accounts_at`] in the harness `h`.
+fn accounts_in(mut h: AppHarness) -> AppHarness {
     let (fs, l) = super::accounts_tests::accounts_fs();
-    let mut h = harness(tag, vec2(size.0, size.1));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     a.accounts.set_phone_for_test();
@@ -1097,4 +1101,150 @@ fn toasts_sit_above_the_bank_side_panel() {
     let side = panel_rect(&h, "bank-side");
     let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
     assert!(toast.bottom() <= side.top() - theme::SPACE_S + 0.5, "the toast {toast:?} above the side panel {side:?}");
+}
+
+/// A dense row's options (in the game's face) are cut with an ellipsis in the sans: the
+/// RuneScape plain face has another glyph at U+2026.
+#[test]
+fn dense_rows_cut_options_with_a_sans_ellipsis() {
+    let h = swaps_at("adaptive-dense-cut", DESKTOP);
+    let game = theme::game_style().resolve(&h.ctx.global_style()).family;
+    let body = egui::TextStyle::Body.resolve(&h.ctx.global_style()).family;
+    let mut cut = Vec::new();
+    fn walk(s: &egui::Shape, out: &mut Vec<std::sync::Arc<egui::Galley>>) {
+        match s {
+            egui::Shape::Text(t) => out.push(t.galley.clone()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    for cs in &h.output().shapes {
+        walk(&cs.shape, &mut cut);
+    }
+    let options: Vec<_> = cut.into_iter().filter(|g| g.job.sections.first().is_some_and(|s| s.format.font_id.family == game) && g.text().contains("Deposit-All")).collect();
+    assert!(!options.is_empty(), "the dense rows' options are painted");
+    let cut: Vec<_> = options.iter().filter(|g| g.elided || g.text().ends_with('\u{2026}')).collect();
+    assert!(!cut.is_empty(), "some options are cut at 1280 wide");
+    for g in cut {
+        let last = g.job.sections.last().unwrap();
+        assert!(g.text().ends_with('\u{2026}'), "{:?}: cut with an ellipsis of its own", g.text());
+        assert_eq!(last.format.font_id.family, body, "{:?}: the ellipsis in the sans", g.text());
+    }
+}
+
+/// A toast with nothing to tap is just its text in the frame: no empty button row under it
+/// (on the phone that row was a touch target high, and in landscape the toast took a
+/// quarter of the height).
+#[test]
+fn a_toast_without_buttons_is_one_line_high() {
+    for size in [PHONE, LANDSCAPE, DESKTOP] {
+        let mut h = phone_harness(&format!("adaptive-toast-height-{}", size.0), size);
+        h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+        h.run_steps(3);
+        let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
+        let (text, _) = painted_fonts(&h, "Saved").into_iter().find(|(r, _)| toast.contains_rect(*r)).expect("its text");
+        // The frame's margins (SPACE_S above and below) and its 1 pt stroke.
+        let want = text.height() + 2.0 * theme::SPACE_S + 2.0;
+        assert!(toast.height() <= want + 0.5, "{size:?}: the toast is {:.1} high, its text {:.1}", toast.height(), text.height());
+    }
+}
+
+// ---- Screenshots -----------------------------------------------------------------
+
+/// Review PNGs of the adaptive layout at a phone in portrait and landscape (x2.625) and
+/// two desktop windows (x1): Swaps (list; page, pane or editor), the bank (the side panel,
+/// or the inspector on both tabs), Accounts, Ground, and a toast over the bottom chrome.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn adaptive_screenshots() {
+    use super::layout_tests::{screen_tab, shot_at};
+    for (size, ppp) in [(PHONE, 2.625), (LANDSCAPE, 2.625), (DESKTOP, 1.0), ((1536.0, 864.0), 1.0)] {
+        // With `BANKSTANDER_FONTS` set, in the RuneScape fonts (as on the phone).
+        let fonts = if std::env::var_os("BANKSTANDER_FONTS").is_some() { "-rs" } else { "" };
+        let name = format!("{}x{}{fonts}", size.0, size.1);
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(2);
+            super::save(h, &format!("step5-{what}-{name}.png"));
+        };
+        let mut h = shot_at(&format!("adaptive-shot-{name}"), size, ppp);
+        shot(&mut h, "accounts");
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        shot(&mut h, "swaps");
+        let first = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).next().map(|n| points(&h, n.rect()));
+        tap(&mut h, first.expect("a line").center(), PointerButton::Primary);
+        h.run_steps(3);
+        shot(&mut h, "swaps-line");
+        h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved swaps".into(), ToastKind::Ok, Vec::new()));
+        h.run_steps(3);
+        shot(&mut h, "swaps-toast");
+        if app(&h).swaps_view.editing_for_test().is_some() && h.query_by_label("Back to swaps").is_some() {
+            press_button(&mut h, "Back to swaps");
+            h.run_steps(2);
+        }
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        bank_tests::settle_icons(&mut h);
+        shot(&mut h, "bank");
+        if size.0 >= crate::ui::layout::EXPANDED_MIN {
+            inspector_search(&mut h, "ranarr");
+            bank_tests::settle_icons(&mut h);
+            shot(&mut h, "bank-inspector-add");
+        }
+        let (c, r) = tags0_cell(&h);
+        let at = app(&h).bank.cell_center_for_test(c, r);
+        tap(&mut h, at, PointerButton::Primary);
+        bank_tests::settle_icons(&mut h);
+        shot(&mut h, "bank-swaps");
+        h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+        h.run_steps(3);
+        shot(&mut h, "bank-toast");
+        screen_tab(&mut h, "Ground items", Screen::Ground);
+        bank_tests::settle_icons(&mut h);
+        shot(&mut h, "ground");
+        press_button(&mut h, "Settings");
+        shot(&mut h, "settings");
+        // Accounts with one open (its details beside the cards at Expanded).
+        let tag = format!("adaptive-shot-open-{name}");
+        let b = egui_kittest::Harness::builder().with_size(vec2(size.0, size.1)).with_pixels_per_point(ppp).wgpu();
+        let mut h = with_app(b, &tag);
+        if !fonts.is_empty() {
+            super::with_rs_fonts(&mut h);
+        }
+        let mut h = accounts_in(h);
+        press_label(&mut h, "Open Test Main · Personal");
+        bank_tests::wait_sync_idle(&mut h);
+        screen_tab(&mut h, "Accounts", Screen::Accounts);
+        shot(&mut h, "accounts-open");
+    }
+}
+
+/// At each one-row edge (760; 940 with the action's slot), in the fonts in use (the
+/// RuneScape ones with `BANKSTANDER_FONTS`): the tabs, the gear, the slot and the whole
+/// session bar (Undo, the change count, Save) share one row, and the account chip keeps
+/// room to be read; one point narrower they are two rows.
+#[test]
+fn top_bar_one_row_edges_hold() {
+    use crate::ui::layout::{ONE_ROW_BAR_MIN, ONE_ROW_BAR_SLOT_MIN};
+    for (w, h, slot) in [(ONE_ROW_BAR_MIN, 800.0, false), (ONE_ROW_BAR_SLOT_MIN, 400.0, true)] {
+        for (w, one_row) in [(w, true), (w - 1.0, false)] {
+            let mut hn = phone_harness(&format!("adaptive-one-row-{w}x{h}"), (w, h));
+            let s = &mut hn.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+            s.push_undo(FileKind::Preferences2, crate::session::Area::GroundItems, None);
+            s.prefs_mut().unwrap().hidden_ground_items_mut().push("Second".into());
+            s.note_edit(crate::session::Area::GroundItems);
+            to_swaps(&mut hn);
+            let tab = button_rect(&hn, "Ground items");
+            let chip = button_rect(&hn, "Test Main · Personal");
+            let save = button_rect(&hn, "Save");
+            let new = button_rect(&hn, "+ New swap");
+            assert_eq!(new.bottom() < h / 2.0, slot, "{w}x{h}: the action in the top bar");
+            let same_row = |r: Rect| r.center().y > tab.top() && r.center().y < tab.bottom();
+            assert_eq!(same_row(save) && same_row(chip), one_row, "{w}x{h}: one row? tabs {tab:?}, chip {chip:?}, Save {save:?}");
+            if one_row {
+                assert!(chip.width() >= 80.0, "{w}x{h}: the account chip is {:.0} wide", chip.width());
+            }
+            let out = overflows(&hn, "one-row top bar");
+            assert!(out.is_empty(), "{w}x{h}: {}", out.join("\n"));
+        }
+    }
 }

@@ -100,7 +100,8 @@ thread_local! {
     static SWEEP: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Everything in the last frame that reaches past the screen's left or right edge.
+/// Everything in the last frame that reaches past the screen's left or right edge, and
+/// any two widgets egui flags for sharing an id.
 pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
     if SWEEP.with(|s| s.borrow().is_some()) {
         let size = h.ctx.content_rect().size();
@@ -135,6 +136,10 @@ pub(super) fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
             // Not drawn at all (e.g. scrolled away): not seen.
             if !r.intersect(cs.clip_rect).is_positive() {
                 continue;
+            }
+            // egui's own warning, painted over two widgets that share an id.
+            if t.galley.text().contains("use of widget ID") {
+                out.push(format!("{size} {scene}: id clash: {:?} at {r:?}", t.galley.text()));
             }
             if r.left() < left || r.right() > right {
                 let text: String = t.galley.text().chars().take(48).collect();
@@ -187,7 +192,7 @@ fn confirm_fits(h: &mut AppHarness, scene: &str, confirm: &str, out: &mut Vec<St
     h.run_steps(3);
 }
 
-fn screen_tab(h: &mut AppHarness, label: &str, screen: Screen) {
+pub(super) fn screen_tab(h: &mut AppHarness, label: &str, screen: Screen) {
     press_at(h, h.get_all_by_label(label).next().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).screen, screen);
@@ -883,8 +888,13 @@ fn rotation_and_a_new_scale_keep_unsaved_edits() {
 
 /// A phone at the user's scale (2.625 px per point), with the machine's cached item
 /// list and a temp copy of its icons when there are any.
-fn phone_shot(tag: &str, (w, h): (f32, f32)) -> AppHarness {
-    let mut h = with_app(Harness::builder().with_size(vec2(w, h)).with_pixels_per_point(2.625).wgpu(), tag);
+fn phone_shot(tag: &str, size: (f32, f32)) -> AppHarness {
+    shot_at(tag, size, 2.625)
+}
+
+/// [`phone_shot`] at `ppp` pixels per point (1.0 for a desktop window).
+pub(super) fn shot_at(tag: &str, (w, h): (f32, f32), ppp: f32) -> AppHarness {
+    let mut h = with_app(Harness::builder().with_size(vec2(w, h)).with_pixels_per_point(ppp).wgpu(), tag);
     phone_setup(&mut h);
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let items = PathBuf::from(local).join("bankstander").join("cache").join("items.json");
@@ -977,6 +987,8 @@ fn swap_editor_screenshots() {
         battlestaff_in_edit_mode(&mut h);
         save(&mut h, &format!("task-12c-edit-mode-{name}.png"));
         tap_on(&mut h, "Done", PointerButton::Primary);
+        // The page closes, then the list (and its search) is drawn again.
+        h.run_steps(2);
         super::swaps_tests::search(&mut h, "");
         super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
         save(&mut h, &format!("task-12c-guided-add-{name}.png"));

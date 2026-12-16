@@ -371,6 +371,37 @@ pub struct OptionRow {
     pub remove: Response,
 }
 
+/// `job` on one row at most `max_w` wide, cut with "…" when it is longer. The mark is in
+/// the sans, at the size and colour of the text it follows: the RuneScape plain face has
+/// another glyph at U+2026. Returns the galley and whether the text was cut.
+pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
+    let layout = |job: &LayoutJob, w: f32| {
+        let mut job = job.clone();
+        job.wrap = egui::text::TextWrapping { max_width: w.max(0.0), max_rows: 1, break_anywhere: true, overflow_character: None };
+        ui.painter().layout_job(job)
+    };
+    let whole = layout(&job, max_w);
+    if !whole.elided {
+        return (whole, false);
+    }
+    let Some(last) = job.sections.last() else { return (whole, false) };
+    let mut mark = last.format.clone();
+    mark.font_id.family = egui::TextStyle::Body.resolve(ui.style()).family;
+    let mark_w = ui.painter().layout_job(LayoutJob::single_section("\u{2026}".into(), mark.clone())).size().x;
+    let kept = layout(&job, max_w - mark_w).rows.first().map_or(0, |r| r.char_count_excluding_newline().0);
+    let end = job.text.char_indices().nth(kept).map_or(job.text.len(), |(b, _)| b);
+    // Not on a space or a " · " between options.
+    let end = job.text[..end].trim_end_matches(|c: char| c.is_whitespace() || c == '\u{b7}').len();
+    job.text.truncate(end);
+    job.sections.retain(|s| s.byte_range.start.0 < end);
+    if let Some(s) = job.sections.last_mut() {
+        s.byte_range.end = s.byte_range.end.min(egui::epaint::text::ByteIndex(end));
+        mark.color = s.format.color;
+    }
+    job.append("\u{2026}", 0.0, mark);
+    (layout(&job, f32::INFINITY), true)
+}
+
 /// One swap option in edit mode, as a full-width framed row: a drag handle, the name,
 /// a deprioritise toggle and a remove "x", all inside the row so it is clear which
 /// option they act on. `kind` styles it as a chip would be; `target`: a dragged row
@@ -379,14 +410,10 @@ pub struct OptionRow {
 pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
     let t = min_touch();
     let format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
-    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    let job = LayoutJob::single_section(text.to_owned(), format);
     // Capped on a wide screen, so the controls stay close to the name.
     let w = ui.available_width().min(560.0);
-    job.wrap.max_width = (w - 3.0 * t - theme::SPACE_M).max(1.0);
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    let g = ui.painter().layout_job(job);
+    let (g, _) = one_row(ui, job, (w - 3.0 * t - theme::SPACE_M).max(1.0));
     let (rect, row) = ui.allocate_exact_size(vec2(w, t.max(g.size().y + theme::SPACE_M)), Sense::hover());
     row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     let handle_r = Rect::from_min_size(rect.min, vec2(t, rect.height()));
@@ -1806,6 +1833,29 @@ mod tests {
             self.run(vec![b(true)], 0.05, &mut f);
             self.run(vec![b(false)], 0.05, &mut f);
         }
+    }
+
+    /// Text in the game's face that fits stays whole; too long, it is cut to the width
+    /// with an ellipsis in the sans, in the colour of the text it follows.
+    #[test]
+    fn one_row_cuts_with_a_sans_ellipsis() {
+        let mut h = Harness::new();
+        h.run(vec![], 0.1, |ui| {
+            let game = game_style().resolve(ui.style());
+            let body = egui::TextStyle::Body.resolve(ui.style()).family;
+            let mut job = LayoutJob::default();
+            job.append("Deposit-All", 0.0, TextFormat::simple(game.clone(), theme::GOLD_INK));
+            job.append(" \u{b7} Deposit-5 \u{b7} Deposit-10", 0.0, TextFormat::simple(game, theme::MUTED));
+            let (whole, cut) = one_row(ui, job.clone(), 1000.0);
+            assert!(!cut && whole.text() == job.text, "{:?}", whole.text());
+            let (g, cut) = one_row(ui, job.clone(), 120.0);
+            assert!(cut && g.size().x <= 120.0 + 0.5, "{:?} is {} wide", g.text(), g.size().x);
+            assert!(g.text().ends_with(" \u{2026}") || g.text().ends_with('\u{2026}'), "{:?}", g.text());
+            let last = g.job.sections.last().unwrap();
+            assert_eq!(last.format.font_id.family, body, "the mark in the sans");
+            assert_eq!(last.format.color, theme::MUTED, "in the colour of the text before it");
+            assert!(job.text.starts_with(g.text().trim_end_matches('\u{2026}')), "{:?}", g.text());
+        });
     }
 
     fn tabs_test(draw: fn(&mut Ui, &mut u8, &[(u8, &str)]) -> bool) {

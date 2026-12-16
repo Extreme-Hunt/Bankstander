@@ -1285,13 +1285,20 @@ impl AccountsScreen {
     /// would drop that one's result. It drops the quiet disk read, if one runs.
     fn start(&mut self, ctx: &egui::Context, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) {
         debug_assert!(self.job.is_none(), "a job started over {:?}", self.job.as_ref().map(|j| &j.0));
-        self.quiet = None;
         self.error = None;
         #[cfg(not(target_os = "android"))]
         {
             self.sync_dir_note = None;
         }
-        self.job = Some((label.to_string(), self.spawn_job(ctx, label, f)));
+        let rx = self.spawn_job(ctx, label, f);
+        self.set_job(label, rx);
+    }
+
+    /// Fills the one job slot with `rx`, labelled `label`, dropping the quiet disk read:
+    /// any job that starts, Save included, runs its own check.
+    fn set_job(&mut self, label: &str, rx: Receiver<Job>) {
+        self.quiet = None;
+        self.job = Some((label.to_string(), rx));
     }
 
     /// Runs `f` on a thread with this screen's files, counted as a running file operation;
@@ -2860,7 +2867,7 @@ impl AccountsScreen {
     pub(crate) fn finish_fonts_for_test(&mut self, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshError>) {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(fonts_job(self.fonts_dir.clone(), result)).unwrap();
-        self.job = Some(("Downloading the RuneScape fonts…".into(), rx));
+        self.set_job("Downloading the RuneScape fonts…", rx);
     }
 
     /// Starts a job that panics with `message`.
@@ -2871,13 +2878,13 @@ impl AccountsScreen {
     /// A job whose thread is gone without sending anything.
     pub(crate) fn start_vanished_job_for_test(&mut self) {
         let (_, rx) = std::sync::mpsc::channel();
-        self.job = Some(("Vanishing…".into(), rx));
+        self.set_job("Vanishing…", rx);
     }
 
     /// Starts a job that runs until the returned handle is dropped.
     pub(crate) fn start_held_job_for_test(&mut self) -> Box<dyn std::any::Any> {
         let (tx, rx) = std::sync::mpsc::channel();
-        self.job = Some(("Holding…".into(), rx));
+        self.set_job("Holding…", rx);
         Box::new(tx)
     }
 
@@ -2887,7 +2894,7 @@ impl AccountsScreen {
         let (tx, rx) = std::sync::mpsc::channel();
         let run = Run { title: format!("Restore {}", self.accounts.label(&a)), at: stamp(), base: reloaded.layout.sync_dir.clone(), result: Ok(report) };
         tx.send(Job::Restored { run, account: a, at: "2026-12-07 18:52:04".into(), reloaded: Some(Box::new(reloaded)), revision }).unwrap();
-        self.job = Some(("Restoring…".into(), rx));
+        self.set_job("Restoring…", rx);
     }
 
     /// Starts saving `ws` as Save does once its disk check has passed (the job's result is
@@ -2962,6 +2969,12 @@ impl AccountsScreen {
     /// "Keep backups" as last read.
     pub(crate) fn keep_for_test(&self) -> Option<Keep> {
         self.keep
+    }
+
+    /// The quiet disk read runs.
+    #[cfg(test)]
+    pub(crate) fn quiet_for_test(&self) -> bool {
+        self.quiet.is_some()
     }
 
     /// A job or the quiet disk read runs (tests wait for both).

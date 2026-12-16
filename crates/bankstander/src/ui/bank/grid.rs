@@ -107,8 +107,12 @@ impl BankView {
             return None;
         };
         ui.horizontal(|ui| {
-            let name = egui::Label::new(RichText::new(tag.name.trim_end()).text_style(theme::game_style()).color(theme::HEADING));
-            ui.add(name.wrap_mode(egui::TextWrapMode::Truncate));
+            let font = theme::game_style().resolve(ui.style());
+            let whole = tag.name.trim_end();
+            let name = egui::text::LayoutJob::simple_singleline(whole.to_owned(), font, theme::HEADING);
+            let (name, _) = widgets::one_row(ui, name, ui.available_width());
+            // Read out whole, also when it is cut.
+            ui.add(egui::Label::new(name)).widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, whole));
             ui.add(egui::Label::new(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED)).wrap_mode(egui::TextWrapMode::Extend));
         });
         if let Some(o) = self.rename_row(ui) {

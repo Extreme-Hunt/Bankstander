@@ -616,7 +616,8 @@ fn coming_back_keeps_save_ready() {
 }
 
 /// Save on the very frame the app comes back saves once (its own check; the quiet read
-/// is dropped).
+/// is dropped): with an unedited file changed by the game, one "Reloaded" toast, from
+/// Save's check.
 #[test]
 fn save_right_after_coming_back_saves_once() {
     let (fs, l) = accounts_fs();
@@ -625,6 +626,7 @@ fn save_right_after_coming_back_saves_once() {
     edit(&mut h);
     let mine = app(&h).ws.as_ref().unwrap().session.encode().unwrap();
     let swaps = mine.iter().find(|(k, _)| *k == FileKind::EntrySwaps).map(|(_, b)| b.clone()).expect("the swaps edit");
+    let theirs = game_writes_prefs(&fs, &l, "From the game");
     let sets = osrs_sync::list_backups(fs.as_ref(), &l, &main_id()).len();
     // The tap's press before; its release (the click) in the frame focus returns.
     let at = button_rect(&h, "Save").center();
@@ -634,11 +636,31 @@ fn save_right_after_coming_back_saves_once() {
     h.event(press(true));
     h.run_steps(1);
     come_back_with(&mut h, vec![press(false)]);
+    assert!(app(&h).accounts.busy(), "Save's check runs");
+    assert!(!app(&h).accounts.quiet_for_test(), "the quiet read is dropped");
     wait_idle(&mut h);
     assert!(!modal_open(&h), "nothing asked");
     assert_eq!(osrs_sync::list_backups(fs.as_ref(), &l, &main_id()).len(), sets + 1, "one backup set");
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), swaps, "the game file holds the edit");
+    assert_eq!(open_prefs(&h).as_ref(), Some(&theirs), "read again from the game");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0);
+    let reloaded = app(&h).toasts.texts_for_test().into_iter().filter(|t| t.starts_with("Reloaded")).count();
+    assert_eq!(reloaded, 1, "one Reloaded toast: {:?}", app(&h).toasts.texts_for_test());
+}
+
+/// A test's job, set over a running quiet read, drops it as a started one does.
+#[test]
+fn a_test_job_drops_the_quiet_read() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-focus-test-job", fs, l);
+    open_main_game(&mut h);
+    leave(&mut h);
+    come_back_with(&mut h, Vec::new());
+    assert!(app(&h).accounts.quiet_for_test(), "the quiet read runs");
+    let held = h.state_mut().as_mut().unwrap().accounts.start_held_job_for_test();
+    assert!(!app(&h).accounts.quiet_for_test(), "dropped");
+    drop(held);
+    wait_idle(&mut h);
 }
 
 /// Back works while the quiet read runs: on Swaps it goes to Accounts.
