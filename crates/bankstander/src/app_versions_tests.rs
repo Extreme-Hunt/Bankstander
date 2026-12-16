@@ -93,6 +93,19 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     open_game(&mut h, "Test Main · Personal");
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
+    // A later run (a new app on the same cache folder): not asked, editable.
+    let cache = app(&h).cache_dir.clone();
+    let mut later = harness("versions-continue-later", vec2(412.0, 915.0));
+    let ctx = later.ctx.clone();
+    *later.state_mut() = Some(App::styled(&ctx, cache, None, None, crate::icons::offline));
+    let a = later.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut later);
+    open_game(&mut later, "Test Main · Personal");
+    assert!(!asked(&later), "kept from the earlier run");
+    assert_eq!(session(&later).read_only(FileKind::EntrySwaps), None);
 }
 
 /// "Not now" opens it read only: everything shows, the strip says why, and nothing writes
