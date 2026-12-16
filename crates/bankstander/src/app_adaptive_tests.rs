@@ -629,13 +629,36 @@ fn drag_edge(h: &mut AppHarness, to_x: f32) {
 fn list_pane_is_resizable() {
     let mut h = swaps_at("adaptive-swaps-resize-pane", DESKTOP);
     let before = app(&h).swaps_view.list_pane_for_test();
-    assert!((before.width() - 440.0).abs() <= 2.0, "440 at first: {before:?}");
+    assert!((before.width() - 512.0).abs() <= 2.0, "40 % of 1280 at first: {before:?}");
     drag_edge(&mut h, before.right() + 100.0);
     let wider = app(&h).swaps_view.list_pane_for_test();
     assert!((wider.width() - before.width() - 100.0).abs() <= 3.0, "{before:?} -> {wider:?}");
     drag_edge(&mut h, 100.0);
     let narrow = app(&h).swaps_view.list_pane_for_test();
     assert!((narrow.width() - 320.0).abs() <= 2.0, "at least 320: {narrow:?}");
+    // Once dragged, the width is the user's: a wider window keeps it.
+    h.set_size(vec2(1600.0, 800.0));
+    h.run_steps(3);
+    let kept = app(&h).swaps_view.list_pane_for_test();
+    assert!((kept.width() - 320.0).abs() <= 2.0, "the dragged width stays: {kept:?}");
+}
+
+/// Until its edge is dragged, the Expanded list pane follows the window: 40 % of its
+/// width, at least 440 pt (the old fixed width) and at most 720, so a wide window shows
+/// more of each line's options.
+#[test]
+fn list_pane_grows_with_the_window() {
+    let width = |h: &AppHarness| app(h).swaps_view.list_pane_for_test().width();
+    for (w, want) in [(1024.0, 440.0), (1280.0, 512.0), (1600.0, 640.0), (2560.0, 720.0)] {
+        let h = swaps_at(&format!("adaptive-swaps-list-{w}"), (w, 800.0));
+        assert!((width(&h) - want).abs() <= 2.0, "{w}: {} not {want}", width(&h));
+    }
+    let mut h = swaps_at("adaptive-swaps-list-follows", (1280.0, 800.0));
+    for (w, want) in [(1600.0, 640.0), (1100.0, 440.0), (2200.0, 720.0)] {
+        h.set_size(vec2(w, 800.0));
+        h.run_steps(3);
+        assert!((width(&h) - want).abs() <= 2.0, "resized to {w}: {} not {want}", width(&h));
+    }
 }
 
 #[test]

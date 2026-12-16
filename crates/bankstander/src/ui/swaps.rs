@@ -250,6 +250,10 @@ pub struct SwapsView {
     reveal: bool,
     /// The rows shown last frame, in order (where Delete's selection goes next).
     shown: Vec<usize>,
+    /// The Expanded list pane's width once its edge was dragged (else it follows the
+    /// window, see [`list_width`]), and the width it was last given.
+    list_w: Option<f32>,
+    list_given: Option<f32>,
     /// Where the scrolling list was drawn last frame (tests aim at it).
     #[cfg(test)]
     list_rect: Option<Rect>,
@@ -274,6 +278,8 @@ impl Default for SwapsView {
             selected_of: 0,
             reveal: false,
             shown: Vec::new(),
+            list_w: None,
+            list_given: None,
             #[cfg(test)]
             list_rect: None,
             #[cfg(test)]
@@ -284,11 +290,21 @@ impl Default for SwapsView {
     }
 }
 
-/// The Expanded list pane: its width at first and the least it gets (the most is
-/// [`LIST_MAX`] of the screen). The width lives in egui's memory.
-const LIST_DEFAULT: f32 = 440.0;
+/// The Expanded list pane: the least it gets when dragged, and the most (a share of
+/// the screen). Until dragged it follows the window ([`list_width`]).
 const LIST_MIN: f32 = 320.0;
 const LIST_MAX: f32 = 0.6;
+/// The list pane's share of the window until its edge is dragged, and its least and
+/// most width then.
+const LIST_SHARE: f32 = 0.4;
+const LIST_AUTO_MIN: f32 = 440.0;
+const LIST_AUTO_MAX: f32 = 720.0;
+
+/// The Expanded list pane's width in a screen `w` wide, until its edge is dragged: 40 %,
+/// from 440 to 720 pt (more of each line's options before the "…" on a wide window).
+fn list_width(w: f32) -> f32 {
+    (LIST_SHARE * w).clamp(LIST_AUTO_MIN, LIST_AUTO_MAX)
+}
 /// The editor's pane on Medium from 840: this wide, at most half the screen.
 const PANE_W: f32 = 420.0;
 
@@ -624,10 +640,26 @@ impl SwapsView {
         let size = room.size;
         let mut edit = None;
         let w = ui.available_width();
-        let _list = egui::Panel::left("swaps-list")
+        let range = LIST_MIN..=(w * LIST_MAX).max(LIST_MIN);
+        let id = egui::Id::new("swaps-list");
+        // egui keeps the pane's width; one other than what it was given last frame was
+        // dragged by the user, and stays theirs. Else the pane follows the window.
+        let kept = egui::containers::panel::PanelState::load(ui.ctx(), id).map(|s| s.size().x);
+        if let (Some(k), Some(given)) = (kept, self.list_given) {
+            if (k - given).abs() > 0.5 {
+                self.list_w = Some(k);
+            }
+        }
+        let want = self.list_w.unwrap_or_else(|| list_width(w)).clamp(*range.start(), *range.end());
+        if kept.is_some_and(|k| (k - want).abs() > 0.5) {
+            let outer_rect = Rect::from_min_size(ui.available_rect_before_wrap().min, vec2(want, ui.available_height()));
+            ui.data_mut(|d| d.insert_persisted(id, egui::containers::panel::PanelState { outer_rect }));
+        }
+        self.list_given = Some(want);
+        let _list = egui::Panel::left(id)
             .resizable(true)
-            .default_size(LIST_DEFAULT)
-            .size_range(LIST_MIN..=(w * LIST_MAX).max(LIST_MIN))
+            .default_size(want)
+            .size_range(range)
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
                 self.new_swap_bar(ui, room);
