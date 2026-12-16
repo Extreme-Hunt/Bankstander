@@ -182,9 +182,10 @@ fn read_if_there(fs: &dyn Fs, p: &Path) -> Bytes {
 /// short or not in the known format (malformed, or more bytes after its end). A version
 /// or record type the parser doesn't know is not damage: such files still move (a game
 /// update may write them). An entry swap file is also damaged when its first line isn't
-/// `1` (by the parser's rule: a CRLF `1\r` is, a BOM before it is not) or its bytes don't
-/// end in a newline (cut short; a CRLF file ends in one too); the parser itself stays
-/// lenient about the end.
+/// a version number (by the parser's rule: a CRLF `1\r` is, a BOM before it or a space
+/// after it is not; another number is a version the parser may not know) or its bytes
+/// don't end in a newline (cut short; a CRLF file ends in one too); the parser itself
+/// stays lenient about the end.
 pub fn looks_damaged(kind: FileKind, data: &[u8]) -> Option<String> {
     use osrs_formats::FormatError;
     if data.is_empty() {
@@ -202,8 +203,8 @@ pub fn looks_damaged(kind: FileKind, data: &[u8]) -> Option<String> {
             while let Some(rest) = first.strip_suffix(b"\r") {
                 first = rest;
             }
-            if first != b"1" {
-                Some("its first line is not 1".into())
+            if first.is_empty() || !first.iter().all(u8::is_ascii_digit) {
+                Some("its first line is not a version number".into())
             } else if !data.ends_with(b"\n") {
                 Some("it is cut short: it does not end in a newline".into())
             } else {
@@ -1157,6 +1158,26 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), b"1\r\nA,x\r\n");
     }
 
+    /// A swap file whose first line is another number is another version, not damage: a
+    /// pull takes it as it is (the editor decides whether it can edit it). Cut short, or a
+    /// first line that is no number, it is damaged.
+    #[test]
+    fn a_swap_file_of_another_version_is_not_damaged() {
+        for kind in [FileKind::EntrySwaps, FileKind::EntrySwapsAlt] {
+            assert_eq!(looks_damaged(kind, b"2\nA,x\n"), None);
+            assert_eq!(looks_damaged(kind, b"10\r\nA,x\r\n"), None);
+            assert!(looks_damaged(kind, b"2\nA,x").is_some(), "cut short");
+            assert!(looks_damaged(kind, b"v2\nA,x\n").is_some());
+            assert!(looks_damaged(kind, b"\nA,x\n").is_some());
+        }
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "old");
+        fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"2\nA,x\n");
+        let rep = pull_all(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), b"2\nA,x\n");
+    }
+
     /// With the game closed, a damaged game file can't be mid-write: the line says it is
     /// damaged, and how, without asking to close the game. Bytes after the end of a
     /// preferences file are "not in the known format", not "cut short".
@@ -1220,11 +1241,11 @@ pub(crate) mod tests {
         assert_eq!(fs.fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "the whole account waits");
     }
 
-    /// Q5: a swap copy with no final newline, or a header other than 1, is refused for its
-    /// account: nothing is written and the line names the file.
+    /// Q5: a swap copy with no final newline, or a header that is no version number, is
+    /// refused for its account: nothing is written and the line names the file.
     #[test]
     fn push_refuses_a_cut_short_swap_copy() {
-        for bad in [&b"1\nBank,Withdraw-1"[..], &b"2\nBank,Withdraw-1\n"[..]] {
+        for bad in [&b"1\nBank,Withdraw-1"[..], &b"v2\nBank,Withdraw-1\n"[..]] {
             let (fs, l) = seeded();
             seed_current(&fs, &l, "cur");
             fs.put(&cur_file(&l, &a(), FileKind::EntrySwaps), bad);
