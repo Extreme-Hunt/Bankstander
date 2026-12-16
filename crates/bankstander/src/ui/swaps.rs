@@ -22,7 +22,7 @@ use crate::icons::Icons;
 use crate::session::{Area, Parsed, Session};
 use crate::swaps_state::{self as st, LineFilter, OptionsKind, SwapsState};
 use crate::text_input;
-use crate::ui::layout::{self, Room, READABLE_W};
+use crate::ui::layout::{self, Room, EDITOR_W};
 use crate::ui::picker::{first_matches, LIMIT};
 use crate::ui::theme;
 use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
@@ -690,9 +690,9 @@ impl SwapsView {
         }
         let frame = egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(theme::SPACE_M as i8));
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            // At most a readable column, beside the list: on a wide window its header's
-            // ⋯ and Done stay next to what they act on.
-            layout::left_column(ui, READABLE_W, |ui| {
+            // At most the editor column, beside the list: on a wide window its header's
+            // ⋯ and Done stay next to what they act on, ending where the option rows end.
+            layout::left_column(ui, EDITOR_W, |ui| {
                 #[cfg(test)]
                 {
                     self.pane_rect = Some(ui.max_rect());

@@ -19,6 +19,9 @@ pub const SWAPS_PANE_MIN: f32 = 840.0;
 pub const BANK_SIDE_MIN: f32 = 720.0;
 /// The widest single column of text and controls.
 pub const READABLE_W: f32 = 720.0;
+/// The widest editor column (the Swaps option rows, and the Expanded editor pane with
+/// its header, so the header's ⋯ and Done end where the rows end).
+pub const EDITOR_W: f32 = 560.0;
 /// The widest two-column screen (Accounts at Expanded).
 pub const TWO_COLUMN_W: f32 = 1200.0;
 /// The widest an action bar's primary button gets.

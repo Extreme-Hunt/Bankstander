@@ -560,7 +560,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     }
     let job = LayoutJob::single_section(text.to_owned(), format);
     // Capped on a wide screen, so the controls stay close to the name.
-    let w = ui.available_width().min(560.0);
+    let w = ui.available_width().min(crate::ui::layout::EDITOR_W);
     let (g, _) = one_row(ui, job, (w - 3.0 * t - theme::SPACE_M).max(1.0));
     let painted_h = (g.size().y + theme::SPACE_M).max(theme::CONTROL_L.min(t));
     let (_, slot) = ui.allocate_space(vec2(w, painted_h.max(t)));

@@ -1701,31 +1701,87 @@ fn desktop_at(tag: &str, phys: (f32, f32), pct: u16) -> AppHarness {
     h
 }
 
-const LARGE_DESKTOPS: [((f32, f32), u16); 4] = [((1920.0, 1080.0), 100), ((1920.0, 1080.0), 125), ((2560.0, 1440.0), 100), ((2560.0, 1440.0), 125)];
+const LARGE_DESKTOPS: [((f32, f32), u16); 8] = [
+    ((1920.0, 1080.0), 100),
+    ((1920.0, 1080.0), 125),
+    ((1920.0, 1080.0), 150),
+    ((1920.0, 1080.0), 200),
+    ((2560.0, 1440.0), 100),
+    ((2560.0, 1440.0), 125),
+    ((2560.0, 1440.0), 150),
+    ((2560.0, 1440.0), 200),
+];
 
-/// The Swaps dense list and its editor pane on 1920x1080 and 2560x1440 at 100 % and
-/// 125 %: nothing overflows, the keys move, select and open, the pane keeps its cap, and
-/// Tab shows a focus ring.
+/// The RuneScape faces for the sweeps: the built ones in `BANKSTANDER_FONTS` when it has
+/// them, else the sample face (every glyph 5 of 16 units wide), at the same crisp sizes.
+fn sweep_rs_fonts() -> theme::RsFonts {
+    let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(std::path::Path::new(&d)));
+    built.filter(theme::RsFonts::usable).unwrap_or_else(|| {
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
+    })
+}
+
+/// [`desktop_at`] with the RuneScape faces built and `choice` the Font setting.
+fn desktop_in(tag: &str, phys: (f32, f32), pct: u16, choice: theme::FontChoice) -> AppHarness {
+    let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.labels.font = choice;
+    a.install_fonts(&ctx, sweep_rs_fonts());
+    a.labels.ui_scale = Some(pct);
+    h.run_steps(3);
+    let z = f32::from(pct) / 100.0;
+    assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
+    let rs = theme::rs_in_use(&app(&h).fonts, choice);
+    assert_eq!(rs, choice == theme::FontChoice::RuneScape, "{tag}");
+    h
+}
+
+/// Every large desktop and interface size, in each font.
+fn large_desktop_cases() -> impl Iterator<Item = ((f32, f32), u16, theme::FontChoice)> {
+    LARGE_DESKTOPS.into_iter().flat_map(|(phys, pct)| [theme::FontChoice::RuneScape, theme::FontChoice::NotoSans].map(move |c| (phys, pct, c)))
+}
+
+/// The Swaps list and its editor pane on 1920x1080 and 2560x1440 at every interface size
+/// (100 % to 200 %, where the RuneScape faces' crisp sizes jump unevenly), in both fonts:
+/// nothing overflows, the pane keeps its cap and its header ends where its option rows
+/// end, and Tab shows a focus ring. At Expanded the keys move, select and open.
 #[test]
 fn large_desktops_swaps_fit_and_keys_work() {
-    for (phys, pct) in LARGE_DESKTOPS {
-        let tag = format!("large-swaps-{}-{pct}", phys.0);
-        let mut h = desktop_at(&tag, phys, pct);
+    for (phys, pct, choice) in large_desktop_cases() {
+        let tag = format!("large-swaps-{}-{pct}-{choice:?}", phys.0);
+        let mut h = desktop_in(&tag, phys, pct, choice);
         to_swaps(&mut h);
         let out = overflows(&h, &tag);
         assert!(out.is_empty(), "{}", out.join("\n"));
-        let list = app(&h).swaps_view.list_pane_for_test();
         let w = phys.0 / (f32::from(pct) / 100.0);
-        assert!((list.width() - (0.4 * w).clamp(440.0, 720.0)).abs() <= 2.0, "{tag}: list {list:?}");
-        key(&mut h, egui::Key::ArrowDown);
-        key(&mut h, egui::Key::ArrowDown);
-        assert_eq!(app(&h).swaps_view.selected_for_test(), Some(1), "{tag}");
-        key(&mut h, egui::Key::Enter);
-        assert_eq!(editing(&h), Some(1), "{tag}: Enter opens the line");
+        let expanded = app(&h).room_for_test().size.class == SizeClass::Expanded;
+        if expanded {
+            let list = app(&h).swaps_view.list_pane_for_test();
+            assert!((list.width() - (0.4 * w).clamp(440.0, 720.0)).abs() <= 2.0, "{tag}: list {list:?}");
+            key(&mut h, egui::Key::ArrowDown);
+            key(&mut h, egui::Key::ArrowDown);
+            assert_eq!(app(&h).swaps_view.selected_for_test(), Some(1), "{tag}");
+            key(&mut h, egui::Key::Enter);
+            assert_eq!(editing(&h), Some(1), "{tag}: Enter opens the line");
+        } else {
+            let line = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).nth(1).map(|n| points(&h, n.rect()));
+            tap(&mut h, line.expect("a line").center(), PointerButton::Primary);
+            h.run_steps(3);
+            assert!(editing(&h).is_some(), "{tag}: a tap opens the line");
+        }
         let pane = app(&h).swaps_view.pane_rect_for_test().unwrap();
-        assert!(pane.width() <= crate::ui::layout::READABLE_W + 0.5, "{tag}: {pane:?}");
+        if expanded {
+            assert!(pane.width() <= crate::ui::layout::EDITOR_W + 0.5, "{tag}: {pane:?}");
+        }
         let done = points(&h, h.get_by_role_and_label(Role::Button, "Done").rect());
         assert!(pane.expand(0.5).contains_rect(done), "{tag}: Done {done:?} in the pane {pane:?}");
+        let rows: Vec<Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+        assert!(!rows.is_empty(), "{tag}: option rows");
+        for r in rows {
+            assert!((r.right() - done.right()).abs() <= 1.0, "{tag}: the header ends at {} and an option row at {}", done.right(), r.right());
+        }
         let out = overflows(&h, &format!("{tag} editor"));
         assert!(out.is_empty(), "{}", out.join("\n"));
         let row = tab_to(&mut h, |l| l.starts_with("Edit "));
@@ -1733,16 +1789,21 @@ fn large_desktops_swaps_fit_and_keys_work() {
     }
 }
 
-/// The bank's tags | grid | inspector on the same desktops: nothing overflows, the grid
-/// stops before the inspector, and Tab reaches the inspector's rows with a focus ring.
+/// The bank's tags | grid | inspector on the same desktops and interface sizes, in both
+/// fonts: nothing overflows and, at Expanded, the grid stops before the inspector and
+/// Tab reaches the inspector's rows with a focus ring.
 #[test]
 fn large_desktops_bank_fits_and_keys_work() {
-    for (phys, pct) in LARGE_DESKTOPS {
-        let tag = format!("large-bank-{}-{pct}", phys.0);
-        let mut h = desktop_at(&tag, phys, pct);
+    for (phys, pct, choice) in large_desktop_cases() {
+        let tag = format!("large-bank-{}-{pct}-{choice:?}", phys.0);
+        let mut h = desktop_in(&tag, phys, pct, choice);
         bank_tests::to_bank(&mut h);
         let out = overflows(&h, &tag);
         assert!(out.is_empty(), "{}", out.join("\n"));
+        if app(&h).room_for_test().size.class != SizeClass::Expanded {
+            // 1920 at 200 % is a Medium 960: no inspector (the Medium sweeps cover it).
+            continue;
+        }
         let last = app(&h).bank.cell_rect_for_test(crate::bank_state::GRID_COLS - 1, 0);
         assert!(last.right() <= inspector_left(&h), "{tag}: grid then inspector");
         inspector_search(&mut h, "ranarr");
@@ -1755,8 +1816,8 @@ fn large_desktops_bank_fits_and_keys_work() {
 }
 
 /// Review PNGs for the desktop follow-ups (`.superpowers/sdd/2026-12-16-followups/`,
-/// git-ignored): the phone (412x915 at x2.625) and 1920x1080 and 2560x1440 at 100 % and
-/// 125 %, Swaps with a line open and the bank, in each font ("-rs" RuneScape, needs
+/// git-ignored): the phone (412x915 at x2.625) and 1920x1080 and 2560x1440 at each
+/// interface size, Swaps with a line open and the bank, in each font ("-rs" RuneScape, needs
 /// `BANKSTANDER_FONTS` as the other screenshots do; "-noto" Noto Sans).
 /// `OSRS_SHOT_SUFFIX` is added to each name (e.g. "-before").
 #[test]
@@ -1773,8 +1834,7 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
     use super::layout_tests::{screen_tab, shot_at};
     let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
-    let runs: [((f32, f32), Option<u16>); 5] =
-        [(PHONE, None), ((1920.0, 1080.0), Some(100)), ((1920.0, 1080.0), Some(125)), ((2560.0, 1440.0), Some(100)), ((2560.0, 1440.0), Some(125))];
+    let runs = std::iter::once((PHONE, None)).chain(LARGE_DESKTOPS.map(|(size, pct)| (size, Some(pct))));
     for (size, pct) in runs {
         let name = match pct {
             None => format!("{}x{}", size.0, size.1),
