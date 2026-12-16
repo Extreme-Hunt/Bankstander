@@ -43,7 +43,7 @@ impl BankView {
                         items.paint(ui.ctx(), p, r, t.icon);
                     }
                 });
-                if let Some(k) = widgets::choose_option(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
+                if let Some(k) = widgets::choose_option_on_release(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
                     match tag_menu(t)[k].0 {
                         TagAction::Rename => {
                             open = Some(i);
@@ -185,7 +185,7 @@ impl BankView {
                         items.paint(ui.ctx(), p, cell, it.id);
                     }
                 });
-                if let Some(k) = widgets::choose_option(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
+                if let Some(k) = widgets::choose_option_on_release(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
                     match item_menu(&label)[k].0 {
                         ItemAction::Swaps => self.open_swaps(idx, it.id),
                         ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),

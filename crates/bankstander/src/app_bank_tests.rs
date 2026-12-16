@@ -689,16 +689,33 @@ fn hold_250_then_move_drags_bank_item() {
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
 }
 
-/// Held still for 0.5 s, a touch opens the item's menu; moving after that drags nothing.
+/// Held for 0.8 s (past the menu's 0.5 s and egui's own long touch), then moved: the
+/// item is dragged to the empty cell, and no menu opens.
 #[test]
-fn hold_500_still_opens_menu_and_drags_nothing() {
-    let mut h = scrolling_bank("bank-hold-menu");
-    let before = tags(&h);
+fn long_hold_then_move_drags_an_item() {
+    let mut h = scrolling_bank("bank-long-hold-drag");
     let target = bank(&h).state().unwrap().first_free_cell();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
-    finger_drag(&mut h, from, to, 6);
+    finger_drag(&mut h, from, to, 8);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.id, it.col, it.row), (MAGIC_SECATEURS, target.0, target.1));
+    assert!(h.query_by_label("Choose Option").is_none(), "a hold that moves is a drag");
+}
+
+/// Held still for 0.6 s and let go: the item's menu opens; nothing moves.
+#[test]
+fn still_hold_on_an_item_opens_its_menu_on_release() {
+    let mut h = scrolling_bank("bank-hold-menu");
+    let before = tags(&h);
+    let from = bank(&h).cell_center_for_test(0, 2);
+    finger(&h, TouchPhase::Start, from);
+    h.run_steps(6);
+    assert!(h.query_by_label("Choose Option").is_none(), "not while held");
+    finger(&h, TouchPhase::End, from);
+    h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_some(), "menu open");
+    assert!(h.query_by_label("Remove Magic secateurs").is_some());
     assert_eq!(tags(&h), before, "nothing moved");
     assert!(dirty(&h).is_empty());
 }
@@ -831,6 +848,20 @@ fn duplicate_menu_adds_copy() {
     h.get_by_label("Remove Magic secateurs").click();
     h.run_steps(2);
     assert_eq!(tags(&h)[0].items, before);
+}
+
+/// On the phone, a tag held for 0.8 s and then moved is dragged: the strip reorders and
+/// no menu opens.
+#[test]
+fn long_hold_then_move_reorders_tags() {
+    let mut h = bank_harness("bank-tag-long-hold", vec2(420.0, 900.0));
+    to_bank(&mut h);
+    let (from, to) = (tag_centre(&h, "farming"), tag_centre(&h, "fishing"));
+    finger_drag(&mut h, from, to, 8);
+    let names: Vec<String> = tags(&h).iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names[..3], ["bird house", "fishing", "farming "]);
+    assert!(h.query_by_label("Choose Option").is_none(), "a hold that moves is a drag");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
 }
 
 #[test]

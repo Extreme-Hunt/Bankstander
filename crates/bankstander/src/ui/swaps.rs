@@ -1351,9 +1351,11 @@ impl LineEditor {
         edit
     }
 
-    /// Runs the line's Choose Option menu on `resp`.
-    fn menu(&mut self, resp: &egui::Response, l: &SwapLine, i: usize) -> Option<Edit> {
-        let picked = widgets::choose_option(resp, || line_menu(l).into_iter().map(|(_, e)| e).collect())?;
+    /// Runs the line's Choose Option menu on `resp`; `on_release` for a chip, which is
+    /// dragged (see [`widgets::choose_option_on_release`]).
+    fn menu(&mut self, resp: &egui::Response, l: &SwapLine, i: usize, on_release: bool) -> Option<Edit> {
+        let entries = || line_menu(l).into_iter().map(|(_, e)| e).collect();
+        let picked = if on_release { widgets::choose_option_on_release(resp, entries) } else { widgets::choose_option(resp, entries) }?;
         match line_menu(l).get(picked)?.0 {
             LineAction::Edit => {
                 self.edit(if self.editing == Some(i) { None } else { Some(i) });
@@ -1411,7 +1413,7 @@ impl LineEditor {
                 if visible.is_positive() {
                     chips.insert((i, o), visible);
                 }
-                if let Some(e) = self.menu(&resp, l, i) {
+                if let Some(e) = self.menu(&resp, l, i, true) {
                     edit = Some(e);
                 }
                 let resp = match kind {
@@ -1457,7 +1459,7 @@ impl LineEditor {
         // The text stays as drawn; only its hit area grows to a touch target.
         let hit = Rect::from_center_size(shown.center(), vec2(shown.width(), shown.height().max(widgets::min_touch())));
         let resp = ui.interact(hit, id, Sense::click());
-        let edit = self.menu(&resp, l, i);
+        let edit = self.menu(&resp, l, i, false);
         // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
         if whole > room {
             widgets::item_tooltip(resp, &l.name, "");
@@ -1541,7 +1543,7 @@ impl LineEditor {
         let l = &f.lines[i];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::row_min()), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Edit {}", l.name)));
-        let edit = self.menu(&resp, l, i);
+        let edit = self.menu(&resp, l, i, false);
         if !ui.is_rect_visible(rect) {
             return (resp, edit);
         }

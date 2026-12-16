@@ -341,11 +341,11 @@ fn long_press_on_chip_opens_menu_and_does_not_drag() {
     h.event(Event::PointerMoved(pos));
     h.event(button(true));
     h.run_steps(6); // 0.6 s held still: past our long-press, short of egui's 0.8 s click limit
-    assert!(h.query_by_label("Choose Option").is_some(), "held still: menu open");
+    assert!(h.query_by_label("Choose Option").is_none(), "a chip is dragged: no menu while held");
     h.event(touch(TouchPhase::End));
     h.event(button(false));
     h.run_steps(2);
-    assert!(h.query_by_label("Choose Option").is_some(), "releasing keeps it open");
+    assert!(h.query_by_label("Choose Option").is_some(), "the still hold's release opens it");
     assert!(dirty(&h).is_empty(), "no drag, no toggle");
 }
 

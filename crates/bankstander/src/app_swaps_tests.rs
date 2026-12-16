@@ -807,6 +807,17 @@ fn hold_then_drag_chip_reorders() {
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
 }
 
+/// Held for 0.8 s (past the menu's 0.5 s), then moved: the chip is still dragged, and
+/// no menu opens.
+#[test]
+fn long_hold_then_drag_chip_reorders() {
+    let mut h = scrolling_swaps("swaps-chip-long-hold-drag");
+    let chips = line_rects(&h, BANKER).1;
+    finger_drag(&mut h, chips[2].center(), chips[0].center(), 8);
+    assert_eq!(swaps(&h).lines[BANKER].options, ["Collect", "Bank", "Talk-to"]);
+    assert!(h.query_by_label("Choose Option").is_none(), "a hold that moves is a drag");
+}
+
 /// In edit mode, a swipe that starts on a row's drag handle scrolls; nothing reorders.
 /// (The phone's page of the 7-option Battlestaff line, low enough to scroll.)
 #[test]

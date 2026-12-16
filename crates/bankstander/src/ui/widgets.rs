@@ -1592,8 +1592,10 @@ pub fn escape_cancels_drag(ctx: &egui::Context, dragging: bool) -> bool {
 /// With a mouse it is egui's own drag. On a touch screen a press must be held still for
 /// [`theme::DRAG_HOLD`] first: then it is `Armed` (taking the drag from the scroll area)
 /// and the first move beyond the touch slop starts the drag. A move before that leaves
-/// the touch to the scroll area, and the [`choose_option`] menu opening (a still hold of
-/// [`theme::LONG_PRESS`]) disarms it. Call it after the widget's [`choose_option`].
+/// the touch to the scroll area. Armed, it stays armed until the release: a
+/// [`choose_option_on_release`] menu opens only then, if it never moved. (A
+/// [`choose_option`] menu opening while held, at [`theme::LONG_PRESS`], disarms it.)
+/// Call it after the widget's menu.
 pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
     let ctx = ui.ctx();
     if !touch_screen(ctx) {
@@ -1621,11 +1623,17 @@ pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
     });
     // A new press starts over (state from an earlier one may linger).
     let hold = if pressed { None } else { ctx.data(|d| d.get_temp::<Hold>(key)) };
-    if resp.drag_stopped() {
+    // egui's own long touch (a still hold of 0.8 s) lets go of an armed press: take it
+    // back, so a long hold still drags when it moves.
+    let retaken = hold == Some(Hold::Armed) && primary && resp.long_touched();
+    if retaken {
+        ctx.set_dragged_id(resp.id);
+    }
+    if resp.drag_stopped() && !retaken {
         ctx.data_mut(|d| d.remove::<Hold>(key));
         return if hold == Some(Hold::Dragging) { DragGesture::Released } else { DragGesture::None };
     }
-    if !resp.is_pointer_button_down_on() {
+    if !resp.is_pointer_button_down_on() && !retaken {
         ctx.data_mut(|d| d.remove::<Hold>(key));
         return DragGesture::None;
     }
@@ -1692,31 +1700,101 @@ pub fn tapped(resp: &Response) -> bool {
 /// the frame it is clicked. "Cancel" is appended; it, a click on `resp` and a click
 /// anywhere else close the menu. `entries` is only called while the menu is open.
 pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, false, entries)
+    menu(resp, MenuOpen::WhileHeld, entries)
+}
+
+/// [`choose_option`] for something [`drag_gesture`] drags. A secondary click opens it
+/// at once, as there. On touch it never opens while the finger is down: it opens on
+/// the release, at the press, if the press stayed within the touch slop and lasted
+/// [`theme::LONG_PRESS`] (that release is not a tap). So a hold that moves drags.
+pub fn choose_option_on_release(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, MenuOpen::OnRelease, entries)
 }
 
 /// [`choose_option`] for a "⋯" button, which has no other action: a tap opens (and
 /// closes) the menu too.
 pub fn more_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, true, entries)
+    menu(resp, MenuOpen::Tap, entries)
 }
 
-/// The Choose Option menu of `resp`; with `tap_opens` a click toggles it as well.
-fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+/// How a touch opens a [`menu`] (a secondary click always does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuOpen {
+    /// A still hold of [`theme::LONG_PRESS`], while the finger is down.
+    WhileHeld,
+    /// The release of such a hold (see [`choose_option_on_release`]).
+    OnRelease,
+    /// A tap toggles it, and a hold opens it while held.
+    Tap,
+}
+
+/// A touch press on something whose menu opens on release, kept while the finger is
+/// down: where and when it began, and whether it has left the touch slop.
+#[derive(Debug, Clone, Copy)]
+struct ReleaseHold {
+    origin: Pos2,
+    start: f64,
+    moved: bool,
+}
+
+fn release_hold_id(resp: &Response) -> Id {
+    resp.id.with("release-hold")
+}
+
+/// Under [`MenuOpen::OnRelease`]: follows a touch press on `resp`, and on its release
+/// returns where to open the menu if the press was a still hold of [`theme::LONG_PRESS`].
+fn released_still(resp: &Response) -> Option<Pos2> {
+    let ctx = &resp.ctx;
+    let key = release_hold_id(resp);
+    let slop = ctx.options(|o| o.input_options.max_click_dist);
+    let (pressed, released, down, touch, now, origin, latest, start) = ctx.input(|i| {
+        let p = &i.pointer;
+        (p.any_pressed(), p.any_released(), p.any_down(), i.any_touches(), i.time, p.press_origin(), p.latest_pos(), p.press_start_time())
+    });
+    // A new press starts over (state from an earlier one may linger).
+    let mut hold = if pressed { None } else { ctx.data(|d| d.get_temp::<ReleaseHold>(key)) };
+    // egui's own long touch (0.8 s) lets go of `resp`; the press is followed from its start.
+    if hold.is_none() && touch && resp.is_pointer_button_down_on() {
+        hold = origin.map(|origin| ReleaseHold { origin, start: start.unwrap_or(now), moved: false });
+    }
+    let mut hold = hold?;
+    if down {
+        if latest.is_some_and(|p| p.distance(hold.origin) > slop) {
+            hold.moved = true;
+        }
+        ctx.data_mut(|d| d.insert_temp(key, hold));
+        return None;
+    }
+    ctx.data_mut(|d| d.remove::<ReleaseHold>(key));
+    (released && !hold.moved && now - hold.start >= theme::LONG_PRESS).then_some(hold.origin)
+}
+
+/// The Choose Option menu of `resp`, opened by a touch as `open` says.
+fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
     let ctx = &resp.ctx;
     let popup = Popup::default_response_id(resp);
     let hold = hold_id(resp);
+    let tap_opens = open == MenuOpen::Tap;
     let (down, pressed, released) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_pressed(), i.pointer.any_released()));
     // A new press starts over, in case no frame ran between the hold's release and it.
     let holding = !pressed && ctx.data(|d| d.get_temp::<bool>(hold)).unwrap_or(false);
+    let on_release = if open == MenuOpen::OnRelease { released_still(resp) } else { None };
     let mut open_at = None;
     let mut started = false;
     let mut cmd = None;
-    if !holding && held_still(resp) {
+    if let Some(at) = on_release.filter(|_| !holding) {
+        // The release of a still hold: its menu, at the press, and no tap.
+        ctx.data_mut(|d| d.insert_temp(hold, true));
+        started = true;
+        open_at = Some(at);
+        cmd = Some(SetOpenCommand::Bool(true));
+    } else if open != MenuOpen::OnRelease && !holding && held_still(resp) {
         ctx.data_mut(|d| d.insert_temp(hold, true));
         started = true;
         open_at = ctx.input(|i| i.pointer.press_origin());
         cmd = Some(SetOpenCommand::Bool(true));
+    } else if open == MenuOpen::OnRelease && resp.long_touched() {
+        // egui's own long touch, while the finger is down: the release decides.
     } else if resp.secondary_clicked() {
         // Also egui's own long-touch, which comes later than ours: keep the spot.
         if !holding {
@@ -1737,8 +1815,8 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
         ctx.data_mut(|d| d.insert_temp(menu_pos_id(popup), at));
     }
     // The release of the hold must not close the menu it opened.
-    let close = if holding && released { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClick };
-    if holding && released {
+    let close = if (holding || started) && released { PopupCloseBehavior::IgnoreClicks } else { PopupCloseBehavior::CloseOnClick };
+    if (holding || started) && released {
         ctx.request_repaint(); // so the next pass clears the flag
     } else if !(holding || started) || !down {
         ctx.data_mut(|d| d.remove::<bool>(hold));
@@ -1813,7 +1891,8 @@ pub fn muted(ui: &mut Ui, text: impl Into<String>) {
 
 /// A tooltip for `resp`: a dark box with a gold title and the body below. Shown on
 /// hover with a mouse, and on press-and-hold on touch unless the hold opened a
-/// menu (call [`choose_option`] for `resp` first). On touch `resp` must sense clicks.
+/// menu (call [`choose_option`] for `resp` first), until the finger lets go or
+/// moves off. On touch `resp` must sense clicks.
 pub fn tooltip(resp: Response, title: &str, body: &str) -> Response {
     any_tooltip(resp, title, label_style(), body)
 }
@@ -1865,7 +1944,13 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
         ctx.data_mut(|d| d.insert_temp(key, true));
     }
     if ctx.data(|d| d.get_temp::<bool>(key)).unwrap_or(false) {
-        if ctx.input(|i| i.pointer.any_down()) {
+        // Until the finger lets go, or moves off (a held draggable then drags).
+        let slop = ctx.options(|o| o.input_options.max_click_dist);
+        let still = ctx.input(|i| match (i.pointer.press_origin(), i.pointer.latest_pos()) {
+            (Some(a), Some(b)) => a.distance(b) <= slop,
+            _ => true,
+        });
+        if ctx.input(|i| i.pointer.any_down()) && still {
             show(egui::Tooltip::for_widget(&resp));
         } else {
             ctx.data_mut(|d| d.remove::<bool>(key));
@@ -2116,16 +2201,76 @@ mod tests {
         h.run(vec![], 0.1, &mut f);
     }
 
-    /// A draggable square on a touch phone; records its id and each frame's gesture.
+    /// A menu as a draggable runs it: [`choose_option_on_release`] or [`choose_option`].
+    type MenuFn = fn(&Response, fn() -> Vec<MenuEntry>) -> Option<usize>;
+
+    fn on_release(r: &Response, e: fn() -> Vec<MenuEntry>) -> Option<usize> {
+        choose_option_on_release(r, e)
+    }
+
+    fn while_held(r: &Response, e: fn() -> Vec<MenuEntry>) -> Option<usize> {
+        choose_option(r, e)
+    }
+
+    /// What the draggable square saw on one pass.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct DragSeen {
+        gesture: DragGesture,
+        tapped: bool,
+        picked: Option<usize>,
+        /// Its menu was open after the pass.
+        open: bool,
+    }
+
+    /// A draggable square on a touch phone, with its menu run by `menu`; records its id
+    /// and what each frame saw.
+    fn menu_drag_frame<'a>(menu: MenuFn, id: &'a mut egui::Id, seen: &'a mut Vec<DragSeen>) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            ui.ctx().set_os(egui::os::OperatingSystem::Android);
+            ui.add_space(40.0);
+            let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+            *id = r.id;
+            let picked = menu(&r, entries);
+            let gesture = drag_gesture(ui, &r);
+            let tapped = tapped(&r);
+            seen.push(DragSeen { gesture, tapped, picked, open: menu_open(&r) });
+        }
+    }
+
+    /// A draggable square on a touch phone whose menu opens on release; records its id
+    /// and each frame's gesture.
     fn drag_frame<'a>(id: &'a mut egui::Id, seen: &'a mut Vec<DragGesture>) -> impl FnMut(&mut Ui) + 'a {
         move |ui: &mut Ui| {
             ui.ctx().set_os(egui::os::OperatingSystem::Android);
             ui.add_space(40.0);
             let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
             *id = r.id;
-            choose_option(&r, entries);
+            choose_option_on_release(&r, entries);
             seen.push(drag_gesture(ui, &r));
         }
+    }
+
+    /// Touches the square, holds it still for `hold` s (frames of 0.05 s), then moves
+    /// it down by each of `moves` (a frame each) and lets go where it is; returns what
+    /// was seen from the touch on.
+    fn touch_sequence(menu: MenuFn, hold: f64, moves: &[f32]) -> Vec<DragSeen> {
+        let mut h = Harness::new();
+        let (mut id, mut seen) = (egui::Id::NULL, Vec::new());
+        h.run(vec![], 0.1, menu_drag_frame(menu, &mut id, &mut seen));
+        let pos = h.rect(id).center();
+        seen.clear();
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), button_at(pos, true)], 0.05, menu_drag_frame(menu, &mut id, &mut seen));
+        for _ in 0..(hold / 0.05).round() as usize {
+            h.run(vec![], 0.05, menu_drag_frame(menu, &mut id, &mut seen));
+        }
+        let mut end = pos;
+        for &dy in moves {
+            end = pos + vec2(0.0, dy);
+            h.run(vec![touch_at(end, TouchPhase::Move), Event::PointerMoved(end)], 0.05, menu_drag_frame(menu, &mut id, &mut seen));
+        }
+        h.run(vec![touch_at(end, TouchPhase::End), button_at(end, false), Event::PointerGone], 0.05, menu_drag_frame(menu, &mut id, &mut seen));
+        h.run(vec![], 0.1, menu_drag_frame(menu, &mut id, &mut seen));
+        seen
     }
 
     /// Touches the square, holds it still for `hold` s (frames of 0.05 s), then moves
@@ -2210,10 +2355,128 @@ mod tests {
         assert!(seen.iter().all(|g| *g == DragGesture::None), "{seen:?}");
     }
 
+    /// A draggable whose menu opens while held: the menu at 0.5 s disarms the hold.
     #[test]
-    fn touch_held_500_ms_opens_no_drag() {
+    fn while_held_menu_disarms_at_500_ms() {
+        let seen = touch_sequence(while_held, 0.6, &[15.0, 30.0]);
+        assert!(seen.iter().all(|s| s.gesture != DragGesture::Started), "{seen:?}");
+        assert!(seen.iter().any(|s| s.open), "the menu opened while held: {seen:?}");
+    }
+
+    /// Held still for 0.6 s and let go: the menu opens on the release, not before; the
+    /// release is no tap and picks nothing.
+    #[test]
+    fn release_menu_opens_on_a_still_release_after_500_ms() {
+        let seen = touch_sequence(on_release, 0.6, &[]);
+        let (held, after) = seen.split_at(seen.len() - 2);
+        assert!(held.iter().all(|s| !s.open), "not open while held: {seen:?}");
+        assert!(after.iter().all(|s| s.open), "open after the release: {seen:?}");
+        assert!(seen.iter().all(|s| !s.tapped && s.picked.is_none()), "{seen:?}");
+        assert_eq!(held.last().map(|s| s.gesture), Some(DragGesture::Armed), "still armed at the release: {seen:?}");
+    }
+
+    /// Held for 0.6 s, then moved: it drags, and the menu never opens.
+    #[test]
+    fn release_menu_hold_then_move_drags() {
+        use DragGesture::*;
         let seen = touch_drag_gestures(0.6);
-        assert!(!seen.contains(&DragGesture::Started), "{seen:?}");
+        assert!(seen.ends_with(&[Started, Dragging, Released]), "{seen:?}");
+        let seen = touch_sequence(on_release, 0.6, &[15.0, 30.0]);
+        assert!(seen.iter().all(|s| !s.open && !s.tapped), "{seen:?}");
+        assert_eq!(seen.iter().filter(|s| s.gesture == Started).count(), 1, "{seen:?}");
+    }
+
+    /// Past egui's own long-touch time (0.8 s) a held, armed square still drags.
+    #[test]
+    fn release_menu_hold_past_egui_long_touch_then_move_drags() {
+        let seen = touch_sequence(on_release, 1.0, &[15.0, 30.0]);
+        assert!(seen.iter().all(|s| !s.open), "{seen:?}");
+        let g: Vec<_> = seen.iter().map(|s| s.gesture).collect();
+        assert!(g.contains(&DragGesture::Started) && g.contains(&DragGesture::Released), "{g:?}");
+        // And let go still after 1 s: the menu.
+        let seen = touch_sequence(on_release, 1.0, &[]);
+        assert!(seen.last().unwrap().open, "{seen:?}");
+    }
+
+    /// Let go after 0.3 s: a tap, and no menu.
+    #[test]
+    fn release_menu_short_hold_is_a_tap() {
+        let seen = touch_sequence(on_release, 0.3, &[]);
+        assert_eq!(seen.iter().filter(|s| s.tapped).count(), 1, "{seen:?}");
+        assert!(seen.iter().all(|s| !s.open), "{seen:?}");
+    }
+
+    /// The touch slop is egui's click distance.
+    fn slop() -> f32 {
+        egui::InputOptions::default().max_click_dist
+    }
+
+    #[test]
+    fn drift_within_slop_still_opens_the_menu_on_release() {
+        let half = slop() / 2.0;
+        // Drifts half the slop over the 0.6 s hold.
+        let seen = touch_sequence(on_release, 0.3, &[half / 2.0, half, half, half, half, half]);
+        assert!(seen[..seen.len() - 2].iter().all(|s| !s.open), "not while held: {seen:?}");
+        assert!(seen.last().unwrap().open, "a drift within the slop: {seen:?}");
+        assert!(seen.iter().all(|s| s.gesture != DragGesture::Started && !s.tapped), "{seen:?}");
+        // Past the slop once armed: a drag.
+        let seen = touch_sequence(on_release, 0.3, &[slop() + 2.0, slop() + 10.0]);
+        assert!(seen.iter().any(|s| s.gesture == DragGesture::Started), "{seen:?}");
+        assert!(seen.iter().all(|s| !s.open), "{seen:?}");
+        // Past the slop before arming: neither (the scroll area's).
+        let seen = touch_sequence(on_release, 0.1, &[slop() + 2.0, slop() + 10.0]);
+        assert!(seen.iter().all(|s| s.gesture == DragGesture::None && !s.open && !s.tapped), "{seen:?}");
+    }
+
+    /// A draggable's tooltip shows while it is held still, and goes once the hold drags.
+    #[test]
+    fn a_held_tooltip_goes_when_the_hold_drags() {
+        let mut h = Harness::new();
+        let id = Cell::new(egui::Id::NULL);
+        let frame = |ui: &mut Ui| {
+            ui.ctx().set_os(egui::os::OperatingSystem::Android);
+            ui.add_space(40.0);
+            let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+            id.set(r.id);
+            choose_option_on_release(&r, entries);
+            let r = tooltip(r, "Left-click", "A left-click picks this option.");
+            drag_gesture(ui, &r);
+        };
+        let shown = |h: &Harness| h.shapes.iter().any(|cs| matches!(&cs.shape, Shape::Text(t) if t.galley.text() == "Left-click"));
+        h.run(vec![], 0.1, frame);
+        let pos = h.rect(id.get()).center();
+        h.run(vec![touch_at(pos, TouchPhase::Start), Event::PointerMoved(pos), button_at(pos, true)], 0.05, frame);
+        for _ in 0..12 {
+            h.run(vec![], 0.05, frame);
+        }
+        assert!(shown(&h), "shown while held still");
+        for dy in [15.0, 30.0] {
+            let p = pos + vec2(0.0, dy);
+            h.run(vec![touch_at(p, TouchPhase::Move), Event::PointerMoved(p)], 0.05, frame);
+        }
+        assert!(!shown(&h), "gone while it drags");
+    }
+
+    #[test]
+    fn release_menu_secondary_click_opens_at_once() {
+        // A mouse on the desktop.
+        let mut h = Harness::new();
+        let (id, seen) = (Cell::new(egui::Id::NULL), RefCell::new(Vec::new()));
+        let frame = |ui: &mut Ui| {
+            ui.add_space(40.0);
+            let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), drag_sense(ui, Sense::click_and_drag()));
+            id.set(r.id);
+            let picked = choose_option_on_release(&r, entries);
+            let gesture = drag_gesture(ui, &r);
+            seen.borrow_mut().push(DragSeen { gesture, tapped: tapped(&r), picked, open: menu_open(&r) });
+        };
+        h.run(vec![], 0.1, frame);
+        let pos = h.rect(id.get()).center();
+        seen.borrow_mut().clear();
+        h.click(pos, PointerButton::Secondary, frame);
+        let seen = seen.into_inner();
+        assert!(seen.last().unwrap().open, "open on the click's pass: {seen:?}");
+        assert!(seen.iter().all(|s| !s.tapped), "{seen:?}");
     }
 
     #[test]
