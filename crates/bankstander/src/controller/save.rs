@@ -57,7 +57,7 @@ impl Controller {
             let (mut merged, mut conflicts) = (Vec::new(), Vec::new());
             for kind in edited {
                 if quiet {
-                    conflicts.push(Conflict { kind, clashes: None, gone: false });
+                    conflicts.push(Conflict { kind, clashes: None, gone: false, versions: None });
                     continue;
                 }
                 // A merge with clashes is only tried here: the session takes it once

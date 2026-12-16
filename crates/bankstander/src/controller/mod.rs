@@ -168,12 +168,15 @@ struct Resolve {
 
 /// A file the game changed that has unsaved edits, before a save: what the user and the
 /// game both changed (see `Session::merge_with_disk`), or `None` when the game's version
-/// can't be merged with (it doesn't read, say, or is `gone`: deleted).
+/// can't be merged with (it doesn't read, say, or is `gone`: deleted). `versions`: the
+/// game's file is now in another version than the one read (mine, the game's): it is
+/// never merged with or written over.
 #[derive(Debug, Clone)]
 struct Conflict {
     kind: FileKind,
     clashes: Option<Vec<String>>,
     gone: bool,
+    versions: Option<(String, String)>,
 }
 
 impl Conflict {
@@ -185,8 +188,10 @@ impl Conflict {
         match trial.merge_from_disk(fs, l, kind) {
             Some(m) if m.clean() || asked == Some(m.clashes.as_slice()) => Ok(trial),
             m => {
-                let gone = session::file_path(l, &s.source, kind).is_some_and(|p| matches!(fs.info(&p), Ok(None)));
-                Err(Conflict { kind, clashes: m.map(|m| m.clashes), gone })
+                let path = session::file_path(l, &s.source, kind);
+                let gone = path.as_ref().is_some_and(|p| matches!(fs.info(p), Ok(None)));
+                let versions = path.and_then(|p| fs.read(&p).ok()).and_then(|disk| s.version_clash(kind, &disk));
+                Err(Conflict { kind, clashes: m.map(|m| m.clashes), gone, versions })
             }
         }
     }

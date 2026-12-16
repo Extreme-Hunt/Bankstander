@@ -136,6 +136,27 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     assert!(asked(&h));
 }
 
+/// The game's file is now in another version than the one edited: Save asks, offers only
+/// the game's version, and never writes the edits over it.
+#[test]
+fn another_version_on_disk_is_never_merged_or_written_over() {
+    let (mut h, fs, l) = opened_v2("versions-clash");
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    assert!(try_edit(&mut h));
+    let path = game_path(&l, &main_account(), FileKind::EntrySwaps);
+    fs.put(&path, b"3\nAltar,Pray-at\n");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_now(&mut a.ws);
+    wait_idle(&mut h);
+    assert!(h.query_by_label("The game's file is version 3 now; yours is version 2.").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_none(), "only the game's");
+    press_button(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&path).unwrap(), b"3\nAltar,Pray-at\n".to_vec());
+    assert!(session(&h).dirty().is_empty(), "the edits went");
+}
+
 /// The scratch folder's entryswaps.dat in version 2, opened as the app opens it, at
 /// `size`.
 fn scratch_v2(tag: &str, size: egui::Vec2) -> AppHarness {
