@@ -319,8 +319,9 @@ pub(crate) enum Found {
     /// Restore applies the files `apply` (never empty). Those the game changed since are
     /// in `merged` with what both changed (the clashes; none: a clean merge) when the
     /// draft holds their opened-from bytes; `changed`: another of them no longer matches
-    /// the draft's hash, and goes back whole over the newer file (a format 1 draft). The
-    /// files in `skip` are not applied, and why.
+    /// the draft's hash, and goes back whole over the newer file (a draft without usable
+    /// opened-from bytes: format 1, or damaged). The files in `skip` are not applied, and
+    /// why.
     Ready { changed: bool, apply: Vec<FileKind>, skip: Vec<(FileKind, Skip)>, merged: Vec<(FileKind, Vec<String>)> },
     /// None of the drafted files can be applied, and why.
     Nothing(Vec<(FileKind, Skip)>),
@@ -364,6 +365,9 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
     }
     let (mut changed, mut merged) = (false, Vec::new());
     for f in draft.files.iter().filter(|f| apply.contains(&f.kind) && now.original(f.kind).map(hash) != f.base) {
+        if f.opened.as_deref().is_some_and(|o| Some(hash(o)) != f.base) {
+            log::warn!("draft: {}'s opened-from bytes don't match its hash; restored whole", f.kind.file_name());
+        }
         match merge_base(f, now).and_then(|opened| now.clone().merge_draft(f.kind, opened, &f.bytes)) {
             Some(m) => merged.push((f.kind, m.clashes)),
             None => changed = true,
@@ -695,6 +699,33 @@ impl Keeper {
             st.written.push(source.clone());
         }
         st.last = Some(revision);
+    }
+
+    /// "Use the game's": `stored` without its edits to `drop`, written in place of it under
+    /// its source's name (an old single file is moved there), so a crash doesn't ask about
+    /// them again. With nothing left it is removed. If the write fails, the draft stays as
+    /// it was (logged): edits are kept rather than lost.
+    pub(crate) fn drop_files(&self, stored: &Stored, drop: &[FileKind]) -> Stored {
+        let mut draft = stored.draft.clone();
+        draft.files.retain(|f| !drop.contains(&f.kind));
+        if draft.files.is_empty() {
+            self.remove(stored);
+            return Stored { draft, legacy: false };
+        }
+        let _w = self.writing();
+        let path = self.path(&draft.source);
+        match draft.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&path, &b)) {
+            Ok(()) => {
+                if stored.legacy {
+                    self.legacy_paths().for_each(|p| Self::delete_file(&p));
+                }
+                Stored { draft, legacy: false }
+            }
+            Err(e) => {
+                log::warn!("draft not rewritten without the dropped edits: {e}");
+                Stored { draft: stored.draft.clone(), legacy: stored.legacy }
+            }
+        }
     }
 
     /// "Discard draft": deletes `stored`'s file, whoever wrote it.
@@ -1162,6 +1193,20 @@ pub(crate) mod tests {
         std::fs::remove_dir(&file).unwrap();
         assert!(k.flush(), "the same revision is written by the next flush");
         assert_eq!(only(&k).source, w.session.source);
+    }
+
+    /// Opened-from bytes that don't match the draft's hash are damaged: not merged against,
+    /// the file goes back whole (the dialog's note), and it is logged by file name only.
+    #[test]
+    fn opened_bytes_not_matching_their_hash_restore_whole() {
+        crate::test_log::init();
+        let w = open();
+        let mut d = sample();
+        let opened = b"1\nNot,What\n".to_vec();
+        d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(b"other")), opened: Some(opened) }];
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
+        let line = "draft: entryswaps.dat's opened-from bytes don't match its hash; restored whole";
+        assert!(crate::test_log::lines().iter().any(|l| l == line), "logged");
     }
 
     /// Restore applies a drafted file only where it was read and understood now, or

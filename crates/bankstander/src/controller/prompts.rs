@@ -385,7 +385,9 @@ pub(crate) enum DraftAnswer {
     /// "Restore", or "Keep my edits" when the game changed what the draft changed too.
     Restore,
     /// "Use the game's": restores all but the files with clashes (`Found::Ready`'s
-    /// `merged`); with nothing else to restore it is "Discard draft".
+    /// `merged`), whose edits leave the draft. Files skipped for now stay drafted, so
+    /// with nothing else to restore nothing opens; with nothing left at all it is
+    /// "Discard draft".
     UseTheirs,
     /// "Discard draft".
     Discard,
@@ -496,17 +498,22 @@ impl Controller {
     /// The start-up question about a draft was answered (`prompts.draft`). Each answer but
     /// Cancel goes on to the next draft; Cancel keeps this draft and the rest.
     pub(crate) fn draft_answered(&mut self, ws: &mut Option<Workspace>, answer: DraftAnswer, out: &mut Outcome) {
-        let Some(ask) = self.prompts.draft.take() else { return };
+        let Some(mut ask) = self.prompts.draft.take() else { return };
         let Found::Ready { apply, merged, .. } = &ask.found else {
             assert!(!matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs), "Restore is offered only when ready");
             return self.draft_dropped(ws, ask, answer);
         };
+        let clashing: Vec<FileKind> = merged.iter().filter(|(_, c)| !c.is_empty()).map(|(k, _)| *k).collect();
         let apply: Vec<FileKind> = match answer {
-            DraftAnswer::UseTheirs => apply.iter().copied().filter(|k| !merged.iter().any(|(m, clashes)| m == k && !clashes.is_empty())).collect(),
+            DraftAnswer::UseTheirs => apply.iter().copied().filter(|k| !clashing.contains(k)).collect(),
             _ => apply.clone(),
         };
+        if answer == DraftAnswer::UseTheirs {
+            *ask.stored = self.drafts.drop_files(&ask.stored, &clashing);
+        }
         match answer {
-            DraftAnswer::UseTheirs if apply.is_empty() => self.draft_dropped(ws, ask, DraftAnswer::Discard),
+            // Only skipped files are left: they stay drafted for a later start.
+            DraftAnswer::UseTheirs if apply.is_empty() => self.next_draft(ws),
             DraftAnswer::Restore | DraftAnswer::UseTheirs => {
                 let mut new = *ask.ws;
                 let bad = drafts::restore(&ask.stored.draft, &mut new.session, &apply);

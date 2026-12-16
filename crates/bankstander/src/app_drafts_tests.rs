@@ -259,6 +259,68 @@ fn draft_restore_keeps_the_games_newer_settings() {
     assert!(draft(&h).is_none(), "the draft is gone");
 }
 
+/// The game renames the first bank tag to "Zz theirs" (a clash with [`rename_first_tag`])
+/// and hides an item.
+fn game_clashes(fs: &MemFs, l: &Layout) {
+    game_changes_prefs(fs, l, |p| {
+        let mut t = osrs_formats::read_tags(p).unwrap();
+        t[0].name = "Zz theirs".into();
+        osrs_formats::write_tags(p, &t).unwrap();
+        p.hidden_ground_items_mut().push("Newer on disk".into());
+    })
+}
+
+/// The draft's edits: [`rename_first_tag`], and a swap line "Zz drafted".
+fn tag_and_swap(w: &mut Workspace) {
+    rename_first_tag(w);
+    crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz drafted,Drop")));
+}
+
+fn has_swap(s: &crate::session::Session, name: &str) -> bool {
+    s.swaps().ok().unwrap().lines.iter().any(|l| l.name == name)
+}
+
+/// "Use the game's" drops only the clashing file's edits. Another file the game changed
+/// too (entryswaps.dat, merged cleanly) is restored; the draft on disk keeps only it.
+#[test]
+fn use_the_games_restores_the_other_files() {
+    let (mut h, _fs, _l, _d) = restart_with("draft-theirs-rest", dirty_main_game, tag_and_swap, |fs, l| {
+        game_clashes(fs, l);
+        let p = game_file(l, FileKind::EntrySwaps);
+        let mut f = osrs_formats::SwapFile::parse(&fs.get(&p).unwrap()).unwrap();
+        f.upsert(osrs_formats::SwapLine::from_csv("Zz the game's,Drop"));
+        fs.put(&p, &f.to_bytes().unwrap());
+    }, None, |_| {});
+    assert!(h.query_by_label(&crate::ui::accounts::draft_merged(FileKind::EntrySwaps)).is_some(), "the swaps merge cleanly");
+    press_label(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert!(has_swap(s, "Zz drafted") && has_swap(s, "Zz the game's"), "the swap file merged");
+    assert_eq!(first_tag(s), "Zz theirs", "the game's tag");
+    assert!(hides(s, "Newer on disk"));
+    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps], "only the swaps unsaved");
+    let kinds: Vec<FileKind> = draft(&h).expect("kept").files.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, vec![FileKind::EntrySwaps], "the dropped edits are gone from the draft too");
+}
+
+/// "Use the game's" with the only other drafted file unreadable now (cut short, say,
+/// while the game writes it): nothing is opened, and the draft keeps that file's edits
+/// for a later start; only the clashing file's are dropped.
+#[test]
+fn use_the_games_keeps_the_skipped_files_drafted() {
+    let (mut h, _fs, _l, _d) = restart_with("draft-theirs-skip", dirty_main_game, tag_and_swap, |fs, l| {
+        game_clashes(fs, l);
+        fs.put(&game_file(l, FileKind::EntrySwaps), b"\xff\xfe not swaps");
+    }, None, |_| {});
+    assert!(h.query_by_label_contains("entryswaps.dat is not restored").is_some(), "the skipped file is named");
+    press_label(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_none(), "nothing to restore now: nothing opened");
+    let d = draft(&h).expect("the draft is kept");
+    assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![FileKind::EntrySwaps], "with only the skipped file's edits");
+    assert!(osrs_formats::SwapFile::parse(&d.files[0].bytes).unwrap().lines.iter().any(|l| l.name == "Zz drafted"));
+}
+
 /// The draft and the game changed the same tag: the question names it, as Keep my edits
 /// does. "Keep my edits" restores the draft's tag with the game's other changes; "Use
 /// the game's" drops the draft's edits to the file.
