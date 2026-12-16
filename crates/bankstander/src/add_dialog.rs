@@ -314,6 +314,8 @@ pub(crate) fn result_row(ui: &mut Ui, sprites: &mut Sprites, r: &AddRow, sense: 
     if hovered {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
+    // Tab reaches the row (in the add dialog, and in the inspector beside the bank).
+    widgets::focus_ring(ui, &resp);
     let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(picker::ICON_INSET);
     if r.id.is_some() {
         let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));

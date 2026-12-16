@@ -700,6 +700,7 @@ impl App {
         // (never kept for a later visit).
         self.swaps_view.focus_search = false;
         self.ground.focus_search = false;
+        self.bank.focus_search = false;
         self.accounts.dialogs(ui.ctx(), &self.ws);
         let out = self.accounts.draft_dialog(ui.ctx(), &mut self.ws);
         self.apply(ui.ctx(), out);
@@ -862,7 +863,7 @@ impl App {
         }
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let closed = match self.screen {
-            Screen::Swaps => self.swaps_view.back(),
+            Screen::Swaps => self.swaps_view.back(&self.room),
             Screen::Bank => self.bank.back(&self.room),
             Screen::Ground => self.ground.back(),
             Screen::Accounts | Screen::Settings => false,

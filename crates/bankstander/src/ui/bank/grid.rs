@@ -109,11 +109,19 @@ impl BankView {
         ui.horizontal(|ui| {
             let font = theme::game_style().resolve(ui.style());
             let whole = tag.name.trim_end();
+            // The count keeps its room beside the name; a name too long for the rest is cut.
+            let count = egui::WidgetText::from(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED));
+            let count = count.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
+            let room = ui.available_width() - count.size().x - ui.spacing().item_spacing.x;
             let name = egui::text::LayoutJob::simple_singleline(whole.to_owned(), font, theme::HEADING);
-            let (name, _) = widgets::one_row(ui, name, ui.available_width());
-            // Read out whole, also when it is cut.
-            ui.add(egui::Label::new(name)).widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, whole));
-            ui.add(egui::Label::new(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED)).wrap_mode(egui::TextWrapMode::Extend));
+            let (name, cut) = widgets::one_row(ui, name, room);
+            let resp = ui.add(egui::Label::new(name).selectable(false).sense(egui::Sense::hover()));
+            // Read out whole, also when it is cut; cut, the whole name is in its tooltip.
+            resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, whole));
+            if cut {
+                widgets::game_tooltip(resp, whole, "");
+            }
+            ui.add(egui::Label::new(count));
         });
         if let Some(o) = self.rename_row(ui) {
             op = Some(o);

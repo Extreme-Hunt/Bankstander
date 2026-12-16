@@ -321,9 +321,10 @@ impl SwapsView {
     }
 
     /// Back (or Escape): closes the innermost mode, as its own Done or Close would: the
-    /// line's editor (the page on the phone), else the "+ New swap" panel. False if
-    /// neither is open.
-    pub fn back(&mut self) -> bool {
+    /// line's editor (the page on the phone), else the "+ New swap" panel; else at
+    /// Expanded, where the selected row shows, it clears the selection (as the bank's
+    /// Back does). False if there was none of them.
+    pub fn back(&mut self, room: &Room) -> bool {
         if self.lines.back() {
             return true;
         }
@@ -331,7 +332,7 @@ impl SwapsView {
             self.new_swap = NewSwap::default();
             return true;
         }
-        false
+        room.size.expanded() && self.selected.take().is_some()
     }
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
@@ -453,6 +454,11 @@ impl SwapsView {
         {
             self.list_pane = None;
             self.pane_rect = None;
+        }
+        // Only the chip list draws chips: a drag of one ends when it goes (else the dragged
+        // option would follow the pointer, its release unseen).
+        if mode != Mode::Chips {
+            self.lines.drop_drag();
         }
         let mut sprites = widgets::RowIcons { db, icons: &mut *icons };
         let edit = match mode {
@@ -684,7 +690,7 @@ impl SwapsView {
     }
 
     /// The keys at Expanded: ↓ and ↑ move the selection through the rows shown (into
-    /// view), Enter opens the selected line, Delete deletes it (with its Undo snack, as
+    /// view), and the open line with it, if one is; Enter opens the selected line, Delete deletes it (with its Undo snack, as
     /// the menu's Delete line). Not while a field or any widget has the keyboard focus,
     /// nor under a dialog or menu (as Ctrl+Z).
     fn keys(&mut self, ui: &egui::Ui, f: &SwapFile, visible: &[usize]) -> Option<Edit> {
@@ -713,6 +719,10 @@ impl SwapsView {
         };
         if let Some(p) = to {
             self.select(f, visible[p]);
+            // An open line goes with the selection: the editor never shows another line.
+            if self.lines.editing().is_some() {
+                self.lines.edit(Some(visible[p]));
+            }
             self.reveal = true;
         }
         if enter {
@@ -780,6 +790,12 @@ impl SwapsView {
     #[cfg(test)]
     pub(crate) fn selected_for_test(&self) -> Option<usize> {
         self.selected
+    }
+
+    /// Is a chip being dragged?
+    #[cfg(test)]
+    pub(crate) fn dragging_for_test(&self) -> bool {
+        self.lines.drag.is_some()
     }
 
     #[cfg(test)]
@@ -1206,7 +1222,15 @@ impl LineEditor {
 
     /// Opens line `line`'s editor (`None`: closes it).
     pub fn edit(&mut self, line: Option<usize>) {
-        self.set_editing(line);
+        if self.editing != line {
+            self.list.reset();
+        }
+        self.editing = line;
+    }
+
+    /// Ends a chip drag, as if let go nowhere.
+    pub fn drop_drag(&mut self) {
+        self.drag = None;
     }
 
     /// Forgets per-line state; call when line numbers may have moved.
@@ -1233,13 +1257,8 @@ impl LineEditor {
         if self.editing.is_none() {
             return false;
         }
-        self.set_editing(None);
+        self.edit(None);
         true
-    }
-
-    /// Is a line in edit mode?
-    pub fn is_editing(&self) -> bool {
-        self.editing.is_some()
     }
 
     /// The hit area of line `i`'s name, which opens the line's menu.
@@ -1254,13 +1273,6 @@ impl LineEditor {
             Head::Pane => self.base.with(("pane-name", i)),
             _ => self.name_id(i),
         }
-    }
-
-    fn set_editing(&mut self, line: Option<usize>) {
-        if self.editing != line {
-            self.list.reset();
-        }
-        self.editing = line;
     }
 
     /// Draws `rows` (line indices of `f`), each followed by a separator. A line out of
@@ -1283,7 +1295,7 @@ impl LineEditor {
             }
         }
         if self.editing.is_some_and(|i| !rows.contains(&i)) {
-            self.set_editing(None);
+            self.edit(None);
         }
         let mut chips = HashMap::new();
         let mut edit = None;
@@ -1321,7 +1333,7 @@ impl LineEditor {
         let picked = widgets::choose_option(resp, || line_menu(l).into_iter().map(|(_, e)| e).collect())?;
         match line_menu(l).get(picked)?.0 {
             LineAction::Edit => {
-                self.set_editing(if self.editing == Some(i) { None } else { Some(i) });
+                self.edit(if self.editing == Some(i) { None } else { Some(i) });
                 None
             }
             LineAction::Dash(opt) => Some(Edit::Dash { line: i, opt }),
@@ -1355,7 +1367,7 @@ impl LineEditor {
                 edit = Some(e);
             }
             if widgets::pencil_button(ui, &format!("Edit {}", l.name)).clicked() {
-                self.set_editing(Some(i));
+                self.edit(Some(i));
             }
         });
         let hover = self.drag.filter(|d| d.line == i).and_then(|_| self.drop_target(ui, i));
@@ -1390,7 +1402,7 @@ impl LineEditor {
                         edit = Some(Edit::Move { line: i, from: o, to });
                     }
                 } else if widgets::tapped(&resp) {
-                    self.set_editing(Some(i));
+                    self.edit(Some(i));
                 }
             }
         });
@@ -1454,7 +1466,7 @@ impl LineEditor {
                 edit = Some(Edit::Delete(i));
             }
             if head != Head::Page && widgets::button(ui, "Done").clicked() {
-                self.set_editing(None);
+                self.edit(None);
             }
         });
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
@@ -1477,7 +1489,7 @@ impl LineEditor {
 
     /// Line `i` as one dense row, `row_min` high: the sprite, the name, its options as
     /// text (the left-click in gold ink, the rest muted, cut with "…") and the context at
-    /// the right; `selected` filled with a gold edge. A hold or right-click opens the
+    /// the right; `selected` filled with a gold edge; focused, a focus ring. A hold or right-click opens the
     /// line's menu; the caller takes the tap. Read out as "Edit {name}".
     pub fn dense_row(
         &mut self,
@@ -1500,6 +1512,8 @@ impl LineEditor {
         } else if resp.hovered() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
+        // Over the fill: Tab reaches the row, and the list's keys wait while it has the focus.
+        widgets::focus_ring(ui, &resp);
         let pad = theme::SPACE_S;
         let slot = Rect::from_min_size(egui::pos2(rect.left() + pad, rect.center().y - widgets::ROW_ICON / 2.0), vec2(widgets::ROW_ICON, widgets::ROW_ICON));
         if let Some(s) = sprites {
@@ -1578,7 +1592,7 @@ mod tests {
     #[test]
     fn undo_drops_drags_and_keeps_the_editor_unless_lines_moved() {
         let mut e = LineEditor::default();
-        e.set_editing(Some(3));
+        e.edit(Some(3));
         e.drag = Some(Dragging { line: 3, opt: 1, pos: None });
         e.list.drag = Some(ListDrag { opt: 1, pos: None });
         e.undone(false);

@@ -224,6 +224,9 @@ struct Shown {
     toast: Toast,
     /// The frame time it was first shown at.
     since: Option<f64>,
+    /// Drawn in this run: its Area's state is its own. Before, that state may be an old
+    /// run's (ids start at 1 each run, and egui keeps Areas in app.ron).
+    drawn: bool,
 }
 
 /// The toasts shown over every screen, newest at the bottom.
@@ -246,7 +249,7 @@ impl Toasts {
         if t.is_snack() {
             self.shown.retain(|s| !s.toast.is_snack());
         }
-        self.shown.push(Shown { toast: t, since: None });
+        self.shown.push(Shown { toast: t, since: None, drawn: false });
         if self.shown.len() > MOST {
             // A failure stays until dismissed: the oldest Ok toast goes first.
             let i = self.shown.iter().position(|s| s.toast.kind == ToastKind::Ok).unwrap_or(0);
@@ -292,7 +295,8 @@ impl Toasts {
         // Stacked from the bottom, newest first: a gap above the navigation, action bar or
         // job strip, whichever is highest. Each toast is placed by the heights of the newer
         // ones, as each last measured itself, so one going above moves none below it. A
-        // toast not measured yet (its first frame, drawn unseen) takes no room.
+        // toast not drawn yet takes no room, and is measured afresh (unseen) on its first
+        // frame, whatever an old run left under its id.
         let mut bottom = widgets::bottom_chrome(ctx) - theme::SPACE_S;
         for (i, s) in self.shown.iter().enumerate().rev() {
             let t = &s.toast;
@@ -304,8 +308,9 @@ impl Toasts {
                 ToastKind::Ok => theme::SUCCESS,
                 ToastKind::Failed => theme::DANGER,
             };
-            let measured = ctx.memory(|m| m.area_rect(t.area()));
+            let measured = if s.drawn { ctx.memory(|m| m.area_rect(t.area())) } else { None };
             egui::Area::new(t.area())
+                .sizing_pass(!s.drawn)
                 .order(egui::Order::Foreground)
                 .pivot(Align2::CENTER_BOTTOM)
                 .fixed_pos(pos2(safe.center().x, bottom))
@@ -347,6 +352,9 @@ impl Toasts {
                 bottom -= r.height() + theme::SPACE_S;
             }
         }
+        for s in &mut self.shown {
+            s.drawn = true;
+        }
         let (i, action) = pressed?;
         self.shown.remove(i);
         action
@@ -358,7 +366,8 @@ impl Toasts {
         self.shown.iter().map(|s| s.toast.area()).collect()
     }
 
-    /// The texts of the toasts shown (or waiting under a modal), oldest first.
+    /// The texts of the toasts kept to show, oldest first: those drawn, those not drawn
+    /// yet, and those held while a dialog is open.
     #[cfg(test)]
     pub(crate) fn texts_for_test(&self) -> Vec<String> {
         self.shown.iter().map(|s| s.toast.text.clone()).collect()
@@ -485,6 +494,64 @@ mod tests {
         let newer = rect(b);
         assert!((newer.bottom() - base).abs() < 0.5, "the newest at the bottom: {newer:?}");
         assert!(shown(b), "and shown");
+        let moved = before.top() - rect(a).top();
+        assert!((moved - (newer.height() + theme::SPACE_S)).abs() < 0.5, "moved up by its height and the gap: {moved} vs {}", newer.height());
+    }
+
+    /// Toast ids start again at 1 each run, and egui keeps each Area's state across runs
+    /// (in app.ron): a toast whose id an old run's toast had is measured afresh, unseen on
+    /// its first frame, and the older toasts are never placed by the old run's height.
+    #[test]
+    fn a_toast_ignores_an_old_runs_area_of_its_id() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0));
+        let mut time = 0.0;
+        // A frame; whether `text` was painted in it.
+        let mut frame = |t: &mut Toasts, text: &str| {
+            time += 0.1;
+            let raw = egui::RawInput { time: Some(time), screen_rect: Some(screen), ..Default::default() };
+            let out = ctx.run_ui(raw, |ui| {
+                t.ui(ui.ctx());
+            });
+            fn walk(s: &egui::Shape, text: &str) -> bool {
+                match s {
+                    egui::Shape::Text(t) => t.galley.text() == text,
+                    egui::Shape::Vec(v) => v.iter().any(|s| walk(s, text)),
+                    _ => false,
+                }
+            }
+            out.shapes.iter().any(|c| walk(&c.shape, text))
+        };
+        let rect = |id: Id| ctx.memory(|m| m.area_rect(id)).expect("measured");
+        // The last run: a short toast, then a tall one (ids 1 and 2).
+        let mut old = Toasts::default();
+        old.push(toast("Short", ToastKind::Failed));
+        old.push(toast("A long text that wraps onto many lines at this width, and then onto more lines, and more, and more again", ToastKind::Failed));
+        for _ in 0..3 {
+            frame(&mut old, "");
+        }
+        let tall = rect(old.area_ids_for_test()[1]).height();
+        // This run: the same ids again.
+        let mut t = Toasts::default();
+        t.push(toast("Older", ToastKind::Ok));
+        for _ in 0..3 {
+            frame(&mut t, "");
+        }
+        let a = t.area_ids_for_test()[0];
+        let before = rect(a);
+        t.push(toast("Newer", ToastKind::Ok));
+        let b = t.area_ids_for_test()[1];
+        assert_eq!(b, old.area_ids_for_test()[1], "the old run's id");
+        assert!(!frame(&mut t, "Newer"), "unseen on its first frame");
+        let mut last = before;
+        for f in 0..3 {
+            assert!(frame(&mut t, "Newer"), "frame {f}: seen");
+            let now = rect(a);
+            assert!(now.top() <= last.top() + 0.01, "frame {f}: the older one moved down: {last:?} → {now:?}");
+            last = now;
+        }
+        let newer = rect(b);
+        assert!(newer.height() < tall / 2.0, "measured afresh: {newer:?}, the old one {tall}");
         let moved = before.top() - rect(a).top();
         assert!((moved - (newer.height() + theme::SPACE_S)).abs() < 0.5, "moved up by its height and the gap: {moved} vs {}", newer.height());
     }

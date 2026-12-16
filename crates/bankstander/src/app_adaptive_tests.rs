@@ -262,6 +262,34 @@ fn cells_have_name_tooltips() {
     assert!(!bank_tests::painted(&h, "Magic secateurs").is_empty(), "the name in a tooltip");
 }
 
+/// A tag name too long for the grid's header is cut, leaving room for the item count
+/// beside it, and hovering it shows the whole name.
+#[test]
+fn a_cut_tag_name_keeps_the_count_and_has_its_tooltip() {
+    let long = "Herblore secondaries and the potions that go with them";
+    let mut h = bank_at("adaptive-bank-long-tag", (412.0, 915.0));
+    let open = bank_tests::tags(&h)[app(&h).bank.state().unwrap().open].clone();
+    let at = bank_tests::tag_centre(&h, open.name.trim_end());
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label(&format!("Rename {}", open.name.trim_end())).click();
+    h.run_steps(2);
+    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    bank_tests::retype(&mut h, field, long);
+    bank_tests::tap_on(&mut h, "Rename", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(bank_tests::tags(&h)[app(&h).bank.state().unwrap().open].name, long);
+    let count = crate::app::count_label(open.items.len(), "item");
+    let counts = painted_rects(&h, &count);
+    assert_eq!(counts.len(), 1, "the count {count:?} is painted once");
+    assert!(counts[0].right() <= 412.0 + 0.5, "the count {:?} is on screen", counts[0]);
+    let name = points(&h, h.get_by_role_and_label(Role::Label, long).rect());
+    assert!(name.right() <= counts[0].left(), "the name {name:?} ends before the count {:?}", counts[0]);
+    h.hover_at(name.center());
+    h.run_steps(10);
+    assert!(!bank_tests::painted(&h, long).is_empty(), "the whole name in a tooltip");
+}
+
 /// Rename, the bank swaps line editor and the New bank swap chooser are one at a time;
 /// Back closes it, then the panel (phone) or the selection (Expanded, whose inspector
 /// stays), then goes to Accounts.
@@ -360,6 +388,24 @@ fn ctrl_f_on_expanded_bank_focuses_the_inspector_search() {
     h.event(egui::Event::Text("ranarr".into()));
     h.run_steps(2);
     assert!(in_inspector(&h, "Ranarr seed").rect().width() > 0.0, "typed into it");
+}
+
+/// Ctrl+F at Expanded on the bank with no inspector drawn (no account open) is not kept
+/// for a later visit, as on Swaps and Ground items.
+#[test]
+fn bank_ctrl_f_is_not_kept_for_a_later_visit() {
+    let mut h = bank_at("adaptive-bank-ctrl-f", DESKTOP);
+    let focused = |h: &AppHarness| h.query_all_by_role(Role::TextInput).any(|n| n.accesskit_node().is_focused());
+    let ws = h.state_mut().as_mut().unwrap().ws.take();
+    h.run_steps(2);
+    ctrl(&mut h, egui::Key::F);
+    ctrl(&mut h, egui::Key::Num1);
+    h.state_mut().as_mut().unwrap().ws = ws;
+    ctrl(&mut h, egui::Key::Num3);
+    assert_eq!(app(&h).screen, Screen::Bank);
+    assert!(!focused(&h), "the old Ctrl+F doesn't land on the next visit");
+    ctrl(&mut h, egui::Key::F);
+    assert!(focused(&h), "a new one does");
 }
 
 // ---- Swaps: page, pane and dense list ------------------------------------------------
@@ -652,6 +698,117 @@ fn undo_after_delete_keeps_selection_valid() {
     // The keys go on from there.
     key(&mut h, egui::Key::ArrowDown);
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(n - 1));
+}
+
+/// Tabs until the focused widget's label passes `want`: its rect (points).
+fn tab_to(h: &mut AppHarness, want: impl Fn(&str) -> bool) -> Rect {
+    for _ in 0..80 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        if let Some(n) = h.query_all_by(|n| n.is_focused() && n.label().is_some_and(|l| want(&l))).next() {
+            return points(h, n.rect());
+        }
+    }
+    panic!("Tab never reached the widget");
+}
+
+/// A 2 pt gold ring painted around `r` (as `widgets::focus_ring` draws one).
+fn ring_around(h: &AppHarness, r: Rect) -> bool {
+    fn walk(s: &egui::Shape, r: Rect, found: &mut bool) {
+        match s {
+            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::GOLD && x.rect.expand(4.0).contains_rect(r) && r.expand(4.0).contains_rect(x.rect) => *found = true,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, found)),
+            _ => {}
+        }
+    }
+    let mut found = false;
+    for cs in &h.output().shapes {
+        walk(&cs.shape, r, &mut found);
+    }
+    found
+}
+
+/// Tab reaches the dense rows: the focused one has a focus ring (the keys wait while it
+/// has the focus, so it must show).
+#[test]
+fn dense_rows_show_a_focus_ring() {
+    let mut h = swaps_at("adaptive-dense-ring", DESKTOP);
+    let row = tab_to(&mut h, |l| l.starts_with("Edit "));
+    assert!(ring_around(&h, row), "a focus ring around the focused row {row:?}");
+}
+
+/// The same for the inspector's Add items rows.
+#[test]
+fn inspector_rows_show_a_focus_ring() {
+    let mut h = bank_at("adaptive-inspector-ring", DESKTOP);
+    inspector_search(&mut h, "ranarr");
+    let row = tab_to(&mut h, |l| l == "Ranarr seed");
+    assert!(row.left() >= inspector_left(&h), "the inspector's row");
+    assert!(ring_around(&h, row), "a focus ring around the focused row {row:?}");
+}
+
+/// With a line open at Expanded, ↓ and ↑ move the open line with the selection: the
+/// editor shows the selected row's line, never another one.
+#[test]
+fn expanded_arrows_move_the_open_line_with_the_selection() {
+    let mut h = swaps_at("adaptive-swaps-keys-follow", DESKTOP);
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(0));
+    assert_eq!(editing(&h), None, "no line open: ↓ only selects");
+    let name = swaps(&h).lines[2].name.clone();
+    tap_first(&mut h, &format!("Edit {name}"));
+    assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(2), Some(2)));
+    key(&mut h, egui::Key::ArrowDown);
+    assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(3), Some(3)), "↓ moved both");
+    let next = swaps(&h).lines[3].name.clone();
+    assert!(h.query_by_label(&format!("Delete line {next}")).is_some(), "the editor shows {next:?}");
+    key(&mut h, egui::Key::ArrowUp);
+    key(&mut h, egui::Key::ArrowUp);
+    assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(1), Some(1)), "↑ moved both");
+}
+
+/// Back at Expanded: the open line closes, then the selection goes, then the screen (as
+/// on the bank).
+#[test]
+fn expanded_back_clears_the_selection_before_leaving() {
+    use super::accounts_tests::back;
+    let mut h = swaps_at("adaptive-swaps-back-selection", DESKTOP);
+    let name = swaps(&h).lines[2].name.clone();
+    tap_first(&mut h, &format!("Edit {name}"));
+    back(&mut h);
+    assert_eq!(editing(&h), None, "Back closed the line");
+    assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2), "its row stays selected");
+    back(&mut h);
+    assert_eq!(app(&h).swaps_view.selected_for_test(), None, "Back cleared the selection");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    back(&mut h);
+    assert_eq!(app(&h).screen, Screen::Accounts);
+}
+
+/// A chip drag that the list stops drawing (the window grew into Expanded, which has dense
+/// rows and no chips) ends: nothing is left following the pointer once it is let go.
+#[test]
+fn a_chip_drag_ends_when_the_chips_go() {
+    let mut h = swaps_at("adaptive-swaps-drag-class", (1000.0, 720.0));
+    let i = super::first_line_with_options(&h, 2);
+    let (_, chips) = super::line_rects(&h, i);
+    let (from, to) = (chips[0].center(), chips[1].center());
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + vec2(12.0, 0.0));
+    h.hover_at(to);
+    h.run_steps(1);
+    assert!(app(&h).swaps_view.dragging_for_test(), "dragging a chip");
+    h.set_size(vec2(DESKTOP.0, DESKTOP.1));
+    h.run_steps(2);
+    h.drop_at(to);
+    h.remove_cursor();
+    h.run_steps(2);
+    assert!(!app(&h).swaps_view.dragging_for_test(), "the drag ended");
+    // The dragged option was drawn centred on the pointer, where it was let go.
+    let text = swaps(&h).lines[i].options[0].clone();
+    let left: Vec<Rect> = painted_rects(&h, &text).into_iter().filter(|r| r.center().distance(to) < 2.0).collect();
+    assert!(left.is_empty(), "the dragged {text:?} is still painted at {left:?}");
 }
 
 // ---- Accounts and Ground at Expanded; width caps --------------------------------------
@@ -1123,11 +1280,13 @@ fn dense_rows_cut_options_with_a_sans_ellipsis() {
     }
     let options: Vec<_> = cut.into_iter().filter(|g| g.job.sections.first().is_some_and(|s| s.format.font_id.family == game) && g.text().contains("Deposit-All")).collect();
     assert!(!options.is_empty(), "the dense rows' options are painted");
-    let cut: Vec<_> = options.iter().filter(|g| g.elided || g.text().ends_with('\u{2026}')).collect();
+    // `one_row` lays a cut row out again, whole, with an ellipsis of its own: never
+    // `elided`, ending in "…".
+    assert!(options.iter().all(|g| !g.elided), "no row cut by egui's own ellipsis");
+    let cut: Vec<_> = options.iter().filter(|g| g.text().ends_with('\u{2026}')).collect();
     assert!(!cut.is_empty(), "some options are cut at 1280 wide");
     for g in cut {
         let last = g.job.sections.last().unwrap();
-        assert!(g.text().ends_with('\u{2026}'), "{:?}: cut with an ellipsis of its own", g.text());
         assert_eq!(last.format.font_id.family, body, "{:?}: the ellipsis in the sans", g.text());
     }
 }

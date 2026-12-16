@@ -295,11 +295,11 @@ impl BankView {
             };
             widgets::muted(ui, hint);
             ui.separator();
-            let was_editing = self.lines.is_editing();
+            let was_editing = self.lines.editing().is_some();
             if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
                 edit = Some(e);
             }
-            if !was_editing && self.lines.is_editing() {
+            if !was_editing && self.lines.editing().is_some() {
                 self.new_swap = false;
                 self.swap_text.clear();
                 self.drop_rename();
