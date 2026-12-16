@@ -305,7 +305,7 @@ impl SwapsView {
 
     /// The tabs and a message in place of the editor.
     fn problem(&mut self, ui: &mut egui::Ui, text: RichText) {
-        egui::Frame::new().inner_margin(Margin { left: 10, right: 10, top: 4, bottom: 0 }).show(ui, |ui| self.tabs(ui));
+        egui::Frame::new().inner_margin(Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 }).show(ui, |ui| self.tabs(ui));
         widgets::note(ui, text);
     }
 
@@ -332,7 +332,7 @@ impl SwapsView {
             });
         }
         let short = ui.available_height() < SHORT_VIEW;
-        let margin = Margin { left: 10, right: 10, top: 4, bottom: 0 };
+        let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 };
         egui::Frame::new().inner_margin(margin).show(ui, |ui| {
             let mut visible = (!short).then(|| self.header(ui, f, menus));
             let _shown = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -361,7 +361,7 @@ impl SwapsView {
     /// The Entry/Alt tabs, search, category filter and hint; returns the lines to show.
     fn header(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Vec<usize> {
         self.tabs(ui);
-        ui.add_space(4.0);
+        ui.add_space(theme::SPACE_XS);
         // Side by side when there is room (landscape), saving a row for the lines.
         let search = |ui: &mut egui::Ui, filter: &mut String, focus: &mut bool| {
             let r = text_input::field(ui, "swaps-search", filter, "Search swaps", ui.available_width().min(320.0));
@@ -376,7 +376,7 @@ impl SwapsView {
             });
         } else {
             search(ui, &mut self.state.filter, &mut self.focus_search);
-            ui.add_space(2.0);
+            ui.add_space(theme::SPACE_XS);
             widgets::segmented_named(ui, &mut self.state.category, &CATEGORIES, |l| format!("Show {l}"));
         }
         let visible = self.state.visible(f, menus);
@@ -456,7 +456,7 @@ impl NewSwap {
     fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Option<Edit> {
         let mut edit = None;
         let mut close = false;
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_S);
         let panel = widgets::panel(ui, Some("New swap"), |ui| {
             ui.horizontal(|ui| {
                 if widgets::button(ui, "Close").clicked() {
@@ -467,7 +467,7 @@ impl NewSwap {
                     ui.add(egui::Label::new(name).truncate());
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_XS);
             let name = self.name.trim().to_owned();
             let worn = st::default_menu(menus, &name, OptionsKind::Worn).is_some();
             if self.kind == NewKind::Worn && !worn {
@@ -512,13 +512,13 @@ impl NewSwap {
             } else {
                 "Its menu in the game's order. The first is the left-click; options you remove keep the game's order after these."
             };
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_XS);
             widgets::muted(ui, hint);
             let available = unused(self.menu.clone(), &self.order);
             if let Some(e) = self.list.show(ui, egui::Id::new("swaps-new-options"), "swaps-new-custom", &self.order, &available, &|_| None) {
                 e.apply_to(&mut self.order);
             }
-            ui.add_space(6.0);
+            ui.add_space(theme::SPACE_S);
             let note = st::unencodable_note(&name);
             show_note(ui, note.as_deref());
             let ok = !name.contains(',') && note.is_none() && !self.order.is_empty() && taken.is_none();
@@ -534,7 +534,7 @@ impl NewSwap {
         if close {
             *self = NewSwap::default();
         }
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_S);
         edit
     }
 
@@ -642,7 +642,7 @@ impl OptionList {
         let mut edit = None;
         let (mut rows, mut shown) = (Vec::new(), Vec::new());
         ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
             for (o, text) in options.iter().enumerate() {
                 let lifted = self.drag.is_some_and(|d| d.opt == o);
                 let bare = text.strip_prefix('-').unwrap_or(text);
@@ -673,7 +673,7 @@ impl OptionList {
         });
         self.rows = rows;
         self.shown = shown;
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_S);
         widgets::muted(ui, "Available options");
         ui.horizontal_wrapped(|ui| {
             for s in available {

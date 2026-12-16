@@ -26,7 +26,8 @@ const WIDE: f32 = 720.0;
 /// How much of the narrow layout's bottom panel shows above the phone's keyboard while
 /// typing in it, in points.
 const KEYBOARD_GAP: f32 = 140.0;
-/// Space between grid cells.
+/// Space between grid cells: 3 pt, off the scale (the game's slot spacing, which the 8-column
+/// grid and its square cells are sized from).
 const GAP: f32 = 3.0;
 const NO_SESSION: &str = "No account open";
 
@@ -418,7 +419,7 @@ impl BankView {
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 if self.items_note && items_missing(ui, items) {
-                    ui.add_space(4.0);
+                    ui.add_space(theme::SPACE_XS);
                 }
                 let w = ui.available_width();
                 if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "+ Add items", w)).clicked() {
@@ -432,7 +433,7 @@ impl BankView {
             });
         });
         if self.side != Side::None {
-            let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(10));
+            let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
             let wide = ui.available_width() >= WIDE;
             let panel = if wide {
                 egui::Panel::right("bank-side").exact_size(340.0)
@@ -451,9 +452,9 @@ impl BankView {
             });
         }
         egui::Panel::left("bank-tags")
-            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(6)))
+            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(theme::SPACE_S as i8)))
             .resizable(false)
-            .exact_size(theme::TOUCH + 12.0)
+            .exact_size(theme::TOUCH + theme::SPACE_M)
             .show(ui, |ui| {
                 let (tapped, edit) = self.strip(ui, items, st);
                 open = tapped;
@@ -461,7 +462,7 @@ impl BankView {
                     op = edit;
                 }
             });
-        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(8))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(theme::SPACE_S as i8))).show(ui, |ui| {
             if let Some(o) = self.grid(ui, items, st) {
                 op = Some(o);
             }

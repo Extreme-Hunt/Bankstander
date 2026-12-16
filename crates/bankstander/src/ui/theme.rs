@@ -86,17 +86,11 @@ pub const LONG_PRESS: f64 = 0.5;
 pub const DRAG_HOLD: f64 = 0.25;
 
 // Spacing: a 4-point scale.
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_XS: f32 = 4.0;
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_S: f32 = 8.0;
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_M: f32 = 12.0;
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_L: f32 = 16.0;
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_XL: f32 = 24.0;
-#[allow(dead_code)] // wired in Task 2/3 (pinned by `step4_tokens`)
 pub const SPACE_XXL: f32 = 32.0;
 
 // Text sizes (points). The fallback fonts use these as they are; the RuneScape faces are
@@ -279,11 +273,10 @@ pub fn apply(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
         s.visuals = v.clone();
-        s.spacing.interact_size.y = s.spacing.interact_size.y.max(crate::ui::widgets::min_touch());
-        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-        s.spacing.window_margin = egui::Margin::same(12);
-        s.spacing.menu_margin = egui::Margin::same(6);
+        s.spacing.item_spacing = egui::vec2(SPACE_S, SPACE_S);
+        s.spacing.button_padding = egui::vec2(SPACE_M, SPACE_XS);
+        s.spacing.window_margin = egui::Margin::same(SPACE_M as i8);
+        s.spacing.menu_margin = egui::Margin::same(SPACE_S as i8);
         s.interaction.tooltip_delay = 0.4;
     });
 }
@@ -402,6 +395,25 @@ mod tests {
     }
 
     /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.
+    /// The spacing steps are the 4-pt scale, and the style is built from them; rows are
+    /// not raised to touch height here (each control keeps its own minimum).
+    #[test]
+    fn spacing_tokens_are_the_scale() {
+        let steps = [SPACE_XS, SPACE_S, SPACE_M, SPACE_L, SPACE_XL, SPACE_XXL];
+        assert_eq!(steps, [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]);
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let sp = ctx.style_of(egui::Theme::Dark).spacing.clone();
+        let on_scale = |v: f32| steps.contains(&v);
+        for v in [sp.item_spacing.x, sp.item_spacing.y, sp.button_padding.x, sp.button_padding.y] {
+            assert!(on_scale(v), "{v} is not a step");
+        }
+        for m in [sp.window_margin, sp.menu_margin] {
+            assert!([m.left, m.right, m.top, m.bottom].iter().all(|&v| on_scale(v as f32)), "{m:?}");
+        }
+        assert!(sp.interact_size.y < crate::ui::widgets::min_touch(), "static rows are not padded to touch height");
+    }
+
     #[test]
     fn step4_tokens() {
         assert_eq!(PRIMARY_FILL, Color32::from_rgb(0x5a, 0x3d, 0x1c));
@@ -409,7 +421,6 @@ mod tests {
         assert_eq!(EDGE_CONTROL, Color32::from_rgb(0x7a, 0x6a, 0x52));
         assert_eq!(DISABLED_INK, Color32::from_rgb(0x6a, 0x5e, 0x4e));
         assert_eq!(UNSAVED_FILL, Color32::from_rgb(0x3a, 0x2e, 0x12));
-        assert_eq!([SPACE_XS, SPACE_S, SPACE_M, SPACE_L, SPACE_XL, SPACE_XXL], [4.0, 8.0, 12.0, 16.0, 24.0, 32.0]);
         assert_eq!(SMALL_SIZE, 13.0, "meta text at least 13 pt");
         assert!(contrast(HEADING, PRIMARY_FILL) >= 4.5, "primary label");
         assert!(contrast(HEADING, PRIMARY_HOVER) >= 4.5, "hovered primary label");

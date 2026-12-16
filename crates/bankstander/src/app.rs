@@ -839,8 +839,8 @@ impl App {
 
     fn layout(&mut self, ui: &mut egui::Ui) {
         herb_labels::install(ui.ctx(), self.labels);
-        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(8, 6));
-        let frame = egui::Frame::new().fill(theme::BG).inner_margin(8.0);
+        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
+        let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
         egui::Panel::top("top").frame(bar).show(ui, |ui| self.screen_bar(ui));
         if let Some(label) = self.accounts.job_label_any() {
             session_bar::job_strip(ui, label);

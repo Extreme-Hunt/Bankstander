@@ -13,7 +13,7 @@ use crate::ui::accounts::{button_if, AccountsScreen, Outcome};
 use crate::ui::{theme, widgets};
 
 /// Space between sections.
-const GAP: f32 = 8.0;
+const GAP: f32 = theme::SPACE_S;
 
 /// The game menus' state shown in Settings.
 pub struct MenusInfo {

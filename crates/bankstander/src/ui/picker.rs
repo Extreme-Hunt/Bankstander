@@ -13,6 +13,10 @@ use crate::text_input;
 use crate::ui::theme;
 use crate::ui::widgets;
 
+/// Between a row's icon slot and its sprite: 2 pt, off the scale so a 36 pt sprite still
+/// shows whole in a 40 pt row.
+const ICON_INSET: f32 = 2.0;
+
 /// Most results a search shows (the add dialog's limit too).
 pub const LIMIT: usize = 50;
 /// Shown under a result list that has [`LIMIT`] rows, so a cut-short list isn't taken for all matches.
@@ -54,7 +58,7 @@ impl Items<'_> {
                 painter.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             }
             None => {
-                let r = rect.shrink(2.0);
+                let r = rect.shrink(ICON_INSET);
                 painter.rect_stroke(r, theme::RADIUS, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
                 let font = theme::overlay_style().resolve(&ctx.global_style());
                 painter.text(r.center(), Align2::CENTER_CENTER, id.to_string(), font, theme::MUTED);
@@ -145,8 +149,8 @@ impl Picker {
 pub(crate) fn paint_row_text(ui: &Ui, rect: Rect, text_x: f32, name: &str, right: &str, ticked: bool, hovered: bool) {
     let small = egui::TextStyle::Small.resolve(ui.style());
     let ink = theme::muted_on(hovered);
-    let id_rect = ui.painter().text(pos2(rect.right() - 6.0, rect.center().y), Align2::RIGHT_CENTER, right, small, ink);
-    let mut end = if right.is_empty() { rect.right() - 6.0 } else { id_rect.left() - 8.0 };
+    let id_rect = ui.painter().text(pos2(rect.right() - theme::SPACE_S, rect.center().y), Align2::RIGHT_CENTER, right, small, ink);
+    let mut end = if right.is_empty() { rect.right() - theme::SPACE_S } else { id_rect.left() - theme::SPACE_S };
     if ticked {
         // Painted, so it shows in any font.
         let c = pos2(end - 7.0, rect.center().y);
@@ -166,18 +170,18 @@ pub(crate) fn paint_row_text(ui: &Ui, rect: Rect, text_x: f32, name: &str, right
 
 /// One result: the icon slot, then the name and id (tap anywhere); true if tapped.
 fn row(ui: &mut Ui, items: &mut Items, id: i32) -> bool {
-    let h = widgets::min_touch().max(40.0);
+    let h = widgets::row_min();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     let name = items.label(id);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &name));
-    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(2.0);
+    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(ICON_INSET);
     if ui.is_rect_visible(rect) {
         let hovered = resp.hovered();
         if hovered {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
         widgets::paint_item_slot(ui, slot, hovered, None, false, |p, r| items.paint(ui.ctx(), p, r, id));
-        paint_row_text(ui, rect, slot.right() + 10.0, &name, &id.to_string(), false, hovered);
+        paint_row_text(ui, rect, slot.right() + theme::SPACE_M, &name, &id.to_string(), false, hovered);
     }
     resp.clicked()
 }

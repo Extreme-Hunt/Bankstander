@@ -406,7 +406,7 @@ impl AccountsScreen {
                         ui.label(RichText::new(format!("Could not list its files: {e}")).color(FAIL));
                     }
                 }
-                ui.add_space(4.0);
+                ui.add_space(theme::SPACE_XS);
             }
             if let Some(side) = d.elsewhere {
                 let note = format!("Its files in the game on the {side} are not touched.");
@@ -420,7 +420,7 @@ impl AccountsScreen {
             if d.backups.is_some() {
                 ui.label(RichText::new(DELETE_BACKUPS).color(FAIL));
             }
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_XS);
             widgets::checkbox(ui, &mut d.understood, DELETE_TICK);
         });
         match choice {

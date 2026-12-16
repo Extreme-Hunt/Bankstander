@@ -95,7 +95,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
 /// account". Whether that was pressed (the app then shows Accounts).
 pub(crate) fn no_account(ui: &mut egui::Ui) -> bool {
     ui.label(RichText::new("No account open").color(theme::MUTED));
-    ui.add_space(8.0);
+    ui.add_space(theme::SPACE_S);
     widgets::primary_button(ui, "Choose account").clicked()
 }
 
@@ -109,10 +109,10 @@ pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Optio
             ui.label(RichText::new(l).color(theme::TEXT));
         }
         if let Some(why) = blocker {
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_XS);
             ui.label(RichText::new(why).color(theme::DANGER));
         }
-        ui.add_space(8.0);
+        ui.add_space(theme::SPACE_S);
         discard = ui.add_enabled(can_discard, |ui: &mut egui::Ui| widgets::danger_button(ui, "Discard")).clicked();
     });
     if discard {
@@ -126,7 +126,7 @@ pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Optio
 /// that a root prompt may need granting).
 pub(crate) fn job_strip(ui: &mut egui::Ui, label: &str) {
     egui::Panel::bottom(Id::new("job-strip"))
-        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(8, 6)))
+        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -283,7 +283,7 @@ impl Toasts {
                             .fill(theme::PANEL)
                             .stroke(Stroke::new(1.0, edge))
                             .corner_radius(theme::RADIUS)
-                            .inner_margin(Margin::symmetric(12, 8))
+                            .inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
                             .shadow(ctx.global_style().visuals.window_shadow)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -305,7 +305,7 @@ impl Toasts {
                                 });
                             });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(theme::SPACE_S);
                 }
             });
         let (i, action) = pressed?;

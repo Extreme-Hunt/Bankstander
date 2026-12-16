@@ -511,12 +511,12 @@ pub fn poll(ctx: &egui::Context) {
 }
 
 /// The width of the "×" that clears a field, in whole points.
-const CLEAR_W_PT: i8 = 32;
+const CLEAR_W_PT: i8 = crate::ui::theme::SPACE_XXL as i8;
 /// The width of the "×" that clears a field: a 32-point hit target, as tall as the field.
 pub const CLEAR_W: f32 = CLEAR_W_PT as f32;
 /// The desktop field's text margin, and its right margin with room for the "×"
 /// (computed in `i8` at compile time, so an overflow fails the build).
-const TEXT_MARGIN: i8 = 4;
+const TEXT_MARGIN: i8 = crate::ui::theme::SPACE_XS as i8;
 const TEXT_MARGIN_CLEAR: i8 = TEXT_MARGIN + CLEAR_W_PT;
 
 /// A single-line text field: an egui `TextEdit` on desktop; on the phone a box that a
@@ -565,7 +565,7 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
         } else {
             egui::Button::new(label)
         };
-        let resp = ui.add(button.min_size(egui::vec2(width, crate::ui::widgets::min_touch().max(32.0))));
+        let resp = ui.add(button.min_size(egui::vec2(width, crate::ui::widgets::min_touch().max(crate::ui::theme::SPACE_XXL))));
         if typing(ui) {
             keep_inline(ui, resp.rect);
         } else if resp.clicked() {
@@ -580,7 +580,7 @@ fn field_with(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, 
         // is not used), so the top and bottom margins make up the rest of the box height.
         let right = if has_x { TEXT_MARGIN_CLEAR } else { TEXT_MARGIN };
         let row = ui.text_style_height(&egui::TextStyle::Body);
-        let pad = ((crate::ui::widgets::min_touch().max(32.0) - row) / 2.0).ceil().max(2.0) as i8;
+        let pad = ((crate::ui::widgets::min_touch().max(crate::ui::theme::SPACE_XXL) - row) / 2.0).ceil().max(2.0) as i8;
         let m = egui::Margin { left: TEXT_MARGIN, right, top: pad, bottom: pad };
         fn edit<'t>(buffer: &'t mut dyn egui::TextBuffer, id_salt: &str, hint: &str, width: f32, m: egui::Margin) -> egui::TextEdit<'t> {
             egui::TextEdit::singleline(buffer).id_salt(id_salt).hint_text(hint).desired_width(width).margin(m)

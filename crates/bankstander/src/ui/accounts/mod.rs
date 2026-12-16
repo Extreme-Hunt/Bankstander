@@ -811,7 +811,7 @@ fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> 
 }
 
 /// Space between sections.
-const GAP: f32 = 8.0;
+const GAP: f32 = theme::SPACE_S;
 
 impl AccountsScreen {
     pub fn new(
@@ -2357,7 +2357,7 @@ impl AccountsScreen {
                 .fill(theme::PANEL)
                 .stroke(egui::Stroke::new(1.0, edge))
                 .corner_radius(theme::RADIUS)
-                .inner_margin(egui::Margin::symmetric(12, 8))
+                .inner_margin(egui::Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     // Text never takes a tap: the card under it does.
@@ -2443,7 +2443,7 @@ impl AccountsScreen {
             widgets::collapsible(ui, "sync-removed", &title, false, |ui| {
                 for a in &self.accounts.removed {
                     let label = self.accounts.label(a);
-                    ui.add_space(2.0);
+                    ui.add_space(theme::SPACE_XS);
                     ui.label(RichText::new(&label).color(theme::TEXT));
                     ui.horizontal_wrapped(|ui| {
                         if named_button_if(ui, idle, "Bring back", &format!("Bring back {label}")) {

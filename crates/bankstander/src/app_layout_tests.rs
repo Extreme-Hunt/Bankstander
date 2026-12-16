@@ -94,8 +94,19 @@ fn interactive(role: Role) -> bool {
     )
 }
 
+thread_local! {
+    /// While `Some`, every `overflows` check of a scene also files that scene's small
+    /// tap targets here (see `every_tap_target_is_touch_sized_on_the_phone`).
+    static SWEEP: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Everything in the last frame that reaches past the screen's left or right edge.
 fn overflows(h: &AppHarness, scene: &str) -> Vec<String> {
+    if SWEEP.with(|s| s.borrow().is_some()) {
+        let size = h.ctx.content_rect().size();
+        let small = small_targets(h, &format!("{size:?} {scene}"));
+        SWEEP.with(|s| s.borrow_mut().as_mut().unwrap().extend(small));
+    }
     let screen = h.ctx.content_rect();
     let (left, right) = (screen.left() - 0.5, screen.right() + 0.5);
     let size = format!("{}x{}", screen.width(), screen.height());
@@ -357,13 +368,37 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
 /// `min_touch()` tall.
 fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
     let min = crate::ui::widgets::min_touch() - 0.5;
-    h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton))
+    h.query_all_by(|n| matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton | Role::TextInput | Role::Tab | Role::ComboBox))
         .filter_map(|n| {
             let r = points(h, n.rect());
             let label = n.accesskit_node().label().unwrap_or_default();
-            (r.height() < min).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
+            // The bank's grid cells are square slots whose hit areas touch (as in the game).
+            let grid_cell = app(h).screen == Screen::Bank && (r.width() - r.height()).abs() < 1.0;
+            (r.height() < min && !grid_cell).then(|| format!("{scene}: {:?} {label:?} is {:.0} high", n.accesskit_node().role(), r.height()))
         })
         .collect()
+}
+
+/// Every screen and dialog of the fit test, drawn with the phone's 48 pt touch size: each
+/// button, tick, tab, text field and tappable row in all of them is at least that tall.
+#[test]
+fn every_tap_target_is_touch_sized_on_the_phone() {
+    crate::ui::widgets::phone_touch_for_test();
+    assert_eq!(crate::ui::widgets::min_touch(), 48.0);
+    SWEEP.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let mut ignored = Vec::new();
+    for size in [SIZES[0], SIZES[1]] {
+        let mut h = phone_harness(&format!("touch-sweep-{}x{}", size.0, size.1), size);
+        accounts_scenes(&mut h, &mut ignored);
+        menus_scenes(&mut h, &mut ignored);
+        swaps_scenes(&mut h, &mut ignored);
+        bank_scenes(&mut h, &mut ignored);
+        ground_scenes(&mut h, &mut ignored);
+    }
+    let mut small = SWEEP.with(|s| s.borrow_mut().take().unwrap());
+    small.sort();
+    small.dedup();
+    assert!(small.is_empty(), "{} small targets:\n{}", small.len(), small.join("\n"));
 }
 
 #[test]

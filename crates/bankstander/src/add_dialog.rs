@@ -25,6 +25,10 @@ use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, Widg
 use crate::text_input;
 use crate::ui::{picker, theme, widgets};
 
+/// Between a row's icon slot and its sprite: 2 pt, off the scale so a 36 pt sprite still
+/// shows whole in a 40 pt row.
+const ICON_INSET: f32 = 2.0;
+
 /// One result row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AddRow {
@@ -215,7 +219,7 @@ impl AddDialog {
             let width = widgets::dialog_width(screen.width());
             ui.set_width(width);
             widgets::dialog_title(ui, &o.title, width);
-            ui.add_space(6.0);
+            ui.add_space(theme::SPACE_S);
             let field = text_input::field_in(ui, false, &o.salt, &mut o.query, &o.title, width);
             if std::mem::take(&mut o.focus) {
                 field.request_focus();
@@ -224,9 +228,9 @@ impl AddDialog {
                 events.push(AddEvent::Query(o.query.clone()));
                 o.scroll_top = true;
             }
-            ui.add_space(8.0);
+            ui.add_space(theme::SPACE_S);
             let buttons = widgets::button_row_height(ui, &["Clear search", "Done"], width);
-            let bottom = screen.bottom() - widgets::DIALOG_GAP - widgets::DIALOG_PAD - buttons - 10.0;
+            let bottom = screen.bottom() - widgets::DIALOG_GAP - widgets::DIALOG_PAD - buttons - theme::SPACE_M;
             let list_h = (bottom - ui.cursor().top()).max(48.0);
             let room = Rect::from_min_size(ui.cursor().min, vec2(width, list_h));
             ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
@@ -250,7 +254,7 @@ impl AddDialog {
                     }
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(theme::SPACE_M);
             ui.horizontal(|ui| {
                 if widgets::button(ui, "Clear search").clicked() && !o.query.is_empty() {
                     o.query.clear();
@@ -290,7 +294,7 @@ fn rows_hash(rows: &[AddRow]) -> u64 {
 /// One result row in the picker's look: the sprite's slot, the name, a ✓ when added
 /// and the id. Its accessible name is the label (selected when ticked).
 fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>, r: &AddRow) -> egui::Response {
-    let h = widgets::min_touch().max(40.0);
+    let h = widgets::row_min();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, r.ticked, &r.label));
     if !ui.is_rect_visible(rect) {
@@ -300,7 +304,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
     if hovered {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
-    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(2.0);
+    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(ICON_INSET);
     if r.id.is_some() {
         let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));
         widgets::paint_item_slot(ui, slot, hovered, None, false, |p, s| {
@@ -315,7 +319,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
         });
     }
     let right = r.id.map(|i| i.to_string()).unwrap_or_default();
-    picker::paint_row_text(ui, rect, slot.right() + 10.0, &r.label, &right, r.ticked, hovered);
+    picker::paint_row_text(ui, rect, slot.right() + theme::SPACE_M, &r.label, &right, r.ticked, hovered);
     resp
 }
 

@@ -440,3 +440,18 @@ fn card_shows_unsaved_pill() {
     assert_eq!(edges, vec![theme::WARNING; 2]);
     assert!(stroke_of_fill(&h, theme::PANEL).contains(&theme::GOLD), "the card keeps its gold selection edge");
 }
+
+/// A muted hint row is as tall as its text on the phone, not padded to touch height.
+#[test]
+fn static_text_rows_are_not_touch_height() {
+    widgets::phone_touch_for_test();
+    for (case, rs) in both() {
+        let row = std::rc::Rc::new(std::cell::Cell::new(egui::Rect::NOTHING));
+        let seen = row.clone();
+        let h = themed(&rs, move |ui| {
+            seen.set(ui.horizontal(|ui| ui.label(egui::RichText::new("Tap an item for its bank swaps.").color(theme::MUTED))).response.rect);
+        });
+        assert!(row.get().height() < widgets::min_touch() / 2.0, "{case}: a hint row is {} high", row.get().height());
+        drop(h);
+    }
+}

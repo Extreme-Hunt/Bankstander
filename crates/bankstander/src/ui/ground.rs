@@ -104,7 +104,7 @@ impl GroundView {
                 self.add_bar(ui);
             });
         });
-        let margin = Margin { left: 10, right: 10, top: 8, bottom: 0 };
+        let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_S as i8, bottom: 0 };
         Frame::new().inner_margin(margin).show(ui, |ui| {
             let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
             if std::mem::take(&mut self.focus_search) {
@@ -212,7 +212,7 @@ impl GroundView {
 }
 
 fn row_height() -> f32 {
-    widgets::min_touch().max(40.0)
+    widgets::row_min()
 }
 
 /// One hidden name and its Remove button; the name also opens a Choose Option menu.
@@ -234,14 +234,14 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons) -> Op
     });
     // The sprite slot is always reserved, so names line up with or without one.
     let slot = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 6.0, rect.center().y - widgets::ROW_ICON / 2.0),
+        egui::pos2(rect.left() + theme::SPACE_S, rect.center().y - widgets::ROW_ICON / 2.0),
         vec2(widgets::ROW_ICON, widgets::ROW_ICON),
     );
     sprites.paint(ui, slot, name, true);
     // The plain body face: names in a list read as text, not as labels.
     let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(name.to_owned(), font, theme::TEXT);
-    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - 6.0, rect.max.y));
+    let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - theme::SPACE_S, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);
     let pos = egui::pos2(slot.right() + widgets::ROW_ICON_GAP, rect.center().y - g.size().y / 2.0);
     #[cfg(test)]

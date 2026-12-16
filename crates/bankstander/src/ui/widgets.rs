@@ -16,11 +16,39 @@ use osrs_items::ItemDb;
 
 /// The smallest tappable size: [`theme::TOUCH`] on Android, 28 on desktop.
 pub fn min_touch() -> f32 {
-    if cfg!(target_os = "android") {
+    if cfg!(target_os = "android") || phone_touch() {
         theme::TOUCH
     } else {
         28.0
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PHONE_TOUCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: draw with the phone's touch size on this thread (see [`phone_touch_for_test`]).
+#[cfg(test)]
+fn phone_touch() -> bool {
+    PHONE_TOUCH.with(|p| p.get())
+}
+
+#[cfg(not(test))]
+fn phone_touch() -> bool {
+    false
+}
+
+/// Tests: from now on this thread's [`min_touch`] is the phone's 48, as on Android.
+#[cfg(test)]
+pub fn phone_touch_for_test() {
+    PHONE_TOUCH.with(|p| p.set(true));
+}
+
+/// The least height of a list row that is a tap target (a ground or picker row): the
+/// touch size on the phone, 40 on desktop (where `min_touch` is smaller).
+pub fn row_min() -> f32 {
+    min_touch().max(theme::SPACE_XXL + theme::SPACE_S)
 }
 
 /// The font of `style`; the default proportional font if `install_fonts` hasn't run.
@@ -98,12 +126,12 @@ pub fn panel(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui)) -> Res
         .fill(theme::PANEL)
         .stroke(edge(theme::BORDER))
         .corner_radius(theme::RADIUS)
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(t) = title {
                 section_title(ui, t, theme::LABEL);
-                ui.add_space(2.0);
+                ui.add_space(theme::SPACE_XS);
             }
             add(ui);
         })
@@ -137,6 +165,10 @@ pub fn item_slot(ui: &mut Ui, size: f32, label: Option<&str>, selected: bool, pa
     resp
 }
 
+/// Between a slot's edge and what is painted in it: 3 pt, kept off the scale (it is the
+/// sprite's breathing room in a 36 pt slot, as in the bank grid's cells).
+const SLOT_INSET: f32 = 3.0;
+
 /// Paints an [`item_slot`] into `rect` (for slots placed by the caller, such as the
 /// cells of a grid whose hit areas touch, so each may be under [`min_touch`]).
 pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, selected: bool, paint: impl FnOnce(&Painter, Rect)) {
@@ -145,21 +177,21 @@ pub fn paint_item_slot(ui: &Ui, rect: Rect, hovered: bool, label: Option<&str>, 
     }
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     paint_slot(&painter, rect, hovered, selected);
-    let mut inner = rect.shrink(3.0);
+    let mut inner = rect.shrink(SLOT_INSET);
     if let Some(l) = label {
         let ink = if selected { theme::GOLD_INK } else { theme::LABEL };
         let g = galley(ui, &l.to_uppercase(), font(ui, overlay_style()), 1.0);
-        let pos = pos2(rect.center().x - g.size().x / 2.0, rect.top() + 3.0);
-        inner.min.y = pos.y + g.size().y + 2.0;
+        let pos = pos2(rect.center().x - g.size().x / 2.0, rect.top() + SLOT_INSET);
+        inner.min.y = pos.y + g.size().y + theme::SPACE_XS;
         painter.galley(pos, g, ink);
     }
     paint(&painter, inner);
 }
 
 /// The side of the inventory sprite shown left of a name in a list row.
-pub const ROW_ICON: f32 = 32.0;
+pub const ROW_ICON: f32 = theme::SPACE_XXL;
 /// The gap between a row's sprite slot and its name.
-pub const ROW_ICON_GAP: f32 = 6.0;
+pub const ROW_ICON_GAP: f32 = theme::SPACE_S;
 
 /// Item sprites for list rows (hidden ground items, swap lines): the same icons as the
 /// bank grid, looked up by name. Display only.
@@ -225,8 +257,8 @@ pub(crate) fn focus_ring(ui: &Ui, resp: &Response) -> bool {
 /// A swap option (click, and drag with [`drag_gesture`]).
 pub fn chip(ui: &mut Ui, text: &str, kind: ChipKind, selected: bool) -> Response {
     let g = galley(ui, text, font(ui, game_style()), 0.0);
-    let pad = vec2(12.0, 6.0);
-    let bar = if kind == ChipKind::LeftClick { 4.0 } else { 0.0 };
+    let pad = vec2(theme::SPACE_M, theme::SPACE_XS);
+    let bar = if kind == ChipKind::LeftClick { theme::SPACE_XS } else { 0.0 };
     let size = vec2(g.size().x + pad.x * 2.0 + bar, (g.size().y + pad.y * 2.0).max(min_touch()));
     let (rect, resp) = ui.allocate_exact_size(size, drag_sense(ui, Sense::click_and_drag()));
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, chip_name(text, kind)));
@@ -280,12 +312,12 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let mut job = LayoutJob::single_section(text.to_owned(), format);
     // Capped on a wide screen, so the controls stay close to the name.
     let w = ui.available_width().min(560.0);
-    job.wrap.max_width = (w - 3.0 * t - 12.0).max(1.0);
+    job.wrap.max_width = (w - 3.0 * t - theme::SPACE_M).max(1.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let g = ui.painter().layout_job(job);
-    let (rect, row) = ui.allocate_exact_size(vec2(w, t.max(g.size().y + 12.0)), Sense::hover());
+    let (rect, row) = ui.allocate_exact_size(vec2(w, t.max(g.size().y + theme::SPACE_M)), Sense::hover());
     row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
     let handle_r = Rect::from_min_size(rect.min, vec2(t, rect.height()));
     let remove_r = Rect::from_min_max(pos2(rect.right() - t, rect.top()), rect.max);
@@ -349,13 +381,13 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
         ChipKind::Deprioritised => muted_on(target),
         ChipKind::Normal => TEXT,
     };
-    p.galley(pos2(handle_r.right() + 2.0, rect.center().y - g.size().y / 2.0), g, ink);
+    p.galley(pos2(handle_r.right() + theme::SPACE_XS, rect.center().y - g.size().y / 2.0), g, ink);
     OptionRow { rect, handle, dash, remove }
 }
 
 /// The size of a button showing `g`.
 fn button_size(g: &Galley, min_width: f32) -> egui::Vec2 {
-    let pad = vec2(16.0, 6.0);
+    let pad = vec2(theme::SPACE_L, theme::SPACE_XS);
     vec2((g.size().x + pad.x * 2.0).max(min_width), (g.size().y + pad.y * 2.0).max(min_touch()))
 }
 
@@ -543,11 +575,11 @@ pub fn danger_note(ui: &mut Ui, text: &str, button_text: &str, enabled: bool) ->
         .fill(theme::DANGER_FILL)
         .stroke(edge(theme::DANGER))
         .corner_radius(theme::RADIUS)
-        .inner_margin(Margin::symmetric(10, 8))
+        .inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add(egui::Label::new(egui::RichText::new(text).color(theme::DANGER)).wrap());
-            ui.add_space(4.0);
+            ui.add_space(theme::SPACE_XS);
             pressed = ui.add_enabled(enabled, |ui: &mut Ui| button(ui, button_text)).clicked();
         });
     pressed
@@ -637,8 +669,8 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
     let text_w: f32 = galleys.iter().map(|g| g.size().x).sum();
     let n = options.len().max(1) as f32;
     let room = ui.available_width();
-    let pad = ((room - text_w) / (2.0 * n)).clamp(4.0, 14.0);
-    let h = min_touch().max(32.0);
+    let pad = ((room - text_w) / (2.0 * n)).clamp(theme::SPACE_XS, theme::SPACE_M);
+    let h = min_touch().max(theme::SPACE_XXL);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + pad * 2.0).collect();
     let rows = segment_rows(&widths, room);
     let row_w = |r: &std::ops::Range<usize>| widths[r.clone()].iter().sum::<f32>();
@@ -690,13 +722,13 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
-    let h = min_touch().max(36.0);
+    let h = min_touch().max(theme::SPACE_XXL);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, edge(theme::BORDER));
     let mut changed = false;
     let mut x = rect.left();
     for (i, ((v, _), g)) in options.iter().zip(galleys).enumerate() {
-        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + 32.0, h));
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(g.size().x + theme::SPACE_XXL, h));
         x = r.right();
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
@@ -727,7 +759,7 @@ pub fn underline_tabs_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, opt
 pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, add: impl FnOnce(&mut Ui)) -> Response {
     let id = ui.make_persistent_id(id_salt);
     let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(default_open);
-    let h = min_touch().max(36.0);
+    let h = min_touch().max(theme::SPACE_XXL);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, title));
     if resp.clicked() {
@@ -748,18 +780,18 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
     }
     let line = if open || hovered { theme::HOVER_EDGE } else { theme::BORDER };
     p.hline(rect.x_range(), rect.bottom() - 0.5, edge(line));
-    let c = pos2(rect.left() + 12.0, rect.center().y);
+    let c = pos2(rect.left() + theme::SPACE_M, rect.center().y);
     let pts = if open {
         vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)]
     } else {
         vec![c + vec2(-2.0, -4.0), c + vec2(2.0, 0.0), c + vec2(-2.0, 4.0)]
     };
     p.add(Shape::line(pts, Stroke::new(2.0, chevron)));
-    p.galley(pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, ink);
+    p.galley(pos2(rect.left() + theme::SPACE_XL, rect.center().y - g.size().y / 2.0), g, ink);
     if open {
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_S);
         add(ui);
-        ui.add_space(4.0);
+        ui.add_space(theme::SPACE_XS);
     }
     resp
 }
@@ -767,7 +799,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
 /// A bottom bar in BAR colour (inside `ui`, so it respects the safe area).
 pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
     egui::Panel::bottom(Id::new(id))
-        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(12, 8)))
+        .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(theme::SPACE_M as i8, theme::SPACE_S as i8)))
         .resizable(false)
         .show(ui, |ui| {
             ui.horizontal(add);
@@ -775,8 +807,8 @@ pub fn action_bar(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Space kept clear around a dialog, and its inner margin.
-pub(crate) const DIALOG_GAP: f32 = 12.0;
-const DIALOG_MARGIN: i8 = 16;
+pub(crate) const DIALOG_GAP: f32 = theme::SPACE_M;
+const DIALOG_MARGIN: i8 = theme::SPACE_L as i8;
 
 /// The widest a [`confirm_choice`] dialog's content gets on a screen `screen_w` wide: the
 /// screen minus a gap on both sides and the frame's margins, at most 528.
@@ -939,11 +971,11 @@ fn dialog_choice(
         let width = dialog_width(screen.width());
         ui.set_max_width(width);
         let title_h = dialog_title(ui, title, width);
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_S);
         // What the body may use: the screen less the gaps, margins, title and buttons.
         let labels: Vec<&str> = actions.iter().copied().chain(["Cancel"]).collect();
         let buttons = button_row_height(ui, &labels, width);
-        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + title_h + 6.0 + 10.0 + buttons;
+        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + title_h + theme::SPACE_S + theme::SPACE_M + buttons;
         let max_h = (screen.height() - chrome).max(48.0);
         // The modal's own Ui is only as big as last frame's dialog: give the body all the
         // height it may use, so a tall dialog has its size at once instead of growing
@@ -952,7 +984,7 @@ fn dialog_choice(
         ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
             body(ui, width, max_h);
         });
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_M);
         ui.horizontal_wrapped(|ui| {
             for (i, a) in actions.iter().enumerate() {
                 let add = |ui: &mut Ui| match (i, danger) {
@@ -1077,7 +1109,7 @@ fn dark_box() -> Frame {
         .fill(theme::MENU_FILL)
         .stroke(edge(theme::BORDER))
         .corner_radius(theme::RADIUS)
-        .inner_margin(Margin::same(4))
+        .inner_margin(Margin::same(theme::SPACE_XS as i8))
         .shadow(Shadow { offset: [0, 4], blur: 8, spread: 0, color: Color32::from_black_alpha(140) })
 }
 
@@ -1345,9 +1377,9 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
         let n = rows.len();
         rows.push(MenuEntry::new("Cancel", None));
         let f = font(ui, game_style());
-        let pad = 8.0;
-        // A long entry wraps rather than running off the screen (4 = the box's margin).
-        let text_max = popup_max_width(ctx) - 2.0 * (pad + 4.0);
+        let pad = theme::SPACE_S;
+        // A long entry wraps rather than running off the screen (the box's margin too).
+        let text_max = popup_max_width(ctx) - 2.0 * (pad + theme::SPACE_XS);
         let galleys: Vec<_> = rows
             .iter()
             .map(|e| {
@@ -1363,12 +1395,12 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
             .collect();
         let head = galley(ui, "Choose Option", font(ui, label_style()), 0.0);
         let width = galleys.iter().map(|g| g.size().x).fold(head.size().x, f32::max) + pad * 2.0;
-        let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + 10.0), Sense::hover());
+        let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + theme::SPACE_M), Sense::hover());
         hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Choose Option"));
         ui.painter().galley(pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
         ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, edge(theme::BORDER));
         for (i, g) in galleys.into_iter().enumerate() {
-            let h = min_touch().max(30.0).max(g.size().y + 8.0);
+            let h = min_touch().max(theme::SPACE_XXL).max(g.size().y + theme::SPACE_S);
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
             let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
             row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
@@ -1387,7 +1419,7 @@ fn menu(resp: &Response, tap_opens: bool, entries: impl FnOnce() -> Vec<MenuEntr
 
 /// A message in place of a screen's editor (nothing open, or the file can't be shown).
 pub fn note(ui: &mut Ui, text: egui::RichText) {
-    Frame::new().inner_margin(Margin::same(10)).show(ui, |ui| {
+    Frame::new().inner_margin(Margin::same(theme::SPACE_M as i8)).show(ui, |ui| {
         ui.label(text);
     });
 }
@@ -1423,7 +1455,7 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
         t.popup = t.popup.id(resp.id.with("tooltip")).frame(dark_box());
         // Beside the widget, within the safe area where it fits.
         let size = ctx.memory(|m| m.area_rect(egui::Tooltip::tooltip_id(resp.id, 0))).map(|r| r.size());
-        let (_, align) = place_popup(safe_rect(&ctx), resp.rect, 4.0, size);
+        let (_, align) = place_popup(safe_rect(&ctx), resp.rect, theme::SPACE_XS, size);
         t.popup = t.popup.align(align).align_alternatives(&[]);
         t.show(|ui| {
             // Wraps within the screen (and stays compact on a wide one).

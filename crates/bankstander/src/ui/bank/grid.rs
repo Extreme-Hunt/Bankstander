@@ -5,7 +5,8 @@ use osrs_formats::MAX_TAGS;
 
 use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
 
-/// Padding between the bank frame's edge and the cells.
+/// Padding between the bank frame's edge and the cells: 5 pt, off the scale (the game's
+/// inventory border, kept so the cells' rows line up with GAP).
 const FRAME: f32 = 5.0;
 use crate::app::count_label;
 use crate::bank_state::{placements, rows_of, BankState, GRID_COLS};
@@ -29,7 +30,7 @@ impl BankView {
         };
         let target = dragged.and_then(|_| self.tag_drop_index());
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
             let mut rects = Vec::with_capacity(st.tags.len());
             for (i, t) in st.tags.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), widgets::drag_sense(ui, Sense::click_and_drag()));
@@ -113,7 +114,7 @@ impl BankView {
             }
         }
         widgets::muted(ui, "Tap an item for its bank swaps; hold or right-click a tag or item for more.");
-        ui.add_space(4.0);
+        ui.add_space(theme::SPACE_XS);
 
         let cells = placements(&tag.items);
         // Fills the width on a phone; on a wide window cells stop at a comfortable size.
