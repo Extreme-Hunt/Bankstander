@@ -256,10 +256,15 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
         Ok(false) => return,
         Err(e) => return failed(rep, &e),
     }
-    // A record that can't be read is not written over with this run's lines alone: the
-    // other files' lines would be lost. It stays as it is, and the line says so.
+    // A record that can't be read or understood is not written over with this run's
+    // lines alone: the other files' lines would be lost. It stays as it is, and the line
+    // says so.
     let mut record = match crate::synced::read_strict(fs, l, a) {
         Ok(r) => r,
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+            let path = crate::synced::record_path(l, a);
+            return rep.fail_record(format!("Could not record the sync state of {}: {} can't be read; kept as is", a.key(), shown(&path)));
+        }
         Err(e) => return failed(rep, &e),
     };
     for (kind, game, copy) in done {
@@ -2635,7 +2640,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn damaged_record_is_ignored() {
+    fn damaged_record_is_kept_and_reported() {
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let record = norm(&crate::synced::record_path(&l, &a()));
@@ -2648,12 +2653,20 @@ pub(crate) mod tests {
         // Unreadable counts as none too.
         fs.fail_reads_under(&record);
         assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts.is_empty());
-        // A pull writes a good one again.
+        // A pull or push keeps it as it is (its other lines may be someone's), and says
+        // so in a failed line that doesn't fail the run.
         let (fs, l) = seeded();
-        fs.put(&norm(&crate::synced::record_path(&l, &a())), b"garbage");
-        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
-        let h = hex(&bytes("game", &a(), FileKind::EntrySwaps));
-        assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwaps), Some((h.clone(), h)));
+        seed_current(&fs, &l, "cur");
+        let record = norm(&crate::synced::record_path(&l, &a()));
+        fs.put(&record, b"garbage");
+        let pushed = push(&fs, &l, &PushSource::Each, &[a()], now(), &crate::Versions::default()).unwrap();
+        let pulled = pull_all(&fs, &l, now()).unwrap();
+        for rep in [pushed, pulled] {
+            assert_eq!((rep.failures, rep.record_failures), (1, 1), "{:#?}", rep.lines);
+            assert!(fail_texts(&rep).iter().any(|t| t.contains("synced.txt can't be read; kept as is")), "{:#?}", rep.lines);
+        }
+        assert_eq!(fs.get(&record).unwrap(), b"garbage");
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps), "the files went");
     }
 
     /// A file that can't be read is listed as not checked, never taken for unchanged; the

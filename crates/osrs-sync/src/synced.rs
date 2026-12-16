@@ -8,7 +8,8 @@
 //! One line per file: `<file name> <game hash> <copy hash>`, each hash 16 hex digits, or
 //! `-` for a copy hash not known (a push from another account's copy to an account
 //! without a line for that file). A record that is missing, can't be read or has any
-//! line it doesn't understand counts as no record: nothing is warned about.
+//! line it doesn't understand counts as no record: nothing is warned about. A record that
+//! can't be read or understood is never written over: a run keeps it and says so.
 
 use crate::fs::Fs;
 use crate::layout::{AccountId, FileKind, Layout};
@@ -85,12 +86,12 @@ pub(crate) fn read(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Record {
     fs.read(&record_path(l, a)).ok().and_then(|b| parse(&b)).unwrap_or_default()
 }
 
-/// `a`'s record before a run writes it: empty when there is none or it is damaged, an
-/// error when it can't be read (only a read's `NotFound` is "none": every `Fs` says that
-/// only for a file that is surely missing).
+/// `a`'s record before a run writes it: empty when there is none, an error when it can't
+/// be read (only a read's `NotFound` is "none": every `Fs` says that only for a file that
+/// is surely missing), and `InvalidData` when it is damaged: it is then kept as it is.
 pub(crate) fn read_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> io::Result<Record> {
     match fs.read(&record_path(l, a)) {
-        Ok(b) => Ok(parse(&b).unwrap_or_default()),
+        Ok(b) => parse(&b).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it is not a sync record")),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Record::new()),
         Err(e) => Err(e),
     }
