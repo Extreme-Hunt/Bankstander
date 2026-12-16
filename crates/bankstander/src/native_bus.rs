@@ -153,8 +153,11 @@ pub struct DialogLook {
     pub px_per_point: f32,
     /// The title's text size (the app's label size, RuneScape Bold 12).
     pub title_px: f32,
-    /// The field's and buttons' text size (the app's game-word size, RuneScape Plain 12).
+    /// The buttons' text size (the app's game-word size, RuneScape Plain 12).
     pub text_px: f32,
+    /// The size of data and prose (the search box, item names and ids, the hint, the
+    /// limit note): the app's sans body size, drawn in the system sans.
+    pub body_px: f32,
     /// The panel's width: the screen less the app's side margin.
     pub width_px: i32,
     /// The panel's inner margin.
@@ -172,13 +175,14 @@ pub struct DialogLook {
 impl DialogLook {
     /// The look on a screen `screen_w` points wide at `ppp` pixels per point, with the
     /// app's text sizes in points.
-    pub fn new(fonts_dir: &str, ppp: f32, screen_w: f32, title_pt: f32, text_pt: f32) -> DialogLook {
+    pub fn new(fonts_dir: &str, ppp: f32, screen_w: f32, title_pt: f32, text_pt: f32, body_pt: f32) -> DialogLook {
         let px = |pt: f32| (pt * ppp).round() as i32;
         DialogLook {
             fonts_dir: fonts_dir.to_owned(),
             px_per_point: ppp,
             title_px: title_pt * ppp,
             text_px: text_pt * ppp,
+            body_px: body_pt * ppp,
             width_px: px(crate::ui::widgets::dialog_panel_width(screen_w)),
             pad_px: px(crate::ui::widgets::DIALOG_PAD),
             touch_px: px(crate::ui::widgets::min_touch()),
@@ -205,9 +209,11 @@ pub fn set_fonts_dir(dir: &std::path::Path) {
 pub(crate) fn look_of(ctx: &egui::Context, fonts_dir: &str) -> DialogLook {
     let size = |s: egui::TextStyle| ctx.global_style().text_styles.get(&s).map(|f| f.size);
     let title = size(crate::ui::theme::label_style()).unwrap_or(crate::ui::theme::LABEL_SIZE);
-    // The native dialogs draw their text in RuneScape Plain 12: the game face's (crisp) size.
+    // The buttons draw in RuneScape Plain 12: the game face's (crisp) size.
     let text = size(crate::ui::theme::game_style()).unwrap_or(crate::ui::theme::BODY_SIZE);
-    DialogLook::new(fonts_dir, ctx.pixels_per_point(), ctx.content_rect().width(), title, text)
+    // Data and prose draw in the sans at the app's body size.
+    let body = size(egui::TextStyle::Body).unwrap_or(crate::ui::theme::BODY_SIZE);
+    DialogLook::new(fonts_dir, ctx.pixels_per_point(), ctx.content_rect().width(), title, text, body)
 }
 
 /// Keeps the look for the next dialog up to date.
@@ -277,11 +283,12 @@ mod tests {
     fn dialog_look_matches_the_app() {
         // A 412-point phone at 2.625 px per point, RuneScape sizes 16/2.625*k.
         let ppp = 2.625;
-        let l = DialogLook::new("/data/x/cache/fonts", ppp, 412.0, 32.0 / ppp, 48.0 / ppp);
+        let l = DialogLook::new("/data/x/cache/fonts", ppp, 412.0, 32.0 / ppp, 48.0 / ppp, 15.0);
         assert_eq!(l.fonts_dir, "/data/x/cache/fonts");
         assert_eq!(l.width_px, ((412.0 - 24.0) * ppp).round() as i32, "the screen less the side gap");
         assert_eq!(l.pad_px, (16.0 * ppp).round() as i32);
-        assert!((l.text_px - 48.0).abs() < 1e-3, "body text in px");
+        assert!((l.text_px - 48.0).abs() < 1e-3, "button text in px");
+        assert!((l.body_px - 15.0 * ppp).abs() < 1e-3, "data and prose in px");
         assert!((l.title_px - 32.0).abs() < 1e-3);
         assert_eq!(l.touch_px, (crate::ui::widgets::min_touch() * ppp).round() as i32);
         // The dim behind it is the app's backdrop: Android dims in black, and the
@@ -290,12 +297,12 @@ mod tests {
         assert!((l.dim - b.a() as f32 / 255.0).abs() < 1e-6, "dim {}", l.dim);
         assert!(b.r().max(b.g()).max(b.b()) <= 8, "the backdrop is near black: {b:?}");
         // Wide screens cap it like the app's dialogs.
-        assert_eq!(DialogLook::new("", 1.0, 915.0, 16.0, 16.0).width_px, 528 + 32);
+        assert_eq!(DialogLook::new("", 1.0, 915.0, 16.0, 16.0, 15.0).width_px, 528 + 32);
     }
 
     #[test]
     fn look_carries_the_control_edge_and_primary_fill() {
-        let l = DialogLook::new("", 1.0, 412.0, 16.0, 16.0);
+        let l = DialogLook::new("", 1.0, 412.0, 16.0, 16.0, 15.0);
         assert_eq!(l.edge_control as u32, 0xff7a6a52);
         assert_eq!(l.primary_fill as u32, 0xff5a3d1c);
     }

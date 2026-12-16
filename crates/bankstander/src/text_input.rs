@@ -125,7 +125,8 @@ pub fn inline_rects(field: egui::Rect, visible: egui::Rect, ppp: f32) -> Option<
 pub struct FieldLook {
     pub fonts_dir: String,
     pub px_per_point: f32,
-    /// The text size (the field's button text).
+    /// The text size (the field's button text, the app's sans body), drawn in the
+    /// system sans.
     pub text_px: f32,
     /// The text's left margin.
     pub pad_px: i32,
@@ -149,8 +150,9 @@ impl FieldLook {
     pub fn of(ui: &egui::Ui) -> FieldLook {
         let ppp = ui.ctx().pixels_per_point();
         let v = ui.visuals();
-        // The native field draws RuneScape Plain 12: the game face's (crisp) size.
-        let size = ui.style().text_styles.get(&crate::ui::theme::game_style()).map_or(crate::ui::theme::BODY_SIZE, |f| f.size);
+        // The native field draws the system sans at the size of the text it covers (the
+        // idle field's button text, the app's sans body), so typing keeps face and size.
+        let size = ui.style().text_styles.get(&egui::TextStyle::Button).map_or(crate::ui::theme::BODY_SIZE, |f| f.size);
         FieldLook {
             fonts_dir: fonts_dir(),
             px_per_point: ppp,
@@ -739,6 +741,40 @@ mod tests {
         assert_eq!(l.title_px, crate::ui::theme::LABEL_SIZE);
         assert_eq!(l.width_px, 412 - 24);
         assert!(look().is_some(), "poll keeps a look for the next dialog");
+    }
+
+    /// A context at 2.625 px per point whose pixel faces snap to a crisp size other
+    /// than the sans body size (the phone case).
+    fn crisp_phone_ctx() -> egui::Context {
+        use crate::ui::theme;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        theme::install_fonts(&ctx, &Default::default());
+        ctx.set_pixels_per_point(2.625);
+        let rs = theme::RsFonts { plain12: Some(Vec::new()), bold12: Some(Vec::new()), ..Default::default() };
+        let styles = theme::text_styles(&rs, 2.625);
+        ctx.all_styles_mut(|s| s.text_styles = styles.clone());
+        ctx
+    }
+
+    /// The native field and the native dialog's data and prose draw in the sans at the
+    /// app's body size: the field keeps its face and size when typing starts.
+    #[test]
+    fn native_text_is_the_sans_body_size() {
+        use crate::ui::theme;
+        let ctx = crisp_phone_ctx();
+        let (mut field, mut dialog) = (None, None);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            assert_eq!(ui.ctx().pixels_per_point(), 2.625);
+            field = Some(FieldLook::of(ui));
+            dialog = Some(look_of(ui.ctx(), ""));
+        });
+        let (field, dialog) = (field.unwrap(), dialog.unwrap());
+        let game = ctx.global_style().text_styles[&theme::game_style()].size;
+        assert_ne!(game, theme::BODY_SIZE, "the game face snaps to another size here");
+        assert!((field.text_px - theme::BODY_SIZE * 2.625).abs() < 1e-3, "field {}", field.text_px);
+        assert!((dialog.body_px - theme::BODY_SIZE * 2.625).abs() < 1e-3, "dialog body {}", dialog.body_px);
+        assert!((dialog.text_px - game * 2.625).abs() < 1e-3, "buttons stay the game face's size");
     }
 
     #[test]
