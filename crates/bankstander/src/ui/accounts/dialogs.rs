@@ -238,12 +238,30 @@ impl AccountsScreen {
                 lines.push(if busy { DRAFT_BUSY } else { DRAFT_OLDER }.into());
                 (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
-            Found::Ready { changed, skip, .. } => {
+            Found::Ready { changed, skip, merged, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
                 }
+                // As Keep my edits asks: what both changed, and what each answer does.
+                let clashing: Vec<&str> = merged.iter().filter(|(_, c)| !c.is_empty()).map(|(k, _)| k.file_name()).collect();
+                for (kind, clashes) in merged {
+                    if clashes.is_empty() {
+                        lines.push(draft_merged(*kind));
+                    } else {
+                        lines.push(format!("The game changed {} since then.", kind.file_name()));
+                        lines.push("You both changed:".into());
+                        lines.extend(clashes.iter().map(|c| format!("  {c}")));
+                    }
+                }
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
-                (format!("Restore unsaved edits to {shown} from {at}?"), &["Restore", "Discard draft"])
+                let title = format!("Restore unsaved edits to {shown} from {at}?");
+                if clashing.is_empty() {
+                    (title, &["Restore", "Discard draft"])
+                } else {
+                    lines.push("Keep my edits: yours of these are restored, with the game's other changes.".into());
+                    lines.push(format!("Use the game's: your draft's edits to {} are dropped.", clashing.join(", ")));
+                    (title, &["Keep my edits", "Use the game's", "Discard draft"])
+                }
             }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
@@ -261,7 +279,8 @@ impl AccountsScreen {
         };
         let Some(choice) = widgets::confirm_choice(ctx, &title, &lines, actions) else { return out };
         let answer = match choice.map(|i| actions[i]) {
-            Some("Restore") => DraftAnswer::Restore,
+            Some("Restore" | "Keep my edits") => DraftAnswer::Restore,
+            Some("Use the game's") => DraftAnswer::UseTheirs,
             Some(_) => DraftAnswer::Discard,
             None => DraftAnswer::Cancel,
         };

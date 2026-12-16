@@ -20,6 +20,12 @@ use dialogs::delete_row;
 pub(crate) const DRAFT_CHANGED: &str =
     "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual.";
 
+/// The start-up question's note for a file the game changed since the draft, merged
+/// without a clash.
+pub(crate) fn draft_merged(kind: osrs_sync::FileKind) -> String {
+    format!("The game changed {} since then: Restore puts your edits over its newer version, keeping its other changes.", kind.file_name())
+}
+
 /// Said of a draft that can't be restored over other unsaved edits.
 pub(crate) const DRAFT_BUSY: &str = "Other unsaved edits are open. Save or discard them first; Cancel keeps this draft for the next start.";
 

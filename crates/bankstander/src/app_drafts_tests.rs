@@ -135,15 +135,29 @@ fn restart_from(
     last: Option<AccountId>,
     shown: Option<&str>,
 ) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
+    restart_with(tag, dirty, edit, before_start, last, |d| {
+        if let Some(s) = shown {
+            d.shown = s.into();
+        }
+    })
+}
+
+/// [`restart_from`], with `fix` made to the draft before the new start.
+fn restart_with(
+    tag: &str,
+    dirty: fn(&str) -> (AppHarness, Arc<MemFs>, Layout),
+    edit: impl FnOnce(&mut Workspace),
+    before_start: impl FnOnce(&MemFs, &Layout),
+    last: Option<AccountId>,
+    fix: impl FnOnce(&mut Draft),
+) -> (AppHarness, Arc<MemFs>, Layout, Draft) {
     let (mut h, fs, l) = dirty(&format!("{tag}-before"));
     edit(h.state_mut().as_mut().unwrap().ws.as_mut().unwrap());
     h.run_steps(1);
     close(&mut h);
     let source = app(&h).ws.as_ref().unwrap().session.source.clone();
     let mut d = Draft::parse(&std::fs::read(file_of(&h, &source)).unwrap()).unwrap();
-    if let Some(s) = shown {
-        d.shown = s.into();
-    }
+    fix(&mut d);
     drop(h);
     before_start(&fs, &l);
     let mut h = harness(tag, vec2(412.0, 915.0));
@@ -195,20 +209,110 @@ fn restoring_a_draft_remembers_its_account() {
     assert_eq!(app(&h).ctl.last_account(), Some(&AccountId::fixture(Place::U0)));
 }
 
+/// The game changes the main account's preferences2.dat: `f` on it as it is now.
+fn game_changes_prefs(fs: &MemFs, l: &Layout, f: impl FnOnce(&mut Prefs)) {
+    let p = game_file(l, FileKind::Preferences2);
+    let mut prefs = Prefs::parse(&fs.get(&p).unwrap()).unwrap();
+    f(&mut prefs);
+    fs.put(&p, &prefs.to_bytes().unwrap());
+}
+
+fn hides(s: &crate::session::Session, name: &str) -> bool {
+    s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == name)
+}
+
+fn first_tag(s: &crate::session::Session) -> String {
+    osrs_formats::read_tags(s.prefs().ok().unwrap()).unwrap()[0].name.clone()
+}
+
+/// The draft's edit renames the first bank tag to "Zz mine".
+fn rename_first_tag(w: &mut Workspace) {
+    crate::test_support::edit_prefs(&mut w.session, crate::session::Area::BankTags, |p| {
+        let mut t = osrs_formats::read_tags(p).unwrap();
+        t[0].name = "Zz mine".into();
+        osrs_formats::write_tags(p, &t).unwrap();
+    });
+}
+
+/// The game changed the file since the draft: Restore merges, as Keep my edits does. The
+/// draft's edit goes over the game's newer file, whose own change stays; nothing to ask,
+/// and the session reads the game's file as it is now (so Save doesn't ask again).
+#[test]
+fn draft_restore_keeps_the_games_newer_settings() {
+    let (mut h, fs, l, d) = restart_with_draft("draft-merge", |fs, l| game_changes_prefs(fs, l, |p| p.hidden_ground_items_mut().push("Newer on disk".into())));
+    assert!(h.query_by_label(&question(&d)).is_some());
+    assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_none(), "not put over the newer file");
+    assert!(h.query_by_label(&crate::ui::accounts::draft_merged(FileKind::Preferences2)).is_some(), "said it is merged");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert!(hides_unsaved(s), "the draft's edit");
+    assert!(hides(s, "Newer on disk"), "the game's newer change");
+    assert_eq!(s.dirty(), vec![FileKind::Preferences2], "unsaved");
+    assert_eq!(s.original(FileKind::Preferences2), fs.get(&game_file(&l, FileKind::Preferences2)).as_deref(), "measured against the game's file now");
+    assert!(draft(&h).is_some(), "kept until Save or Discard");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(app(&h).ctl.prompts.confirm.is_none(), "no conflict asked");
+    let saved = Prefs::parse(&fs.get(&game_file(&l, FileKind::Preferences2)).unwrap()).unwrap();
+    assert!(saved.hidden_ground_items().iter().any(|n| n == "Unsaved test") && saved.hidden_ground_items().iter().any(|n| n == "Newer on disk"), "both saved");
+    assert!(draft(&h).is_none(), "the draft is gone");
+}
+
+/// The draft and the game changed the same tag: the question names it, as Keep my edits
+/// does. "Keep my edits" restores the draft's tag with the game's other changes; "Use
+/// the game's" drops the draft's edits to the file.
+#[test]
+fn draft_restore_asks_on_a_clash() {
+    let clash = |fs: &MemFs, l: &Layout| {
+        game_changes_prefs(fs, l, |p| {
+            let mut t = osrs_formats::read_tags(p).unwrap();
+            t[0].name = "Zz theirs".into();
+            osrs_formats::write_tags(p, &t).unwrap();
+            p.hidden_ground_items_mut().push("Newer on disk".into());
+        })
+    };
+    let (mut h, _fs, _l, d) = restart_with_draft_of("draft-clash-keep", rename_first_tag, clash);
+    assert!(h.query_by_label(&question(&d)).is_some());
+    assert!(h.query_by_label("You both changed:").is_some());
+    assert!(h.query_by_label("  bank tag \"Zz mine\" (the game's: \"Zz theirs\")").is_some(), "the clash named");
+    assert!(h.query_by_label("Keep my edits: yours of these are restored, with the game's other changes.").is_some());
+    assert!(h.query_by_label("Use the game's: your draft's edits to preferences2.dat are dropped.").is_some());
+    assert!(h.query_by_label("Restore").is_none(), "the two answers instead");
+    press_label(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert_eq!(first_tag(s), "Zz mine", "the draft's");
+    assert!(hides_unsaved(s) && hides(s, "Newer on disk"), "the rest of both");
+    assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
+    assert!(draft(&h).is_some());
+
+    let (mut h, _fs, _l, _d) = restart_with_draft_of("draft-clash-theirs", rename_first_tag, clash);
+    press_label(&mut h, "Use the game's");
+    wait_idle(&mut h);
+    assert!(app(&h).ws.is_none(), "nothing left to restore: nothing opened");
+    assert!(draft(&h).is_none(), "the draft is gone, as with Discard draft");
+}
+
+/// A draft of format 1 has no opened-from bytes to merge against: Restore puts its edits
+/// over the newer file, and says so.
 #[test]
 fn start_up_says_when_the_source_changed_since() {
-    let (mut h, fs, l, d) = restart_with_draft("draft-changed", |fs, l| {
-        let p = game_file(l, FileKind::Preferences2);
-        let mut prefs = Prefs::parse(&fs.get(&p).unwrap()).unwrap();
-        prefs.hidden_ground_items_mut().push("Newer on disk".into());
-        fs.put(&p, &prefs.to_bytes().unwrap());
-    });
+    let (mut h, fs, l, d) = restart_with(
+        "draft-changed",
+        dirty_main_game,
+        |_| {},
+        |fs, l| game_changes_prefs(fs, l, |p| p.hidden_ground_items_mut().push("Newer on disk".into())),
+        None,
+        |d| d.files.iter_mut().for_each(|f| f.opened = None),
+    );
     assert!(h.query_by_label(&question(&d)).is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_CHANGED).is_some(), "the note");
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(hides_unsaved(s), "the draft over the newer file");
+    assert!(!hides(s, "Newer on disk"), "the whole file, as before");
     assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
     let _ = (fs, l);
 }
@@ -341,7 +445,7 @@ fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
         at: chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap(),
         source: source.clone(),
         layout: l,
-        files: vec![crate::drafts::DraftFile { kind: FileKind::EntrySwaps, bytes: crate::test_support::SWAPS.to_vec(), base: Some(crate::drafts::hash(crate::test_support::SWAPS)) }],
+        files: vec![crate::drafts::DraftFile { kind: FileKind::EntrySwaps, bytes: crate::test_support::SWAPS.to_vec(), base: Some(crate::drafts::hash(crate::test_support::SWAPS)), opened: None }],
     };
     let file = name.map_or_else(|| file_of(h, &source), |n| file_of(h, &source).with_file_name(n));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();

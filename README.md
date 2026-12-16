@@ -116,8 +116,10 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
 - **Discard** (in the changes sheet, tap "N changes") drops every unsaved edit.
 - **Drafts.** Unsaved edits are kept as a draft in the app's private storage (every 30 s
   while there are some, and when the app closes or goes to the background). At the next
-  start the app offers them back on the same account, saying if its files changed since;
-  Save and Discard remove the draft.
+  start the app offers them back on the same account. If the game changed a file since,
+  Restore merges the draft's edits with the game's newer version as Keep my edits does,
+  and asks only where both changed the same tag or menu (drafts from before this
+  version go back whole, and the question says so). Save and Discard remove the draft.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
   a tablet: the lists and their editors sit side by side). Settings is the gear.

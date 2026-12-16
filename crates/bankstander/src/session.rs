@@ -506,28 +506,56 @@ impl Session {
     pub fn reload_kinds(&mut self, fs: &dyn Fs, l: &Layout, kinds: &[FileKind]) {
         for &k in kinds {
             let r = read(fs, l, &self.source, k);
-            match &r {
-                Ok(Some(b)) => self.original.insert(k, b.clone()),
-                _ => self.original.remove(&k),
-            };
-            if r.is_err() {
-                self.unread.insert(k);
-            } else {
-                self.unread.remove(&k);
-            }
-            match k {
-                FileKind::EntrySwaps => self.swaps = parse(&r, parse_sorted),
-                FileKind::EntrySwapsAlt => self.swaps_alt = parse(&r, parse_sorted),
-                FileKind::Preferences2 => self.prefs = parse(&r, Prefs::parse),
-            }
-            match self.encoded(k) {
-                Some(Ok(b)) => self.baseline.insert(k, b),
-                _ => self.baseline.remove(&k),
-            };
-            self.counts.retain(|a, _| a.file() != k);
+            self.take_read(k, r);
         }
         self.clear_undo();
         self.bump();
+    }
+
+    /// `k` as `r` read it (model, original and baseline), its counts dropped; the caller
+    /// clears the undo steps and bumps the revision.
+    fn take_read(&mut self, k: FileKind, r: Result<Option<Vec<u8>>, String>) {
+        match &r {
+            Ok(Some(b)) => self.original.insert(k, b.clone()),
+            _ => self.original.remove(&k),
+        };
+        if r.is_err() {
+            self.unread.insert(k);
+        } else {
+            self.unread.remove(&k);
+        }
+        match k {
+            FileKind::EntrySwaps => self.swaps = parse(&r, parse_sorted),
+            FileKind::EntrySwapsAlt => self.swaps_alt = parse(&r, parse_sorted),
+            FileKind::Preferences2 => self.prefs = parse(&r, Prefs::parse),
+        }
+        match self.encoded(k) {
+            Some(Ok(b)) => self.baseline.insert(k, b),
+            _ => self.baseline.remove(&k),
+        };
+        self.counts.retain(|a, _| a.file() != k);
+    }
+
+    /// A draft's edits of `kind` put back over the file as read now, which the game
+    /// changed since: `edited` (the draft's bytes, made over `opened`, the bytes the draft's
+    /// session was opened from) merged with it as Keep my edits merges
+    /// ([`Self::merge_with_disk`]: `opened` is the base, `edited` mine, the file now
+    /// theirs). Afterwards the file now is what was read, and the merge is the unsaved
+    /// model, counted as `apply_edits` counts. `None`, and nothing changes, when `kind`
+    /// wasn't read now or can't be edited, or either draft side doesn't parse.
+    pub fn merge_draft(&mut self, kind: FileKind, opened: &[u8], edited: &[u8]) -> Option<Merge> {
+        if self.locked_reason(kind).is_some() {
+            return None;
+        }
+        let now = self.original.get(&kind)?.clone();
+        let mut trial = self.clone();
+        trial.take_read(kind, Ok(Some(opened.to_vec())));
+        if !trial.apply_edits([(kind, edited)]).is_empty() {
+            return None;
+        }
+        let m = trial.merge_with_disk(kind, &now)?;
+        *self = trial;
+        Some(m)
     }
 
     /// Merges `kind`'s edits with `disk`, the file as it is on disk now, three ways (see
@@ -658,7 +686,7 @@ impl Session {
     ///
     /// The models change otherwise only by a new reading of the files, never an edit of
     /// the user's: load, `reload_kinds`, `merge_with_disk` (Keep my edits), `discard`,
-    /// `apply_edits` (a draft put back), `undo` and `redo`. Each is in this module and
+    /// `apply_edits` and `merge_draft` (a draft put back), `undo` and `redo`. Each is in this module and
     /// gets a new revision too.
     pub fn commit<M: Editable, E>(&mut self, area: Area, edit: impl FnOnce(&M, &mut M) -> Result<Option<String>, E>) -> Result<bool, E> {
         let kind = area.file();

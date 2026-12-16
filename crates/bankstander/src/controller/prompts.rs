@@ -382,7 +382,11 @@ impl Controller {
 /// The answer to the start-up question about a draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DraftAnswer {
+    /// "Restore", or "Keep my edits" when the game changed what the draft changed too.
     Restore,
+    /// "Use the game's": restores all but the files with clashes (`Found::Ready`'s
+    /// `merged`); with nothing else to restore it is "Discard draft".
+    UseTheirs,
     /// "Discard draft".
     Discard,
     /// Cancel: this draft and the ones still to ask about are kept for the next start.
@@ -493,12 +497,19 @@ impl Controller {
     /// Cancel goes on to the next draft; Cancel keeps this draft and the rest.
     pub(crate) fn draft_answered(&mut self, ws: &mut Option<Workspace>, answer: DraftAnswer, out: &mut Outcome) {
         let Some(ask) = self.prompts.draft.take() else { return };
+        let Found::Ready { apply, merged, .. } = &ask.found else {
+            assert!(!matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs), "Restore is offered only when ready");
+            return self.draft_dropped(ws, ask, answer);
+        };
+        let apply: Vec<FileKind> = match answer {
+            DraftAnswer::UseTheirs => apply.iter().copied().filter(|k| !merged.iter().any(|(m, clashes)| m == k && !clashes.is_empty())).collect(),
+            _ => apply.clone(),
+        };
         match answer {
-            DraftAnswer::Restore => {
-                let Found::Ready { apply, .. } = &ask.found else { unreachable!("Restore is offered only when ready") };
+            DraftAnswer::UseTheirs if apply.is_empty() => self.draft_dropped(ws, ask, DraftAnswer::Discard),
+            DraftAnswer::Restore | DraftAnswer::UseTheirs => {
                 let mut new = *ask.ws;
-                let files = ask.stored.draft.files.iter().filter(|f| apply.contains(&f.kind));
-                let bad = new.session.apply_edits(files.map(|f| (f.kind, f.bytes.as_slice())));
+                let bad = drafts::restore(&ask.stored.draft, &mut new.session, &apply);
                 for k in bad {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
@@ -515,6 +526,14 @@ impl Controller {
                 self.start_dir = None;
                 self.next_draft(ws);
             }
+            _ => self.draft_dropped(ws, ask, answer),
+        }
+    }
+
+    /// A draft answered "Discard draft" or Cancel.
+    fn draft_dropped(&mut self, ws: &mut Option<Workspace>, ask: DraftAsk, answer: DraftAnswer) {
+        match answer {
+            DraftAnswer::Restore | DraftAnswer::UseTheirs => unreachable!("not a drop"),
             DraftAnswer::Discard => {
                 self.drafts.remove(&ask.stored);
                 self.next_draft(ws);

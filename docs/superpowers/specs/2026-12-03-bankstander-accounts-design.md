@@ -364,11 +364,11 @@ Accessible names follow the labels.
 **Drafts of unsaved edits:**
 - **When a draft is written:** whenever the app is about to lose its process with unsaved edits. On Android that is pause or stop; on the desktop it is close. It is also written at most every 30 s while edits are unsaved, so a kill is covered.
 - **Where:** the app's private storage, not the sync folder.
-- **What a draft holds:** the source (game folder or copy, and which account), the time, and for each changed file the edited bytes plus a hash of the bytes the session was opened from.
+- **What a draft holds:** the source (game folder or copy, and which account), the time, and for each changed file the edited bytes plus the bytes the session was opened from and their hash (format 2, 2026-12-16; format 1 drafts held only the hash and still read).
 - **When it is removed:** after a Save or a Discard. Opening another source with no unsaved edits doesn't remove it.
 - **On start:** if a draft exists, the app asks "Restore unsaved edits to <name>'s <game folder|copy> from <time>?", with "Restore" and "Discard draft".
   - **Restore** opens that source and applies the draft's bytes as unsaved edits.
-  - **The source changed since:** if its files no longer match the hash, the dialog says so. Restore still applies the draft over the newer files, and Save keeps the usual backups.
+  - **The source changed since:** if its files no longer match the hash, Restore merges the draft's edits with the newer file three ways, as Keep my edits does (the opened-from bytes are the base). A clean merge is said per file; where both changed the same tag or menu, the dialog names the clashes and offers "Keep my edits" (the draft's of these, with the game's other changes) and "Use the game's" (the draft's edits to those files dropped; with nothing else to restore it discards the draft). A format 1 draft can't be merged: the dialog says so, and Restore applies it over the newer files. Save keeps the usual backups.
   - **Discard draft** deletes it.
 - There is one draft per source: a new draft replaces only its own source's draft, and Save and Discard remove only their source's draft. At start every draft is asked about, one after another, oldest first.
 
@@ -430,7 +430,8 @@ Accessible names follow the labels.
 
 **Drafts (R8):** `<source>` is "<label>'s game folder", "<label>'s copy", or a folder's path, as the draft recorded it; `<time>` is "YYYY-MM-DD HH:MM".
 - The start-up question: "Restore unsaved edits to <source> from <time>?", listing "Unsaved: <name>, …", with "Restore", "Discard draft" and Cancel (which keeps the draft). While the source is read first: "Checking the unsaved edits…".
-- The source changed since: "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual."
+- The source changed since, merged cleanly: "The game changed <file> since then: Restore puts your edits over its newer version, keeping its other changes." With clashes: "The game changed <file> since then.", "You both changed:", the clashes, "Keep my edits: yours of these are restored, with the game's other changes." and "Use the game's: your draft's edits to <files> are dropped.", with "Keep my edits", "Use the game's", "Discard draft" and Cancel.
+- The source changed since, a format 1 draft: "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual."
 - The source is gone: the title "Unsaved edits to <source> from <time>", the line "<source> is no longer there, so they can't be restored.", and only "Discard draft" and Cancel.
 - Its files could not be read: the same title, "<source> could not be read (<why>), so they can't be restored now. Cancel keeps them for later.", and only "Discard draft" and Cancel.
 - A drafted file is restored only where it is read and understood now (or missing then and now). The others are named before the choice: "<name> is not restored: it can't be edited now (<why>).", "<name> is not restored: the file is no longer there." or "<name> is not restored: its draft is damaged.". If none is left: the title "Unsaved edits to <source> from <time>", the line "None of them can be restored.", and only "Discard draft" and Cancel.

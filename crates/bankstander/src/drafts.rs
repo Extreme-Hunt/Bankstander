@@ -6,7 +6,9 @@
 //!   window closes, and at most every [`INTERVAL`] seconds while edits are unsaved (only
 //!   when they changed since the last draft), so a kill is covered too.
 //! - **What:** the source and its layout, how it is shown, the time, and for each changed
-//!   file its edited bytes and a hash of the bytes the session was opened from.
+//!   file its edited bytes, the bytes the session was opened from and their hash. A
+//!   restore over a file the game changed since merges the edits with it, as Keep my
+//!   edits does ([`restore`]).
 //! - **One per source:** each source's draft is its own file, named by a hash of the
 //!   source; a new draft replaces only its own source's.
 //! - **Removed** after a Save or a Discard of the edits it holds (only that source's).
@@ -29,8 +31,11 @@ pub(crate) const INTERVAL: f64 = 30.0;
 /// The one draft file of earlier versions, in the drafts folder: still offered at start,
 /// then removed.
 const LEGACY_FILE: &str = "draft.bin";
-/// The first line of a draft file: what it is, and the format's version.
-const MAGIC: &str = "bankstander draft 1";
+/// The first line of a draft file: what it is, and the format's version. Format 2 adds
+/// each file's opened-from bytes (an `opened` line after its bytes).
+const MAGIC: &str = "bankstander draft 2";
+/// Format 1's first line: still read, without opened-from bytes.
+const MAGIC_1: &str = "bankstander draft 1";
 const TIME: &str = "%Y-%m-%dT%H:%M:%S";
 
 /// Where drafts are kept, in the app's private storage, never in the sync folder: beside
@@ -80,6 +85,9 @@ pub(crate) struct DraftFile {
     pub bytes: Vec<u8>,
     /// The hash of the bytes the session was opened from (`None`: there was no file).
     pub base: Option<u64>,
+    /// Those bytes themselves, which a restore over a newer file merges against (`None`:
+    /// there was no file, or the draft is of format 1, which didn't keep them).
+    pub opened: Option<Vec<u8>>,
 }
 
 /// A draft read from disk.
@@ -209,6 +217,11 @@ impl Draft {
             put(&mut out, "file", &format!("{} {base} {}", f.kind.file_name(), f.bytes.len()))?;
             out.extend_from_slice(&f.bytes);
             out.push(b'\n');
+            if let Some(opened) = &f.opened {
+                put(&mut out, "opened", &opened.len().to_string())?;
+                out.extend_from_slice(opened);
+                out.push(b'\n');
+            }
         }
         out.extend_from_slice(b"end\n");
         Ok(out)
@@ -217,9 +230,11 @@ impl Draft {
     /// Reads a draft file; `Err` says what is wrong with it.
     pub(crate) fn parse(b: &[u8]) -> Result<Draft, String> {
         let mut r = Reader { rest: b };
-        if r.line()? != MAGIC {
-            return Err("it is not a draft this version reads".into());
-        }
+        let v1 = match r.line()? {
+            MAGIC => false,
+            MAGIC_1 => true,
+            _ => return Err("it is not a draft this version reads".into()),
+        };
         let (mut at, mut shown, mut game, mut dir, mut backup) = (None, None, None, None, None);
         let (mut sync, mut u0, mut u10, mut pc) = (None, None, None, None);
         let mut files = Vec::new();
@@ -242,7 +257,15 @@ impl Draft {
                 "pc" => pc = path(),
                 "file" => {
                     let (kind, base, len) = file_line(value)?;
-                    files.push(DraftFile { kind, bytes: r.bytes(len)?, base });
+                    files.push(DraftFile { kind, bytes: r.bytes(len)?, base, opened: None });
+                }
+                // The opened-from bytes of the file just before (format 2 only).
+                "opened" => {
+                    let len = value.parse().map_err(|_| "a file's length is unreadable")?;
+                    match files.last_mut() {
+                        Some(f) if !v1 && f.opened.is_none() && f.base.is_some() => f.opened = Some(r.bytes(len)?),
+                        _ => return Err("an opened line is out of place".into()),
+                    }
                 }
                 _ => return Err("a line is unknown".into()),
             }
@@ -293,9 +316,12 @@ impl Skip {
 /// What a draft's source holds now, read afresh at start-up.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Found {
-    /// Restore applies the files `apply` (never empty); `changed`: one of them no longer
-    /// matches the draft's hash. The files in `skip` are not applied, and why.
-    Ready { changed: bool, apply: Vec<FileKind>, skip: Vec<(FileKind, Skip)> },
+    /// Restore applies the files `apply` (never empty). Those the game changed since are
+    /// in `merged` with what both changed (the clashes; none: a clean merge) when the
+    /// draft holds their opened-from bytes; `changed`: another of them no longer matches
+    /// the draft's hash, and goes back whole over the newer file (a format 1 draft). The
+    /// files in `skip` are not applied, and why.
+    Ready { changed: bool, apply: Vec<FileKind>, skip: Vec<(FileKind, Skip)>, merged: Vec<(FileKind, Vec<String>)> },
     /// None of the drafted files can be applied, and why.
     Nothing(Vec<(FileKind, Skip)>),
     /// The source is gone: none of its files is there.
@@ -336,8 +362,32 @@ pub(crate) fn check(draft: &Draft, now: &Session) -> Found {
     if apply.is_empty() {
         return Found::Nothing(skip);
     }
-    let changed = draft.files.iter().filter(|f| apply.contains(&f.kind)).any(|f| now.original(f.kind).map(hash) != f.base);
-    Found::Ready { changed, apply, skip }
+    let (mut changed, mut merged) = (false, Vec::new());
+    for f in draft.files.iter().filter(|f| apply.contains(&f.kind) && now.original(f.kind).map(hash) != f.base) {
+        match merge_base(f, now).and_then(|opened| now.clone().merge_draft(f.kind, opened, &f.bytes)) {
+            Some(m) => merged.push((f.kind, m.clashes)),
+            None => changed = true,
+        }
+    }
+    Found::Ready { changed, apply, skip, merged }
+}
+
+/// The bytes `f`'s edits were made over, when the file as read `now` differs from them
+/// and the draft holds them (format 2), so a restore can merge the two.
+fn merge_base<'a>(f: &'a DraftFile, now: &Session) -> Option<&'a [u8]> {
+    let opened = f.opened.as_deref()?;
+    let differs = now.original(f.kind).is_some_and(|b| Some(hash(b)) != f.base);
+    (differs && Some(hash(opened)) == f.base).then_some(opened)
+}
+
+/// Puts `draft`'s files `apply` back into `s`, its restore target read afresh, as
+/// unsaved edits: a file the game changed since is merged with it where the draft holds
+/// its opened-from bytes (what both changed takes the draft's, as Keep my edits does);
+/// any other goes back whole. Returns the files whose bytes couldn't be read back.
+pub(crate) fn restore(draft: &Draft, s: &mut Session, apply: &[FileKind]) -> Vec<FileKind> {
+    let files: Vec<&DraftFile> = draft.files.iter().filter(|f| apply.contains(&f.kind)).collect();
+    let whole: Vec<&DraftFile> = files.into_iter().filter(|f| merge_base(f, s).and_then(|o| s.merge_draft(f.kind, o, &f.bytes)).is_none()).collect();
+    s.apply_edits(whole.iter().map(|f| (f.kind, f.bytes.as_slice())))
 }
 
 /// What [`Keeper::offer`] asks of the app this frame.
@@ -535,7 +585,7 @@ impl Keeper {
             at: chrono::Local::now().naive_local(),
             source: s.source.clone(),
             layout: snap.ws.layout.clone(),
-            files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash) }).collect(),
+            files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash), opened: s.original(kind).map(<[u8]>::to_vec) }).collect(),
         };
         let bytes = match draft.to_bytes() {
             Ok(b) => b,
@@ -703,8 +753,8 @@ pub(crate) mod tests {
             source: SaveTarget::Game(AccountId::fixture(Place::U0)),
             layout: Layout::android_default(),
             files: vec![
-                DraftFile { kind: FileKind::EntrySwaps, bytes: b"1\nA,B\n\nwith\nbreaks\n".to_vec(), base: Some(hash(SWAPS)) },
-                DraftFile { kind: FileKind::Preferences2, bytes: PREFS.to_vec(), base: None },
+                DraftFile { kind: FileKind::EntrySwaps, bytes: b"1\nA,B\n\nwith\nbreaks\n".to_vec(), base: Some(hash(SWAPS)), opened: Some(SWAPS.to_vec()) },
+                DraftFile { kind: FileKind::Preferences2, bytes: PREFS.to_vec(), base: None, opened: None },
             ],
         }
     }
@@ -725,11 +775,36 @@ pub(crate) mod tests {
         same(&Draft::parse(&f.to_bytes().unwrap()).unwrap(), &f);
     }
 
+    /// A draft of format 1 (before the opened-from bytes were kept) still reads, without
+    /// them; one of format 2 keeps them, and an `opened` line belongs after a file.
+    #[test]
+    fn format_1_drafts_still_read() {
+        let d = sample();
+        let v2 = d.to_bytes().unwrap();
+        assert!(v2.starts_with(b"bankstander draft 2\n"));
+        let mut v1 = sample();
+        for f in &mut v1.files {
+            f.opened = None;
+        }
+        let v1_bytes = [&b"bankstander draft 1\n"[..], &v1.to_bytes().unwrap()[b"bankstander draft 2\n".len()..]].concat();
+        let read = Draft::parse(&v1_bytes).unwrap();
+        same(&read, &v1);
+        assert!(read.files.iter().all(|f| f.opened.is_none()));
+        // Format 1 has no `opened` line.
+        let mut wrong = v2.clone();
+        wrong[b"bankstander draft ".len()] = b'1';
+        assert!(Draft::parse(&wrong).is_err());
+        let stray = String::from_utf8_lossy(&v2).replacen("time ", "opened 0\n\ntime ", 1);
+        assert!(Draft::parse(stray.as_bytes()).is_err(), "an opened line before any file");
+    }
+
     #[test]
     fn damaged_drafts_are_refused() {
         let good = sample().to_bytes().unwrap();
+        // Cut inside the opened-from bytes too.
+        let opened_at = good.windows(7).position(|w| w == b"opened ").unwrap();
         let longer = [good.clone(), b"x".to_vec()].concat();
-        let bad: [&[u8]; 4] = [&good[..good.len() - 1], &good[..good.len() / 2], b"something else\n", &longer];
+        let bad: [&[u8]; 5] = [&good[..good.len() - 1], &good[..good.len() / 2], b"something else\n", &longer, &good[..opened_at + 20]];
         for bad in bad {
             assert!(Draft::parse(bad).is_err());
         }
@@ -936,10 +1011,10 @@ pub(crate) mod tests {
     fn check_tells_changed_gone_and_unreadable() {
         let w = open();
         let mut d = sample();
-        d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(SWAPS)) }];
-        assert_eq!(check(&d, &w.session), Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps], skip: vec![] });
+        d.files = vec![DraftFile { kind: FileKind::EntrySwaps, bytes: SWAPS.to_vec(), base: Some(hash(SWAPS)), opened: None }];
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
         d.files[0].base = Some(hash(b"other"));
-        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![] });
+        assert_eq!(check(&d, &w.session), Found::Ready { changed: true, apply: vec![FileKind::EntrySwaps], skip: vec![], merged: vec![] });
         assert_eq!(check(&d, &session_with(&[])), Found::Gone);
         let fs = osrs_sync::MemFs::new();
         let l = Layout::android_default();
@@ -1094,14 +1169,14 @@ pub(crate) mod tests {
     #[test]
     fn check_applies_only_editable_files() {
         let base = Some(hash(SWAPS));
-        let file = |kind, bytes: &[u8], base| DraftFile { kind, bytes: bytes.to_vec(), base };
+        let file = |kind, bytes: &[u8], base| DraftFile { kind, bytes: bytes.to_vec(), base, opened: None };
         let mut d = sample();
         d.files = vec![file(FileKind::EntrySwaps, SWAPS, base), file(FileKind::EntrySwapsAlt, SWAPS_ALT, None), file(FileKind::Preferences2, PREFS, Some(1))];
         // entryswapsalt.dat missing then and now; preferences2.dat there then, gone now.
         let now = session_with(&[(FileKind::EntrySwaps, SWAPS)]);
         assert_eq!(
             check(&d, &now),
-            Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps, FileKind::EntrySwapsAlt], skip: vec![(FileKind::Preferences2, Skip::Gone)] }
+            Found::Ready { changed: false, apply: vec![FileKind::EntrySwaps, FileKind::EntrySwapsAlt], skip: vec![(FileKind::Preferences2, Skip::Gone)], merged: vec![] }
         );
         // A file not understood now, and a damaged draft of another.
         let mut now = session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::Preferences2, PREFS)]);
