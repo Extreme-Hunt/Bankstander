@@ -152,7 +152,8 @@ fn inspector_adds_without_a_modal() {
     let items = &bank_tests::tags(&h)[0].items;
     assert_eq!(items.len(), before + 1);
     assert_eq!(items.last().unwrap().id, RANARR_SEED);
-    assert!(!crate::ui::widgets::modal_this_frame(&h.ctx) && h.ctx.memory(|m| m.top_modal_layer().is_none()), "no modal");
+    // Last frame's modal layer (`modal_this_frame` is always false between steps).
+    assert!(h.ctx.memory(|m| m.top_modal_layer().is_none()), "no modal");
     assert!(toggled(&in_inspector(&h, "Ranarr seed")), "✓: in the open tag now");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
     assert!(app(&h).ws.as_ref().unwrap().session.can_undo(), "the same undoable path");
@@ -176,6 +177,58 @@ fn drag_from_inspector_places_item_at_cell() {
     assert_eq!((items[added].id, cells[added]), (257, (4, 0)), "dropped at the cell");
     assert_eq!(cells[occupant], free, "the former occupant went to the first free cell");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert!(h.query_by_label("Undo Added \"Ranarr weed\"").is_some(), "said, with its Undo");
+}
+
+/// A row dropped anywhere but on a cell adds nothing.
+#[test]
+fn drag_from_inspector_dropped_off_the_grid_adds_nothing() {
+    let mut h = bank_at("adaptive-bank-inspector-drag-off", DESKTOP);
+    let before = bank_tests::tags(&h);
+    inspector_search(&mut h, "ranarr");
+    let from = points(&h, in_inspector(&h, "Ranarr weed").rect()).center();
+    bank_tests::drag(&mut h, from, from + vec2(0.0, 200.0));
+    assert!(bank_tests::tags(&h) == before, "nothing added");
+    assert!(dirty(&h).is_empty());
+}
+
+/// A touch held on an inspector row (armed to drag) and let go without moving adds
+/// nothing; a quick tap adds.
+#[test]
+fn held_inspector_row_released_in_place_adds_nothing() {
+    let mut h = bank_at("adaptive-bank-inspector-hold", DESKTOP);
+    let n = bank_tests::tags(&h)[0].items.len();
+    inspector_search(&mut h, "ranarr");
+    let at = points(&h, in_inspector(&h, "Ranarr seed").rect()).center();
+    finger(&h, TouchPhase::Start, at);
+    h.run_steps(3); // 0.3 s: past the hold that arms a drag
+    finger(&h, TouchPhase::End, at);
+    h.run_steps(2);
+    assert_eq!(bank_tests::tags(&h)[0].items.len(), n, "a hold is not a tap");
+    assert!(dirty(&h).is_empty());
+    finger(&h, TouchPhase::Start, at);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, at);
+    h.run_steps(2);
+    assert_eq!(bank_tests::tags(&h)[0].items.len(), n + 1, "a tap adds");
+}
+
+/// Leaving the Bank swaps tab closes its line editor: Back then clears the selection at
+/// once (nothing hidden swallows it).
+#[test]
+fn leaving_the_bank_swaps_tab_closes_its_editor() {
+    use super::accounts_tests::back;
+    let mut h = bank_tests::secateurs_panel_at("adaptive-bank-leave-tab", vec2(DESKTOP.0, DESKTOP.1), &["Magic secateurs,Withdraw-1"]);
+    bank_tests::tap_on(&mut h, "Edit Magic secateurs", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(bank_tests::has_button(&h, "Done"), "the line editor is open");
+    let at = centre_of(&h, "Add items");
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(tab_shown(&h, "Add items"));
+    back(&mut h);
+    assert_eq!(app(&h).bank.selected_for_test(), None, "one Back cleared the selection");
+    assert_eq!(app(&h).bank.swaps_open_for_test(), None);
 }
 
 #[test]

@@ -88,7 +88,9 @@ impl Op {
             Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
             Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
             Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
-            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) | Op::AddItemAt(..) => None,
+            // A drop onto a cell, as a Place is: said, since an item there may move.
+            Op::AddItemAt(id, ..) => Some(format!("Added \"{}\"", label(id))),
+            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
         }
     }
 }
@@ -298,6 +300,8 @@ impl BankView {
         self.add = AddDialog::default();
         self.added.clear();
         self.items_note = false;
+        // Textures of another account's lookups needn't stay.
+        self.find_sprites.clear();
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
             self.set_side(Side::None);
         }
@@ -841,6 +845,13 @@ mod tests {
         let menu = tag_menu(&t);
         assert_eq!(menu[0].1.label(), "Rename farming");
         assert_eq!(menu[2].1.label(), "Delete farming");
+    }
+
+    #[test]
+    fn inspector_is_30_percent_from_360_to_480() {
+        assert_eq!(inspector_width(1024.0), 360.0);
+        assert!((inspector_width(1400.0) - 420.0).abs() < 0.01);
+        assert_eq!(inspector_width(2000.0), 480.0);
     }
 
     #[test]

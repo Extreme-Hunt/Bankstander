@@ -80,11 +80,18 @@ impl BankView {
             }
             return self.picker_ui(ui, items, st, f);
         }
+        let was = self.tab;
         if self.focus_search {
             self.tab = InspectorTab::AddItems;
         }
         let tabs = [(InspectorTab::AddItems, "Add items"), (InspectorTab::BankSwaps, "Bank swaps")];
         widgets::underline_tabs_named(ui, &mut self.tab, &tabs, str::to_owned);
+        if was == InspectorTab::BankSwaps && self.tab != was {
+            // Its line editor and chooser go with it: nothing hidden for Back to close.
+            self.lines.reset();
+            self.new_swap = false;
+            self.swap_text.clear();
+        }
         ui.add_space(theme::SPACE_S);
         match self.tab {
             InspectorTab::AddItems => self.find_ui(ui, items, st),
@@ -126,10 +133,27 @@ impl BankView {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
                 let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
                 let resp = add_dialog::result_row(ui, &mut self.find_sprites, &row, widgets::drag_sense(ui, Sense::click_and_drag()));
+                // A finger held long enough to arm a drag, then lifted in place, is no
+                // tap. (A mouse on a touch screen arms at once: its click still adds.)
+                let touch_press = resp.id.with("touch-press");
+                let (now, pressed, touch) = ui.input(|i| (i.time, i.pointer.any_pressed(), i.any_touches()));
+                if pressed {
+                    ui.data_mut(|d| {
+                        if resp.is_pointer_button_down_on() && touch {
+                            d.insert_temp(touch_press, now);
+                        } else {
+                            d.remove::<f64>(touch_press);
+                        }
+                    });
+                }
                 if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
                     self.drag = Some(Drag { src: Source::New(id), pos: resp.interact_pointer_pos() });
-                } else if resp.clicked() && !row.ticked {
-                    op = Some(Op::AddItem(id));
+                }
+                if resp.clicked() {
+                    let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| now - t >= theme::DRAG_HOLD);
+                    if !held && !row.ticked {
+                        op = Some(Op::AddItem(id));
+                    }
                 }
             }
             if let Some(note) = add_dialog::limit_note(cut) {
