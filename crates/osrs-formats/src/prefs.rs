@@ -508,7 +508,7 @@ pub(crate) mod tests {
         let key = other_setting(&base);
         theirs.set(key, Value::Int(7));
         let m = Prefs::merge(&base, &mine, &theirs);
-        assert_eq!(m.clashes, vec!["bank tag \"mine\"".to_string()]);
+        assert_eq!(m.clashes, vec!["bank tag \"mine\" (the game's: \"theirs\")".to_string()]);
         assert_eq!(tag_names(&m.value)[0], "mine");
         assert_eq!(m.value.get(key), Some(&Value::Int(7)));
         // The same change on both sides is no clash.
@@ -520,22 +520,126 @@ pub(crate) mod tests {
         assert_eq!(tag_names(&m.value)[..2], ["mine".to_string(), "theirs".to_string()]);
     }
 
-    /// Both changed the order (mine: a move; theirs: a tag deleted): a clash, the user's
-    /// order is taken, and every tag it lists can be read.
+    /// The tags of `p`, edited by `f` and written back.
+    fn with_tags(p: &Prefs, f: impl FnOnce(&mut Vec<crate::BankTag>)) -> Prefs {
+        let mut p = p.clone();
+        let mut t = crate::read_tags(&p).unwrap();
+        f(&mut t);
+        crate::write_tags(&mut p, &t).unwrap();
+        p
+    }
+
+    fn added(name: &str) -> crate::BankTag {
+        crate::BankTag { slot: None, name: name.into(), icon: 1, items: vec![] }
+    }
+
+    /// After any merge: every slot with tag records is listed once, and every listed
+    /// slot has them (no hidden tag, none half there).
+    fn assert_tags_whole(p: &Prefs) {
+        let listed: Vec<u16> = (0..20u16)
+            .filter_map(|i| match p.get(0x0565 + i) {
+                Some(Value::Int(v)) if *v >= 0 => Some(*v as u16),
+                _ => None,
+            })
+            .collect();
+        for s in 0..20u16 {
+            let has = p.get(0x057a + s).is_some();
+            let n = listed.iter().filter(|&&x| x == s).count();
+            assert_eq!(n, usize::from(has), "slot {s}: records {has}, listed {n} times");
+        }
+        crate::read_tags(p).unwrap();
+    }
+
+    fn merged(base: &Prefs, mine: &Prefs, theirs: &Prefs) -> crate::Merged<Prefs> {
+        let m = Prefs::merge(base, mine, theirs);
+        assert_tags_whole(&m.value);
+        m
+    }
+
+    /// Mine moves a tag while theirs deletes another: both happen, no question.
     #[test]
-    fn merge_order_clash_keeps_a_readable_file() {
+    fn merge_reorder_vs_delete() {
         let base = u0();
-        let mut mine = base.clone();
-        let mut t = crate::read_tags(&mine).unwrap();
-        t.swap(0, 1);
-        crate::write_tags(&mut mine, &t).unwrap();
-        let mut theirs = base.clone();
-        let mut t = crate::read_tags(&theirs).unwrap();
-        t.remove(2);
-        crate::write_tags(&mut theirs, &t).unwrap();
-        let m = Prefs::merge(&base, &mine, &theirs);
+        let mine = with_tags(&base, |t| t.swap(0, 1));
+        let theirs = with_tags(&base, |t| drop(t.remove(2)));
+        let m = merged(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+        let mut want = tag_names(&mine);
+        want.remove(2);
+        assert_eq!(tag_names(&m.value), want);
+    }
+
+    /// Both moved tags differently: a clash, and mine's order.
+    #[test]
+    fn merge_reorder_vs_reorder_asks() {
+        let base = u0();
+        let mine = with_tags(&base, |t| t.swap(0, 1));
+        let theirs = with_tags(&base, |t| t.swap(3, 4));
+        let m = merged(&base, &mine, &theirs);
         assert_eq!(m.clashes, vec!["the order of bank tags".to_string()]);
         assert_eq!(tag_names(&m.value), tag_names(&mine));
+    }
+
+    /// Mine edits a tag the game deleted: asked; Keep mine keeps it listed, where it was.
+    #[test]
+    fn merge_edit_vs_game_delete_keeps_mine_listed() {
+        let base = u0();
+        let mine = renamed(&base, 2, "mine");
+        let theirs = with_tags(&base, |t| drop(t.remove(2)));
+        let m = merged(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["bank tag \"mine\" (the game removed it)".to_string()]);
+        assert_eq!(tag_names(&m.value), tag_names(&mine));
+    }
+
+    /// The game edits a tag mine deleted: asked, naming the game's tag; mine (deleted) is
+    /// taken, and nothing of it is left.
+    #[test]
+    fn merge_delete_vs_game_edit() {
+        let base = u0();
+        let slot = crate::read_tags(&base).unwrap()[2].slot.unwrap() as u16;
+        let mine = with_tags(&base, |t| drop(t.remove(2)));
+        let theirs = renamed(&base, 2, "theirs");
+        let m = merged(&base, &mine, &theirs);
+        assert_eq!(m.clashes, vec!["bank tag \"theirs\" (you removed it; the game changed it)".to_string()]);
+        assert_eq!(tag_names(&m.value), tag_names(&mine));
+        assert_eq!(m.value.get(0x057a + slot), None);
+    }
+
+    /// The game adds a tag while mine moves or deletes tags: the game's tag is listed
+    /// (at the end, as the game put it), with mine's changes.
+    #[test]
+    fn merge_reorder_or_delete_vs_game_add() {
+        let base = u0();
+        let theirs = with_tags(&base, |t| t.push(added("From the game")));
+        for mine in [with_tags(&base, |t| t.swap(0, 1)), with_tags(&base, |t| drop(t.remove(0)))] {
+            let m = merged(&base, &mine, &theirs);
+            assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+            let mut want = tag_names(&mine);
+            want.push("From the game".into());
+            assert_eq!(tag_names(&m.value), want);
+        }
+    }
+
+    /// Both added a tag (in the same free slot): the game's moves to another slot, both
+    /// are listed, nothing is asked.
+    #[test]
+    fn merge_both_added_a_tag_keeps_both() {
+        let base = u0();
+        let mine = with_tags(&base, |t| t.push(added("mine")));
+        let theirs = with_tags(&base, |t| t.push(added("From the game")));
+        let m = merged(&base, &mine, &theirs);
+        assert!(m.clashes.is_empty(), "{:?}", m.clashes);
+        let mut want = tag_names(&mine);
+        want.push("From the game".into());
+        assert_eq!(tag_names(&m.value), want);
+    }
+
+    /// The same tag renamed both ways names both names.
+    #[test]
+    fn merge_clash_names_the_games_version_too() {
+        let base = u0();
+        let m = merged(&base, &renamed(&base, 0, "mine"), &renamed(&base, 0, "theirs"));
+        assert_eq!(m.clashes, vec!["bank tag \"mine\" (the game's: \"theirs\")".to_string()]);
     }
 
     /// Hidden ground items merge as a list: the user's adds and removes apply to the

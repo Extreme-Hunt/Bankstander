@@ -429,7 +429,8 @@ impl Session {
     /// `disk` is theirs. Afterwards `disk` is what was read (original and baseline) and the
     /// model is the merge: the user's changes, over the game's, still unsaved and counted
     /// as before; where both changed the same tag or menu (the returned clashes) the
-    /// user's is taken. A new reading of the file, so no undo goes back past it. `None`,
+    /// user's is taken. A new reading of the file, so no undo step of it goes back past
+    /// it (those of the other files stay). `None`,
     /// and nothing changes, when `kind` isn't edited as parsed or `disk` doesn't parse.
     pub fn merge_with_disk(&mut self, kind: FileKind, disk: &[u8]) -> Option<Merge> {
         let base = self.baseline.get(&kind)?;
@@ -455,7 +456,9 @@ impl Session {
         self.original.insert(kind, disk.to_vec());
         self.baseline.insert(kind, baseline);
         self.unread.remove(&kind);
-        self.clear_undo();
+        self.undo.retain(|s| s.model.kind() != kind);
+        self.redo.retain(|s| s.model.kind() != kind);
+        self.snack = None;
         self.bump();
         Some(Merge { clashes })
     }
@@ -1635,7 +1638,7 @@ mod tests {
         });
         let mut trial = s.clone();
         let m = trial.merge_from_disk(&fs, &l, FileKind::Preferences2).expect("merged");
-        assert_eq!(m.clashes, vec!["bank tag \"Zz mine\"".to_string()]);
+        assert_eq!(m.clashes, vec!["bank tag \"Zz mine\" (the game's: \"Zz theirs\")".to_string()]);
         let mine = trial.prefs().ok().unwrap();
         assert_eq!(osrs_formats::read_tags(mine).unwrap()[0].name, "Zz mine");
         assert_eq!(mine.get(key), Some(&osrs_formats::Value::Int(7)));
@@ -1670,5 +1673,20 @@ mod tests {
         s.note_edit(Area::GroundItems);
         assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);
+    }
+
+    /// A merge is a new reading of that file only: undo steps of the other files stay.
+    #[test]
+    fn merge_keeps_other_files_undo_steps() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        s.push_undo(FileKind::EntrySwaps, Area::Swaps, None);
+        edit_swaps(&mut s, "Zz swap");
+        s.push_undo(FileKind::Preferences2, Area::GroundItems, None);
+        edit_ground(&mut s, "Zz mine");
+        game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
+        assert!(s.merge_from_disk(&fs, &l, FileKind::Preferences2).unwrap().clean());
+        assert_eq!(s.undo(), Some(FileKind::EntrySwaps), "the swaps step stays; the prefs one went");
+        assert_eq!(s.undo(), None);
     }
 }

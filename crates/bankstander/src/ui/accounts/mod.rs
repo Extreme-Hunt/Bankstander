@@ -170,20 +170,38 @@ struct Resolve {
     left: Vec<Conflict>,
     /// Answered "Use the game's": read again (their edits dropped) before the save.
     use_game: Vec<FileKind>,
-    /// Answered "Keep my edits" where the game's version can be merged with: merged
-    /// (the user's version of what clashed) before the save.
-    keep: Vec<FileKind>,
+    /// Answered "Keep my edits" where the game's version can be merged with, and the
+    /// clashes asked about: merged (the user's version of what clashed) before the save,
+    /// or asked about again if the game's version has changed what clashes.
+    keep: Vec<(FileKind, Vec<String>)>,
     /// What "Save first" goes on with after the save; Cancel drops it.
     then: Option<Then>,
 }
 
 /// A file the game changed that has unsaved edits, before a save: what the user and the
 /// game both changed (see `Session::merge_with_disk`), or `None` when the game's version
-/// can't be merged with (it doesn't read, say).
+/// can't be merged with (it doesn't read, say, or is `gone`: deleted).
 #[derive(Debug, Clone)]
 struct Conflict {
     kind: FileKind,
     clashes: Option<Vec<String>>,
+    gone: bool,
+}
+
+impl Conflict {
+    /// `kind` merged with the game's version on a copy of `s`: the merged copy when it is
+    /// clean, or when its clashes are `asked` (already answered "Keep my edits"); else
+    /// what to ask about.
+    fn merge(s: &Session, fs: &dyn Fs, l: &Layout, kind: FileKind, asked: Option<&[String]>) -> Result<Session, Conflict> {
+        let mut trial = s.clone();
+        match trial.merge_from_disk(fs, l, kind) {
+            Some(m) if m.clean() || asked == Some(m.clashes.as_slice()) => Ok(trial),
+            m => {
+                let gone = session::file_path(l, &s.source, kind).is_some_and(|p| matches!(fs.info(&p), Ok(None)));
+                Err(Conflict { kind, clashes: m.map(|m| m.clashes), gone })
+            }
+        }
+    }
 }
 
 /// The accounts this screen knows, and how they are shown.
@@ -1054,18 +1072,17 @@ impl AccountsScreen {
             let (mut merged, mut conflicts) = (Vec::new(), Vec::new());
             for kind in edited {
                 if quiet {
-                    conflicts.push(Conflict { kind, clashes: None });
+                    conflicts.push(Conflict { kind, clashes: None, gone: false });
                     continue;
                 }
                 // A merge with clashes is only tried here: the session takes it once
                 // "Keep my edits" is the answer, so Cancel leaves the edits as they were.
-                let mut trial = w.session.clone();
-                match trial.merge_from_disk(fs, &w.layout, kind) {
-                    Some(m) if m.clean() => {
-                        w.session = trial;
+                match Conflict::merge(&w.session, fs, &w.layout, kind, None) {
+                    Ok(s) => {
+                        w.session = s;
                         merged.push(kind);
                     }
-                    m => conflicts.push(Conflict { kind, clashes: m.map(|m| m.clashes) }),
+                    Err(c) => conflicts.push(c),
                 }
             }
             Job::DiskChecked { ws: Box::new(w), revision, reloaded, merged, conflicts, check }
@@ -1080,7 +1097,7 @@ impl AccountsScreen {
     /// The conflict dialog about the first file of `resolve`: the game changed it, and it
     /// has unsaved edits (listed by area); what both changed, and what each answer does.
     fn conflict_confirm(&mut self, ws: &Option<Workspace>, resolve: Resolve) {
-        let (Some(w), Some(Conflict { kind, clashes })) = (ws.as_ref(), resolve.left.first()) else { return };
+        let (Some(w), Some(Conflict { kind, clashes, gone })) = (ws.as_ref(), resolve.left.first()) else { return };
         let kind = *kind;
         let mut lines = vec!["Your unsaved edits in it:".to_string()];
         lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
@@ -1089,6 +1106,10 @@ impl AccountsScreen {
                 lines.push("You both changed:".into());
                 lines.extend(clashes.iter().map(|c| format!("  {c}")));
                 lines.push("Keep my edits: yours of these are saved, with the game's other changes.".into());
+            }
+            None if *gone => {
+                lines.push("The game's file is gone: it was deleted since you opened it.".into());
+                lines.push("Keep my edits: your whole file is saved again.".into());
             }
             None => {
                 lines.push("The game's version can't be read to merge with yours.".into());
@@ -1118,7 +1139,7 @@ impl AccountsScreen {
         let c = resolve.left.remove(0);
         match (keep, c.clashes) {
             (false, _) => resolve.use_game.push(c.kind),
-            (true, Some(_)) => resolve.keep.push(c.kind),
+            (true, Some(clashes)) => resolve.keep.push((c.kind, clashes)),
             (true, None) => {}
         }
         if !resolve.left.is_empty() {
@@ -1134,12 +1155,17 @@ impl AccountsScreen {
         self.start(ctx, "Saving…", move |fs| {
             let revision = w.session.revision();
             w.session.reload_kinds(fs, &w.layout, &use_game);
-            for k in keep {
-                // Read again since it was asked about: `None` only if it can no longer be
-                // merged with, and then the user's whole file is saved (backed up first).
-                let _ = w.session.merge_from_disk(fs, &w.layout, k);
+            // Read again since it was asked about: if the game has written it since, so
+            // that what clashes (or whether it can be merged) is not what was asked, it is
+            // asked about again; the save waits for that.
+            let mut conflicts = Vec::new();
+            for (k, asked) in keep {
+                match Conflict::merge(&w.session, fs, &w.layout, k, Some(&asked)) {
+                    Ok(s) => w.session = s,
+                    Err(c) => conflicts.push(c),
+                }
             }
-            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts: Vec::new(), check }
+            Job::DiskChecked { ws: Box::new(w), revision, reloaded: Vec::new(), merged: Vec::new(), conflicts, check }
         });
     }
 

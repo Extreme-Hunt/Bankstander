@@ -51,50 +51,106 @@ fn copy_records(out: &mut Prefs, from: &Prefs, keys: &[u16]) {
     }
 }
 
+/// The slots `p`'s order list names, in order (empty entries and bad values left out).
+fn order_of(p: &Prefs) -> Vec<u16> {
+    (0..MAX_TAGS as u16)
+        .filter_map(|i| match p.get(ORDER + i) {
+            Some(Value::Int(v)) if (0..MAX_TAGS as i32).contains(v) => Some(*v as u16),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `order` with only the slots in `keep`.
+fn only(order: &[u16], keep: &[u16]) -> Vec<u16> {
+    order.iter().copied().filter(|s| keep.contains(s)).collect()
+}
+
 /// The bank tag part of a three-way merge (see `Prefs::merge`): `out` starts as `theirs`
-/// and takes the user's changes from `base` to `mine`, per tag slot and for the order
-/// list. Returns the clashes: a slot or the order both changed differently, where
-/// `mine`'s is taken. The result reads whenever `mine` and `theirs` do: a slot the taken
-/// order lists keeps records (`mine`'s, if the game took them out).
+/// and takes the user's changes from `base` to `mine`. Returns the clashes, where
+/// `mine`'s is taken.
+///
+/// - Each tag slot's records (name, icon, items) are one unit: changed on one side, that
+///   side's; changed both ways, a clash. Both sides adding a tag in the same free slot is
+///   no clash: the game's moves to a slot no one uses.
+/// - The order is merged as a list. The arrangement of the tags all three list is
+///   `mine`'s if the user moved any, else `theirs`'; both moved differently is a clash.
+///   Then a tag whose records went is taken out, and one with records that either side
+///   lists is put in after the tag before it on that side (the user's first). So every
+///   tag with records is listed once and every listed tag has records: none is hidden.
 pub(crate) fn merge_tags(base: &Prefs, mine: &Prefs, theirs: &Prefs, out: &mut Prefs) -> Vec<String> {
+    let order_keys: Vec<u16> = (0..MAX_TAGS as u16).map(|i| ORDER + i).collect();
+    let all: Vec<u16> = (0..MAX_TAGS as u16).flat_map(slot_keys).chain(order_keys.iter().copied()).collect();
+    if values(mine, &all) == values(base, &all) {
+        return Vec::new();
+    }
     let mut clashes = Vec::new();
-    let mut merge = |keys: &[u16], clash: &dyn Fn() -> String, out: &mut Prefs| {
-        let (b, m, t) = (values(base, keys), values(mine, keys), values(theirs, keys));
+    let name = |p: &Prefs, s: u16| match p.get(NAME + s) {
+        Some(Value::Str(n)) => Some(n.clone()),
+        _ => None,
+    };
+    let any = |v: &[Option<&Value>]| v.iter().any(Option::is_some);
+    // Where a tag the game added in the slot the user also took went.
+    let mut moved: Vec<(u16, u16)> = Vec::new();
+    for s in 0..MAX_TAGS as u16 {
+        let keys = slot_keys(s);
+        let (b, m, t) = (values(base, &keys), values(mine, &keys), values(theirs, &keys));
         if m == b {
-            return;
+            continue;
         }
         if t != b && t != m {
-            clashes.push(clash());
-        }
-        copy_records(out, mine, keys);
-    };
-    let order: Vec<u16> = (0..MAX_TAGS as u16).map(|i| ORDER + i).collect();
-    for s in 0..MAX_TAGS as u16 {
-        let name = || {
-            let name = [mine, theirs, base].into_iter().find_map(|p| match p.get(NAME + s) {
-                Some(Value::Str(n)) => Some(n.clone()),
-                _ => None,
+            let listed = |p: &Prefs, s: u16| order_of(p).contains(&s);
+            let free = (0..MAX_TAGS as u16).find(|&f| {
+                [base, mine, theirs, &*out].iter().all(|p| !any(&values(p, &slot_keys(f))) && !listed(p, f)) && !moved.iter().any(|&(_, to)| to == f)
             });
-            format!("bank tag \"{}\"", name.unwrap_or_default())
-        };
-        merge(&slot_keys(s), &name, out);
-    }
-    merge(&order, &|| "the order of bank tags".into(), out);
-    if values(out, &order) == values(mine, &order) {
-        for &k in &order {
-            let s = match out.get(k) {
-                Some(Value::Int(v)) if (0..MAX_TAGS as i32).contains(v) => *v as u16,
-                _ => continue,
-            };
-            if out.get(NAME + s).is_none() {
-                copy_records(out, mine, &slot_keys(s));
+            match (any(&b), any(&m), any(&t), free) {
+                (false, true, true, Some(f)) => {
+                    let theirs_keys = slot_keys(s);
+                    for (from, to) in theirs_keys.iter().zip(slot_keys(f)) {
+                        if let Some(v) = theirs.get(*from) {
+                            out.set(to, v.clone());
+                        }
+                    }
+                    moved.push((s, f));
+                }
+                (_, true, true, _) => {
+                    let (m, t) = (name(mine, s).unwrap_or_default(), name(theirs, s).unwrap_or_default());
+                    clashes.push(if m == t { format!("bank tag \"{m}\"") } else { format!("bank tag \"{m}\" (the game's: \"{t}\")") });
+                }
+                (_, true, false, _) => clashes.push(format!("bank tag \"{}\" (the game removed it)", name(mine, s).unwrap_or_default())),
+                _ => clashes.push(format!("bank tag \"{}\" (you removed it; the game changed it)", name(theirs, s).unwrap_or_default())),
             }
         }
+        copy_records(out, mine, &keys);
     }
-    // Every slot and the order come whole from one side, so this holds; should it not,
+
+    let (ob, om) = (order_of(base), order_of(mine));
+    let ot: Vec<u16> = order_of(theirs).into_iter().map(|s| moved.iter().find(|&&(from, _)| from == s).map_or(s, |&(_, to)| to)).collect();
+    let common: Vec<u16> = ob.iter().copied().filter(|s| om.contains(s) && ot.contains(s)).collect();
+    let (rb, rm, rt) = (only(&ob, &common), only(&om, &common), only(&ot, &common));
+    if rm != rb && rt != rb && rm != rt {
+        clashes.push("the order of bank tags".into());
+    }
+    let mut fin = if rm != rb { om.clone() } else { ot.clone() };
+    let has = |out: &Prefs, s: u16| out.get(NAME + s).is_some();
+    fin.retain(|&s| has(out, s));
+    for side in [&om, &ot] {
+        for (i, &s) in side.iter().enumerate() {
+            if fin.contains(&s) || !has(out, s) {
+                continue;
+            }
+            let at = side[..i].iter().rev().find_map(|p| fin.iter().position(|x| x == p)).map_or(0, |p| p + 1);
+            fin.insert(at, s);
+        }
+    }
+    if fin != order_of(out) {
+        for (i, k) in order_keys.iter().enumerate() {
+            out.set(*k, Value::Int(fin.get(i).map_or(-1, |&s| s as i32)));
+        }
+    }
+    // The above keeps the file readable whenever `mine` and `theirs` are; should it not,
     // the user's tags are taken whole rather than leave a file the game can't read.
     if read_tags(out).is_err() && read_tags(mine).is_ok() {
-        let all: Vec<u16> = (0..MAX_TAGS as u16).flat_map(slot_keys).chain(order.iter().copied()).collect();
         copy_records(out, mine, &all);
         clashes.push("bank tags".into());
     }
