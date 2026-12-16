@@ -1,20 +1,21 @@
 //! The side (wide) or bottom (narrow) panel: the item picker (tag icons) and the bank
-//! swaps panel; and the add dialog of "+ Add items".
+//! swaps panel; the add dialog of "+ Add items"; and at Expanded the inspector, whose
+//! tabs are an inline add list and the bank swaps panel.
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, RichText, Sense, Ui};
 use osrs_formats::SwapLine;
 use osrs_sync::FileKind;
 
-use super::{BankView, Op, PickFor, Side};
-use crate::add_dialog::{AddEvent, AddRow};
+use super::{BankView, Drag, InspectorTab, Op, PickFor, Side, Source};
+use crate::add_dialog::{self, AddEvent, AddRow};
 use crate::bank_state::BankState;
 use crate::session::{Parsed, Session};
 use crate::swaps_state as st;
 use crate::text_input;
-use crate::ui::picker::{first_matches, Items};
+use crate::ui::picker::{first_matches, items_missing, Items};
 use crate::ui::swaps::{apply_edit, Edit};
 use crate::ui::theme::{self, label_style};
-use crate::ui::widgets::{self, ChipKind};
+use crate::ui::widgets::{self, ChipKind, DragGesture};
 
 /// A swap line shown in the bank swaps panel: a withdraw or deposit menu (also when
 /// its options are deprioritised), by the same rule as one bank swap per kind.
@@ -24,6 +25,9 @@ fn is_bank_line(l: &SwapLine) -> bool {
 
 /// The add dialog's hint, with an empty box.
 pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
+
+/// The inspector's Add items hint, with an empty box.
+const FIND_HINT: &str = "Type a name. Tap a result to add it, or drag it onto the grid.";
 
 /// The bank menus "+ New bank swap" makes a line for.
 const BANK_KINDS: [st::OptionsKind; 2] = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
@@ -58,19 +62,91 @@ impl BankView {
             Side::None => None,
             Side::Picker(f) => self.picker_ui(ui, items, st, f),
             Side::Swaps(id) => {
-                self.swaps_ui(ui, session, items, id);
+                self.swaps_ui(ui, session, items, id, true);
                 None
             }
         }
     }
 
-    /// The panel's title line with a Close button; true if Close was clicked.
-    pub(super) fn head(&mut self, ui: &mut Ui, title: &str, target: Option<&str>) -> bool {
+    // ---- Inspector (Expanded) ---------------------------------------------------------
+
+    /// The inspector: a picker when one is open (with its Close), else the "Add items"
+    /// and "Bank swaps" tabs. It never closes.
+    pub(super) fn inspector_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, st: &BankState) -> Option<Op> {
+        if let Side::Picker(f) = self.side {
+            // Ctrl+F finds in the picker that is open.
+            if std::mem::take(&mut self.focus_search) {
+                self.picker.focus = true;
+            }
+            return self.picker_ui(ui, items, st, f);
+        }
+        if self.focus_search {
+            self.tab = InspectorTab::AddItems;
+        }
+        let tabs = [(InspectorTab::AddItems, "Add items"), (InspectorTab::BankSwaps, "Bank swaps")];
+        widgets::underline_tabs_named(ui, &mut self.tab, &tabs, str::to_owned);
+        ui.add_space(theme::SPACE_S);
+        match self.tab {
+            InspectorTab::AddItems => self.find_ui(ui, items, st),
+            InspectorTab::BankSwaps => {
+                match self.side {
+                    Side::Swaps(id) => self.swaps_ui(ui, session, items, id, false),
+                    _ => widgets::muted(ui, "Tap an item to see its bank swaps."),
+                }
+                None
+            }
+        }
+    }
+
+    /// The Add items tab: "Search items to add", the matches (✓ on those already in the
+    /// open tag) and the limit note. A tap on a row adds it at the first free cell (a ✓
+    /// row does nothing); a row dragged onto a cell is added there.
+    fn find_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
+        let w = ui.available_width();
+        let field = text_input::field(ui, "bank-find", &mut self.find, "Search items to add", w);
+        if std::mem::take(&mut self.focus_search) && !text_input::uses_native() {
+            field.request_focus();
+        }
+        if items_missing(ui, items) {
+            return None;
+        }
+        let Some(tag) = st.open_tag() else {
+            widgets::muted(ui, "No tag to add to. Tap + in the strip to add one.");
+            return None;
+        };
+        if self.find.trim().is_empty() {
+            widgets::muted(ui, FIND_HINT);
+            return None;
+        }
+        let (ids, cut) = first_matches(self.find_search.ids(items.db, &self.find));
+        let ids = ids.to_vec();
+        let mut op = None;
+        egui::ScrollArea::vertical().id_salt("bank-find-list").auto_shrink([false, false]).show(ui, |ui| {
+            for id in ids {
+                let icon = items.icons.file(ui.ctx(), items.db, id);
+                let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
+                let resp = add_dialog::result_row(ui, &mut self.find_sprites, &row, widgets::drag_sense(ui, Sense::click_and_drag()));
+                if widgets::drag_gesture(ui, &resp) == DragGesture::Started {
+                    self.drag = Some(Drag { src: Source::New(id), pos: resp.interact_pointer_pos() });
+                } else if resp.clicked() && !row.ticked {
+                    op = Some(Op::AddItem(id));
+                }
+            }
+            if let Some(note) = add_dialog::limit_note(cut) {
+                widgets::muted(ui, note);
+            }
+        });
+        op
+    }
+
+    /// The panel's title line, with a Close button when `closable`; true if Close was
+    /// clicked.
+    pub(super) fn head(&mut self, ui: &mut Ui, title: &str, target: Option<&str>, closable: bool) -> bool {
         let mut close = false;
         // Close first (from the right), so a long name is cut off before it, not pushed out.
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = widgets::button(ui, "Close").clicked();
+                close = closable && widgets::button(ui, "Close").clicked();
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(title).text_style(label_style()).color(theme::LABEL)).wrap_mode(egui::TextWrapMode::Extend));
                     if let Some(t) = target {
@@ -106,8 +182,8 @@ impl BankView {
             _ => None,
         };
         let closed = match f {
-            PickFor::Icon(_) => self.head(ui, "Icon for", icon_of.as_deref()),
-            PickFor::NewTag => self.head(ui, "New tag", None),
+            PickFor::Icon(_) => self.head(ui, "Icon for", icon_of.as_deref(), true),
+            PickFor::NewTag => self.head(ui, "New tag", None, true),
         };
         if closed {
             return None;
@@ -158,10 +234,13 @@ impl BankView {
         op
     }
 
-    pub(super) fn swaps_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, id: i32) {
+    /// The bank swaps of item `id`; with a Close in its head when `closable` (not in the
+    /// inspector, which stays). Its line editor and its New bank swap chooser are one at
+    /// a time, and opening either closes the tag rename.
+    pub(super) fn swaps_ui(&mut self, ui: &mut Ui, session: &mut Session, items: &mut Items, id: i32, closable: bool) {
         let name = items.name(id).map(str::to_owned);
         let label = items.label(id);
-        if self.head(ui, "Bank swaps", Some(&label)) {
+        if self.head(ui, "Bank swaps", Some(&label), closable) {
             return;
         }
         let Some(name) = name else {
@@ -192,8 +271,14 @@ impl BankView {
             };
             widgets::muted(ui, hint);
             ui.separator();
+            let was_editing = self.lines.is_editing();
             if let Some(e) = self.lines.show(ui, f, &rows, items.menus, None) {
                 edit = Some(e);
+            }
+            if !was_editing && self.lines.is_editing() {
+                self.new_swap = false;
+                self.swap_text.clear();
+                self.drop_rename();
             }
             // One line per kind: only the kinds the item has no line of yet can be added.
             let taken = st::bank_kinds(f, &name, None);
@@ -205,6 +290,10 @@ impl BankView {
                 if widgets::button(ui, label).clicked() {
                     self.new_swap = !self.new_swap;
                     self.swap_text.clear();
+                    if self.new_swap {
+                        self.lines.back();
+                        self.drop_rename();
+                    }
                 }
             }
             if self.new_swap {

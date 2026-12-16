@@ -720,7 +720,8 @@ impl App {
     }
 
     /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
-    /// pick a screen, Ctrl+F focuses the search field of Swaps or Ground items, Ctrl+Z
+    /// pick a screen, Ctrl+F focuses the search field of Swaps, Ground items or (at
+    /// Expanded) the bank inspector's Add items, Ctrl+Z
     /// undoes and Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
     /// focused and nothing undone while a dialog is open; nothing undone while a menu is
     /// open or a job runs; in a text field Ctrl+Z and Ctrl+Shift+Z are the field's own.
@@ -759,6 +760,8 @@ impl App {
             match self.screen {
                 Screen::Swaps => self.swaps_view.focus_search = true,
                 Screen::Ground => self.ground.focus_search = true,
+                // The inspector's search; below Expanded the bank has no search field.
+                Screen::Bank if self.room.size.expanded() => self.bank.focus_search = true,
                 Screen::Accounts | Screen::Bank | Screen::Settings => {}
             }
         }
@@ -814,7 +817,7 @@ impl App {
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let closed = match self.screen {
             Screen::Swaps => self.swaps_view.back(),
-            Screen::Bank => self.bank.back(),
+            Screen::Bank => self.bank.back(&self.room),
             Screen::Ground => self.ground.back(),
             Screen::Accounts | Screen::Settings => false,
         };

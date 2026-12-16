@@ -1,6 +1,8 @@
 //! The bank editor: a vertical tag strip beside an 8-column grid of the open tag,
 //! "+ Add items" (the add dialog), the item picker (tag icons) and the bank swaps
-//! panel of the tapped item.
+//! panel of the tapped item. At Expanded the side panel is a persistent inspector
+//! instead (tags | grid | inspector): its "Add items" tab adds by tap or by drag onto
+//! a cell, its "Bank swaps" tab shows the tapped item's.
 //!
 //! `BankState` is view state derived from the session's prefs (see [`BankView::reload`]).
 //! Drawing works out at most one [`Op`]; it is tried on copies and only written through
@@ -51,6 +53,9 @@ pub enum Op {
     Place(usize, i32, i32),
     /// Into the open tag, at its first free cell.
     AddItem(i32),
+    /// Item id into the open tag at (column, row); an item there moves to the first
+    /// free cell.
+    AddItemAt(i32, i32, i32),
     RemoveItem(usize),
 }
 
@@ -67,6 +72,7 @@ impl Op {
                 let (c, r) = s.first_free_cell();
                 return s.add_item(id, c, r);
             }
+            Op::AddItemAt(id, c, r) => return s.add_item(id, c, r),
             Op::RemoveItem(i) => s.remove_item(i),
         }
         Ok(())
@@ -82,7 +88,7 @@ impl Op {
             Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
             Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
             Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
-            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
+            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) | Op::AddItemAt(..) => None,
         }
     }
 }
@@ -94,7 +100,8 @@ enum PickFor {
     NewTag,
 }
 
-/// The panel beside (wide) or below (narrow) the grid.
+/// What the panel beside (wide) or below (narrow) the grid shows; at Expanded what the
+/// inspector shows over its tabs (a picker) or in its Bank swaps tab (an item's swaps).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Side {
     None,
@@ -108,6 +115,21 @@ enum Source {
     /// Item index in the open tag.
     Item(usize),
     Tag(usize),
+    /// An item id dragged from the inspector's Add items list.
+    New(i32),
+}
+
+/// The inspector's sub-tab (Expanded).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum InspectorTab {
+    #[default]
+    AddItems,
+    BankSwaps,
+}
+
+/// The inspector's width at a window `w` wide: 30 %, from 360 to 480 pt.
+fn inspector_width(w: f32) -> f32 {
+    (0.3 * w).clamp(360.0, 480.0)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -206,6 +228,18 @@ pub struct BankView {
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
     selected: Option<usize>,
     renaming: Option<(usize, String)>,
+    /// The rename field's widget (drawn last frame), and one whose focus is to go
+    /// (its row closed) at the next draw.
+    rename_field: Option<Id>,
+    unfocus: Option<Id>,
+    /// The inspector's sub-tab (Expanded).
+    tab: InspectorTab,
+    /// The inspector's "Search items to add" text and results.
+    find: String,
+    find_search: ItemSearch,
+    find_sprites: crate::add_dialog::Sprites,
+    /// Ctrl+F: show Add items and focus its field (next drawn).
+    pub focus_search: bool,
     new_tag_name: String,
     error: Option<String>,
 }
@@ -228,6 +262,13 @@ impl Default for BankView {
             strip: Vec::new(),
             selected: None,
             renaming: None,
+            rename_field: None,
+            unfocus: None,
+            tab: InspectorTab::default(),
+            find: String::new(),
+            find_search: ItemSearch::default(),
+            find_sprites: Default::default(),
+            focus_search: false,
             new_tag_name: String::new(),
             error: None,
         }
@@ -343,7 +384,7 @@ impl BankView {
         let snack = op.snack(cur, label);
         let mut next = cur.clone();
         let added = match op {
-            Op::AddItem(id) => Some(id),
+            Op::AddItem(id) | Op::AddItemAt(id, ..) => Some(id),
             _ => None,
         };
         // The rename row and the new tag's panel stay open (text kept) if the name is refused.
@@ -413,42 +454,35 @@ impl BankView {
         if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
             self.drag = None;
         }
-        let can_add = st.open_tag().is_some();
-        widgets::action_bar(ui, "bank-actions", |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(ui.available_width());
-                if self.items_note && items_missing(ui, items) {
-                    ui.add_space(theme::SPACE_XS);
-                }
-                let w = ui.available_width();
-                if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "+ Add items", w)).clicked() {
-                    if items.db.is_empty() {
-                        self.items_note = true;
-                    } else if let Some(t) = st.open_tag() {
-                        self.add.open("bank-add", &format!("Add items to {}", t.name.trim_end()), side::ADD_HINT);
-                        self.added.clear();
+        if let Some(id) = self.unfocus.take() {
+            ui.memory_mut(|m| m.surrender_focus(id));
+        }
+        let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
+        if room.size.expanded() {
+            // The inspector, always there; its Add items tab adds (no add bar).
+            egui::Panel::right("bank-inspector").exact_size(inspector_width(room.size.width)).frame(frame).resizable(false).show(ui, |ui| {
+                op = self.inspector_ui(ui, session, items, st);
+            });
+        } else {
+            self.add_bar(ui, items, st);
+            if self.side != Side::None {
+                // Beside the grid when it leaves the grid touch-sized cells, else below it.
+                let panel = if room.size.bank_side_beside() {
+                    egui::Panel::right("bank-side").exact_size(340.0)
+                } else {
+                    // While typing on the phone it reaches well above the keyboard, so its
+                    // fields can be scrolled into view there.
+                    let h = ui.available_height();
+                    let keyboard = crate::text_input::keyboard_room(ui.ctx());
+                    let size = (h * 0.45).max(200.0).max((keyboard + KEYBOARD_GAP).min(h - 100.0));
+                    egui::Panel::bottom("bank-side").exact_size(size)
+                };
+                panel.frame(frame).resizable(false).show(ui, |ui| {
+                    if let Some(o) = self.side_ui(ui, session, items, st) {
+                        op = Some(o);
                     }
-                }
-            });
-        });
-        if self.side != Side::None {
-            let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
-            // Beside the grid when it leaves the grid touch-sized cells, else below it.
-            let panel = if room.size.bank_side_beside() {
-                egui::Panel::right("bank-side").exact_size(340.0)
-            } else {
-                // While typing on the phone it reaches well above the keyboard, so its
-                // fields can be scrolled into view there.
-                let h = ui.available_height();
-                let keyboard = crate::text_input::keyboard_room(ui.ctx());
-                let size = (h * 0.45).max(200.0).max((keyboard + KEYBOARD_GAP).min(h - 100.0));
-                egui::Panel::bottom("bank-side").exact_size(size)
-            };
-            panel.frame(frame).resizable(false).show(ui, |ui| {
-                if let Some(o) = self.side_ui(ui, session, items, st) {
-                    op = Some(o);
-                }
-            });
+                });
+            }
         }
         egui::Panel::left("bank-tags")
             .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(theme::SPACE_S as i8)))
@@ -476,11 +510,36 @@ impl BankView {
         (op, open)
     }
 
-    /// Back (or Escape): closes the innermost mode, as its own Cancel, Done or Close
-    /// would: the tag rename row, else the "+ New bank swap" chooser, else the bank swaps
-    /// panel's line editor, else the side panel. False if none is open.
-    pub fn back(&mut self) -> bool {
-        if self.renaming.take().is_some() {
+    /// The action bar below Expanded: "+ Add items" opens the add dialog (the native one
+    /// on Android).
+    fn add_bar(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) {
+        widgets::action_bar(ui, "bank-actions", |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(ui.available_width());
+                if self.items_note && items_missing(ui, items) {
+                    ui.add_space(theme::SPACE_XS);
+                }
+                let w = ui.available_width();
+                if ui.add_enabled(st.open_tag().is_some(), |ui: &mut egui::Ui| widgets::primary_button_wide(ui, "+ Add items", w)).clicked() {
+                    if items.db.is_empty() {
+                        self.items_note = true;
+                    } else if let Some(t) = st.open_tag() {
+                        self.add.open("bank-add", &format!("Add items to {}", t.name.trim_end()), side::ADD_HINT);
+                        self.added.clear();
+                    }
+                }
+            });
+        });
+    }
+
+    /// Back (or Escape): closes one step, as its own Cancel, Done or Close would. First
+    /// the one open mode (the tag rename row, the "+ New bank swap" chooser or the bank
+    /// swaps line editor), then a picker, then the side panel (Compact and Medium) or the
+    /// selection (Expanded, where the inspector itself stays, on its tab). False if
+    /// there was nothing to close.
+    pub fn back(&mut self, room: &Room) -> bool {
+        if self.renaming.is_some() {
+            self.drop_rename();
             return true;
         }
         if std::mem::take(&mut self.new_swap) {
@@ -490,11 +549,39 @@ impl BankView {
         if self.lines.back() {
             return true;
         }
+        if matches!(self.side, Side::Picker(_)) {
+            self.set_side(Side::None);
+            return true;
+        }
+        if room.size.expanded() {
+            if self.selected.is_none() && self.side == Side::None {
+                return false;
+            }
+            self.selected = None;
+            self.set_side(Side::None);
+            return true;
+        }
         if self.side != Side::None {
             self.set_side(Side::None);
             return true;
         }
         false
+    }
+
+    /// Opens the rename row of tag `i`; the bank swaps line editor and the New bank swap
+    /// chooser close (one mode at a time).
+    pub(super) fn open_rename(&mut self, i: usize, name: &str) {
+        self.renaming = Some((i, name.to_owned()));
+        self.lines.back();
+        self.new_swap = false;
+        self.swap_text.clear();
+    }
+
+    /// Closes the rename row, if open, and its field lets go of the focus.
+    pub(super) fn drop_rename(&mut self) {
+        if self.renaming.take().is_some() {
+            self.unfocus = self.rename_field.take();
+        }
     }
 
     /// Shows `side` in the side panel. Leaving an item's bank swaps panel drops its

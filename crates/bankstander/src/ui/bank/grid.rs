@@ -3,7 +3,7 @@
 use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
 use osrs_formats::MAX_TAGS;
 
-use super::{item_menu, tag_menu, BankView, Drag, Grid, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
+use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
 
 /// Padding between the bank frame's edge and the cells: 5 pt, off the scale (the game's
 /// inventory border, kept so the cells' rows line up with GAP).
@@ -47,7 +47,7 @@ impl BankView {
                     match tag_menu(t)[k].0 {
                         TagAction::Rename => {
                             open = Some(i);
-                            self.renaming = Some((i, t.name.clone()));
+                            self.open_rename(i, &t.name);
                         }
                         TagAction::Icon => {
                             self.set_side(Side::Picker(PickFor::Icon(i)));
@@ -129,7 +129,7 @@ impl BankView {
         let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
-            Some(Drag { src: Source::Item(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
+            Some(Drag { src: Source::Item(_) | Source::New(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
             _ => None,
         };
         let dragged = match self.drag {
@@ -201,8 +201,11 @@ impl BankView {
         op
     }
 
+    /// Selects item `idx` (id `id`) and shows its bank swaps (the inspector's Bank swaps
+    /// tab at Expanded).
     pub(super) fn open_swaps(&mut self, idx: usize, id: i32) {
         self.selected = Some(idx);
+        self.tab = InspectorTab::BankSwaps;
         if self.side != Side::Swaps(id) {
             self.set_side(Side::Swaps(id));
             self.lines.reset();
@@ -214,13 +217,15 @@ impl BankView {
         let (i, text) = self.renaming.as_mut()?;
         let i = *i;
         let (mut save, mut cancel) = (false, false);
+        let mut field = None;
         ui.horizontal_wrapped(|ui| {
-            text_input::field(ui, "bank-rename", text, "Tag name", 200.0);
+            field = Some(text_input::field(ui, "bank-rename", text, "Tag name", 200.0).id);
             save = ui.add_enabled(!text.trim().is_empty(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Rename")).clicked();
             cancel = widgets::button(ui, "Cancel").clicked();
         });
+        self.rename_field = field;
         if cancel {
-            self.renaming = None;
+            self.drop_rename();
         }
         if save {
             // Closed by `commit` once the name is accepted.
@@ -246,6 +251,10 @@ impl BankView {
                 let (c, r) = self.grid?.cell_at(d.pos?)?;
                 Some(Op::Place(idx, c, r))
             }
+            Source::New(id) => {
+                let (c, r) = self.grid?.cell_at(d.pos?)?;
+                Some(Op::AddItemAt(id, c, r))
+            }
             Source::Tag(i) => {
                 self.drag = Some(d); // tag_drop_index reads it
                 let to = self.tag_drop_index();
@@ -261,6 +270,7 @@ impl BankView {
         let id = match src {
             Source::Item(i) => st.open_tag().and_then(|t| t.items.get(i)).map(|it| it.id),
             Source::Tag(i) => st.tags.get(i).map(|t| t.icon),
+            Source::New(id) => Some(id),
         };
         let Some(id) = id else { return };
         let size = self.grid.map_or(theme::TOUCH, |g| g.cell).max(36.0);

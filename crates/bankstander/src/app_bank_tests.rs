@@ -68,11 +68,11 @@ pub(super) fn tap_on(h: &mut AppHarness, label: &str, button: PointerButton) {
 }
 
 /// The centre of tag `name` in the strip (the header repeats the open tag's name).
-fn tag_centre(h: &AppHarness, name: &str) -> egui::Pos2 {
+pub(super) fn tag_centre(h: &AppHarness, name: &str) -> egui::Pos2 {
     points(h, h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no tag {name:?}")).rect()).center()
 }
 
-fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
+pub(super) fn drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
     h.hover_at(from);
     h.drag_at(from);
     h.hover_at(from + vec2(12.0, 0.0));
@@ -703,6 +703,63 @@ fn hold_500_still_opens_menu_and_drags_nothing() {
     assert!(dirty(&h).is_empty());
 }
 
+/// A finger on a desktop touch screen: [`finger`] with the OS left as it is (a desktop's),
+/// so egui learns of the touch screen from the touch itself.
+fn desktop_finger(h: &AppHarness, phase: TouchPhase, pos: egui::Pos2) {
+    h.event(Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None });
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    match phase {
+        TouchPhase::Start => {
+            h.event(Event::PointerMoved(pos));
+            h.event(button(true));
+        }
+        TouchPhase::Move => h.event(Event::PointerMoved(pos)),
+        TouchPhase::End | TouchPhase::Cancel => {
+            h.event(button(false));
+            h.event(Event::PointerGone);
+        }
+    }
+}
+
+/// [`finger_drag`] with [`desktop_finger`].
+fn desktop_finger_drag(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2, hold: usize) {
+    desktop_finger(h, TouchPhase::Start, from);
+    h.run_steps(hold);
+    for k in 1..=3 {
+        desktop_finger(h, TouchPhase::Move, from + (to - from) * (k as f32 / 3.0));
+        h.run_steps(1);
+    }
+    desktop_finger(h, TouchPhase::End, to);
+    h.run_steps(2);
+}
+
+/// The very first touch on a desktop touch screen (egui has seen no touch before it, and
+/// the item was sensed for a mouse drag last frame) still needs the hold: a flick moves
+/// nothing; a 300 ms hold then a move drags the item, as on the phone.
+#[test]
+fn first_touch_on_a_desktop_touch_screen_needs_the_hold() {
+    let mut h = bank_harness("bank-desktop-touch", vec2(420.0, 560.0));
+    to_bank(&mut h);
+    assert_ne!(h.ctx.os(), egui::os::OperatingSystem::Android, "a desktop OS");
+    assert!(!h.ctx.input(|i| i.has_touch_screen()), "no touch seen yet");
+    let before = tags(&h);
+    // A free cell in the item's row or below: in view wherever the flick scrolls to.
+    let cells = crate::bank_state::placements(&before[0].items);
+    let target = (0..).map(|n| (n % crate::bank_state::GRID_COLS, 2 + n / crate::bank_state::GRID_COLS)).find(|c| !cells.contains(c)).unwrap();
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    desktop_finger_drag(&mut h, from, to, 1);
+    assert!(tags(&h) == before, "a flick moves nothing");
+    assert!(dirty(&h).is_empty());
+    h.run_steps(5);
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).cell_center_for_test(target.0, target.1);
+    desktop_finger_drag(&mut h, from, to, 3);
+    let i = tags(&h)[0].items.iter().position(|it| it.id == MAGIC_SECATEURS).unwrap();
+    assert_eq!(crate::bank_state::placements(&tags(&h)[0].items)[i], target, "a hold, then a move drags");
+    assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
+}
+
 /// With a mouse a drag starts at once, no hold needed.
 #[test]
 fn mouse_drag_starts_immediately() {
@@ -979,7 +1036,12 @@ fn locked_entryswaps_keeps_tags_editable() {
 /// The bank with `lines` (CSV) added to the session's entryswaps, and the swaps panel
 /// of Magic secateurs (farming tag, column 0, row 2; the fixture has no line for it).
 fn secateurs_panel(tag: &str, lines: &[&str]) -> AppHarness {
-    let mut h = bank_harness(tag, vec2(1000.0, 720.0));
+    secateurs_panel_at(tag, vec2(1000.0, 720.0), lines)
+}
+
+/// [`secateurs_panel`] in a window of `size`.
+pub(super) fn secateurs_panel_at(tag: &str, size: egui::Vec2, lines: &[&str]) -> AppHarness {
+    let mut h = bank_harness(tag, size);
     {
         let f = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session.swaps_mut().unwrap();
         for l in lines {
@@ -999,7 +1061,7 @@ fn secateurs_lines(h: &AppHarness) -> Vec<String> {
     swaps(h).lines.iter().filter(|l| l.name == "Magic secateurs").map(|l| l.options.join(",")).collect()
 }
 
-fn has_button(h: &AppHarness, label: &str) -> bool {
+pub(super) fn has_button(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_role_and_label(Role::Button, label).next().is_some()
 }
 
@@ -1331,9 +1393,9 @@ fn new_tag_error_is_visible_on_the_phone() {
     assert!(at.top() > screen.height() * 0.5, "in the bottom panel, not the grid header: {at:?}");
 }
 
-/// Back closes the innermost mode first: the tag rename row, then the "+ New bank swap"
-/// chooser, then the bank swaps panel's open line editor, then the panel; the next Back
-/// goes to Accounts.
+/// Rename, the "+ New bank swap" chooser and the bank swaps line editor are one at a
+/// time: each opened closes the one before. Back closes the one open, then the panel;
+/// the next Back goes to Accounts.
 #[test]
 fn back_closes_bank_rename_then_panel() {
     use super::accounts_tests::back;
@@ -1346,6 +1408,7 @@ fn back_closes_bank_rename_then_panel() {
     h.run_steps(2);
     let chooser = "Tap the option that should come first:";
     assert!(h.query_by_label(chooser).is_some(), "the chooser is open");
+    assert!(!has_button(&h, "Done"), "in place of the line's editor");
     let open = tags(&h)[bank(&h).state().unwrap().open].name.trim_end().to_owned();
     let at = tag_centre(&h, &open);
     tap(&mut h, at, PointerButton::Secondary);
@@ -1353,6 +1416,7 @@ fn back_closes_bank_rename_then_panel() {
     h.get_by_label(&format!("Rename {open}")).click();
     h.run_steps(2);
     assert!(has_button(&h, "Rename"), "the rename row is open");
+    assert!(h.query_by_label(chooser).is_none(), "in place of the chooser");
     let field = h.get_all_by_role(Role::TextInput).find(|n| n.value().is_some_and(|v| v.trim_end() == open)).expect("the rename field");
     let at = points(&h, field.rect()).center();
     tap(&mut h, at, PointerButton::Primary);
@@ -1361,12 +1425,6 @@ fn back_closes_bank_rename_then_panel() {
     back(&mut h);
     assert!(!has_button(&h, "Rename"), "Back closed the rename row");
     assert!(!h.ctx.text_edit_focused(), "and its field let go of the keyboard");
-    assert!(h.query_by_label(chooser).is_some(), "and only that");
-    back(&mut h);
-    assert!(h.query_by_label(chooser).is_none(), "then the chooser");
-    assert!(has_button(&h, "Done"), "the editor still open");
-    back(&mut h);
-    assert!(!has_button(&h, "Done"), "then the line's editor");
     assert_eq!(bank(&h).swaps_open_for_test(), Some(MAGIC_SECATEURS), "the panel still open");
     back(&mut h);
     assert_eq!(bank(&h).swaps_open_for_test(), None, "then the panel");
@@ -1376,17 +1434,15 @@ fn back_closes_bank_rename_then_panel() {
     assert_eq!(app(&h).screen, Screen::Accounts);
 }
 
-/// The chooser and line editor of a closed bank swaps panel are gone with it: Back then
-/// goes on to Accounts (nothing stale swallows it).
+/// The chooser of a closed bank swaps panel is gone with it: Back then goes on to
+/// Accounts (nothing stale swallows it).
 #[test]
 fn back_after_closing_the_swaps_panel_leaves() {
     use super::accounts_tests::back;
     let mut h = secateurs_panel("bank-back-stale", &["Magic secateurs,Withdraw-1"]);
-    tap_on(&mut h, "Withdraw-1, left-click", PointerButton::Primary);
-    h.run_steps(2);
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Done") && h.query_by_label("Tap the option that should come first:").is_some());
+    assert!(h.query_by_label("Tap the option that should come first:").is_some());
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(bank(&h).swaps_open_for_test(), None, "the panel closed");

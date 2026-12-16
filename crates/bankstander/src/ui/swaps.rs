@@ -801,6 +801,11 @@ impl LineEditor {
         true
     }
 
+    /// Is a line in edit mode?
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+
     /// The hit area of line `i`'s name, which opens the line's menu.
     fn name_id(&self, i: usize) -> egui::Id {
         self.base.with(("name", i))

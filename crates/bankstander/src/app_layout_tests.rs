@@ -584,6 +584,9 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     press_at(h, h.get_by_role_and_label(Role::Button, &undo).rect(), PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(app(h).bank.state().unwrap().tags.len(), n, "put back");
+    if app(h).room_for_test().size.expanded() {
+        return expanded_bank_scenes(h, out);
+    }
     // With no item list, "+ Add items" says why instead.
     h.state_mut().as_mut().unwrap().db = ItemDb::default();
     tap_on(h, "+ Add items", PointerButton::Primary);
@@ -606,6 +609,32 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.remove_cursor();
     h.run_steps(3);
     out.extend(overflows(h, "bank swaps panel"));
+}
+
+/// The rest of [`bank_scenes`] at Expanded, in the inspector: its Add items with no item
+/// list, then with results (one ✓), then the bank swaps of a tapped item.
+fn expanded_bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
+    h.state_mut().as_mut().unwrap().db = ItemDb::default();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("item list isn't loaded").is_some());
+    out.extend(overflows(h, "bank inspector, no item list"));
+    with_long_item(h);
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(h, n.rect())).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the inspector's search");
+    super::bank_tests::retype(h, field.center(), "ranarr");
+    tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
+    h.remove_cursor();
+    h.run_steps(2);
+    for r in [LONG_ITEM, "Ranarr seed", "Ranarr weed"] {
+        if h.query_all_by_label(r).next().is_none() {
+            out.push(format!("bank inspector: no row {r:?}"));
+        }
+    }
+    out.extend(overflows(h, "bank inspector add"));
+    let first = bank(h).cell_center_for_test(tags0_cell(h).0, tags0_cell(h).1);
+    tap(h, first, PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    out.extend(overflows(h, "bank inspector swaps"));
 }
 
 fn bank(h: &AppHarness) -> &crate::ui::bank::BankView {

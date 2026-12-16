@@ -25,6 +25,9 @@ use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, Widg
 use crate::text_input;
 use crate::ui::{picker, theme, widgets};
 
+/// Sprites read so far, by file (`None`: unreadable).
+pub(crate) type Sprites = HashMap<PathBuf, Option<egui::TextureHandle>>;
+
 /// One result row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AddRow {
@@ -78,8 +81,8 @@ struct Open {
     scroll_top: bool,
     /// Desktop: focus the text box on the next frame.
     focus: bool,
-    /// Desktop: the sprites read so far, by file (`None`: unreadable).
-    sprites: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// Desktop: the sprites read so far.
+    sprites: Sprites,
 }
 
 /// The native dialog, as [`AddDialog::show`] drives it (tests use their own).
@@ -250,7 +253,7 @@ impl AddDialog {
                 }
                 list.show(ui, |ui| {
                     for (i, r) in rows.iter().enumerate() {
-                        if row(ui, &mut o.sprites, r).clicked() {
+                        if result_row(ui, &mut o.sprites, r, Sense::click()).clicked() {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
@@ -298,10 +301,11 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
 }
 
 /// One result row in the picker's look: the sprite's slot, the name, a ✓ when added
-/// and the id. Its accessible name is the label (selected when ticked).
-fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>, r: &AddRow) -> egui::Response {
+/// and the id, sensing `sense` (the bank's inspector drags its rows too). Its accessible
+/// name is the label (selected when ticked).
+pub(crate) fn result_row(ui: &mut Ui, sprites: &mut Sprites, r: &AddRow, sense: Sense) -> egui::Response {
     let h = widgets::row_min();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, r.ticked, &r.label));
     if !ui.is_rect_visible(rect) {
         return resp;
@@ -329,7 +333,7 @@ fn row(ui: &mut Ui, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>,
 }
 
 /// The sprite in file `path`, read once.
-fn sprite(ctx: &egui::Context, sprites: &mut HashMap<PathBuf, Option<egui::TextureHandle>>, path: &PathBuf) -> Option<egui::TextureHandle> {
+fn sprite(ctx: &egui::Context, sprites: &mut Sprites, path: &PathBuf) -> Option<egui::TextureHandle> {
     sprites
         .entry(path.clone())
         .or_insert_with(|| {
