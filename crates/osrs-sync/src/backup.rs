@@ -240,25 +240,48 @@ pub struct BackupSet {
 /// and offering fewer backups loses nothing. An old local-time name and a UTC name are
 /// never one set, even for the same instant and round.
 pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
+    grouped(&l.backup_dir_for(a), fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default())
+}
+
+/// [`list_backups`], strict: a folder that is missing has none, but one that can't be
+/// listed is an error ("Could not read the backups in <folder>: <why>"), never "no
+/// backups". For what the user picks a backup from.
+pub fn list_backups_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Vec<BackupSet>, String> {
     let dir = l.backup_dir_for(a);
-    let mut sets: Vec<(bool, BackupSet)> = Vec::new();
-    for e in fs.list_entries(&dir).unwrap_or_default() {
+    match fs.list_entries(&dir) {
+        Ok(entries) => Ok(grouped(&dir, entries)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("Could not read the backups in {}: {}", dir.display(), crate::report::why(&e))),
+    }
+}
+
+/// The backups among `entries`, the listing of `dir`, in sets (see [`list_backups`]).
+fn grouped(dir: &Path, entries: Vec<crate::fs::Entry>) -> Vec<BackupSet> {
+    // Keyed by instant, round and whether the name is UTC: newest last.
+    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32, bool), Vec<(FileKind, PathBuf, u64)>> = Default::default();
+    for e in entries {
         if e.kind != EntryKind::File {
             continue;
         }
         let Some(Parsed { kind, at, round, utc }) = parse(&e.name) else { continue };
-        let path = dir.join(&e.name);
-        match sets.iter_mut().find(|(u, s)| s.at == at && s.round == round && *u == utc) {
-            Some((_, s)) => s.files.push((kind, path, e.size)),
-            None => sets.push((utc, BackupSet { at, round, files: vec![(kind, path, e.size)] })),
-        }
+        sets.entry((at, round, utc)).or_default().push((kind, dir.join(&e.name), e.size));
     }
     let order = |k: &FileKind| FileKind::ALL.iter().position(|x| x == k);
-    for (_, s) in &mut sets {
-        s.files.sort_by_key(|f| order(&f.0));
-    }
-    sets.sort_by(|(xu, x), (yu, y)| (y.at, y.round, yu).cmp(&(x.at, x.round, xu)));
-    sets.into_iter().map(|(_, s)| s).collect()
+    sets.into_iter()
+        .rev()
+        .map(|((at, round, _), mut files)| {
+            files.sort_by_key(|f| order(&f.0));
+            BackupSet { at, round, files }
+        })
+        .collect()
+}
+
+/// When `a`'s newest backup was made: the newest instant a backup name in
+/// `osrs_backups/<key>/` says (plain files only), as [`list_backups`]'s first set; `None`
+/// without one. One listing; nothing is grouped.
+pub fn last_backup_at(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Option<DateTime<Utc>> {
+    let entries = fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default();
+    entries.iter().filter(|e| e.kind == EntryKind::File).filter_map(|e| parse(&e.name)).map(|p| p.at).max()
 }
 
 /// `a`'s backups of its `kind` file, newest first, by the instants their names say: plain
@@ -766,6 +789,46 @@ mod tests {
             assert!(sets.iter().all(|s| s.files.len() == 1), "{sets:#?}");
             assert_eq!(sets.iter().map(|s| (s.at, s.round)).collect::<Vec<_>>(), [(t, 2), (t, 1), (t, 1)]);
         });
+    }
+
+    /// The newest backup's instant, without grouping: what the first listed set says,
+    /// old local-time names included. None without backups.
+    #[test]
+    fn last_backup_at_matches_list_backups_first() {
+        in_cet(|| {
+            let fs = MemFs::new();
+            let l = crate::accounts::tests::layout();
+            let a = crate::accounts::tests::a();
+            let dir = norm(&l.backup_dir_for(&a));
+            assert_eq!(last_backup_at(&fs, &l, &a), None, "no folder");
+            for n in ["entryswaps_20261025_013000Z.dat", "preferences2_20261025_025000.dat", "entryswaps_20261025_025000_2.dat", "notes.txt"] {
+                fs.put(&format!("{dir}/{n}"), b"x");
+            }
+            assert_eq!(list_backups(&fs, &l, &a).len(), 3);
+            assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
+            assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
+            // A newer old-style name wins by its instant.
+            fs.put(&format!("{dir}/entryswaps_20261026_090000.dat"), b"x");
+            assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
+            assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 26, 8, 0)));
+        });
+    }
+
+    /// The strict listing: a missing folder has none; one that can't be listed is an
+    /// error that says so, never "no backups".
+    #[test]
+    fn list_backups_strict_says_when_it_could_not_read() {
+        let fs = MemFs::new();
+        let l = crate::accounts::tests::layout();
+        let a = crate::accounts::tests::a();
+        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(Vec::new()));
+        let dir = norm(&l.backup_dir_for(&a));
+        fs.put(&format!("{dir}/entryswaps_20261206_100000Z.dat"), b"1");
+        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(list_backups(&fs, &l, &a)));
+        fs.fail_reads_under(&dir);
+        let e = list_backups_strict(&fs, &l, &a).unwrap_err();
+        assert_eq!(e, format!("Could not read the backups in {}: MemFs: listing blocked", l.backup_dir_for(&a).display()));
+        assert!(list_backups(&fs, &l, &a).is_empty(), "the lenient one lists none");
     }
 
     /// Listing an account's backups is one listing, however many there are (on the phone

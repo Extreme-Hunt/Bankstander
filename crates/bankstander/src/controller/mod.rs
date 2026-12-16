@@ -672,7 +672,7 @@ impl Controller {
             let rows = osrs_sync::status_for(fs, &l, &found);
             let copies = if has_sync_dir { kept(osrs_sync::accounts_with_copies(fs, &l)) } else { Vec::new() };
             let backups = if has_sync_dir { kept(osrs_sync::accounts_with_backups(fs, &l)) } else { Vec::new() };
-            let last_backup = backups.iter().filter_map(|a| Some((a.clone(), osrs_sync::list_backups(fs, &l, a).first()?.at))).collect();
+            let last_backup = backups.iter().filter_map(|a| Some((a.clone(), osrs_sync::last_backup_at(fs, &l, a)?))).collect();
             let mut removed: Vec<AccountId> = removed_set.iter().cloned().collect();
             removed.sort_by(|a, b| a.order_key().cmp(&b.order_key()));
             let names = names.then(|| {

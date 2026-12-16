@@ -18,7 +18,7 @@ pub use accounts::{accounts_with_backups, accounts_with_copies, discover, short_
 #[cfg(any(test, feature = "testing"))]
 pub use accounts::{with_name_of, NAME_KEY};
 pub use cache::CachedFs;
-pub use backup::{list_backups, parse_backup_name, shown_time, BackupSet};
+pub use backup::{last_backup_at, list_backups, list_backups_strict, parse_backup_name, shown_time, BackupSet};
 pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::{counting::Counting, MemFs};

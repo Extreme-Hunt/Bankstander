@@ -242,9 +242,9 @@ pub(super) fn with_status(fs: &dyn Fs, l: &Layout, job: Job, accounts: &[Account
     let checked = fs.stat_many(&files);
     let n = FileKind::ALL.len();
     let copies = accounts.iter().enumerate().filter(|(i, _)| checked[i * n..(i + 1) * n].iter().any(|c| matches!(c, Ok(Some(_))))).map(|(_, a)| a.clone()).collect();
-    let sets: Vec<(AccountId, Vec<BackupSet>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::list_backups(fs, l, a))).collect();
-    let backups = sets.iter().filter(|(_, s)| !s.is_empty()).map(|(a, _)| a.clone()).collect();
-    let last_backup = sets.iter().filter_map(|(a, s)| Some((a.clone(), s.first()?.at))).collect();
+    let last: Vec<(AccountId, Option<chrono::DateTime<chrono::Utc>>)> = accounts.iter().map(|a| (a.clone(), osrs_sync::last_backup_at(fs, l, a))).collect();
+    let backups = last.iter().filter(|(_, at)| at.is_some()).map(|(a, _)| a.clone()).collect();
+    let last_backup = last.iter().filter_map(|(a, at)| Some((a.clone(), (*at)?))).collect();
     let names = names.then(|| osrs_sync::read_names(fs, l, &accounts));
     let running = matches!(fs.game_running(), Ok(true));
     Job::WithStatus(Box::new(job), StatusPatch { accounts, rows, copies, backups, last_backup, names, running })
