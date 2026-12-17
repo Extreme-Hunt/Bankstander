@@ -226,6 +226,8 @@ pub struct App {
     drafts: Arc<Keeper>,
     /// What finished, shown over every screen (a save's result).
     toasts: Toasts,
+    /// The toast saying drafts can't be written, while it may show.
+    draft_toast: Option<u64>,
     /// A snack's Undo pressed while a job ran: done (if its edit is still the last) once
     /// none runs.
     undo_due: Option<(u64, osrs_sync::SaveTarget)>,
@@ -299,6 +301,7 @@ impl App {
             backgrounded: 0,
             typing: false,
             toasts: Toasts::default(),
+            draft_toast: None,
             undo_due: None,
             sheet: false,
             focused: None,
@@ -489,9 +492,29 @@ impl App {
             Offer::Idle => {}
             Offer::Wait(secs) => ctx.request_repaint_after_secs(secs as f32),
             Offer::Due => {
-                let k = self.drafts.clone();
-                std::thread::spawn(move || k.flush());
+                let (k, ctx) = (self.drafts.clone(), ctx.clone());
+                // A frame after it, to show a failure at once (or take it down).
+                std::thread::spawn(move || {
+                    k.flush();
+                    ctx.request_repaint();
+                });
             }
+        }
+        // A draft that can't be written is shown, once, until one is written again
+        // (W-7). Text that can't be encoded stays silent: Save says why.
+        match self.drafts.take_failure() {
+            Some(Some(why)) => {
+                let t = Toast::new(format!("Unsaved edits can't be kept as a draft: {why}"), ToastKind::Failed, Vec::new());
+                if let Some(old) = self.draft_toast.replace(self.toasts.push(t)) {
+                    self.toasts.remove(old);
+                }
+            }
+            Some(None) => {
+                if let Some(id) = self.draft_toast.take() {
+                    self.toasts.remove(id);
+                }
+            }
+            None => {}
         }
     }
 

@@ -450,6 +450,10 @@ struct State {
     stale: bool,
     /// When the last periodic write was due (the frame clock), or the first offer.
     since: Option<f64>,
+    /// The last write failed (and it was told).
+    failing: bool,
+    /// What [`Keeper::take_failure`] says next.
+    told: Option<Option<String>>,
 }
 
 /// Keeps the drafts, one per source: written by [`Keeper::flush`], removed after a save or
@@ -631,14 +635,27 @@ impl Keeper {
                     st.written.push(draft.source);
                 }
                 st.stale = false;
+                if std::mem::take(&mut st.failing) {
+                    st.told = Some(None);
+                }
                 true
             }
             Err(e) => {
                 // `last` stays as it was, so the next flush tries again.
                 log::warn!("draft not written (will retry): {e}");
+                if !std::mem::replace(&mut st.failing, true) {
+                    st.told = Some(Some(e.to_string()));
+                }
                 false
             }
         }
+    }
+
+    /// News of the periodic writes, once each: `Some(Some(why))` after the first failed
+    /// write of a run of failures, `Some(None)` after the next one that worked, else
+    /// `None`.
+    pub(crate) fn take_failure(&self) -> Option<Option<String>> {
+        self.state().told.take()
     }
 
     /// Removes `source`'s draft file if this run wrote it.
@@ -1243,6 +1260,33 @@ pub(crate) mod tests {
         std::fs::remove_dir(&file).unwrap();
         assert!(k.flush(), "the same revision is written by the next flush");
         assert_eq!(only(&k).source, w.session.source);
+    }
+
+    /// The first failed write of a run of failures is told once, with why; the next
+    /// success once, so the app can take its toast down.
+    #[test]
+    fn a_run_of_failed_writes_is_told_once_and_its_end_once() {
+        let dir = scratch("failure-told");
+        let k = Keeper::new(dir.clone());
+        let mut w = open();
+        edit(&mut w, "Zz one");
+        k.offer(Some(&w), shown, 0.0);
+        let file = dir.join(file_name_of(&w.session.source));
+        std::fs::create_dir_all(&file).unwrap();
+        assert_eq!(k.take_failure(), None, "nothing written yet");
+        assert!(!k.flush());
+        assert!(matches!(k.take_failure(), Some(Some(why)) if !why.is_empty()), "the failure is told");
+        assert_eq!(k.take_failure(), None, "once");
+        assert!(!k.flush());
+        assert_eq!(k.take_failure(), None, "not again while it keeps failing");
+        std::fs::remove_dir(&file).unwrap();
+        assert!(k.flush());
+        assert_eq!(k.take_failure(), Some(None), "the next success is told");
+        assert_eq!(k.take_failure(), None, "once");
+        edit(&mut w, "Zz two");
+        k.offer(Some(&w), shown, 100.0);
+        assert!(k.flush());
+        assert_eq!(k.take_failure(), None, "a success after a success says nothing");
     }
 
     /// Opened-from bytes that don't match the draft's hash are damaged: not merged against,

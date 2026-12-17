@@ -274,8 +274,8 @@ pub(crate) struct Toasts {
 
 impl Toasts {
     /// Shows `t`; a snack replaces an older one still showing (its Undo would undo the
-    /// newer edit).
-    pub(crate) fn push(&mut self, mut t: Toast) {
+    /// newer edit). Returns its id (see [`Toasts::remove`]).
+    pub(crate) fn push(&mut self, mut t: Toast) -> u64 {
         debug_assert!(t.actions.len() <= 2, "a toast has at most two actions");
         self.ids += 1;
         t.id = self.ids;
@@ -292,6 +292,12 @@ impl Toasts {
             let i = self.shown.iter().position(|s| s.toast.kind == ToastKind::Ok).unwrap_or(0);
             self.shown.remove(i);
         }
+        self.ids
+    }
+
+    /// Takes down toast `id`, if it still shows.
+    pub(crate) fn remove(&mut self, id: u64) {
+        self.shown.retain(|s| s.toast.id != id);
     }
 
     /// Shows the toasts; the action whose button was pressed (that toast goes). While a

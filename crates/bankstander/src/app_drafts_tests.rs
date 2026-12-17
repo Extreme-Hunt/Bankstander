@@ -78,6 +78,37 @@ fn unsaved_edits_are_drafted_at_most_every_30_s() {
     });
 }
 
+/// A draft that can't be written (full storage, say) is shown once, as a failure that
+/// stays, however often the write is tried again; the next write that works takes it
+/// down.
+#[test]
+fn a_draft_that_cannot_be_written_shows_one_toast() {
+    let (mut h, _fs, _l) = dirty_main_game("draft-unwritable");
+    let dir = crate::drafts::dir_for(&app(&h).cache_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    // A file where the drafts folder goes: no draft can be written in it.
+    std::fs::write(&dir, b"not a folder").unwrap();
+    let told = |h: &AppHarness| app(h).toasts.texts_for_test().iter().filter(|t| t.contains("can't be kept as a draft")).count();
+    let mut steps = 0;
+    crate::test_support::wait_until("the failure is shown", || {
+        h.run_steps(1);
+        steps += 1;
+        told(&h) > 0
+    });
+    assert!(steps <= 310, "within 30 s ({steps} steps)");
+    assert_eq!(told(&h), 1);
+    assert!(app(&h).toasts.texts_for_test().iter().any(|t| t.starts_with("Unsaved edits can't be kept as a draft: ")), "{:?}", app(&h).toasts.texts_for_test());
+    h.run_steps(600);
+    assert_eq!(told(&h), 1, "still one after 60 s more");
+    std::fs::remove_file(&dir).unwrap();
+    crate::test_support::wait_until("the toast goes after the next write", || {
+        h.run_steps(1);
+        told(&h) == 0
+    });
+    assert!(draft(&h).is_some(), "written");
+}
+
 #[test]
 fn save_removes_the_draft() {
     let (mut h, _fs, _l) = dirty_main_game("draft-save");
