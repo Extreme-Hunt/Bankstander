@@ -13,3 +13,5 @@ serde_json = "1"
 
 [dev-dependencies]
 osrs-js5 = { path = "../osrs-js5", features = ["testutil"] }
+# Seeded mutations for the never-panic tests.
+osrs-mutate = { path = "../osrs-mutate" }

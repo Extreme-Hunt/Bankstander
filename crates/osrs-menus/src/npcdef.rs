@@ -98,37 +98,7 @@ mod tests {
     /// options: those come out right only if every payload was read in full.
     #[test]
     fn decode_npc_skips_all_known_opcodes() {
-        let mut d = Def::new();
-        for op in [1, 60] {
-            d = d.op(op).u8(2).u16(1).u16(2);
-        }
-        for op in [61, 62] {
-            d = d.op(op).u8(2).i32(70_000).i32(70_001);
-        }
-        d = d.op(12).u8(1);
-        for op in [13, 14, 15, 16, 18, 42, 74, 75, 76, 77, 78, 79, 95, 97, 98, 103, 114, 116, 124, 126, 146] {
-            d = d.op(op).u16(0x0102);
-        }
-        for op in [17, 115, 117] {
-            d = d.op(op).u16(1).u16(2).u16(3).u16(4);
-        }
-        for op in [40, 41] {
-            d = d.op(op).u8(1).u16(1).u16(2);
-        }
-        for op in [93, 99, 107, 109, 111, 122, 123, 129, 130, 145, 147] {
-            d = d.op(op);
-        }
-        d = d.op(100).u8(0xff).op(101).u8(0x7f);
-        // Head icons: bits 0 and 2 set; a big smart (short, then int form) and a short smart each.
-        d = d.op(102).u8(0b101).u16(5).u8(3).i32(0x8001_0000u32 as i32).u16(0x8005);
-        // Transforms: two configs (length 1 means 2 entries), then with a default.
-        d = d.op(106).u16(0xffff).u16(3).u8(1).u16(10).u16(0xffff);
-        d = d.op(118).u16(1).u16(0xffff).u16(7).u8(2).u16(10).u16(11).u16(12);
-        d = d.params(&[(1, "x")]);
-        d = d.op(251).u8(1).u8(2).s("Sub");
-        d = d.op(252).u8(1).u16(2).u16(3).i32(4).i32(5).s("Conditional");
-        d = d.op(253).u8(1).u16(2).u16(3).u16(4).i32(5).i32(6).s("Conditional sub");
-        let b = d.op(31).s("Trade").name("Shop keeper").done();
+        let b = crate::testutil::every_npc_opcode();
         let def = decode_npc(2813, &b).unwrap();
         assert_eq!(def.name, "Shop keeper");
         assert_eq!(def.options[1], opt("Trade"));

@@ -379,12 +379,19 @@ pub fn index_bytes(index: &MenuIndex) -> std::io::Result<Vec<u8>> {
 
 /// The saved index; `None` if it is missing, unreadable or of another format.
 pub fn load_index(dir: &Path) -> Option<MenuIndex> {
-    let bytes = std::fs::read(index_path(dir)).ok()?;
-    serde_json::from_slice::<MenuIndex>(&bytes).ok().filter(|ix| ix.format == FORMAT)
+    parse_index(&std::fs::read(index_path(dir)).ok()?)
+}
+
+/// An index as [`index_bytes`] wrote it; `None` if it is not one, or of another format.
+pub fn parse_index(bytes: &[u8]) -> Option<MenuIndex> {
+    serde_json::from_slice::<MenuIndex>(bytes).ok().filter(|ix| ix.format == FORMAT)
 }
 
 #[cfg(test)]
 mod testutil;
+
+#[cfg(test)]
+mod no_panic_tests;
 
 #[cfg(test)]
 mod tests {

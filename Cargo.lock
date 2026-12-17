@@ -2383,6 +2383,7 @@ name = "osrs-fonts"
 version = "0.1.1"
 dependencies = [
  "osrs-js5",
+ "osrs-mutate",
  "skrifa",
 ]
 
@@ -2391,12 +2392,14 @@ name = "osrs-formats"
 version = "0.1.1"
 dependencies = [
  "encoding_rs",
+ "osrs-mutate",
 ]
 
 [[package]]
 name = "osrs-items"
 version = "0.1.1"
 dependencies = [
+ "osrs-mutate",
  "serde",
  "serde_json",
  "ureq",
@@ -2409,6 +2412,7 @@ dependencies = [
  "bzip2",
  "crc32fast",
  "flate2",
+ "osrs-mutate",
  "serde_json",
  "ureq",
 ]
@@ -2418,9 +2422,14 @@ name = "osrs-menus"
 version = "0.1.1"
 dependencies = [
  "osrs-js5",
+ "osrs-mutate",
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "osrs-mutate"
+version = "0.1.1"
 
 [[package]]
 name = "osrs-sync"

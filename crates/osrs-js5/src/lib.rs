@@ -75,6 +75,9 @@ pub fn djb2(name: &str) -> i32 {
 pub mod testutil;
 
 #[cfg(test)]
+mod no_panic_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

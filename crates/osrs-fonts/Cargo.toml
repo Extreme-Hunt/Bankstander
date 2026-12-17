@@ -15,3 +15,7 @@ skrifa = "0.42"
 [features]
 # The synthetic-font encoders in `testutil`, for other crates' tests.
 testing = []
+
+[dev-dependencies]
+# Seeded mutations for the never-panic tests.
+osrs-mutate = { path = "../osrs-mutate" }

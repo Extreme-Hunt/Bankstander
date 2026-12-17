@@ -179,9 +179,12 @@ impl ItemDb {
 
 /// Reads a saved list. Fields older saves kept (`icon_file`, `icons`) are ignored.
 pub fn load_cache(path: &Path) -> io::Result<ItemDb> {
-    let bytes = std::fs::read(path)?;
-    let items: Vec<Item> = serde_json::from_slice(&bytes)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    parse_cache(&std::fs::read(path)?)
+}
+
+/// A saved list's bytes, as [`load_cache`] reads them.
+pub fn parse_cache(bytes: &[u8]) -> io::Result<ItemDb> {
+    let items: Vec<Item> = serde_json::from_slice(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     Ok(ItemDb::from_items(items))
 }
 
@@ -339,6 +342,9 @@ fn icon_body(r: Result<ureq::Response, ureq::Error>) -> Result<Vec<u8>, IconErro
     }
     Ok(buf)
 }
+
+#[cfg(test)]
+mod no_panic_tests;
 
 #[cfg(test)]
 mod tests {

@@ -103,36 +103,7 @@ mod tests {
     /// actions: those come out right only if every payload was read in full.
     #[test]
     fn decode_object_skips_all_known_opcodes() {
-        let mut d = Def::new();
-        d = d.op(1).u8(2).u16(1).u8(10).u16(2).u8(22);
-        d = d.op(5).u8(2).u16(1).u16(2);
-        d = d.op(6).u8(2).i32(70_000).u8(10).i32(70_001).u8(22);
-        d = d.op(7).u8(1).i32(70_000);
-        for op in [17, 18, 21, 22, 23, 27, 62, 64, 73, 74, 89, 90, 94] {
-            d = d.op(op);
-        }
-        for op in [14, 15, 19, 28, 29, 39, 69, 75, 81, 91, 95, 96] {
-            d = d.op(op).u8(0x81);
-        }
-        for op in [24, 42, 61, 65, 66, 67, 68, 70, 71, 72, 82] {
-            d = d.op(op).u16(0x0102);
-        }
-        for op in [40, 41] {
-            d = d.op(op).u8(1).u16(1).u16(2);
-        }
-        d = d.op(78).u16(1).u8(2).u8(3);
-        d = d.op(79).u16(1).u16(2).u8(3).u8(4).u8(2).u16(5).u16(6);
-        // Transforms: two ids (length 1), then with a default.
-        d = d.op(77).u16(0xffff).u16(3).u8(1).u16(10).u16(0xffff);
-        d = d.op(92).u16(1).u16(0xffff).u16(7).u8(2).u16(10).u16(11).u16(12);
-        d = d.op(93).u8(1).u16(2).u8(3).u16(4);
-        d = d.op(97).u16(1).u16(2).u8(1).u24(70_000).u24(0xff_ffff);
-        d = d.op(98).u16(1).u16(2).u24(5).u8(0).u24(70_000);
-        d = d.op(100).u8(1).u8(2).s("Sub");
-        d = d.op(101).u8(1).u16(2).u16(3).i32(4).i32(5).s("Conditional");
-        d = d.op(102).u8(1).u16(2).u16(3).u16(4).i32(5).i32(6).s("Conditional sub");
-        d = d.params(&[(1, "x")]);
-        let b = d.op(30).s("Travel").op(34).s("Prune").name("Spirit tree").done();
+        let b = crate::testutil::every_object_opcode();
         let def = decode_object(26263, &b).unwrap();
         assert_eq!(def.name, "Spirit tree");
         assert_eq!(def.actions, [opt("Travel"), None, None, None, opt("Prune")]);

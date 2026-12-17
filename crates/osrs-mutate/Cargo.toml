@@ -1,0 +1,7 @@
+[package]
+name = "osrs-mutate"
+version.workspace = true
+edition = "2021"
+# Test-only (a dev-dependency of the parser crates), never published or shipped.
+publish = false
+description = "Seeded mutations of valid inputs, for the parsers' never-panic tests. No dependencies."

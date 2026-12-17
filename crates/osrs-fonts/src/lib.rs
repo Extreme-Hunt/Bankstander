@@ -113,6 +113,9 @@ pub fn load_fonts(dir: &Path) -> Vec<(Face, Vec<u8>)> {
 pub mod testutil;
 
 #[cfg(test)]
+mod no_panic_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -17,3 +17,7 @@ flate2 = "1"
 serde_json = "1"
 ureq = "2"
 crc32fast = "1"
+
+[dev-dependencies]
+# Seeded mutations for the never-panic tests.
+osrs-mutate = { path = "../osrs-mutate" }

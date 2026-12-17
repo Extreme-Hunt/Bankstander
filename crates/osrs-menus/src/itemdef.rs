@@ -236,42 +236,7 @@ mod tests {
     /// options: those come out right only if every payload was read in full.
     #[test]
     fn decode_item_skips_all_known_opcodes() {
-        let mut d = Def::new();
-        for op in [1, 4, 5, 6, 7, 8, 24, 26, 78, 79, 90, 91, 92, 93, 94, 95, 97, 99, 110, 111, 112, 139, 148] {
-            d = d.op(op).u16(0x0102);
-        }
-        d = d.op(3).s("Examine text").op(9).s("unknown");
-        for op in [11, 15, 16, 65, 160, 251] {
-            d = d.op(op);
-        }
-        d = d.op(12).i32(1_000_000);
-        for op in [13, 14, 27, 42, 113, 114, 115] {
-            d = d.op(op).u8(0xff);
-        }
-        d = d.op(23).u16(1).u8(2).op(25).u16(1).u8(2);
-        for op in [40, 41] {
-            d = d.op(op).u8(2).u16(1).u16(2).u16(3).u16(4);
-        }
-        // Sub-ops for op 1: two entries, then the 0 end marker.
-        d = d.op(43).u8(0).u8(1).s("Sub A").u8(2).s("Sub B").u8(0);
-        d = d.op(44).i32(70_000);
-        for op in [45, 48] {
-            d = d.op(op).i32(70_000).u8(3);
-        }
-        for op in [46, 47, 49, 50, 51, 52, 53, 54] {
-            d = d.op(op).i32(70_000);
-        }
-        d = d.op(75).u16(0xfffe);
-        for op in 100..110 {
-            d = d.op(op).u16(1).u16(2);
-        }
-        d = d.op(161).u16(3).u16(1).u16(2).u16(3);
-        d = d.op(200).u8(1).u8(2).s("Ground sub");
-        d = d.op(201).u8(1).u16(2).u16(3).i32(4).i32(5).s("Conditional");
-        d = d.op(202).u8(1).u16(2).u16(3).u16(4).i32(5).i32(6).s("Conditional sub");
-        // Params of all three kinds.
-        d = d.op(249).u8(3).u8(0).u24(1).i32(7).u8(2).u24(2).i64(8).u8(1).u24(451).s("Teleport");
-        let b = d.op(36).s("Rub").op(30).s("Light").name("Amulet of glory(4)").done();
+        let b = crate::testutil::every_item_opcode();
         let def = decode_item(1712, &b).unwrap();
         assert_eq!(def.name, "Amulet of glory(4)");
         assert_eq!(def.inventory[1], opt("Rub"));
