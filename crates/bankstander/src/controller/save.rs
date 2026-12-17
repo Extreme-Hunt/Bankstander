@@ -120,9 +120,19 @@ impl Controller {
             return;
         }
         let Some(mut w) = snapshot(ws) else { return };
-        let (use_game, keep, check) = (resolve.use_game, resolve.keep, Check::Save(resolve.then));
+        let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
+        let clock = self.clock.clone();
+        let (use_game, keep, then) = (resolve.use_game, resolve.keep, resolve.then);
         self.start("Saving…", move |fs| {
             let revision = w.session.revision();
+            // EC-3: as the disk check before it: while the game runs nothing is read or
+            // merged (it may be writing these files), and the save is refused.
+            if w.session.source.needs_game_closed(&w.layout) {
+                if let Err(r) = osrs_sync::check_closed(fs) {
+                    return refused_save(fs, &w, title, clock.now(), then, r);
+                }
+            }
+            let check = Check::Save(then);
             w.session.reload_kinds(fs, &w.layout, &use_game);
             // Read again since it was asked about: if the game has written it since, so
             // that what clashes (or whether it can be merged) is not what was asked, it is

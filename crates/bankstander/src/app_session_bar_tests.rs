@@ -1099,6 +1099,31 @@ fn keep_mine_asks_again_when_the_clash_changed() {
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
 }
 
+/// EC-3: the game starts while the conflict dialog is open (and writes the file again):
+/// the answer reads and merges nothing, and the save is refused as a save is.
+#[test]
+fn keep_mine_is_refused_when_the_game_started_meanwhile() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-keep-running", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    rename_first_tag(&mut h, "mine");
+    game_writes_tag(&fs, &l, "From the game");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_some(), "asked");
+    fs.set_running(true);
+    let theirs = game_writes_tag(&fs, &l, "Changed again");
+    let open = open_prefs(&h);
+    press_button(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    assert!(h.query_by_label(CONFLICT).is_none(), "not asked again: nothing was read");
+    assert!(h.query_by_label("Not saved: the game is running").is_some(), "refused");
+    assert_eq!(app(&h).ctl.run_lines_for_test(0), ["Refused: The game is running; close it first"]);
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "nothing written");
+    assert_eq!(open_prefs(&h), open, "nothing merged into the session");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
+}
+
 /// The game's file went away: the dialog says so, not that it goes into a backup.
 #[test]
 fn conflict_with_a_deleted_game_file_says_it_is_gone() {
