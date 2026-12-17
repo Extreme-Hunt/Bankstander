@@ -768,3 +768,26 @@ fn a_draft_skipped_as_read_only_is_never_deleted() {
         assert_eq!(drafted_swaps(&h).as_ref(), Some(&kept), "{end}: the read-only file's edits stay drafted");
     }
 }
+
+/// I2 (review): a file held back from a restore as read only whose version is then
+/// accepted ("Continue") in the same run gets its drafted edits at once, so no later
+/// edit or draft write can drop them; the next draft write keeps them with the new edit.
+#[test]
+fn held_edits_are_applied_once_their_version_is_accepted() {
+    let (mut h, _fs, _l, _d) = restart_with("draft-held-continue", dirty_main_v2, |_| {}, |_, _| {}, None, |_| {});
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "held back");
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert!(has_swap(s, "Zz drafted"), "the held edits are in the session");
+    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps, FileKind::Preferences2]);
+    let a = h.state_mut().as_mut().unwrap();
+    crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz after,Drop")));
+    h.run_steps(1);
+    close(&mut h);
+    let text = String::from_utf8(drafted_swaps(&h).expect("drafted")).unwrap();
+    assert!(text.starts_with("2\n"), "its own version: {text}");
+    assert!(text.contains("\nZz drafted,Drop\n") && text.contains("\nZz after,Drop\n"), "both kept: {text}");
+}

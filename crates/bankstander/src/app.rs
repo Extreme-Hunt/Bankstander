@@ -975,7 +975,8 @@ impl App {
         self.accounts.backups_dialog(ui.ctx(), &mut self.ctl, &self.ws);
         self.accounts.restore_dialog(ui.ctx(), &mut self.ctl, &self.ws);
         self.accounts.force_close_dialog(ui.ctx(), &mut self.ctl);
-        self.accounts.version_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
+        let out = self.accounts.version_dialog(ui.ctx(), &mut self.ctl, &mut self.ws);
+        self.apply(ui.ctx(), out);
         // A remove or reorder made this frame offers its Undo.
         if let Some(w) = self.ws.as_mut() {
             if let Some(snack) = w.session.take_snack() {

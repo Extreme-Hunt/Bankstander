@@ -662,6 +662,21 @@ impl Keeper {
         }
     }
 
+    /// The files held for `source` (see `State::held`), as a draft, if any.
+    pub(crate) fn held_of(&self, source: &SaveTarget) -> Option<Draft> {
+        self.state().held.iter().find(|d| d.source == *source).cloned()
+    }
+
+    /// The held files `kinds` of `source` are in its open session now (their version was
+    /// accepted): no longer held; the session's draft carries them.
+    pub(crate) fn release(&self, source: &SaveTarget, kinds: &[FileKind]) {
+        let mut st = self.state();
+        for d in st.held.iter_mut().filter(|d| d.source == *source) {
+            d.files.retain(|f| !kinds.contains(&f.kind));
+        }
+        st.held.retain(|d| !d.files.is_empty());
+    }
+
     /// A restore into `source` left out `draft`'s files `kinds` as read only: they stay
     /// drafted (see `State::held`).
     pub(crate) fn hold(&self, draft: &Draft, source: &SaveTarget, kinds: &[FileKind]) {

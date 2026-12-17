@@ -275,14 +275,16 @@ impl AccountsScreen {
     /// The question about a file of the open session read in a version bankstander doesn't
     /// know (on any screen, once nothing runs and no other dialog is open): "Continue"
     /// edits it, "Not now" (or Back) leaves it read only.
-    pub(crate) fn version_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &mut Option<Workspace>) {
+    pub(crate) fn version_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &mut Option<Workspace>) -> Outcome {
+        let mut out = Outcome::default();
         if !ctl.idle() {
-            return;
+            return out;
         }
-        let Some(ask) = ctl.version_ask(ws) else { return };
+        let Some(ask) = ctl.version_ask(ws) else { return out };
         if let Some(edit) = widgets::ask(ctx, "version-ask", VersionAsk::TITLE, &ask.lines(), "Continue", "Not now") {
-            ctl.version_answered(ws, ask, edit);
+            ctl.version_answered(ws, ask, edit, &mut out);
         }
+        out
     }
 
     pub(crate) fn confirm_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &mut Option<Workspace>) -> Outcome {

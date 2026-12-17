@@ -58,7 +58,7 @@ impl Controller {
     /// The question was answered: "Continue" (`edit`) is kept for this file kind and
     /// version, now and in later runs, and the open session's files of it can be edited;
     /// "Not now" leaves them read only, and isn't asked again in this run.
-    pub(crate) fn version_answered(&mut self, ws: &mut Option<Workspace>, ask: VersionAsk, edit: bool) {
+    pub(crate) fn version_answered(&mut self, ws: &mut Option<Workspace>, ask: VersionAsk, edit: bool, out: &mut Outcome) {
         let answer = ask.answer();
         if !edit {
             if !self.declined.contains(&answer) {
@@ -74,6 +74,21 @@ impl Controller {
         if let Some(w) = ws {
             w.session.set_versions(self.accepted.versions());
         }
+        self.apply_held(ws, out);
+    }
+
+    /// Drafted edits a restore held back as read only (see `Keeper::hold`) go into the
+    /// open session once their file can be edited (I2): as a draft restore puts them,
+    /// merged with the file as read now where the draft holds its opened-from bytes. Until
+    /// then (and if they still can't be applied) they stay held, in every draft written.
+    pub(super) fn apply_held(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        let Some(w) = ws.as_mut() else { return };
+        let Some(held) = self.drafts.held_of(&w.session.source) else { return };
+        let drafts::Found::Ready { apply, .. } = drafts::check(&held, &w.session) else { return };
+        let bad = drafts::restore(&held, &mut w.session, &apply);
+        let applied: Vec<FileKind> = apply.into_iter().filter(|k| !bad.contains(k)).collect();
+        self.drafts.release(&w.session.source, &applied);
+        out.reloaded.extend(applied);
     }
 
     /// What a tap on an edit control of `kind`, read only, shows: why, and "Edit anyway…".

@@ -531,6 +531,7 @@ impl Controller {
             if let Some(w) = ws {
                 w.session.set_versions(self.accepted.versions());
             }
+            self.apply_held(ws, out);
         }
         if let Some(a) = crate::settings::last_account(self.prefs.doc()) {
             self.reopen.last = Some(a);
