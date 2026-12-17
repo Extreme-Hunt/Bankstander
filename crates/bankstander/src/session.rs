@@ -1119,6 +1119,13 @@ mod tests {
 
     use crate::test_support::{PREFS, SWAPS, SWAPS_ALT};
 
+    /// The session's tests drive the domain commands (the state modules), not the views.
+    #[test]
+    fn session_tests_do_not_import_ui() {
+        let ui = ["crate", "::ui::"].concat();
+        assert!(!include_str!("session.rs").contains(&ui), "session.rs names {ui}");
+    }
+
     /// An opened folder (one outside `current/<key>/`, `current/` itself, or an account's
     /// copy) is read and saved under the game's own file names, in that folder.
     #[test]
@@ -1725,7 +1732,7 @@ mod tests {
     /// Every write point pushes an undo step before it writes; undo gives back that file.
     #[test]
     fn undo_each_write_point() {
-        use crate::ui::{bank, ground, swaps};
+        use crate::{bank_state as bank, ground_state as ground, swaps_state as swaps};
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
         for alt in [false, true] {
@@ -1737,14 +1744,11 @@ mod tests {
             assert_eq!(bytes(&s, kind), before, "alt: {alt}");
         }
         let before = bytes(&s, FileKind::Preferences2);
-        let mut v = bank::BankView::default();
-        v.reload(Some(&s));
-        v.commit(&mut s, bank::Op::RemoveItem(0), &|id| format!("Item {id}"));
+        bank_op(&mut s, bank::Op::RemoveItem(0)).unwrap();
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
         assert_eq!(s.undo(), Some(FileKind::Preferences2));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
-        let mut g = ground::GroundView::default();
-        g.commit(&mut s, ground::Op::Add("Zz hidden".into()));
+        ground::commit(&mut s, &ground::Op::Add("Zz hidden".into())).unwrap();
         assert_ne!(bytes(&s, FileKind::Preferences2), before);
         assert_eq!(s.undo(), Some(FileKind::Preferences2));
         assert_eq!(bytes(&s, FileKind::Preferences2), before);
@@ -1824,7 +1828,7 @@ mod tests {
     /// doesn't. Each is taken once.
     #[test]
     fn remove_snack_is_offered() {
-        use crate::ui::swaps::{apply_edit, Edit};
+        use crate::swaps_state::{apply_edit, Edit};
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
         let name = s.swaps().ok().unwrap().lines[0].name.clone();
@@ -1839,8 +1843,8 @@ mod tests {
     /// The snack names what went or moved, as the screens show it.
     #[test]
     fn snack_texts_name_the_thing() {
-        use crate::ui::swaps::{apply_edit, Edit};
-        use crate::ui::{bank, ground};
+        use crate::swaps_state::{apply_edit, Edit};
+        use crate::{bank_state as bank, ground_state as ground};
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
         s.swaps_mut().unwrap().lines.insert(0, SwapLine::from_csv("Aa bucket,Fill,Empty,-Drop"));
@@ -1853,14 +1857,11 @@ mod tests {
         assert_eq!(snack(&mut s, Edit::Move { line: 0, from: 2, to: 0 }).as_deref(), Some("Moved \"Drop\""));
         assert_eq!(snack(&mut s, Edit::Remove { line: 0, opt: 1 }).as_deref(), Some("Removed \"Fill\""));
         assert_eq!(snack(&mut s, Edit::Add { line: 0, opt: "Use".into() }), None);
-        let mut v = bank::BankView::default();
-        v.reload(Some(&s));
-        let st = v.state().unwrap().clone();
+        let st = bank::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
         let (tag0, tag1) = (st.tags[0].name.trim_end().to_owned(), st.tags[1].name.trim_end().to_owned());
         let item = st.tags[0].items[0].id;
-        let label = |id: i32| format!("Item {id}");
-        let mut commit = |s: &mut Session, op: bank::Op| {
-            v.commit(s, op, &label);
+        let commit = |s: &mut Session, op: bank::Op| {
+            let _ = bank_op(s, op);
             s.take_snack().map(|n| n.text)
         };
         assert_eq!(commit(&mut s, bank::Op::Place(0, 7, 9)), Some(format!("Moved \"Item {item}\"")));
@@ -1868,11 +1869,10 @@ mod tests {
         assert_eq!(commit(&mut s, bank::Op::MoveTag(1, 0)), Some(format!("Moved \"{tag1}\"")));
         assert_eq!(commit(&mut s, bank::Op::AddTag("Zz tag".into(), 257)), None);
         assert_eq!(commit(&mut s, bank::Op::DeleteTag(1)), Some(format!("Deleted tag \"{tag0}\"")));
-        let mut g = ground::GroundView::default();
-        g.commit(&mut s, ground::Op::Add("Zz hidden".into()));
+        let _ = ground::commit(&mut s, &ground::Op::Add("Zz hidden".into()));
         assert_eq!(s.take_snack(), None);
         let i = hidden(&s).iter().position(|n| n == "Zz hidden").unwrap();
-        g.commit(&mut s, ground::Op::Remove(i));
+        let _ = ground::commit(&mut s, &ground::Op::Remove(i));
         assert_eq!(s.take_snack().map(|n| n.text).as_deref(), Some("Removed \"Zz hidden\""));
     }
 
@@ -1890,11 +1890,16 @@ mod tests {
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 1)]);
     }
 
+    /// A bank tag edit as the Bank screen commits it, on the tags as the prefs hold them
+    /// (the first tag open). An item's name is "Item {id}".
+    fn bank_op(s: &mut Session, op: crate::bank_state::Op) -> Result<crate::bank_state::BankState, String> {
+        let st = crate::bank_state::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
+        crate::bank_state::commit(s, st, op, &|id| format!("Item {id}"))
+    }
+
     /// A bank tag edit as the Bank screen makes it (renames the first tag).
     fn edit_bank(s: &mut Session, name: &str) {
-        let mut v = crate::ui::bank::BankView::default();
-        v.reload(Some(s));
-        v.commit(s, crate::ui::bank::Op::Rename(0, name.into()), &|id| format!("Item {id}"));
+        let _ = bank_op(s, crate::bank_state::Op::Rename(0, name.into()));
     }
 
     #[test]
@@ -2032,16 +2037,16 @@ mod tests {
         fresh.extend_from_slice(&[0, 0]);
         let (fs, l) = seeded(&fresh);
         let mut s = Session::load(&fs, &l, game());
-        crate::ui::ground::add_ground_item(s.prefs_mut().unwrap(), "Bones").unwrap();
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), "Bones").unwrap();
         s.note_edit(Area::GroundItems);
         assert_eq!(s.changes(), 1);
-        crate::ui::ground::remove_ground_item(s.prefs_mut().unwrap(), 0);
+        crate::ground_state::remove_ground_item(s.prefs_mut().unwrap(), 0);
         s.note_edit(Area::GroundItems);
         assert!(s.dirty().is_empty(), "{:?}", s.dirty());
         assert_eq!(s.changes(), 0);
         assert!(s.encode().unwrap().is_empty());
         // Hidden again: unsaved, and written with the section.
-        crate::ui::ground::add_ground_item(s.prefs_mut().unwrap(), "Ashes").unwrap();
+        crate::ground_state::add_ground_item(s.prefs_mut().unwrap(), "Ashes").unwrap();
         s.note_edit(Area::GroundItems);
         assert_eq!(s.dirty(), vec![FileKind::Preferences2]);
         assert_eq!(s.changes_by_area(), vec![(Area::GroundItems, 3)]);

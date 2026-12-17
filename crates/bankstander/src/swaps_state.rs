@@ -5,6 +5,8 @@
 use osrs_formats::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
 use osrs_menus::{ItemMenus, MenuIndex, REMOVE, USE};
 
+use crate::session::{Area, Session};
+
 /// A withdraw line's menu in the bank (spec addendum 2, "Bank swaps panel"), in the
 /// game's order. Its "Placeholder" and "Examine" ([`WITHDRAW_MORE`]) are offered but
 /// never preselected: the client's own lines don't name them.
@@ -485,10 +487,101 @@ pub fn add_short_line(f: &mut SwapFile, name: &str, options: Vec<String>) {
     }
 }
 
+/// One change the user asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Edit {
+    Move { line: usize, from: usize, to: usize },
+    Dash { line: usize, opt: usize },
+    Remove { line: usize, opt: usize },
+    Add { line: usize, opt: String },
+    Delete(usize),
+    AddLine { name: String, options: Vec<String> },
+}
+
+impl Edit {
+    pub fn apply(&self, f: &mut SwapFile) {
+        match self {
+            Edit::Move { line, from, to } => move_option(f, *line, *from, *to),
+            Edit::Dash { line, opt } => toggle_dash(f, *line, *opt),
+            Edit::Remove { line, opt } => remove_option(f, *line, *opt),
+            Edit::Add { line, opt } => add_option(f, *line, opt.clone()),
+            Edit::Delete(line) => delete_line(f, *line),
+            Edit::AddLine { name, options } => add_short_line(f, name, options.clone()),
+        }
+    }
+
+    /// The Undo toast's text for this edit to `f` (before it is made): a remove or a
+    /// reorder names what went or moved; an add, or putting an option back, has none.
+    fn snack(&self, f: &SwapFile) -> Option<String> {
+        let opt = |line: usize, o: usize| f.lines.get(line)?.options.get(o).cloned();
+        let bare = |o: String| o.strip_prefix('-').map(str::to_owned).unwrap_or(o);
+        match self {
+            Edit::Delete(line) => f.lines.get(*line).map(|l| format!("Removed \"{}\"", l.name)),
+            Edit::Remove { line, opt: o } => opt(*line, *o).map(|o| format!("Removed \"{}\"", bare(o))),
+            Edit::Dash { line, opt: o } => opt(*line, *o).map(|o| match o.strip_prefix('-') {
+                Some(shown) => format!("Showing \"{shown}\" again"),
+                None => format!("Hid \"{o}\""),
+            }),
+            Edit::Move { line, from, .. } => opt(*line, *from).map(|o| format!("Moved \"{}\"", bare(o))),
+            Edit::Add { .. } | Edit::AddLine { .. } => None,
+        }
+    }
+}
+
+/// One change to a list of options: a line's in edit mode, or the new swap's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OptEdit {
+    Move { from: usize, to: usize },
+    Dash(usize),
+    Remove(usize),
+    Add(String),
+}
+
+impl OptEdit {
+    /// The same change to line `line` of a file.
+    pub fn on_line(self, line: usize) -> Edit {
+        match self {
+            OptEdit::Move { from, to } => Edit::Move { line, from, to },
+            OptEdit::Dash(opt) => Edit::Dash { line, opt },
+            OptEdit::Remove(opt) => Edit::Remove { line, opt },
+            OptEdit::Add(opt) => Edit::Add { line, opt },
+        }
+    }
+
+    /// Applies it to options that are not in a file yet, by a file line's rules.
+    pub fn apply_to(self, options: &mut Vec<String>) {
+        let line = SwapLine { name: String::new(), options: std::mem::take(options) };
+        let mut f = SwapFile { header: "1".into(), lines: vec![line] };
+        self.on_line(0).apply(&mut f);
+        *options = f.lines.pop().map(|l| l.options).unwrap_or_default();
+    }
+}
+
+/// Applies `e` to the session's entryswaps (`alt`: entryswapsalt) through
+/// [`Session::commit`]: only an edit that changes the file is one. An edit that would make
+/// a second withdraw or deposit line of a name is not applied (the screens don't offer
+/// one; see `second_bank_line`). Returns true if line numbers may have moved (lines
+/// added or removed).
+pub fn apply_edit(session: &mut Session, alt: bool, e: &Edit) -> bool {
+    let area = if alt { Area::ShiftSwaps } else { Area::Swaps };
+    let mut shifted = false;
+    let committed = session.commit(area, |file: &SwapFile, trial: &mut SwapFile| {
+        e.apply(trial);
+        if adds_second_bank_line(file, trial) {
+            return Err(());
+        }
+        shifted = trial.lines.len() != file.lines.len();
+        Ok(e.snack(file))
+    });
+    committed == Ok(true) && shifted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use osrs_menus::ItemMenus;
+
+    use crate::test_support::SWAPS;
 
     thread_local! {
         /// How many name keys this thread has made (see [`name_key`]).
@@ -500,6 +593,35 @@ mod tests {
     }
     fn csv(f: &SwapFile) -> String {
         String::from_utf8(f.to_bytes().unwrap()).unwrap()
+    }
+
+    fn session(swaps: &[u8]) -> Session {
+        crate::test_support::session_with(&[(osrs_sync::FileKind::EntrySwaps, swaps)])
+    }
+
+    /// No edit makes a second withdraw or deposit line of a name; lines a file already
+    /// has several of stay editable.
+    #[test]
+    fn apply_edit_never_makes_a_second_bank_line_of_a_kind() {
+        let mut s = session(b"1\nCoal,Withdraw-1\nCoal,Deposit-All\nIron ore,Withdraw-14\nIron ore,Withdraw-500\n");
+        let add = |name: &str, o: &str| Edit::AddLine { name: name.into(), options: vec![o.into()] };
+        assert!(!apply_edit(&mut s, false, &add("Coal", "Withdraw-5")));
+        assert!(!apply_edit(&mut s, false, &Edit::Add { line: 1, opt: "Withdraw-5".into() }), "the deposit line would become withdraw");
+        assert!(!apply_edit(&mut s, false, &add("Iron ore", "Withdraw-1")));
+        assert!(s.dirty().is_empty(), "nothing applied");
+        apply_edit(&mut s, false, &Edit::Add { line: 3, opt: "Placeholder".into() });
+        apply_edit(&mut s, false, &add("Iron ore", "Deposit-All"));
+        let lines: Vec<String> = s.swaps().ok().unwrap().lines.iter().map(|l| format!("{},{}", l.name, l.options.join(","))).collect();
+        assert_eq!(lines, ["Coal,Withdraw-1", "Coal,Deposit-All", "Iron ore,Withdraw-14", "Iron ore,Withdraw-500,Placeholder", "Iron ore,Deposit-All"]);
+    }
+
+    #[test]
+    fn edits_that_change_nothing_leave_the_file_equal() {
+        let mut f = SwapFile::parse(SWAPS).unwrap();
+        let before = f.clone();
+        Edit::Move { line: 0, from: 0, to: 0 }.apply(&mut f);
+        Edit::Add { line: 0, opt: f.lines[0].options[0].clone() }.apply(&mut f); // already there
+        assert_eq!(f, before);
     }
 
     #[test]

@@ -8,14 +8,14 @@
 //! is the one edit path) when the file really changes.
 
 use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Ui, UiBuilder, WidgetInfo, WidgetType};
-use osrs_formats::Prefs;
 use osrs_items::ItemDb;
 use osrs_sync::FileKind;
 
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
 use crate::app::count_label;
 use crate::icons::Icons;
-use crate::session::{Area, Parsed, Session};
+use crate::ground_state::Op;
+use crate::session::{Parsed, Session};
 use crate::text_input;
 use crate::ui::layout::{self, Room, READABLE_W};
 use crate::ui::picker::{first_matches, ItemSearch};
@@ -26,37 +26,6 @@ const NO_SESSION: &str = "No account open";
 /// The add dialog's title and its hint with an empty box.
 pub(crate) const ADD_TITLE: &str = "Hide items";
 pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";
-
-/// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or has a
-/// character the game can't store (see `swaps_state::unencodable_note`); `p` is left as
-/// it was then.
-pub fn add_ground_item(p: &mut Prefs, name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("Type a name first.".into());
-    }
-    if p.hidden_ground_items().iter().any(|n| n == name) {
-        return Err(format!("{name} is already hidden."));
-    }
-    if let Some(note) = crate::swaps_state::unencodable_note(name) {
-        return Err(note);
-    }
-    // A fresh account has no hidden-items section yet; the first name adds it.
-    let tail = p.tail.clone();
-    p.hidden_ground_items_mut().push(name.to_owned());
-    // The file's own encoder decides what can be written.
-    if let Err(e) = p.to_bytes() {
-        p.tail = tail;
-        return Err(format!("Not added: {e}"));
-    }
-    Ok(())
-}
-
-/// Stops hiding the name at `idx` (a position past the end does nothing).
-pub fn remove_ground_item(p: &mut Prefs, idx: usize) {
-    if idx < p.hidden_ground_items().len() {
-        p.hidden_ground_items_mut().remove(idx);
-    }
-}
 
 #[derive(Default)]
 pub struct GroundView {
@@ -69,11 +38,6 @@ pub struct GroundView {
     error: Option<String>,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
-}
-
-pub(crate) enum Op {
-    Add(String),
-    Remove(usize),
 }
 
 impl GroundView {
@@ -234,14 +198,7 @@ impl GroundView {
         if session.prefs().ok().is_none() {
             return;
         }
-        let committed = session.commit(Area::GroundItems, |p: &Prefs, trial: &mut Prefs| match &op {
-            Op::Add(name) => add_ground_item(trial, name).map(|()| None),
-            Op::Remove(i) => {
-                remove_ground_item(trial, *i);
-                Ok(p.hidden_ground_items().get(*i).map(|n| format!("Removed \"{n}\"")))
-            }
-        });
-        self.error = committed.err();
+        self.error = crate::ground_state::commit(session, &op).err();
     }
 }
 
@@ -307,71 +264,4 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     op
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn prefs() -> Prefs {
-        Prefs::parse(include_bytes!("../../../osrs-formats/tests/fixtures/prefs_u0.dat")).unwrap()
-    }
-
-    #[test]
-    fn add_rejects_duplicate() {
-        let mut p = prefs();
-        let before = p.clone();
-        let e = add_ground_item(&mut p, "Gold ring").unwrap_err();
-        assert!(e.contains("already"), "{e}");
-        assert_eq!(p, before, "refused: unchanged");
-        assert!(add_ground_item(&mut p, "gold ring").is_ok(), "case-sensitive");
-        assert_ne!(p, before);
-        assert!(add_ground_item(&mut p, "").is_err());
-    }
-
-    #[test]
-    fn add_rejects_unencodable() {
-        let mut p = prefs();
-        let before = p.clone();
-        let e = add_ground_item(&mut p, "Bone \u{1f356}").unwrap_err();
-        assert_eq!(Some(e), crate::swaps_state::unencodable_note("Bone \u{1f356}"), "the same words as Swaps");
-        assert!(add_ground_item(&mut p, "a\0b").is_err());
-        assert_eq!(p, before, "refused: unchanged");
-        assert!(add_ground_item(&mut p, "Caf\u{e9} *").is_ok(), "cp1252 letters and wildcards are fine");
-        assert_eq!(Prefs::parse(&p.to_bytes().unwrap()).unwrap().hidden_ground_items().last().unwrap(), "Caf\u{e9} *");
-    }
-
-    /// A fresh account: one record and a tail with no sections.
-    fn fresh() -> Prefs {
-        let mut b = vec![5, 0, 1, 0x02, 0x34, 2];
-        b.extend_from_slice(b"Alt\0\0\0");
-        Prefs::parse(&b).unwrap()
-    }
-
-    #[test]
-    fn first_item_on_fresh_file() {
-        let mut p = fresh();
-        let before = p.clone();
-        remove_ground_item(&mut p, 0);
-        assert!(add_ground_item(&mut p, "Bone \u{1f356}").is_err());
-        assert_eq!(p, before, "nothing to remove, refused add: no section added");
-        add_ground_item(&mut p, "Bones").unwrap();
-        let again = Prefs::parse(&p.to_bytes().unwrap()).unwrap();
-        assert_eq!(again.hidden_ground_items(), ["Bones".to_string()]);
-        assert_eq!(again.records, before.records);
-    }
-
-    #[test]
-    fn remove_then_roundtrip_count() {
-        let mut p = prefs();
-        assert_eq!(p.hidden_ground_items().len(), 96);
-        let gone = p.hidden_ground_items()[3].clone();
-        remove_ground_item(&mut p, 3);
-        remove_ground_item(&mut p, 999); // out of range: nothing
-        let again = Prefs::parse(&p.to_bytes().unwrap()).unwrap();
-        assert_eq!(again.hidden_ground_items().len(), 95);
-        assert!(!again.hidden_ground_items().contains(&gone));
-        let orig = prefs();
-        assert_eq!((again.records, again.tail.len()), (orig.records, orig.tail.len()));
-    }
 }

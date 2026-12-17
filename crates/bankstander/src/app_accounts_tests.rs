@@ -1975,7 +1975,7 @@ fn edit_during_save_survives() {
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_for_test(&a.ws);
     let revision = a.ws.as_ref().unwrap().session.revision();
-    a.ground.commit(&mut a.ws.as_mut().unwrap().session, crate::ui::ground::Op::Add("Committed meanwhile".into()));
+    a.ground.commit(&mut a.ws.as_mut().unwrap().session, crate::ground_state::Op::Add("Committed meanwhile".into()));
     assert_ne!(app(&h).ws.as_ref().unwrap().session.revision(), revision, "the commit is a new revision");
     wait_idle(&mut h);
     assert!(hides_unsaved(&main_copy(&fs, &l)), "the save wrote its snapshot");

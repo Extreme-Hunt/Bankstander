@@ -1529,7 +1529,7 @@ fn press_toast_undo(h: &mut AppHarness, text: &str) {
 /// The swap line `name` with one more option: an edit with no snack.
 fn add_option(h: &mut AppHarness) {
     let s = session_mut(h);
-    crate::ui::swaps::apply_edit(s, false, &crate::ui::swaps::Edit::Add { line: 0, opt: "Zz use".into() });
+    crate::swaps_state::apply_edit(s, false, &crate::swaps_state::Edit::Add { line: 0, opt: "Zz use".into() });
     assert_eq!(s.take_snack(), None);
     h.run_steps(2);
 }
@@ -1538,7 +1538,7 @@ fn add_option(h: &mut AppHarness) {
 fn delete_first_line(h: &mut AppHarness) -> String {
     let s = session_mut(h);
     let name = s.swaps().ok().unwrap().lines[0].name.clone();
-    crate::ui::swaps::apply_edit(s, false, &crate::ui::swaps::Edit::Delete(0));
+    crate::swaps_state::apply_edit(s, false, &crate::swaps_state::Edit::Delete(0));
     h.run_steps(2);
     name
 }
@@ -1554,7 +1554,7 @@ fn undo_button_undoes_across_screens() {
     let n = app(&h).bank.state().unwrap().tags[open].items.len();
     {
         let a = h.state_mut().as_mut().unwrap();
-        a.bank.commit(&mut a.ws.as_mut().unwrap().session, crate::ui::bank::Op::RemoveItem(0), &|id| format!("Item {id}"));
+        a.bank.commit(&mut a.ws.as_mut().unwrap().session, crate::bank_state::Op::RemoveItem(0), &|id| format!("Item {id}"));
     }
     h.run_steps(2);
     assert_eq!(app(&h).bank.state().unwrap().tags[open].items.len(), n - 1);

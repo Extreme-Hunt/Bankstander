@@ -9,12 +9,12 @@
 //! `Session::commit` (the one edit path) when it really changes the file.
 
 use eframe::egui::{self, vec2, Frame, Id, Margin, Pos2, Rect, RichText, Ui};
-use osrs_formats::{BankTag, Prefs};
+use osrs_formats::BankTag;
 use osrs_sync::FileKind;
 
 use crate::add_dialog::AddDialog;
-use crate::bank_state::{BankState, GRID_COLS};
-use crate::session::{Area, Parsed, Session};
+use crate::bank_state::{BankState, Op, GRID_COLS};
+use crate::session::{Parsed, Session};
 use crate::ui::layout::Room;
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
 use crate::ui::swaps::LineEditor;
@@ -48,65 +48,6 @@ pub fn state_of(s: &Session) -> Result<BankState, String> {
         Parsed::Ok(p) => BankState::from_prefs(p).map_err(|e| format!("reading tags from {name}: {e}")),
         Parsed::Locked(r) => Err(format!("{name} is not understood, so its tags can't be shown ({r}). Copy settings still copies it as it is.")),
         Parsed::Missing => Err(format!("{name} is missing.")),
-    }
-}
-
-/// One change to the tags.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Op {
-    MoveTag(usize, usize),
-    AddTag(String, i32),
-    DeleteTag(usize),
-    Rename(usize, String),
-    SetIcon(usize, i32),
-    Place(usize, i32, i32),
-    /// Into the open tag, at its first free cell.
-    AddItem(i32),
-    /// Item id into the open tag at (column, row); an item there moves to the first
-    /// free cell.
-    AddItemAt(i32, i32, i32),
-    RemoveItem(usize),
-}
-
-impl Op {
-    fn apply(self, s: &mut BankState) -> Result<(), String> {
-        // A character the game can't store, said as Swaps and Ground items say it.
-        if let Op::AddTag(name, _) | Op::Rename(_, name) = &self {
-            if let Some(note) = crate::swaps_state::unencodable_note(name) {
-                return Err(note);
-            }
-        }
-        match self {
-            Op::MoveTag(from, to) => s.move_tag(from, to),
-            Op::AddTag(name, icon) => return s.add_tag(name, icon),
-            Op::DeleteTag(i) => s.delete_tag(i),
-            Op::Rename(i, name) => s.rename(i, name),
-            Op::SetIcon(i, id) => s.set_icon(i, id),
-            Op::Place(i, c, r) => s.place(i, c, r),
-            Op::AddItem(id) => {
-                let (c, r) = s.first_free_cell();
-                return s.add_item(id, c, r);
-            }
-            Op::AddItemAt(id, c, r) => return s.add_item(id, c, r),
-            Op::RemoveItem(i) => s.remove_item(i),
-        }
-        Ok(())
-    }
-
-    /// The Undo toast's text for this op on `s` (before it is made): a remove or a move
-    /// names what went or moved; the other ops have none.
-    fn snack(&self, s: &BankState, label: &dyn Fn(i32) -> String) -> Option<String> {
-        let tag = |i: usize| s.tags.get(i).map(|t| t.name.trim_end().to_owned());
-        let item = |i: usize| s.open_tag()?.items.get(i).map(|it| label(it.id));
-        match *self {
-            Op::RemoveItem(i) => item(i).map(|n| format!("Removed \"{n}\"")),
-            Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
-            Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
-            Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
-            // A drop onto a cell, as a Place is: said, since an item there may move.
-            Op::AddItemAt(id, ..) => Some(format!("Added \"{}\"", label(id))),
-            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
-        }
     }
 }
 
@@ -428,8 +369,7 @@ impl BankView {
     /// `label`: an item's name, for the Undo toast.
     pub(crate) fn commit(&mut self, session: &mut Session, op: Op, label: &dyn Fn(i32) -> String) {
         let Ok(cur) = &self.state else { return };
-        let snack = op.snack(cur, label);
-        let mut next = cur.clone();
+        let next = cur.clone();
         let added = match op {
             Op::AddItem(id) | Op::AddItemAt(id, ..) => Some(id),
             _ => None,
@@ -450,18 +390,13 @@ impl BankView {
                 self.set_side(Side::None);
             }
         }
-        if let Err(e) = op.apply(&mut next) {
-            self.error = Some(e);
-            return;
-        }
-        let committed = session.commit(Area::BankTags, |_, trial: &mut Prefs| match next.apply(trial) {
-            Ok(()) => Ok(snack),
-            Err(e) => Err(format!("Not changed: {e}")),
-        });
-        if let Err(e) = committed {
-            self.error = Some(e);
-            return;
-        }
+        let next = match crate::bank_state::commit(session, next, op, label) {
+            Ok(next) => next,
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        };
         let Some(p) = session.prefs().ok() else { return };
         // Read back, so a new tag knows the slot it was written to.
         let open = next.open;

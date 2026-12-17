@@ -1,7 +1,10 @@
 //! The bank editor's view of the tags: what is shown and edited, derived from
-//! `preferences2.dat` and written back with [`BankState::apply`]. Pure; no UI.
+//! `preferences2.dat` and written back with [`BankState::apply`], and the edits to them
+//! ([`Op`], made through [`commit`]). No UI.
 
 use osrs_formats::{read_tags, write_tags, BankTag, FormatError, Prefs, TagItem, MAX_TAGS};
+
+use crate::session::{Area, Session};
 
 /// Columns of the bank grid.
 pub const GRID_COLS: i32 = 8;
@@ -186,6 +189,79 @@ pub fn placements(items: &[TagItem]) -> Vec<(i32, i32)> {
         *slot = Some(cell);
     }
     out.into_iter().map(|c| c.expect("every item placed")).collect()
+}
+
+/// One change to the tags.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Op {
+    MoveTag(usize, usize),
+    AddTag(String, i32),
+    DeleteTag(usize),
+    Rename(usize, String),
+    SetIcon(usize, i32),
+    Place(usize, i32, i32),
+    /// Into the open tag, at its first free cell.
+    AddItem(i32),
+    /// Item id into the open tag at (column, row); an item there moves to the first
+    /// free cell.
+    AddItemAt(i32, i32, i32),
+    RemoveItem(usize),
+}
+
+impl Op {
+    pub(crate) fn apply(self, s: &mut BankState) -> Result<(), String> {
+        // A character the game can't store, said as Swaps and Ground items say it.
+        if let Op::AddTag(name, _) | Op::Rename(_, name) = &self {
+            if let Some(note) = crate::swaps_state::unencodable_note(name) {
+                return Err(note);
+            }
+        }
+        match self {
+            Op::MoveTag(from, to) => s.move_tag(from, to),
+            Op::AddTag(name, icon) => return s.add_tag(name, icon),
+            Op::DeleteTag(i) => s.delete_tag(i),
+            Op::Rename(i, name) => s.rename(i, name),
+            Op::SetIcon(i, id) => s.set_icon(i, id),
+            Op::Place(i, c, r) => s.place(i, c, r),
+            Op::AddItem(id) => {
+                let (c, r) = s.first_free_cell();
+                return s.add_item(id, c, r);
+            }
+            Op::AddItemAt(id, c, r) => return s.add_item(id, c, r),
+            Op::RemoveItem(i) => s.remove_item(i),
+        }
+        Ok(())
+    }
+
+    /// The Undo toast's text for this op on `s` (before it is made): a remove or a move
+    /// names what went or moved; the other ops have none.
+    pub(crate) fn snack(&self, s: &BankState, label: &dyn Fn(i32) -> String) -> Option<String> {
+        let tag = |i: usize| s.tags.get(i).map(|t| t.name.trim_end().to_owned());
+        let item = |i: usize| s.open_tag()?.items.get(i).map(|it| label(it.id));
+        match *self {
+            Op::RemoveItem(i) => item(i).map(|n| format!("Removed \"{n}\"")),
+            Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
+            Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
+            Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
+            // A drop onto a cell, as a Place is: said, since an item there may move.
+            Op::AddItemAt(id, ..) => Some(format!("Added \"{}\"", label(id))),
+            Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
+        }
+    }
+}
+
+/// Applies `op` to `next` (a copy of the tags as shown) and writes them to a copy of the
+/// prefs; only if both work and the file really changes is it written to the session,
+/// through [`Session::commit`]. `label`: an item's name, for the Undo toast. Returns the
+/// tags as changed, or why nothing was.
+pub(crate) fn commit(session: &mut Session, mut next: BankState, op: Op, label: &dyn Fn(i32) -> String) -> Result<BankState, String> {
+    let snack = op.snack(&next, label);
+    op.apply(&mut next)?;
+    session.commit(Area::BankTags, |_, trial: &mut Prefs| match next.apply(trial) {
+        Ok(()) => Ok(snack),
+        Err(e) => Err(format!("Not changed: {e}")),
+    })?;
+    Ok(next)
 }
 
 #[cfg(test)]

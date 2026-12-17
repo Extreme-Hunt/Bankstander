@@ -13,7 +13,7 @@ use crate::session::{Parsed, Session};
 use crate::swaps_state as st;
 use crate::text_input;
 use crate::ui::picker::{first_matches, items_missing, Items};
-use crate::ui::swaps::{apply_edit, Edit};
+use crate::swaps_state::{apply_edit, Edit};
 use crate::ui::theme::{self, label_style};
 use crate::ui::widgets::{self, ChipKind, DragGesture};
 
