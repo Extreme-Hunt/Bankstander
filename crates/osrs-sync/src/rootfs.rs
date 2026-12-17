@@ -1437,11 +1437,17 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_scripts_behave() {
+        for shell in some_shells() {
+            scripts_behave(&shell);
+        }
+    }
+
+    fn scripts_behave(shell: &str) {
         let sh = |script: &str| {
-            let out = std::process::Command::new("sh").arg("-c").arg(script).output().expect("sh");
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
             (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
         };
-        let root = format!("/tmp/osrs-sync-sh-{}", std::process::id());
+        let root = format!("/tmp/osrs-sync-sh-{shell}-{}", std::process::id());
         let dir = format!("{root}/a b/c/it's");
         let file = format!("{dir}/f.dat");
         let staged = format!("{root}/staged");
@@ -1527,11 +1533,17 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_write_flush_probe() {
+        for shell in some_shells() {
+            write_flush_probe(&shell);
+        }
+    }
+
+    fn write_flush_probe(shell: &str) {
         let sh = |script: &str| {
-            let out = std::process::Command::new("sh").arg("-c").arg(script).output().expect("sh");
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
             (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
         };
-        let root = format!("/tmp/osrs-sync-flush-{}", std::process::id());
+        let root = format!("/tmp/osrs-sync-flush-{shell}-{}", std::process::id());
         let (staged, file) = (format!("{root}/staged"), format!("{root}/f.dat"));
         assert!(sh(&format!("mkdir -p {} && printf hello > {}", sh_quote(&root), sh_quote(&staged))).0);
         // A `fsync` that ignores its file, as toybox's `sync` would.
@@ -1555,15 +1567,22 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_stat_many_behaves() {
-        let (launch, shells) = sh_shells();
+        for shell in some_shells() {
+            stat_many_behaves(&shell);
+        }
+    }
+
+    fn stat_many_behaves(shell: &str) {
+        let (launch, shells) = sh_shells(shell);
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
         let fs = root_fs(launch, state, Duration::from_secs(20));
-        let root = format!("/tmp/osrs-sync-statmany-{}/a/b/c", std::process::id());
+        let top = format!("/tmp/osrs-sync-statmany-{shell}-{}", std::process::id());
+        let root = format!("{top}/a/b/c");
         let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
         fs.create_dir_all(&p("d")).unwrap();
         fs.write(&p("d/it's here.dat"), b"12345").unwrap();
         fs.write(&p("d/plain"), b"x").unwrap();
-        let link_made = std::process::Command::new("sh").arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{root}/d/plain")), sh_quote(&format!("{root}/d/link")), sh_quote(&format!("{root}/d/link")))).status().is_ok_and(|s| s.success());
+        let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{root}/d/plain")), sh_quote(&format!("{root}/d/link")), sh_quote(&format!("{root}/d/link")))).status().is_ok_and(|s| s.success());
         let paths = [p("d/it's here.dat"), p("d/gone.dat"), p("d/plain/under.dat"), p("d/link"), p("d")];
         let got = fs.stat_many(&paths);
         assert_eq!(got[0].as_ref().unwrap().as_ref().unwrap().size, 5, "{got:?}");
@@ -1577,8 +1596,8 @@ mod tests {
             let one = fs.info(path);
             assert_eq!(one.as_ref().ok().map(|i| i.as_ref().map(|i| i.size)), r.as_ref().ok().map(|i| i.as_ref().map(|i| i.size)), "{path:?}");
         }
-        assert_eq!(shells.load(Ordering::Relaxed), 1);
-        fs.remove_dir_all(&PathBuf::from(format!("/tmp/osrs-sync-statmany-{}", std::process::id()))).unwrap();
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
     use crate::rootshell::fake::{self, Answer};
@@ -1859,21 +1878,42 @@ mod tests {
         assert_eq!(su_args(ROOT_SHELL, true), vec!["--mount-master", "-c", "sh"]);
     }
 
-    /// A launcher of plain `sh` shells (Git Bash on Windows), counted, with a `pidof` that
-    /// finds nothing (Git Bash has none).
-    fn sh_shells() -> (Launcher, Arc<AtomicUsize>) {
-        sh_launcher(false)
+    /// The shells the `sh_` tests run their scripts under: `OSRS_TEST_SHELLS` (space
+    /// separated, e.g. "sh dash mksh busybox-sh"), else `sh` and `dash`; only those that
+    /// run `-c true` here are kept.
+    fn test_shells() -> Vec<String> {
+        let names = std::env::var("OSRS_TEST_SHELLS").unwrap_or_else(|_| "sh dash".to_string());
+        names
+            .split_whitespace()
+            .filter(|s| std::process::Command::new(s).arg("-c").arg("true").output().is_ok_and(|o| o.status.success()))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// [`test_shells`], at least one (the `sh_` tests are run on purpose), each named once.
+    fn some_shells() -> Vec<String> {
+        let shells = test_shells();
+        assert!(!shells.is_empty(), "no shell found (OSRS_TEST_SHELLS, or sh and dash on the PATH)");
+        eprintln!("shells: {}", shells.join(" "));
+        shells
+    }
+
+    /// A launcher of plain `shell` shells (on Windows, Git Bash's `sh` or `dash`), counted,
+    /// with a `pidof` that finds nothing (Git Bash has none).
+    fn sh_shells(shell: &str) -> (Launcher, Arc<AtomicUsize>) {
+        sh_launcher(shell, false)
     }
 
     /// As [`sh_shells`]; with `deaf`, a shell started to read commands ignores its stdin
     /// and says nothing (an `su` that doesn't pass stdin on), while `su -c` still works.
-    fn sh_launcher(deaf: bool) -> (Launcher, Arc<AtomicUsize>) {
+    fn sh_launcher(shell: &str, deaf: bool) -> (Launcher, Arc<AtomicUsize>) {
         const PIDOF: &str = "pidof() { return 1; }";
         let n = Arc::new(AtomicUsize::new(0));
         let c = n.clone();
+        let shell = shell.to_string();
         let launch: Launcher = Box::new(move |_, program| {
             c.fetch_add(1, Ordering::Relaxed);
-            let mut cmd = std::process::Command::new("sh");
+            let mut cmd = std::process::Command::new(&shell);
             match program {
                 Some(p) => {
                     cmd.arg("-c").arg(format!("{PIDOF}\n{p}"));
@@ -1899,10 +1939,16 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_session_behaves() {
-        let (launch, shells) = sh_shells();
+        for shell in some_shells() {
+            session_behaves(&shell);
+        }
+    }
+
+    fn session_behaves(name: &str) {
+        let (launch, shells) = sh_shells(name);
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
         let fs = root_fs(launch, state, Duration::from_secs(20));
-        let root = format!("/tmp/osrs-sync-session-{}", std::process::id());
+        let root = format!("/tmp/osrs-sync-session-{name}-{}", std::process::id());
         let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
         assert!(fs.root_ok());
         fs.create_dir_all(&p("a b/it's")).unwrap();
@@ -1932,7 +1978,7 @@ mod tests {
         assert!(!fs.game_running().unwrap());
         assert_eq!(shells.load(Ordering::Relaxed), 1, "one shell for all of it");
         // A hang kills the shell; after Check again a fresh one works.
-        let quick = root_fs(sh_shells().0, state, Duration::from_millis(500));
+        let quick = root_fs(sh_shells(name).0, state, Duration::from_millis(500));
         let e = quick.shell().run("sleep 5").unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
         quick.recheck_root();
@@ -1941,12 +1987,12 @@ mod tests {
         // A new shell removes folders older shells left behind (after a kill), but only
         // old ones: a running job's stays.
         let pid = std::process::id();
-        let (stale, young) = (format!("/tmp/osrs-sh.stale{pid}"), format!("/tmp/osrs-sh.young{pid}"));
+        let (stale, young) = (format!("/tmp/osrs-sh.stale{name}{pid}"), format!("/tmp/osrs-sh.young{name}{pid}"));
         let mut shell = fs.shell();
         let made = shell.run(&format!("mkdir -p {s} {y} && touch -d '30 minutes ago' {s}", s = sh_quote(&stale), y = sh_quote(&young))).unwrap();
         assert!(made.success(), "{}", made.stderr_text());
         drop(shell);
-        let next = root_fs(sh_shells().0, state, Duration::from_secs(20));
+        let next = root_fs(sh_shells(name).0, state, Duration::from_secs(20));
         assert!(next.is_dir(Path::new(&young)).unwrap());
         assert!(!next.is_dir(Path::new(&stale)).unwrap(), "stale folder removed");
         next.remove_dir_all(Path::new(&young)).unwrap();
@@ -1968,10 +2014,16 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_deaf_shell_falls_back() {
-        let (launch, started) = sh_launcher(true);
+        for shell in some_shells() {
+            deaf_shell_falls_back(&shell);
+        }
+    }
+
+    fn deaf_shell_falls_back(shell: &str) {
+        let (launch, started) = sh_launcher(shell, true);
         let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
         let fs = root_fs(launch, state, Duration::from_secs(3));
-        let root = PathBuf::from(format!("/tmp/osrs-sync-deaf-{}", std::process::id()));
+        let root = PathBuf::from(format!("/tmp/osrs-sync-deaf-{shell}-{}", std::process::id()));
         let file = root.join("f.dat");
         fs.create_dir_all(&root).unwrap();
         assert!(state.per_call());
@@ -1982,7 +2034,7 @@ mod tests {
         assert!(!fs.game_running().unwrap());
         assert!(fs.root_ok());
         fs.remove_dir_all(&root).unwrap();
-        assert_eq!(started.load(Ordering::Relaxed), 1 + 6, "the deaf shell, then one per command");
+        assert_eq!(started.load(Ordering::Relaxed), 1 + 6, "{shell}: the deaf shell, then one per command");
     }
 
     /// Counts the `Fs` calls that each started their own `su` before one shell per job:
@@ -2059,9 +2111,15 @@ mod tests {
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
     fn sh_su_spawn_counts() {
+        for shell in some_shells() {
+            su_spawn_counts(&shell);
+        }
+    }
+
+    fn su_spawn_counts(shell: &str) {
         use crate::layout::{AccountId, FileKind, Layout, Place};
         const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs_u0.dat");
-        let root = format!("/tmp/osrs-sync-counts-{}", std::process::id());
+        let root = format!("/tmp/osrs-sync-counts-{shell}-{}", std::process::id());
         let l = Layout {
             sync_dir: PathBuf::from(format!("{root}/sync")),
             u0_users: PathBuf::from(format!("{root}/u0/users")),
@@ -2073,7 +2131,7 @@ mod tests {
         state.root.store(ROOT_OK, Ordering::Relaxed);
         // Game files, and older copies of them in current/.
         {
-            let fs = root_fs(sh_shells().0, state, Duration::from_secs(20));
+            let fs = root_fs(sh_shells(shell).0, state, Duration::from_secs(20));
             for a in &accts {
                 let base = a.base(&l).unwrap();
                 fs.create_dir_all(&base).unwrap();
@@ -2089,7 +2147,7 @@ mod tests {
         let app_data = vec![format!("{root}/u0/"), format!("{root}/u10/")];
         // One job: a fresh RootFs, as the app makes for each.
         let job = |f: &dyn Fn(&dyn Fs)| {
-            let (launch, shells) = sh_shells();
+            let (launch, shells) = sh_shells(shell);
             let fs = root_fs(launch, state, Duration::from_secs(20));
             let counted = PerCallSu { fs: &fs, app_data: app_data.clone(), calls: AtomicUsize::new(0) };
             f(&counted);
@@ -2130,13 +2188,13 @@ mod tests {
             let rep = crate::ops::tests::pull_all(fs, &l, now + chrono::Duration::seconds(2)).unwrap();
             assert!(rep.lines.iter().all(|x| x.ok), "{rep:?}");
         });
-        println!("su spawns (before: one per call / now: one per job), 4 accounts:");
+        println!("su spawns under {shell} (before: one per call / now: one per job), 4 accounts:");
         for (what, (before, now)) in [("status refresh", status), ("save, 1 file", save_one), ("save, 3 files", save_all), ("pull", pull)] {
             println!("  {what}: {before} / {now}");
             assert_eq!(now, 1, "{what}: one shell");
             assert!(before > 10, "{what}: {before}");
         }
-        let fs = root_fs(sh_shells().0, state, Duration::from_secs(20));
+        let fs = root_fs(sh_shells(shell).0, state, Duration::from_secs(20));
         fs.remove_dir_all(&PathBuf::from(&root)).unwrap();
     }
 
@@ -2415,7 +2473,8 @@ mod tests {
             let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
             (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
         };
-        let sh = |script: &str| run("sh", script);
+        let shells = some_shells();
+        let sh = |script: &str| run(&shells[0], script);
         let list_in = |shell: &str, dir: &str| {
             let (ok, out, err) = run(shell, &list_entries_script(Path::new(dir)));
             interpret_list_entries(ok, &out, &err).map(|mut v| {
@@ -2454,9 +2513,8 @@ mod tests {
             let _ = sh(&format!("rm -rf -- {}", sh_quote(&link)));
         }
         want.sort_by(|a, b| a.name.cmp(&b.name));
-        // `sh`, and `dash` (strictly POSIX, as mksh is) where there is one.
-        let dash = std::process::Command::new("dash").arg("-c").arg("true").output().is_ok_and(|o| o.status.success());
-        for shell in ["sh", "dash"].into_iter().filter(|s| *s == "sh" || dash) {
+        // Every shell found (`dash` is strictly POSIX, as mksh is).
+        for shell in &shells {
             let list = |dir: &str| list_in(shell, dir);
             assert_eq!(list(&dir).unwrap(), want, "{shell}");
             assert_eq!(list(&format!("{dir}/empty")).unwrap(), vec![], "{shell}");
@@ -2471,20 +2529,20 @@ mod tests {
             let script = list_entries_script(Path::new(&format!("{dir}/empty")));
             let (ok, out, err) = run(shell, &script.replace(LS_CALLS, "__osrs_ls '*' gone"));
             assert!(interpret_list_entries(ok, &out, &err).is_err(), "{shell}: {ok} {err}");
+            // The same through one root shell session.
+            let (launch, started) = sh_shells(shell);
+            let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
+            let mut got = fs.list_entries(Path::new(&dir)).unwrap();
+            got.sort_by(|a, b| a.name.cmp(&b.name));
+            assert_eq!(got, want, "{shell}");
+            assert_eq!(fs.list_entries(Path::new(&format!("{dir}/nope"))).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+            assert_eq!(started.load(Ordering::Relaxed), 1, "{shell}");
         }
-        // The same through one root shell session.
-        let (launch, shells) = sh_shells();
-        let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
-        let mut got = fs.list_entries(Path::new(&dir)).unwrap();
-        got.sort_by(|a, b| a.name.cmp(&b.name));
-        assert_eq!(got, want);
-        assert_eq!(fs.list_entries(Path::new(&format!("{dir}/nope"))).unwrap_err().kind(), std::io::ErrorKind::NotFound);
-        assert_eq!(shells.load(Ordering::Relaxed), 1);
         assert!(sh(&remove_dir_script(Path::new(&root))).0);
     }
 
     /// Listing a big folder is linear: 5 000 files (more than a year of backups at the
-    /// default "keep forever") list well within a few seconds, under `sh` and `dash`.
+    /// default "keep forever") list well within a few seconds, under every shell found.
     /// The script has no per-file shell loop. Ignored by default: it needs a shell.
     #[test]
     #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
@@ -2493,14 +2551,14 @@ mod tests {
         assert!(!s.contains("\"$@\" \"$f\"") && !s.contains("for f in"), "{s}");
         let root = format!("/tmp/osrs-sync-entries-big-{}", std::process::id());
         let dir = format!("{root}/d");
-        let made = std::process::Command::new("sh")
+        let shells = some_shells();
+        let made = std::process::Command::new(&shells[0])
             .arg("-c")
             .arg(format!("mkdir -p {d} && cd {d} && i=0; while [ $i -lt 5000 ]; do : > entryswaps_$i.dat; i=$((i+1)); done", d = sh_quote(&dir)))
             .output()
             .unwrap();
         assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
-        let dash = std::process::Command::new("dash").arg("-c").arg("true").output().is_ok_and(|o| o.status.success());
-        for shell in ["sh", "dash"].into_iter().filter(|s| *s == "sh" || dash) {
+        for shell in &shells {
             let t = std::time::Instant::now();
             let out = std::process::Command::new(shell).arg("-c").arg(list_entries_script(Path::new(&dir))).output().unwrap();
             let took = t.elapsed();
@@ -2510,6 +2568,105 @@ mod tests {
             println!("{shell}: 5000 files listed in {took:?}");
             assert!(took < Duration::from_secs(4), "{shell}: {took:?}");
         }
-        let _ = std::process::Command::new("sh").arg("-c").arg(format!("rm -rf -- {}", sh_quote(&root))).output();
+        let _ = std::process::Command::new(&shells[0]).arg("-c").arg(format!("rm -rf -- {}", sh_quote(&root))).output();
+    }
+
+    /// Toybox's `stat -c %F` says "regular file" for an empty file too (GNU says "regular
+    /// empty file"): the listing reads it as a file of size 0.
+    #[test]
+    fn toybox_stat_output_reads_as_files() {
+        assert_eq!(parse_entries(b"a/\n/\nregular file|0\n").unwrap(), vec![entry("a", EntryKind::File, 0)]);
+        assert_eq!(parse_entries(b"a/\nb/\n/\nregular file|0\nregular empty file|0\n").unwrap(), vec![entry("a", EntryKind::File, 0), entry("b", EntryKind::File, 0)]);
+    }
+
+    /// Toybox words a missing file as `stat: '/x': No such file or directory` (GNU:
+    /// `stat: cannot statx '/x': …`). The scripts that tell missing from failed
+    /// (`stat_many`, `info`, `read`) are run with a `stat` that answers so, under every
+    /// shell found (none: nothing to run, said on stderr): missing, never an error. Any
+    /// other words (another language too) stay an error.
+    #[test]
+    fn toybox_missing_text_is_missing() {
+        let shells = test_shells();
+        if shells.is_empty() {
+            eprintln!("toybox_missing_text_is_missing: no shell found; not run");
+            return;
+        }
+        let gone = PathBuf::from(format!("/osrs-sync-none-{}/x", std::process::id()));
+        for shell in &shells {
+            let run = |stat_says: &str, script: &str| {
+                // `$4`: the path (`stat -c %F -- <path>`).
+                let fake = format!("stat() {{ echo \"{stat_says}\" >&2; return 1; }}; ");
+                let out = std::process::Command::new(shell).arg("-c").arg(format!("{fake}{script}")).output().expect("shell");
+                (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+            };
+            for said in ["stat: '$4': No such file or directory", "stat: $4: No such file or directory", "stat: cannot statx '$4': No such file or directory"] {
+                let (ok, out, err) = run(said, &stat_many_script(std::slice::from_ref(&gone)));
+                let got = parse_stat_many(std::slice::from_ref(&gone), ok, &out, &err);
+                assert!(matches!(got[0], Ok(None)), "{shell}, {said:?}: {got:?} {}", String::from_utf8_lossy(&out));
+                let (ok, out, err) = run(said, &info_script(&gone));
+                assert!(matches!(interpret_info(ok, &out, &err), Ok(None)), "{shell}, {said:?}: {err}");
+                let (ok, out, err) = run(said, &read_script(&gone));
+                assert_eq!(interpret_read(ok, out, &err).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}, {said:?}");
+            }
+            for said in ["stat: '$4': Permission denied", "stat: '$4': Bestand of map bestaat niet"] {
+                let (ok, out, err) = run(said, &stat_many_script(std::slice::from_ref(&gone)));
+                assert!(parse_stat_many(std::slice::from_ref(&gone), ok, &out, &err)[0].is_err(), "{shell}, {said:?}");
+                let (ok, out, err) = run(said, &info_script(&gone));
+                assert!(interpret_info(ok, &out, &err).is_err(), "{shell}, {said:?}");
+            }
+        }
+    }
+
+    /// Writes every script the app sends to the root shell into `target/root-scripts/`,
+    /// one `.sh` each, for `sh -n` on the phone (mksh; docs/device-checklist.md). Ignored:
+    /// it writes files. `cargo test -p osrs-sync -- --ignored dump_root_scripts`.
+    #[test]
+    #[ignore = "writes target/root-scripts/*.sh for the device checklist"]
+    fn dump_root_scripts() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/root-scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = "/data/user/0/dev.bankstander.app/cache";
+        let staged = PathBuf::from(format!("{tmp}/osrs-1-0.tmp"));
+        let game = Path::new(GAME_FILE);
+        let users = game.parent().unwrap().parent().unwrap();
+        let sync = Path::new("/storage/emulated/0/Documents/bankstander/current/u0-1");
+        let marker = "OSRS_FRAME_0";
+        let mut scripts: Vec<(String, String)> = vec![
+            ("init".into(), crate::rootshell::init_line(tmp, marker)),
+            ("root-probe".into(), ROOT_PROBE.into()),
+            ("ns-probe".into(), NS_PROBE.into()),
+            ("write-probe-flush".into(), write_script_with(&staged, game, None)),
+            ("write-sync".into(), write_script_with(&staged, game, Some(Flush::Global))),
+            ("perms".into(), perms_script(game)),
+            ("stat-many".into(), stat_many_script(&[game.to_path_buf(), sync.join("entryswaps.dat")])),
+            ("info".into(), info_script(game)),
+            ("read".into(), read_script(game)),
+            ("is-dir".into(), is_dir_script(users)),
+            ("mkdir".into(), mkdir_script(sync)),
+            ("list-dir".into(), list_dir_script(users)),
+            ("list-entries".into(), list_entries_script(sync)),
+            ("remove-file".into(), remove_file_script(&sync.join("entryswaps.dat"))),
+            ("remove-dir".into(), remove_dir_script(sync)),
+            ("pidof".into(), "pidof com.jagex.oldscape.android".into()),
+            ("force-stop".into(), stop_game_script()),
+        ];
+        for i in 0..FLUSHES {
+            scripts.push((format!("write-flush-{i}"), write_script_with(&staged, game, Some(Flush::File(i)))));
+        }
+        // As sent in a session: each wrapped in the command line.
+        let framed: Vec<(String, String)> = scripts.iter().filter(|(n, _)| n != "init").map(|(n, s)| (format!("framed-{n}"), crate::rootshell::command_line(s, marker))).collect();
+        scripts.extend(framed);
+        for (name, script) in &scripts {
+            let text = if script.ends_with('\n') { script.clone() } else { format!("{script}\n") };
+            std::fs::write(dir.join(format!("{name}.sh")), text).unwrap();
+        }
+        // They parse here, under every shell found.
+        for shell in test_shells() {
+            for (name, _) in &scripts {
+                let out = std::process::Command::new(&shell).arg("-n").arg(dir.join(format!("{name}.sh"))).output().unwrap();
+                assert!(out.status.success(), "{shell} -n {name}.sh: {}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
+        eprintln!("wrote {} scripts to {}", scripts.len(), dir.display());
     }
 }
