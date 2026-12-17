@@ -1,0 +1,245 @@
+//! Backups as snapshots: "Back up now" (in a card's ⋯ and at the top of the Backups
+//! list) and a restore of only the ticked files of a set. Driven headless with
+//! egui_kittest on an in-memory phone layout.
+
+use super::accounts_tests::{accounts_fs, dismiss_toasts, more, phone_on, press_last};
+use super::*;
+use eframe::egui::accesskit::Role;
+use osrs_sync::BackupSet;
+
+const MAIN: &str = "Test Main · Personal";
+
+fn main_id() -> AccountId {
+    AccountId::fixture(Place::U0)
+}
+
+/// The main account's game file `k`, as the in-memory folders name it.
+fn game_file(l: &Layout, k: FileKind) -> String {
+    main_id().base(l).unwrap().join(k.file_name()).to_string_lossy().replace('\\', "/")
+}
+
+/// The main account's backup sets, newest first.
+fn sets(fs: &MemFs, l: &Layout) -> Vec<BackupSet> {
+    osrs_sync::list_backups(fs, l, &main_id())
+}
+
+/// The main account's game files as they are: each kind it has, with its bytes.
+fn game_now(fs: &MemFs, l: &Layout) -> Vec<(FileKind, Vec<u8>)> {
+    FileKind::ALL.into_iter().filter_map(|k| fs.get(&game_file(l, k)).map(|d| (k, d))).collect()
+}
+
+/// A set's files: each kind with its bytes.
+fn set_files(fs: &MemFs, s: &BackupSet) -> Vec<(FileKind, Vec<u8>)> {
+    s.files.iter().map(|(k, p, _)| (*k, fs.get(&p.to_string_lossy().replace('\\', "/")).unwrap())).collect()
+}
+
+/// The Restore buttons of the open Backups list, newest first.
+fn restore_rows(h: &AppHarness) -> Vec<String> {
+    h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+/// The Backups list's own "Back up now", by its accessible name.
+fn back_up_in_list() -> String {
+    format!("Back up {MAIN} now")
+}
+
+/// Opens the main account's Backups list.
+fn open_backups(h: &mut AppHarness) {
+    more(h, MAIN, "Backups");
+    wait_idle(h);
+    h.run_steps(2);
+}
+
+/// ⋯ "Back up now" backs up every game file the account has, straight from the game, as
+/// one set; a second one is made even though nothing changed. Each says so in a toast,
+/// and the log line names the backups.
+#[test]
+fn back_up_now_in_the_more_menu_always_makes_a_snapshot() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bk-now-more", fs.clone(), l.clone());
+    let game = game_now(&fs, &l);
+    assert_eq!(game.len(), 3);
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    let s = sets(&fs, &l);
+    assert_eq!(s.len(), 1, "one set");
+    assert_eq!(set_files(&fs, &s[0]), game, "every game file, as the game has it");
+    assert!(h.query_by_label("Backed up (3 files)").is_some(), "the toast");
+    dismiss_toasts(&mut h);
+    app(&h).ctl.next_second_for_test();
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    let s = sets(&fs, &l);
+    assert_eq!(s.len(), 2, "always a new set, even of the same files");
+    assert_eq!(set_files(&fs, &s[0]), game);
+    // An account without one of the files: only those it has.
+    let alt = AccountId::fixture(Place::U10);
+    let label = app(&h).ctl.accounts.label(&alt);
+    dismiss_toasts(&mut h);
+    more(&mut h, &label, "Back up now");
+    wait_idle(&mut h);
+    let alt_sets = osrs_sync::list_backups(&*fs, &l, &alt);
+    assert_eq!(alt_sets.len(), 1);
+    assert_eq!(alt_sets[0].files.len(), 2, "no entryswapsalt.dat: left out");
+    assert!(h.query_by_label("Backed up (2 files)").is_some(), "the toast");
+}
+
+/// The Backups list has "Back up now" at its top: it backs up, and the list comes back
+/// with the new set at the top; its toast shows when the list closes.
+#[test]
+fn back_up_now_at_the_top_of_the_backups_list() {
+    let (fs, l) = accounts_fs();
+    // An older backup, so the card offers Backups.
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
+    let mut h = phone_on("bk-now-list", fs.clone(), l.clone());
+    open_backups(&mut h);
+    assert_eq!(restore_rows(&h).len(), 1);
+    assert!(!h.get_by_role_and_label(Role::Button, &back_up_in_list()).accesskit_node().is_disabled());
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert_eq!(sets(&fs, &l).len(), 2);
+    assert_eq!(restore_rows(&h).len(), 2, "the list again, with the new set");
+    // Toasts wait under a dialog: the toast shows once the list is closed.
+    assert!(h.query_by_label("Backed up (3 files)").is_none(), "hidden under the list");
+    press_last(&mut h, "Cancel");
+    h.run_steps(2);
+    assert!(h.query_by_label("Backed up (3 files)").is_some(), "the toast");
+}
+
+/// While the game runs Back up now writes nothing, and says why as other actions do.
+#[test]
+fn back_up_now_is_refused_while_the_game_runs() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bk-now-running", fs.clone(), l.clone());
+    fs.set_running(true);
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    assert!(sets(&fs, &l).is_empty(), "nothing backed up");
+    assert!(h.query_by_label("Not backed up: the game is running").is_some(), "the toast");
+    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
+}
+
+/// Tapping a time shows the set's files, every one ticked, and Restore; only the ticked
+/// ones go back into the game, after a snapshot of all the game's files.
+#[test]
+fn restore_puts_back_only_the_ticked_files() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bk-restore-ticks", fs.clone(), l.clone());
+    let before = game_now(&fs, &l);
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_toasts(&mut h);
+    app(&h).ctl.next_second_for_test();
+    // The game changes both swap files since.
+    let (swaps, alt) = (game_file(&l, FileKind::EntrySwaps), game_file(&l, FileKind::EntrySwapsAlt));
+    fs.put(&swaps, b"1\nChanged,Withdraw-1\n");
+    fs.put(&alt, b"1\nChangedAlt,Withdraw-1\n");
+    let changed = game_now(&fs, &l);
+    open_backups(&mut h);
+    let rows = restore_rows(&h);
+    press_label(&mut h, &rows[0]);
+    h.run_steps(3);
+    let set = &sets(&fs, &l)[0];
+    let ticks: Vec<String> = set.files.iter().map(|(k, _, n)| format!("{} ({n} B)", k.file_name())).collect();
+    for t in &ticks {
+        let n = h.get_by_role_and_label(Role::CheckBox, t);
+        assert_eq!(n.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "{t}: ticked at first");
+    }
+    // Untick entryswaps.dat: only entryswapsalt.dat and preferences2.dat go back.
+    let swaps_tick = ticks.iter().find(|t| t.starts_with("entryswaps.dat")).unwrap().clone();
+    press_label(&mut h, &swaps_tick);
+    h.run_steps(2);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&swaps).unwrap(), b"1\nChanged,Withdraw-1\n", "not ticked: left as the game has it");
+    let was = |k: FileKind| before.iter().find(|f| f.0 == k).unwrap().1.clone();
+    assert_eq!(fs.get(&alt).unwrap(), was(FileKind::EntrySwapsAlt), "ticked: restored");
+    assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), was(FileKind::Preferences2));
+    let s = sets(&fs, &l);
+    assert_eq!(s.len(), 2, "the restore's own snapshot");
+    assert_eq!(set_files(&fs, &s[0]), changed, "every game file as it was before the restore");
+    assert!(h.query_by_label_contains(&format!("Restored {MAIN} from ")).is_some(), "the toast");
+}
+
+/// With nothing ticked Restore is off; an older set of fewer files shows just those.
+#[test]
+fn restore_needs_a_tick_and_shows_only_the_sets_files() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), &swaps);
+    let mut h = phone_on("bk-restore-one", fs.clone(), l.clone());
+    open_backups(&mut h);
+    let first = restore_rows(&h).remove(0);
+    press_label(&mut h, &first);
+    h.run_steps(3);
+    let tick = format!("entryswaps.dat ({} B)", swaps.len());
+    assert!(h.query_by_role_and_label(Role::CheckBox, &tick).is_some());
+    assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 1, "only the file the set has");
+    let restore = || "Restore";
+    assert!(!h.query_all_by_role_and_label(Role::Button, restore()).last().unwrap().accesskit_node().is_disabled());
+    press_label(&mut h, &tick);
+    h.run_steps(2);
+    assert!(h.query_all_by_role_and_label(Role::Button, restore()).last().unwrap().accesskit_node().is_disabled(), "nothing ticked");
+}
+
+/// While a job runs, the list's Back up now and the restore dialog's Restore are off.
+#[test]
+fn back_up_and_restore_are_off_while_busy() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bk-busy", fs.clone(), l.clone());
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_toasts(&mut h);
+    open_backups(&mut h);
+    let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, &back_up_in_list()).accesskit_node().is_disabled(), "list: off while busy");
+    drop(held);
+    wait_idle(&mut h);
+    let first = restore_rows(&h).remove(0);
+    press_label(&mut h, &first);
+    h.run_steps(3);
+    let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
+    h.run_steps(2);
+    assert!(h.query_all_by_role_and_label(Role::Button, "Restore").last().unwrap().accesskit_node().is_disabled(), "restore: off while busy");
+    drop(held);
+    wait_idle(&mut h);
+}
+
+/// The restore dialog fits a 360 pt phone: every tick and button inside the screen, a
+/// touch high.
+#[test]
+fn restore_dialog_fits_360() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (fs, l) = accounts_fs();
+    let mut h = harness("bk-restore-360", vec2(360.0, 800.0));
+    {
+        let a = h.state_mut().as_mut().unwrap();
+        a.ctl.set_phone_for_test();
+        a.ctl.use_fs_for_test(fs.clone(), l.clone());
+        a.ctl.refresh_accounts();
+    }
+    wait_idle(&mut h);
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_toasts(&mut h);
+    open_backups(&mut h);
+    let b = points(&h, h.get_by_role_and_label(Role::Button, &back_up_in_list()).rect());
+    assert!(b.left() >= 0.0 && b.right() <= 360.0, "Back up now inside: {b:?}");
+    let first = restore_rows(&h).remove(0);
+    press_label(&mut h, &first);
+    h.run_steps(3);
+    let mut nodes: Vec<(String, Rect)> = h.query_all_by_role(Role::CheckBox).map(|n| (n.accesskit_node().label().unwrap_or_default(), points(&h, n.rect()))).collect();
+    for l in ["Restore", "Cancel"] {
+        nodes.push((l.into(), points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect())));
+    }
+    assert_eq!(nodes.len(), 5);
+    for (l, r) in nodes {
+        assert!(r.left() >= 0.0 && r.right() <= 360.0, "{l} inside the screen: {r:?}");
+        assert!(r.top() >= 0.0 && r.bottom() <= 800.0, "{l} inside the screen: {r:?}");
+        assert!(r.height() >= crate::ui::theme::TOUCH - 0.5, "{l} touch height: {r:?}");
+    }
+}

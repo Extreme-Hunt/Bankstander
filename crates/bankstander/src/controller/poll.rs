@@ -79,6 +79,19 @@ impl Controller {
                 self.finish_run(failed_run(&title, why));
                 false
             }
+            Job::BackedUp { run, account, listed } => {
+                let toast = self.backup_toast(&run);
+                self.finish_run_toasted(out, run, toast);
+                match listed {
+                    Some((folder, Ok(sets))) => self.prompts.backups = Some(BackupsDialog::new(account, folder, sets)),
+                    Some((_, Err(why))) => {
+                        let title = format!("Backups of {}", self.accounts.label(&account));
+                        self.finish_run(failed_run(&title, why));
+                    }
+                    None => {}
+                }
+                true
+            }
             Job::Restored { run, account, at, reloaded, revision } => self.on_restored(ws, out, run, account, at, reloaded, revision),
             Job::SaveBackupListed { account, backups, sets: Ok(sets) } => self.on_save_backup_listed(ws, out, account, backups, sets),
             Job::SaveBackupListed { account, sets: Err(why), .. } => {

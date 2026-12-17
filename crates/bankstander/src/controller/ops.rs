@@ -211,13 +211,37 @@ impl Controller {
     /// "Backups…": lists `a`'s backup sets afresh, then opens the Backups list.
     pub(crate) fn ask_backups(&mut self, a: AccountId) {
         let Some(l) = self.known_layout() else { return };
-        let dir = l.backup_dir_for(&a);
-        let folder = if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) };
+        let folder = self.backups_folder(&l, &a);
         let label = format!("Reading the backups of {}…", self.accounts.label(&a));
         self.start(&label, move |fs| {
             // Strict: a listing that fails is said, never shown as no backups.
             let sets = osrs_sync::list_backups_strict(fs, &l, &a).map(|s| collapse_same_state(fs, s));
             Job::BackupsListed { account: a, folder, sets }
+        });
+    }
+
+    /// `a`'s backup folder as the Backups list shows it.
+    fn backups_folder(&self, l: &Layout, a: &AccountId) -> String {
+        let dir = l.backup_dir_for(a);
+        if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) }
+    }
+
+    /// "Back up now": every game file of `a` backed up as it is, as one set, in a job (see
+    /// `osrs_sync::back_up_now`: read straight from the game, refused while it runs; a new
+    /// set even when nothing changed). A toast says how it went. `relist`: started from
+    /// the Backups list, which is listed afresh in the same job and opens again.
+    pub(crate) fn back_up_now(&mut self, a: AccountId, relist: bool) {
+        let Some(l) = self.known_layout() else { return };
+        let title = format!("Back up {}", self.accounts.label(&a));
+        let folder = relist.then(|| self.backups_folder(&l, &a));
+        let clock = self.clock.clone();
+        self.names_next = false;
+        self.start("Backing up…", move |fs| {
+            let result = osrs_sync::back_up_now(fs, &l, &a, clock.now()).map_err(Refusal::from);
+            let listed = folder.map(|f| (f, osrs_sync::list_backups_strict(fs, &l, &a).map(|s| collapse_same_state(fs, s))));
+            let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
+            let changed = [a.clone()];
+            with_status(fs, &l, Job::BackedUp { run, account: a, listed }, &changed, false)
         });
     }
 

@@ -89,6 +89,23 @@ pub fn dialog(
     dialog_choice(ctx, id, title, &[confirm_label], can_confirm, false, None, backdrop, scrolled(body)).map(|c| c == Some(0))
 }
 
+/// [`dialog`] with several actions before Cancel (`actions[0]` the primary one, `red` the
+/// index of one drawn red), all greyed unless `can_confirm`: `Some(Some(i))` when
+/// `actions[i]` is pressed, `Some(None)` when cancelled or dismissed, `None` while open.
+#[allow(clippy::too_many_arguments)]
+pub fn choice_dialog(
+    ctx: &egui::Context,
+    id: &str,
+    title: &str,
+    actions: &[&str],
+    can_confirm: bool,
+    red: Option<usize>,
+    backdrop: Backdrop,
+    body: impl FnOnce(&mut Ui),
+) -> Option<Option<usize>> {
+    dialog_choice(ctx, id, title, actions, can_confirm, false, red, backdrop, scrolled(body))
+}
+
 /// A modal that only shows `body` (scrolled when taller than the screen allows), whose
 /// own buttons act; its one button, Cancel, closes it. `true` once closed or dismissed.
 pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {

@@ -1,5 +1,5 @@
 //! The Accounts home: one card per account, tapped to edit it live, with "Copy settings
-//! to accounts", "Backups", "Remove from list" and "Delete" behind its ⋯; and the
+//! to accounts", "Back up now", "Backups", "Remove from list" and "Delete" behind its ⋯; and the
 //! dialogs the controller's questions are asked in (on every screen). What these start
 //! runs in the [`Controller`].
 
@@ -92,6 +92,7 @@ enum CardTap {
 #[derive(Debug, Clone, Copy)]
 enum More {
     Copy,
+    BackUp,
     Backups,
     Remove,
     Delete,
@@ -191,9 +192,9 @@ impl AccountsScreen {
 
     /// The open account's details (Expanded, beside the cards): its short name (the full
     /// one is the chip's), where it is, its status lines and its unsaved changes per area,
-    /// then the card's ⋯ actions that act on it as a whole: "Copy settings to accounts…"
-    /// and "Backups…" (Remove and Delete stay in ⋯). With nothing open, says how to open
-    /// one.
+    /// then the card's ⋯ actions that act on it as a whole: "Copy settings to accounts…",
+    /// "Back up now" and "Backups…" (Remove and Delete stay in ⋯). With nothing open, says
+    /// how to open one.
     fn details(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>, idle: bool) {
         let Some(a) = ctl.accounts.listed().into_iter().find(|a| Controller::live_for(ws, a)) else {
             widgets::muted(ui, "No account open. Tap an account to edit it.");
@@ -217,7 +218,12 @@ impl AccountsScreen {
             // The ⋯ entries' names, with the "…" of a button that opens a dialog (the
             // game-style menu leaves it out): the same actions.
             for (m, entry) in self.more_entries(found, ctl.accounts.backups.contains(&a)) {
-                if matches!(m, More::Copy | More::Backups) && button_if(ui, idle, &format!("{}…", entry.verb)) {
+                let text = match m {
+                    More::Copy | More::Backups => format!("{}…", entry.verb),
+                    More::BackUp => entry.verb.to_string(),
+                    More::Remove | More::Delete => continue,
+                };
+                if button_if(ui, idle, &text) {
                     picked = Some(m);
                 }
             }
@@ -281,6 +287,7 @@ impl AccountsScreen {
     fn more(&mut self, ctl: &mut Controller, ws: &Option<Workspace>, a: AccountId, m: More) {
         match m {
             More::Copy => ctl.open_copy(a),
+            More::BackUp => ctl.back_up_now(a, false),
             More::Backups => ctl.ask_backups(a),
             // Asks nothing (it can be put back): refused only with unsaved edits.
             More::Remove => ctl.start_removal(ws, a, true, None),
@@ -349,13 +356,15 @@ impl AccountsScreen {
         (found && idle && card.clicked()).then_some(CardTap::Open)
     }
 
-    /// The ⋯ entries of `a`'s card, with what each does: Copy settings only from an
-    /// account with its game folder here; Backups only when it has some; Delete last, in red.
+    /// The ⋯ entries of `a`'s card, with what each does: Copy settings and Back up now only
+    /// for an account with its game folder here; Backups only when it has some; Delete
+    /// last, in red.
     /// No "…" on them: the game's own menus never use one.
     fn more_entries(&self, found: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
         if found {
             v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts", None)));
+            v.push((More::BackUp, widgets::MenuEntry::new("Back up now", None)));
         }
         if has_backups {
             v.push((More::Backups, widgets::MenuEntry::new("Backups", None)));

@@ -201,6 +201,9 @@ pub(crate) enum Job {
     /// run, and the open session of the account read again (`reloaded`, when the restore
     /// went through) if it is still at `revision`, the one it was at when the restore began.
     Restored { run: Run, account: AccountId, at: String, reloaded: Option<Box<Workspace>>, revision: u64 },
+    /// "Back up now" of this account: its run, and its Backups list read again when it
+    /// was started from there (the folder as shown, and the sets or why not).
+    BackedUp { run: Run, account: AccountId, listed: Option<(String, Result<Vec<BackupSet>, String>)> },
     /// The backups of a save's account, listed to find `backups`, the ones the save made
     /// of the game files it wrote over (its restore point), or why they couldn't be.
     SaveBackupListed { account: AccountId, backups: Vec<PathBuf>, sets: Result<Vec<BackupSet>, String> },

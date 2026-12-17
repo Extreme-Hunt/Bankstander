@@ -10,6 +10,8 @@ pub(crate) struct Prompts {
     pub(crate) copy: Option<CopyDialog>,
     pub(crate) delete: Option<DeleteDialog>,
     pub(crate) backups: Option<BackupsDialog>,
+    /// The restore of a backup set: its files to tick.
+    pub(crate) restore: Option<RestoreDialog>,
     pub(crate) confirm: Option<Confirm>,
     /// The "Force close Old School RuneScape?" dialog is open (phone).
     pub(crate) force_close: bool,
@@ -25,6 +27,7 @@ impl Prompts {
         self.copy.is_some()
             || self.delete.is_some()
             || self.backups.is_some()
+            || self.restore.is_some()
             || self.confirm.is_some()
             || self.force_close
             || self.draft.is_some()
@@ -117,6 +120,39 @@ pub(crate) struct BackupRow {
     pub(crate) time: String,
     /// Its files, each as `set_file` shows it.
     pub(crate) files: Vec<String>,
+}
+
+/// The restore of one backup set into the game: a tick per file of the set (all ticked
+/// at first); only the ticked ones are restored.
+pub(crate) struct RestoreDialog {
+    pub(crate) account: AccountId,
+    pub(crate) set: BackupSet,
+    pub(crate) title: String,
+    /// Each file of `set` as shown (`set_file`), and whether it is ticked.
+    pub(crate) ticks: Vec<(String, bool)>,
+    /// The lines under the ticks: the backup first, and unsaved edits of the open account.
+    pub(crate) lines: Vec<String>,
+    /// The open account has unsaved edits: "Save first" and "Discard and restore"
+    /// instead of "Restore".
+    pub(crate) dirty: bool,
+}
+
+impl RestoreDialog {
+    /// The buttons, the main one first.
+    pub(crate) fn actions(&self) -> &'static [&'static str] {
+        if self.dirty {
+            &["Save first", "Discard and restore"]
+        } else {
+            &["Restore"]
+        }
+    }
+
+    /// `set` with only the ticked files.
+    fn ticked(&self) -> BackupSet {
+        let mut set = self.set.clone();
+        set.files = set.files.into_iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f).collect();
+        set
+    }
 }
 
 /// The open Backups list: one account's backup sets, newest first.
@@ -394,17 +430,29 @@ impl Controller {
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(format!("Restore {name}"), why);
         }
-        let mut lines: Vec<String> = set.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
-        lines.push(BACKS_UP.into());
+        let ticks = set.files.iter().map(|(k, _, size)| (set_file(*k, *size), true)).collect();
+        let mut lines = vec![BACKS_UP.to_string()];
         let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
-        self.prompts.confirm = Some(match Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty()) {
-            Some(w) => {
-                lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
-                let (save, discard) = (Action::SaveThenRestore { account: a.clone(), set: set.clone() }, Action::Restore { account: a, set });
-                Confirm { title, lines, folded: Vec::new(), button: "Save first", action: save, alt: Some(("Discard and restore", discard)), can_confirm: true, danger: false, red_alt: true }
-            }
-            None => Confirm { title, lines, folded: Vec::new(), button: "Restore", action: Action::Restore { account: a, set }, alt: None, can_confirm: true, danger: false, red_alt: false },
-        });
+        let dirty = Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty());
+        if let Some(w) = dirty {
+            lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
+        }
+        let dirty = dirty.is_some();
+        self.prompts.restore = Some(RestoreDialog { account: a, set, title, ticks, lines, dirty });
+    }
+
+    /// The restore dialog's answer: `choice`, the button pressed (see
+    /// `RestoreDialog::actions`), or `None` for Cancel. The ticked files are restored, or
+    /// saved first then restored.
+    pub(crate) fn restore_answered(&mut self, ws: &Option<Workspace>, choice: Option<usize>) {
+        let Some(d) = self.prompts.restore.take() else { return };
+        let Some(i) = choice else { return };
+        let (account, set) = (d.account.clone(), d.ticked());
+        if set.files.is_empty() {
+            return;
+        }
+        let action = if d.dirty && i == 0 { Action::SaveThenRestore { account, set } } else { Action::Restore { account, set } };
+        self.run(ws, action);
     }
 }
 

@@ -11,9 +11,9 @@ use std::sync::Arc;
 /// The sections that moved from the old Sync screen to Settings.
 const SETTINGS: [&str; 4] = ["Keep backups", "Display", "Item list, fonts and menus", "Licences"];
 
-/// The four entries of a card's ⋯ menu.
+/// The five entries of a card's ⋯ menu.
 /// The ⋯ entries, as the game's menus word them: no "…".
-const MORE: [&str; 4] = ["Copy settings to accounts", "Backups", "Remove from list", "Delete"];
+const MORE: [&str; 5] = ["Copy settings to accounts", "Back up now", "Backups", "Remove from list", "Delete"];
 
 fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
@@ -94,7 +94,7 @@ fn open_card_tap_keeps_edits() {
 }
 
 #[test]
-fn more_menu_has_the_four_actions() {
+fn more_menu_has_the_five_actions() {
     let (fs, l) = accounts_fs();
     // With a backup: Backups… is offered only then.
     fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000Z.dat"), b"x");

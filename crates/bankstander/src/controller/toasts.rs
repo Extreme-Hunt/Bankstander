@@ -173,6 +173,25 @@ impl Controller {
         }
     }
 
+    /// The toast for a finished "Back up now": "Backed up (3 files)", or why not.
+    pub(super) fn backup_toast(&self, run: &Run) -> Toast {
+        let label = |a: &AccountId| self.accounts.label(a);
+        let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
+        match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => failed("Not backed up: the game is running".into(), self.force_close_action()),
+            Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
+            Ok(rep) if rep.op_failures() > 0 => {
+                let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
+                failed(first, vec![("Details", ToastAction::ShowResults)])
+            }
+            Ok(rep) => {
+                let n = rep.lines.iter().filter(|l| matches!(l.subject, Some(Subject::Backup(_)))).count();
+                let s = if n == 1 { "" } else { "s" };
+                Toast::new(format!("Backed up ({n} file{s})"), ToastKind::Ok, Vec::new())
+            }
+        }
+    }
+
     /// The toast for a finished restore of `name`'s backup of `at`.
     pub(super) fn restore_toast(&self, run: &Run, name: &str, at: &str) -> Toast {
         let label = |a: &AccountId| self.accounts.label(a);

@@ -1395,6 +1395,9 @@ mod retention_tests;
 #[path = "app_session_bar_tests.rs"]
 mod session_bar_tests;
 
+#[path = "app_backups_tests.rs"]
+mod backups_tests;
+
 /// A line's edit button is a pencil on the name's row, with no separate Edit row.
 #[test]
 fn edit_is_inline_pencil() {

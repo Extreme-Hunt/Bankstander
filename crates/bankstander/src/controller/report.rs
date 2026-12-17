@@ -59,7 +59,8 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
 /// u0-…6789, entryswaps.dat copy of u0-…6789; backups entryswaps_20261217_093000Z.dat".
 /// Never a line's text, which may quote what the user typed.
 pub(crate) fn run_log_line(run: &super::Run) -> String {
-    let verb = run.title.split_whitespace().next().unwrap_or_default();
+    // "Back up now" is "Back up"; every other run is named by its first word.
+    let verb = if run.title.starts_with("Back up ") { "Back up" } else { run.title.split_whitespace().next().unwrap_or_default() };
     let rep = match &run.result {
         Ok(rep) => rep,
         Err(_) => return format!("{verb}: refused"),
@@ -77,10 +78,18 @@ pub(crate) fn run_log_line(run: &super::Run) -> String {
             _ => {}
         }
     }
-    let mut line = if wrote.is_empty() { format!("{verb}: wrote nothing") } else { format!("{verb}: wrote {}", wrote.join(", ")) };
-    if !backups.is_empty() {
-        line += &format!("; backups {}", backups.join(", "));
+    let mut parts = Vec::new();
+    if !wrote.is_empty() {
+        parts.push(format!("wrote {}", wrote.join(", ")));
     }
+    if !backups.is_empty() {
+        parts.push(format!("backups {}", backups.join(", ")));
+    }
+    // A run that only backs up (Back up now) says just that.
+    if wrote.is_empty() && (verb != "Back up" || parts.is_empty()) {
+        parts.insert(0, "wrote nothing".into());
+    }
+    let mut line = format!("{verb}: {}", parts.join("; "));
     if rep.failures > 0 {
         line += &format!("; {} failed", rep.failures);
     }
@@ -231,6 +240,17 @@ mod tests {
         assert_eq!(run_log_line(&run("Restore Test Main · Personal", Ok(failed))), "Restore: wrote nothing; 1 failed");
         let refused = Refused::GameRunning.into();
         assert_eq!(run_log_line(&run("Save to Test Main · Personal", Err(refused))), "Save: refused");
+    }
+
+    /// Back up now's log line: "Back up: backups …", its files by name.
+    #[test]
+    fn back_up_now_logs_its_backups() {
+        let (fs, l) = seeded();
+        let rep = osrs_sync::back_up_now(&fs, &l, &AccountId::fixture(Place::U0), at()).unwrap();
+        let line = run_log_line(&run("Back up Test Main · Personal", Ok(rep)));
+        assert!(line.starts_with("Back up: backups entryswaps_"), "{line}");
+        assert!(line.contains("preferences2_") && !line.contains("wrote"), "{line}");
+        assert_eq!(run_log_line(&run("Back up Test Main · Personal", Err(Refused::GameRunning.into()))), "Back up: refused");
     }
 
 }

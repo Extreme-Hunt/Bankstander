@@ -60,9 +60,12 @@ impl AccountsScreen {
     /// The Backups list: each set, newest first, with its files; tapping one asks to
     /// restore it to the game. The app draws it on every screen.
     pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &Option<Workspace>) {
+        // Its own dialog is open: only a running job turns its buttons off.
+        let idle = !ctl.busy();
         let Some(d) = &ctl.prompts.backups else { return };
-        let title = format!("Backups of {}", ctl.accounts.label(&d.account));
-        let mut chosen = None;
+        let label = ctl.accounts.label(&d.account);
+        let title = format!("Backups of {label}");
+        let (mut chosen, mut back_up) = (None, false);
         // An account with no game folder can't be restored into: its list is only shown.
         let read_only = ctl.accounts.read && !ctl.accounts.found.contains(&d.account);
         let gap = theme::SPACE_XS;
@@ -77,6 +80,11 @@ impl AccountsScreen {
             "sync-backups",
             &title,
             |ui| {
+                // Only an account with its game folder here has files to back up.
+                if !read_only {
+                    back_up = named_button_if(ui, idle, "Back up now", &format!("Back up {label} now"));
+                    ui.add_space(theme::SPACE_XS);
+                }
                 widgets::muted(ui, &d.folder);
                 if d.sets.is_empty() {
                     widgets::muted(ui, "No backups found.");
@@ -109,8 +117,38 @@ impl AccountsScreen {
         );
         if let Some(i) = chosen {
             ctl.backup_chosen(ws, i);
+        } else if back_up {
+            // The list closes while it runs, and comes back with the new set.
+            if let Some(d) = ctl.prompts.backups.take() {
+                ctl.back_up_now(d.account, true);
+            }
         } else if closed {
             ctl.prompts.backups = None;
+        }
+    }
+
+    /// The restore of a backup set: a tick per file of the set (all ticked at first), what
+    /// a restore does, and Restore (or, with unsaved edits in the account, "Save first"
+    /// and "Discard and restore"), off with nothing ticked or while a job runs. Only the
+    /// ticked files are restored. The app draws it on every screen.
+    pub(crate) fn restore_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &Option<Workspace>) {
+        // Its own dialog is open: only a running job turns its buttons off.
+        let idle = !ctl.busy();
+        let Some(d) = &mut ctl.prompts.restore else { return };
+        let can = idle && d.ticks.iter().any(|t| t.1);
+        let red = d.dirty.then_some(1);
+        let actions = d.actions();
+        let choice = widgets::choice_dialog(ctx, "sync-restore", &d.title.clone(), actions, can, red, widgets::Backdrop::Keeps, |ui| {
+            for (file, on) in &mut d.ticks {
+                widgets::checkbox(ui, on, file);
+            }
+            ui.add_space(theme::SPACE_XS);
+            for l in &d.lines {
+                ui.label(RichText::new(l).color(theme::TEXT));
+            }
+        });
+        if let Some(choice) = choice {
+            ctl.restore_answered(ws, choice);
         }
     }
 
