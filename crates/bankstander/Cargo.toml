@@ -44,6 +44,12 @@ rfd = "0.18"
 # AccessKit makes the accessible names of the widgets reach Narrator and NVDA.
 eframe = { version = "0.35", default-features = false, features = ["persistence", "accesskit"] }
 
+# Linux: both window systems, said here rather than left to accesskit_winit's defaults
+# (eframe's default features, which name them, are off; eframe's own "wayland" and
+# "x11" would bring glutin into the lock file).
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.35", default-features = false, features = ["android-native-activity"] }
 android_logger = "0.15"
