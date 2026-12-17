@@ -228,6 +228,21 @@ fn proc_running(proc: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Why this app runs in a sandbox that can't see the game, if it does: a Flatpak
+/// (`<root>/.flatpak-info`), a container (`$container` set), or bwrap as PID 1 of its own
+/// PID namespace (`<proc>/1/comm`).
+#[cfg(any(target_os = "linux", test))]
+fn sandbox(root: &Path, proc: &Path, container: Option<std::ffi::OsString>) -> Option<&'static str> {
+    if root.join(".flatpak-info").exists() {
+        return Some("a Flatpak");
+    }
+    if container.is_some_and(|c| !c.is_empty()) {
+        return Some("a container");
+    }
+    let init = std::fs::read_to_string(proc.join("1").join("comm")).unwrap_or_default();
+    (init.trim() == "bwrap").then_some("a bwrap sandbox")
+}
+
 /// Whether `ps -axo comm=,args=` output (macOS) lists the PC client.
 #[cfg(any(target_os = "macos", test))]
 fn ps_lists_client(out: &str) -> bool {
@@ -450,6 +465,10 @@ impl Fs for LocalFs {
     /// Linux: the client runs under Wine; `/proc` names it (see [`proc_running`]).
     #[cfg(target_os = "linux")]
     fn game_running(&self) -> io::Result<bool> {
+        // A sandbox sees only its own processes: can't tell (callers take it as running).
+        if let Some(what) = sandbox(Path::new("/"), Path::new("/proc"), std::env::var_os("container")) {
+            return Err(io::Error::other(format!("the app runs in {what}, which can't see the game")));
+        }
         proc_running(Path::new("/proc"))
     }
     /// macOS: `/bin/ps` (by its full path, as `tasklist` is) lists the programs running
@@ -961,6 +980,27 @@ mod tests {
         assert!(proc_running(&alone).is_err(), "only our own pid");
         std::fs::remove_dir_all(alone.join(std::process::id().to_string())).unwrap();
         assert!(proc_running(&alone).is_err(), "no process at all");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-review New 2: a Flatpak sandbox (`/.flatpak-info`, `$container`, or bwrap as
+    /// PID 1 of its own PID namespace) can't see the game: the check says so.
+    #[test]
+    fn a_sandbox_is_told() {
+        let dir = std::env::temp_dir().join(format!("osrs-sync-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, proc) = (dir.join("root"), dir.join("proc"));
+        std::fs::create_dir_all(proc.join("1")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(proc.join("1").join("comm"), "systemd\n").unwrap();
+        assert!(sandbox(&root, &proc, None).is_none(), "a plain system");
+        assert!(sandbox(&root, &proc, Some("".into())).is_none(), "an empty $container");
+        assert!(sandbox(&root, &proc, Some("flatpak".into())).is_some(), "$container");
+        std::fs::write(proc.join("1").join("comm"), "bwrap\n").unwrap();
+        assert!(sandbox(&root, &proc, None).is_some(), "bwrap as PID 1");
+        std::fs::write(proc.join("1").join("comm"), "systemd\n").unwrap();
+        std::fs::write(root.join(".flatpak-info"), "[Application]\n").unwrap();
+        assert!(sandbox(&root, &proc, None).is_some(), "/.flatpak-info");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
