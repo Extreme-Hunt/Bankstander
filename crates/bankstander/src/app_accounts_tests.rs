@@ -1037,6 +1037,32 @@ fn a_start_folder_in_the_pc_client_opens_as_that_account() {
     assert_eq!(source(&h), SaveTarget::Game(pc));
 }
 
+/// Task 6 nit: the game-folder lookup ends without a result (its job stops): the start
+/// folder still opens, plain (a `users/<id>` folder still needs the game closed), rather
+/// than the app sitting with nothing opened.
+#[test]
+fn a_start_folder_opens_when_the_lookup_stops_without_a_result() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pc = AccountId::new(Place::Pc, "5555555555555555555");
+    let (mut h, _fs, _) = desktop_with_pc_account("acct-start-lookup-dies", &pc);
+    let a = h.state_mut().as_mut().unwrap();
+    let users = test_pc_users();
+    let died = Arc::new(AtomicBool::new(false));
+    let once = died.clone();
+    a.ctl.find_clients_for_test(Arc::new(move || {
+        if !once.swap(true, Ordering::SeqCst) {
+            panic!("the lookup stops (test)");
+        }
+        vec![osrs_sync::pc_client::ClientFolder { dir: users.parent().unwrap().to_path_buf(), users: users.clone() }]
+    }));
+    let dir = test_pc_users().join(&pc.id);
+    a.begin(Some(dir.clone()));
+    wait_idle(&mut h);
+    wait_idle(&mut h);
+    assert!(died.load(Ordering::SeqCst), "the first lookup stopped");
+    assert!(matches!(source(&h), SaveTarget::Folder { dir: d, .. } if d == dir), "{:?}", source(&h));
+}
+
 /// Re-review New 1: a folder shaped like a client account folder (`users/<id>`) opened
 /// while the game folder is not known needs the game closed all the same.
 #[test]

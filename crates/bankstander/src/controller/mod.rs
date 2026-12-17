@@ -356,6 +356,9 @@ pub(crate) struct Controller {
     /// folder (so a PC client account folder opens as that account).
     #[cfg(not(target_os = "android"))]
     start_after_look: Option<PathBuf>,
+    /// The running job is an account read that looks for the game folder.
+    #[cfg(not(target_os = "android"))]
+    looking: bool,
     /// The accounts, and what the last account read found.
     pub(crate) accounts: Accounts,
     /// Read the names again when the running job is done (a restore).
@@ -461,6 +464,8 @@ impl Controller {
             picked_game_for_test: None,
             #[cfg(not(target_os = "android"))]
             start_after_look: None,
+            #[cfg(not(target_os = "android"))]
+            looking: false,
             accounts: Accounts::default(),
             names_next: true,
             #[cfg(test)]
@@ -749,7 +754,7 @@ impl Controller {
         #[cfg(not(target_os = "android"))]
         if let Some(dir) = self.start_dir.take() {
             if self.game.looked || self.phone {
-                self.open_folder(ws, &dir);
+                self.open_start_folder(ws, &dir);
             } else {
                 // Opened by the account read once it has looked for the game folder: it
                 // is opened instead of the last account.
@@ -815,6 +820,10 @@ impl Controller {
         #[cfg(test)]
         let look = look.filter(|_| self.layout_override.is_none());
         self.names_next &= !names;
+        #[cfg(not(target_os = "android"))]
+        {
+            self.looking = look.is_some();
+        }
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
         self.start(label, move |fs| {
@@ -923,17 +932,32 @@ impl Controller {
         self.sync_dir.is_some()
     }
 
-    /// Opens `dir` (desktop).
+    /// Opens `dir` (desktop); false if it can't be (no Backups folder chosen).
     #[cfg(not(target_os = "android"))]
-    pub(crate) fn open_folder(&mut self, ws: &Option<Workspace>, dir: &Path) {
+    pub(crate) fn open_folder(&mut self, ws: &Option<Workspace>, dir: &Path) -> bool {
         let users = self.pc_users();
         let mut found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
         if found.is_none() && self.ask_sync_dir() {
             found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
         }
         match found {
-            Some((t, l)) => self.request_open(ws, t, l),
-            None => self.error = Some("Choose the Backups folder first: backups of this folder go there.".into()),
+            Some((t, l)) => {
+                self.request_open(ws, t, l);
+                true
+            }
+            None => {
+                self.error = Some("Choose the Backups folder first: backups of this folder go there.".into());
+                false
+            }
+        }
+    }
+
+    /// Opens the start folder `dir`; if it can't be opened, the last account is opened
+    /// again instead, as at a start without one.
+    #[cfg(not(target_os = "android"))]
+    fn open_start_folder(&mut self, ws: &Option<Workspace>, dir: &Path) {
+        if !self.open_folder(ws, dir) {
+            self.reopen.due = true;
         }
     }
 

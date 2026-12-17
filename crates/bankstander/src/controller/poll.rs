@@ -69,6 +69,10 @@ impl Controller {
         if let Some(p) = patch.as_ref() {
             self.apply_patch(p);
         }
+        // An account read that was to look for the game folder and stopped without a
+        // result (a panic, or no answer).
+        #[cfg(not(target_os = "android"))]
+        let lookup_lost = std::mem::take(&mut self.looking) && !matches!(job, Job::Status(_));
         let refresh = match job {
             Job::Status(data) => self.on_status(ws, out, data),
             Job::Ran(run, reread) => self.on_ran(ws, out, run, reread),
@@ -153,6 +157,19 @@ impl Controller {
             Job::DeleteAsk { account, plan } => self.on_delete_ask(account, plan),
             Job::WithStatus(..) => unreachable!("taken apart above"),
         };
+        // A start folder waiting for the game-folder lookup, which stopped without a
+        // result: it opens now, plain (a folder shaped like a client account's still needs
+        // the game closed, see `SaveTarget::needs_game_closed`); the accounts are read after.
+        #[cfg(not(target_os = "android"))]
+        if lookup_lost {
+            if let Some(dir) = self.start_after_look.take() {
+                self.open_start_folder(ws, &dir);
+                if self.busy() {
+                    self.due.accounts = true;
+                    return;
+                }
+            }
+        }
         if refresh && patch.is_some() {
             // Its names, when asked for, came with it.
             self.names_next = false;
@@ -192,7 +209,7 @@ impl Controller {
         #[cfg(not(target_os = "android"))]
         if self.game.looked || !root {
             if let Some(dir) = self.start_after_look.take() {
-                self.open_folder(ws, &dir);
+                self.open_start_folder(ws, &dir);
             }
         }
         if std::mem::take(&mut self.reopen.due) {
