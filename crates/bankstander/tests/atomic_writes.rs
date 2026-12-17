@@ -2,6 +2,10 @@
 //! crash-safe atomic write (`osrs_sync::write_atomic`, or an `Fs`'s write): a plain
 //! `fs::write` or `File::create` could leave half a file after a crash. The log, which
 //! only ever appends, is the one exception. Test code is not checked.
+//!
+//! A cheap guard, not a proof: it matches only the text `fs::write(` and `File::create(`.
+//! A truncating write spelled another way (`OpenOptions::new().write(true).truncate(true)`,
+//! an aliased import) slips through; review such code by hand.
 
 use std::path::Path;
 

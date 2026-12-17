@@ -254,14 +254,19 @@ pc.ui_scale=125
   file; a value it can't read counts as that setting's default and changes nothing else.
   The app writes the whole file at once (never half of it), a second after your last
   change, and never over a file it couldn't read.
-- On the phone the file is read with the first account read (through root). So that the
-  first frame already has your font and interface size, the phone keeps a start-up copy
-  of its own Display settings (the `phone.` ones) in `no_backup/settings-start.txt`,
-  refreshed after every read and write of `settings.txt`. It is only read at start:
-  `settings.txt` wins as soon as it is read, and the copy is never written into it.
-  On the desktop, until you
-  choose a backups folder, the settings are kept in the app's `settings\settings.txt` and
-  move into the backups folder's file once you choose one.
+- On the phone the file is read with the first account read, and saved, through root,
+  as every other file in the backups folder: without root a change is kept only until
+  the app closes. So that the first frame already has your font and interface size, the
+  phone keeps a start-up copy of its own Display settings (the `phone.` ones) in
+  `no_backup/settings-start.txt`, refreshed after every read and write of
+  `settings.txt`. It is only read at start: `settings.txt` wins as soon as it is read,
+  and the copy is never written into it.
+- On the desktop, until you choose a backups folder, the settings are kept in the app's
+  `settings\settings.txt` and move into the backups folder's file once you choose one.
+  Choosing another backups folder later keeps your `pc.` settings and the
+  `edit_version` answers: they go into the new folder's file where it lacks them.
+- The `edit_version` lines are one list both devices add to: a save adds this device's
+  answers to the file's and never drops the other device's.
 - Earlier builds kept these in other files: `removed-accounts.txt` and
   `backup-retention.txt` in the backups folder, and `display.txt`, `versions.txt` and
   `last_account.txt` in the app's private storage (or older, in `cache/fonts/`). The first

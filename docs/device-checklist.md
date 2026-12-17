@@ -108,13 +108,20 @@ it doesn't, write what you saw under the item.
     open it (grant root).
     *Expected:* `settings.txt` holds `keep_backups`, the `removed_account` lines and the
     `phone.` Display keys; `removed-accounts.txt`, `backup-retention.txt`,
-    `no_backup/last_account.txt`, `no_backup/settings/display.txt` and `versions.txt` are
-    gone. After Clear cache and after the reinstall the font, the Interface size, Keep
-    backups and the removed accounts are as you set them (once the accounts are read:
-    the first frame may show the default font for a moment), and the last account opens.
+    `no_backup/last_account.txt`, `no_backup/settings/display.txt` and
+    `no_backup/settings/versions.txt` are gone; `no_backup/settings-start.txt` (the
+    start-up copy) holds only the `phone.` Display keys. After Clear cache the very first
+    frame already has your font and Interface size (Clear cache keeps the start-up copy);
+    only after the reinstall may the first frame show the default font for a moment,
+    until the accounts are read. Afterwards the font, the Interface size, Keep backups
+    and the removed accounts are as you set them, and the last account opens.
     - [ ] Moved into settings.txt, old files gone
-    - [ ] Kept by Clear cache
+    - [ ] Start-up copy present, `phone.` Display keys only
+    - [ ] Kept by Clear cache, no flash of the default font
     - [ ] Kept by a reinstall
+    - [ ] Exit timing: change the font, then within one second swipe the app away from
+      Recents. No "isn't responding" dialog; reopened, the new font is in use (the pause
+      started the write, which finishes after the window is gone).
 
 13. **Interface size 125 % on the phone.** Settings › Display › Interface size 125 %,
     then visit Accounts, Swaps (a line open), Bank, Ground items and Settings.
