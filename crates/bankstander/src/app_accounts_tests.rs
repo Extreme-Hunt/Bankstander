@@ -1321,6 +1321,8 @@ fn restore_asks_about_an_open_account_with_unsaved_edits() {
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
+    // Opening it saved it as the account opened last: written now, not during the check.
+    app(&h).ctl.flush_settings();
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
     show_backups(&mut h, "Test Main · Personal");
     press_label(&mut h, &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")));
