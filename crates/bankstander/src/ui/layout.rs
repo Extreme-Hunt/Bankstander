@@ -177,11 +177,14 @@ pub fn offered_scales(ctx: &egui::Context) -> Vec<u16> {
     }
 }
 
-/// What [`note_monitor`] saw on the last pass: its zoom, and the monitor's width in
-/// points at 100 %.
+/// What [`note_monitor`] saw: the frame it last ran in, the zoom egui-winit gave that
+/// frame's monitor size at, the zoom of its last pass, and the monitor's width in points
+/// at 100 %.
 #[derive(Clone, Copy)]
 struct MonitorSeen {
-    zoom: f32,
+    frame: u64,
+    input_zoom: f32,
+    last_zoom: f32,
     width: Option<f32>,
 }
 
@@ -189,25 +192,28 @@ fn monitor_seen_id() -> egui::Id {
     egui::Id::new("layout-monitor-width")
 }
 
-/// Notes the monitor's width in points at 100 %; call once at the start of each pass.
+/// Notes the monitor's width in points at 100 %; call at the start of every pass.
 ///
-/// egui-winit gives the monitor's size in points at the zoom of the pass *before* (it
-/// reads `zoom_factor` before the pass applies a new one, and egui rescales only the
-/// screen rect), so on the pass after a zoom change the size times the zoom in use is
-/// wrong by new/old: a size picked from it would change the zoom again, for ever. The
-/// width is taken only on passes whose zoom is the last pass's (the first pass's too:
-/// nothing has changed it yet) and kept between; a monitor first seen on a pass after a
-/// change is unzoomed with the last pass's zoom. Re-check on an egui upgrade (the
-/// `lagging_monitor_step` test models it).
+/// egui-winit gives the monitor's size once per frame, before its first pass, in points
+/// at the zoom then: the last pass of the frame before's (a zoom set in a pass applies
+/// only at the next pass, and egui rescales only the screen rect, never the monitor's
+/// size). So the size is unzoomed with that zoom, not the zoom in use: on the pass after
+/// a change (the next frame's first, or a second pass of the same frame after a
+/// `request_discard`) the zoom in use is wrong by new/old, and a size picked from it
+/// would change the zoom again, for ever. On the first pass ever nothing has changed the
+/// zoom yet. A frame with no monitor size keeps the width noted before. Re-check on an
+/// egui upgrade (the `lagging_monitor_step` test and `two_pass_frame` model it).
 pub fn note_monitor(ctx: &egui::Context) {
-    let zoom = ctx.zoom_factor();
+    let (frame, zoom) = (ctx.cumulative_frame_nr(), ctx.zoom_factor());
     let seen: Option<MonitorSeen> = ctx.data(|d| d.get_temp(monitor_seen_id()));
-    let given = ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0);
-    let width = match seen {
-        Some(s) if s.zoom != zoom => s.width.or(given.map(|w| w * s.zoom)),
-        _ => given.map(|w| w * zoom),
+    let input_zoom = match seen {
+        Some(s) if s.frame == frame => s.input_zoom,
+        Some(s) => s.last_zoom,
+        None => zoom,
     };
-    ctx.data_mut(|d| d.insert_temp(monitor_seen_id(), MonitorSeen { zoom, width }));
+    let given = ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0);
+    let width = given.map(|w| w * input_zoom).or(seen.and_then(|s| s.width));
+    ctx.data_mut(|d| d.insert_temp(monitor_seen_id(), MonitorSeen { frame, input_zoom, last_zoom: zoom, width }));
 }
 
 /// The monitor's width in points at 100 % (the system's scale only), as [`note_monitor`]
@@ -376,6 +382,56 @@ mod tests {
         assert_eq!(fit_scale(125, &[100, 125]), 125);
         assert_eq!(fit_scale(200, &UI_SCALES), 200);
         assert_eq!(fit_scale(200, &[100]), 100);
+    }
+
+    /// Runs one frame of a minimal app that wants `pick` % and gets the steps the noted
+    /// monitor offers, with the monitor `w` points wide at 100 % given as egui-winit gives
+    /// it: in points at the zoom before the frame (read once, before its first pass). The
+    /// first pass asks for a second (`request_discard`); the zoom is set on the last pass,
+    /// so the next frame's first pass applies it. True if the frame changed the zoom.
+    fn two_pass_frame(ctx: &egui::Context, w: Option<f32>, pick: u16) -> bool {
+        let z = ctx.zoom_factor();
+        let mut input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
+        input.viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = w.map(|w| vec2(w / z, 1080.0 / z));
+        let mut changed = false;
+        let _ = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            note_monitor(&ctx);
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("test: a second pass");
+                return;
+            }
+            let want = f32::from(fit_scale(pick, &offered_scales(&ctx))) / 100.0;
+            if want != ctx.zoom_factor() {
+                ctx.set_zoom_factor(want);
+                changed = true;
+            }
+        });
+        changed
+    }
+
+    /// Frames of two passes with the zoom changing between frames: 200 % on a 540 pt
+    /// monitor settles at 150 % and stays.
+    #[test]
+    fn noted_monitor_settles_with_two_pass_frames() {
+        let ctx = egui::Context::default();
+        let changes: Vec<bool> = (0..12).map(|_| two_pass_frame(&ctx, Some(540.0), 200)).collect();
+        assert_eq!(ctx.zoom_factor(), 1.5, "{changes:?}");
+        assert!(changes[3..].iter().all(|c| !c), "settled: {changes:?}");
+        assert_eq!(monitor_width(&ctx), Some(540.0));
+    }
+
+    /// A frame with no monitor size keeps the width noted before.
+    #[test]
+    fn noted_monitor_survives_a_frame_without_one() {
+        let ctx = egui::Context::default();
+        for _ in 0..3 {
+            two_pass_frame(&ctx, Some(540.0), 200);
+        }
+        assert_eq!(ctx.zoom_factor(), 1.5);
+        assert!(!two_pass_frame(&ctx, None, 200), "no monitor size: no change");
+        assert_eq!(monitor_width(&ctx), Some(540.0));
+        assert_eq!(ctx.zoom_factor(), 1.5);
     }
 
     #[test]
