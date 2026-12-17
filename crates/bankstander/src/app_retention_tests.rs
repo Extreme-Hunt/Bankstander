@@ -219,7 +219,8 @@ fn a_removed_accounts_backups_are_left_alone() {
     assert_eq!(kept(&fs, &alt), 9);
 }
 
-/// After a copy that backs up, the oldest backups beyond the number go, and Results lists them.
+/// After a copy that backs up, the oldest backups beyond the number go, and its toast and
+/// Results say so.
 #[test]
 fn copy_prunes_to_the_setting() {
     let (fs, l): (Arc<MemFs>, Layout) = accounts_fs();
@@ -231,6 +232,7 @@ fn copy_prunes_to_the_setting() {
     let old = seed(&fs, &l, &alt, FileKind::EntrySwaps, 6);
     put_keep(&fs, &l, "last 5");
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
+    assert!(shown(&h, "Copied to 1 account; 2 older backups removed"), "the toast says so too (I1)");
     assert_eq!(kept(&fs, &old), 4, "two of the old ones went");
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);

@@ -114,7 +114,8 @@ fn copy_cost() {
     let mut h = phone_counted("perf-copy", fs.clone(), l.clone());
     let got = cost(&mut h, &fs, |h| copy_to(h, "Test Main · Personal", &["Test Alt · Work"]));
     eprintln!("PERF copy A to 1: {got}");
-    assert!(shown(&h, "Copied to 1 account"), "the toast");
+    // (Keep backups: the last 10 may add "; N older backups removed".)
+    assert!(h.query_by_label_contains("Copied to 1 account").is_some(), "the toast");
     // What the copy changed is shown as an account read would show it.
     let alt = AccountId::fixture(Place::U10);
     let acc = &app(&h).ctl.accounts;

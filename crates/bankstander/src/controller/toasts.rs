@@ -32,22 +32,28 @@ pub(super) fn backed_up_text(rep: &Report) -> String {
         Some(Subject::BackupThere(p)) => p.file_name().and_then(|n| osrs_sync::parse_backup_name(&n.to_string_lossy())).map(|b| b.1),
         _ => None,
     });
-    let mut text = match there {
+    let text = match there {
         Some(at) if made == 0 => format!("Already backed up (same as {})", short_when(at, chrono::Utc::now(), &chrono::Local)),
         _ => {
             let s = if made == 1 { "" } else { "s" };
             format!("Backed up ({made} file{s})")
         }
     };
+    text + &removed_suffix(rep)
+}
+
+/// "; 2 older backups removed" when Keep backups deleted some after the run (`rep`), so a
+/// toast says it, not only Results; else nothing.
+pub(super) fn removed_suffix(rep: &Report) -> String {
     let removed: usize = rep.lines.iter().filter_map(|l| match l.subject {
         Some(Subject::Pruned { count, .. }) => Some(count),
         _ => None,
     }).sum();
-    if removed > 0 {
-        let s = if removed == 1 { "" } else { "s" };
-        text += &format!("; {removed} older backup{s} removed");
+    match removed {
+        0 => String::new(),
+        1 => "; 1 older backup removed".into(),
+        n => format!("; {n} older backups removed"),
     }
-    text
 }
 
 /// What a toast's button does.
@@ -188,7 +194,7 @@ impl Controller {
                 (format!("{saved} · backup {hhmm}"), actions)
             }
         };
-        Toast::new(text, ToastKind::Ok, actions)
+        Toast::new(text + &removed_suffix(rep), ToastKind::Ok, actions)
     }
 
     /// A toast's Force close, on the phone only (it stops the game through root).
@@ -212,9 +218,9 @@ impl Controller {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(_) => {
+            Ok(rep) => {
                 let s = if n == 1 { "" } else { "s" };
-                Toast::new(format!("Copied to {n} account{s}"), ToastKind::Ok, Vec::new())
+                Toast::new(format!("Copied to {n} account{s}{}", removed_suffix(rep)), ToastKind::Ok, Vec::new())
             }
         }
     }
@@ -249,7 +255,7 @@ impl Controller {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(_) => Toast::new(format!("Restored {name} from {at}"), ToastKind::Ok, Vec::new()),
+            Ok(rep) => Toast::new(format!("Restored {name} from {at}{}", removed_suffix(rep)), ToastKind::Ok, Vec::new()),
         }
     }
 
