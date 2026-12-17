@@ -4,15 +4,12 @@
 use std::io::Read;
 use std::time::Duration;
 
-use crate::{decode_container, format_err, GroupInfo, Js5Error};
+use crate::{decode_container, format_err, GroupInfo, Js5Error, MAX_GROUP};
 
 /// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
 /// (it has no public URL), and no personal data.
 pub const USER_AGENT: &str = concat!("bankstander/", env!("CARGO_PKG_VERSION"), " (OSRS settings editor)");
 const ARCHIVE: &str = "https://archive.openrs2.org";
-/// No single download here is near this (`caches.json` is about 1.5 MB, the largest
-/// group a few MB); it guards against a runaway body.
-const MAX_BODY: u64 = 64 << 20;
 /// The whole of one request, from connecting to the last byte: generous for a few MB
 /// on a slow line, but a server that trickles bytes can't hold it open for ever.
 const DEADLINE: Duration = Duration::from_secs(300);
@@ -28,30 +25,124 @@ impl Default for OpenRs2 {
     }
 }
 
+/// The client's settings. Only tests pass `https_only = false`, to talk to a local
+/// server; the app never requests a plain-http URL.
+fn agent(https_only: bool) -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .https_only(https_only)
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(30))
+        .timeout(DEADLINE)
+        .user_agent(USER_AGENT)
+        .build()
+}
+
+/// What a download is, for its cap: a body over it is refused, not cut short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    /// `caches.json`: about 1.4 MB (Dec 2026, some 2 700 caches), so room for years.
+    CachesJson,
+    /// One JS5 container: the largest group [`decode_container`] takes, its 9-byte
+    /// header and 2-byte version trailer.
+    Container,
+}
+
+impl Body {
+    fn cap(self) -> u64 {
+        match self {
+            Body::CachesJson => 8 << 20,
+            Body::Container => MAX_GROUP as u64 + 9 + 2,
+        }
+    }
+}
+
+/// What the server said identifies a `caches.json` it sent (its `ETag` and
+/// `Last-Modified`), to ask next time whether it changed since. OpenRS2 sent neither in
+/// December 2026; then every check gets the whole list, as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Validators {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+impl Validators {
+    pub fn is_empty(&self) -> bool {
+        self.etag.is_none() && self.last_modified.is_none()
+    }
+}
+
+/// The answer to [`OpenRs2::caches_json_since`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CachesJson {
+    /// The list is the one the validators came with (HTTP 304).
+    NotModified,
+    /// The list, with what identifies it.
+    Changed { json: String, validators: Validators },
+}
+
+/// A response header worth keeping as a validator: one that can go back into a header
+/// line as it is (visible ASCII and spaces, not empty, not huge).
+fn header_value(v: Option<&str>) -> Option<String> {
+    let v = v?.trim();
+    let fits = !v.is_empty() && v.len() <= 256 && v.bytes().all(|b| b == b' ' || b.is_ascii_graphic());
+    fits.then(|| v.to_string())
+}
+
 impl OpenRs2 {
     pub fn new() -> OpenRs2 {
-        let agent = ureq::AgentBuilder::new()
-            .https_only(true)
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(30))
-            .timeout(DEADLINE)
-            .user_agent(USER_AGENT)
-            .build();
-        OpenRs2 { agent }
+        OpenRs2 { agent: agent(true) }
     }
 
-    fn get(&self, url: &str) -> Result<Vec<u8>, Js5Error> {
-        let resp = self.agent.get(url).call().map_err(|e| Js5Error::Http(format!("{url}: {e}")))?;
-        read_capped(resp.into_reader(), MAX_BODY).map_err(|e| Js5Error::Http(format!("{url}: {e}")))
+    /// GETs `url` (conditionally, with `since`'s validators): the response, once its
+    /// status is a success or a 304.
+    fn call(&self, url: &str, since: &Validators) -> Result<ureq::Response, Js5Error> {
+        let mut req = self.agent.get(url);
+        if let Some(etag) = &since.etag {
+            req = req.set("If-None-Match", etag);
+        }
+        if let Some(date) = &since.last_modified {
+            req = req.set("If-Modified-Since", date);
+        }
+        req.call().map_err(|e| Js5Error::Http(format!("{url}: {e}")))
+    }
+
+    fn get(&self, url: &str, body: Body, since: &Validators) -> Result<Vec<u8>, Js5Error> {
+        let resp = self.call(url, since)?;
+        if resp.status() == 304 {
+            return Err(Js5Error::Http(format!("{url}: HTTP 304 to a request that asked for the whole body")));
+        }
+        body_capped(resp, body.cap()).map_err(|e| Js5Error::Http(format!("{url}: {e}")))
     }
 
     /// The archive's list of caches.
     pub fn caches_json(&self) -> Result<String, Js5Error> {
-        Ok(String::from_utf8_lossy(&self.get(&format!("{ARCHIVE}/caches.json"))?).into_owned())
+        Ok(String::from_utf8_lossy(&self.get(&format!("{ARCHIVE}/caches.json"), Body::CachesJson, &Validators::default())?)
+            .into_owned())
+    }
+
+    /// The archive's list of caches, unless it is still the one `since` came with (a
+    /// conditional GET; a server that ignores it sends the list, which is read as usual).
+    pub fn caches_json_since(&self, since: &Validators) -> Result<CachesJson, Js5Error> {
+        self.caches_json_at(&format!("{ARCHIVE}/caches.json"), since)
+    }
+
+    fn caches_json_at(&self, url: &str, since: &Validators) -> Result<CachesJson, Js5Error> {
+        let resp = self.call(url, since)?;
+        if resp.status() == 304 {
+            if since.is_empty() {
+                return Err(Js5Error::Http(format!("{url}: HTTP 304 to a request that asked for the whole list")));
+            }
+            return Ok(CachesJson::NotModified);
+        }
+        let validators =
+            Validators { etag: header_value(resp.header("ETag")), last_modified: header_value(resp.header("Last-Modified")) };
+        let bytes = body_capped(resp, Body::CachesJson.cap()).map_err(|e| Js5Error::Http(format!("{url}: {e}")))?;
+        Ok(CachesJson::Changed { json: String::from_utf8_lossy(&bytes).into_owned(), validators })
     }
 
     fn container(&self, cache_id: u32, archive: u32, group: u32) -> Result<Vec<u8>, Js5Error> {
-        self.get(&format!("{ARCHIVE}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat"))
+        let url = format!("{ARCHIVE}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat");
+        self.get(&url, Body::Container, &Validators::default())
     }
 
     /// The reference table of index `archive` of cache `cache_id`, decompressed. It has
@@ -86,14 +177,33 @@ pub fn check_crc(bytes: &[u8], crc: u32, group: u32) -> Result<(), Js5Error> {
     }
 }
 
+/// `cap` for people: "16 MiB", "10 bytes".
+fn limit(cap: u64) -> String {
+    if cap >= 1 << 20 {
+        format!("{} MiB", cap >> 20)
+    } else {
+        format!("{cap} bytes")
+    }
+}
+
+/// The body of `resp`, if it is no more than `cap` bytes: refused at once when its
+/// Content-Length says more, else read up to one byte past the cap.
+fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, String> {
+    if let Some(n) = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
+        if n > cap {
+            return Err(format!("the download is {n} bytes, over the {} limit", limit(cap)));
+        }
+    }
+    read_capped(resp.into_reader(), cap)
+}
+
 /// All of `r`, if it is no more than `cap` bytes; a longer body is an error, not cut
 /// short.
 fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
     let mut buf = Vec::new();
     r.take(cap + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
     if buf.len() as u64 > cap {
-        let limit = if cap >= 1 << 20 { format!("{} MiB", cap >> 20) } else { format!("{cap} bytes") };
-        return Err(format!("the download is larger than {limit}"));
+        return Err(format!("the download is larger than {}", limit(cap)));
     }
     Ok(buf)
 }
@@ -160,7 +270,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
-        let r = OpenRs2::new().get(&format!("http://127.0.0.1:{port}/x"));
+        let r = OpenRs2::new().get(&format!("http://127.0.0.1:{port}/x"), Body::CachesJson, &Validators::default());
         assert!(matches!(r, Err(Js5Error::Http(_))), "{r:?}");
         assert!(listener.accept().is_err(), "the client connected over plain http");
     }
@@ -179,6 +289,95 @@ mod tests {
             assert_eq!(check_crc(&versioned, crc, 7), Ok(()), "type {kind}, with a version");
         }
         assert!(Js5Error::Crc { group: 7 }.to_string().contains("group 7"));
+    }
+
+    /// A one-shot local HTTP server: answers the first request with `response` (then
+    /// holds the connection open for up to 10 s) and hands back the request's head.
+    fn serve(response: &'static str) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/caches.json", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            stream.write_all(response.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let _ = tx.send(head);
+            std::thread::sleep(Duration::from_secs(10));
+        });
+        (url, rx)
+    }
+
+    fn local() -> OpenRs2 {
+        OpenRs2 { agent: agent(false) }
+    }
+
+    /// Each download has its own cap: the cache list a few times its size, a container
+    /// the largest group with its header and version trailer.
+    #[test]
+    fn each_download_has_its_own_cap() {
+        assert_eq!(Body::CachesJson.cap(), 8 << 20);
+        assert_eq!(Body::Container.cap(), MAX_GROUP as u64 + 9 + 2);
+    }
+
+    /// A body the server says is over the cap is refused at once, before any of it is
+    /// read (this server never sends it).
+    #[test]
+    fn a_declared_length_over_the_cap_is_refused_before_reading() {
+        let (url, _rx) = serve("HTTP/1.1 200 OK\r\nContent-Length: 16777228\r\n\r\n");
+        let started = std::time::Instant::now();
+        let e = local().get(&url, Body::Container, &Validators::default()).unwrap_err();
+        assert!(e.to_string().contains("16777228 bytes") && e.to_string().contains("16 MiB"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(5), "waited for a body: {:?}", started.elapsed());
+    }
+
+    /// The cache list is asked for with the validators of the last one: a 304 is "not
+    /// changed"; a server that ignores them sends the list, read as usual.
+    #[test]
+    fn the_cache_list_is_asked_for_conditionally() {
+        let last = Validators { etag: Some("\"abc\"".into()), last_modified: Some("Wed, 16 Dec 2026 11:45:05 GMT".into()) };
+        let (url, rx) = serve("HTTP/1.1 304 Not Modified\r\nETag: \"abc\"\r\n\r\n");
+        assert_eq!(local().caches_json_at(&url, &last).unwrap(), CachesJson::NotModified);
+        let head = rx.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("if-none-match: \"abc\"\r\n"), "{head}");
+        assert!(head.contains("if-modified-since: wed, 16 dec 2026 11:45:05 gmt\r\n"), "{head}");
+
+        let (url, _rx) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nETag: W/\"def\"\r\nLast-Modified: Thu, 17 Dec 2026 08:00:00 GMT\r\n\r\n[]");
+        let fresh = Validators { etag: Some("W/\"def\"".into()), last_modified: Some("Thu, 17 Dec 2026 08:00:00 GMT".into()) };
+        assert_eq!(local().caches_json_at(&url, &last).unwrap(), CachesJson::Changed { json: "[]".into(), validators: fresh });
+
+        // OpenRS2 today: neither header, the list every time.
+        let (url, rx) = serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+        let r = local().caches_json_at(&url, &Validators::default()).unwrap();
+        assert_eq!(r, CachesJson::Changed { json: "[]".into(), validators: Validators::default() });
+        let head = rx.recv().unwrap().to_ascii_lowercase();
+        assert!(!head.contains("if-none-match") && !head.contains("if-modified-since"), "nothing to ask with: {head}");
+    }
+
+    /// A 304 to a request that asked nothing conditionally is not taken as "not changed".
+    #[test]
+    fn an_unasked_not_modified_is_an_error() {
+        let (url, _rx) = serve("HTTP/1.1 304 Not Modified\r\n\r\n");
+        let e = local().caches_json_at(&url, &Validators::default()).unwrap_err();
+        assert!(e.to_string().contains("304"), "{e}");
+    }
+
+    /// Only a validator that can go back into a header line is kept.
+    #[test]
+    fn validators_with_line_breaks_are_not_kept() {
+        assert_eq!(header_value(Some("\"abc\"")), Some("\"abc\"".into()));
+        assert_eq!(header_value(Some("a\nb")), None);
+        assert_eq!(header_value(Some("")), None);
+        assert_eq!(header_value(None), None);
     }
 
     /// A body over the cap is an error, not cut short silently.

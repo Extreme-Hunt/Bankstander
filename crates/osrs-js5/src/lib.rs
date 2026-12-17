@@ -35,7 +35,7 @@ mod reftable;
 use std::fmt;
 
 pub use container::{decode_container, MAX_GROUP};
-pub use openrs2::{check_crc, latest_cache, latest_cache_id, CacheInfo, OpenRs2};
+pub use openrs2::{check_crc, latest_cache, latest_cache_id, CacheInfo, CachesJson, OpenRs2, Validators};
 pub use reader::Reader;
 pub use reftable::{find_group, GroupInfo, RefTable};
 
