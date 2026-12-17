@@ -65,8 +65,10 @@ impl SaveTarget {
     ///   when it is named like an account (`users/<id>`); a folder named like an account key
     ///   (`u0-<id>`) elsewhere goes into `osrs_backups/folder-<name>/`; else
     ///   `osrs_backups/<folder name>/` (`None` without a `sync_dir`).
-    pub fn for_folder(dir: &Path, sync_dir: Option<&Path>) -> Option<(SaveTarget, Layout)> {
-        SaveTarget::for_folder_with(dir, sync_dir, Layout::windows_default)
+    ///
+    /// `pc_users` is the PC client's `users/` folder in use, if any (see `pc_client`).
+    pub fn for_folder(dir: &Path, sync_dir: Option<&Path>, pc_users: Option<&Path>) -> Option<(SaveTarget, Layout)> {
+        SaveTarget::for_folder_with(dir, sync_dir, |s| Layout::desktop(s, pc_users.map(Path::to_path_buf)))
     }
 
     /// [`SaveTarget::for_folder`], with `layout` making the layout of a sync folder (the
@@ -1141,7 +1143,7 @@ pub(crate) mod tests {
     #[test]
     fn folder_named_like_an_account_backs_up_apart() {
         let sync = Some(Path::new("/s"));
-        let backup_of = |dir: &str| match SaveTarget::for_folder(Path::new(dir), sync).unwrap().0 {
+        let backup_of = |dir: &str| match SaveTarget::for_folder(Path::new(dir), sync, None).unwrap().0 {
             SaveTarget::Folder { backup_dir, .. } => backup_dir,
             t => panic!("{t:?}"),
         };
@@ -1157,7 +1159,7 @@ pub(crate) mod tests {
         // Any folder outside current/<key>/, current/ itself included, is saved as it is
         // (the game's names) and backs up under its own name.
         for (dir, backup) in [("/elsewhere/stuff", "stuff"), ("/x/bankstander/current", "current")] {
-            let (t, l) = SaveTarget::for_folder(Path::new(dir), Some(Path::new("/s"))).unwrap();
+            let (t, l) = SaveTarget::for_folder(Path::new(dir), Some(Path::new("/s")), None).unwrap();
             let SaveTarget::Folder { dir: d, backup_dir } = &t else { panic!() };
             assert_eq!(d, Path::new(dir));
             assert_eq!(backup_dir, &Path::new("/s").join("osrs_backups").join(backup));
@@ -1169,7 +1171,7 @@ pub(crate) mod tests {
     fn account_current_folder_uses_its_own_backups() {
         const ALT: &str = "u0-1234567890123456789";
         let dir = Path::new("/x/bankstander/current").join(ALT);
-        let (t, l) = SaveTarget::for_folder(&dir, None).unwrap();
+        let (t, l) = SaveTarget::for_folder(&dir, None, None).unwrap();
         let SaveTarget::Folder { dir: d, backup_dir } = &t else { panic!() };
         assert_eq!(d, &dir);
         assert_eq!(backup_dir, &Path::new("/x/bankstander").join("osrs_backups").join(ALT));
@@ -1178,9 +1180,9 @@ pub(crate) mod tests {
 
     #[test]
     fn other_folder_backs_up_to_sync_dir() {
-        assert!(SaveTarget::for_folder(Path::new("/game/users/1"), None).is_none(), "needs the sync dir");
-        assert!(SaveTarget::for_folder(Path::new("/x/bankstander/current"), None).is_none(), "needs the sync dir");
-        let (t, _) = SaveTarget::for_folder(Path::new("/game/users/1"), Some(Path::new("/s"))).unwrap();
+        assert!(SaveTarget::for_folder(Path::new("/game/users/1"), None, None).is_none(), "needs the sync dir");
+        assert!(SaveTarget::for_folder(Path::new("/x/bankstander/current"), None, None).is_none(), "needs the sync dir");
+        let (t, _) = SaveTarget::for_folder(Path::new("/game/users/1"), Some(Path::new("/s")), None).unwrap();
         let SaveTarget::Folder { backup_dir, .. } = t else { panic!() };
         assert_eq!(backup_dir, Path::new("/s").join("osrs_backups").join("pc-1"));
     }
@@ -1211,14 +1213,14 @@ pub(crate) mod tests {
     }
 
     /// Task 1 review M3: a folder opened on the desktop (`for_folder`, as Open folder…
-    /// asks) that is the PC client's own account folder, under a `LOCALAPPDATA`-like root,
+    /// asks) that is the PC client's own account folder, under the game folder in use,
     /// is saved as that account; a folder of that name elsewhere, or in the client's folder
     /// but not named like an account, stays a folder; without a sync folder, neither.
     #[test]
     fn opening_a_pc_client_account_folder_saves_as_that_account() {
         let local = Path::new(r"C:\Users\me\AppData\Local");
         let users = local.join("Jagex").join("Old School Runescape").join("users");
-        let layout = |s: PathBuf| Layout { pc_users: Some(users.clone()), ..Layout::windows_default(s) };
+        let layout = |s: PathBuf| Layout::desktop(s, Some(users.clone()));
         let sync = Path::new(r"D:\bankstander");
         let id = "123456789";
         let (t, l) = SaveTarget::for_folder_with(&users.join(id), Some(sync), layout).unwrap();
@@ -1229,11 +1231,11 @@ pub(crate) mod tests {
         let (t, _) = SaveTarget::for_folder_with(&users.join("notes"), Some(sync), layout).unwrap();
         assert!(matches!(t, SaveTarget::Folder { .. }), "not an account: {t:?}");
         assert!(SaveTarget::for_folder_with(&users.join(id), None, layout).is_none(), "needs the sync dir");
-        // `for_folder` itself finds the client's folder where `LOCALAPPDATA` says (read only).
-        if let Some(real) = Layout::windows_default(PathBuf::new()).pc_users {
-            let (t, _) = SaveTarget::for_folder(&real.join(id), Some(sync)).unwrap();
-            assert_eq!(t, SaveTarget::Game(AccountId::new(Place::Pc, id)));
-        }
+        // `for_folder` uses the game folder it is given.
+        let (t, _) = SaveTarget::for_folder(&users.join(id), Some(sync), Some(&users)).unwrap();
+        assert_eq!(t, SaveTarget::Game(AccountId::new(Place::Pc, id)));
+        let (t, _) = SaveTarget::for_folder(&users.join(id), Some(sync), None).unwrap();
+        assert!(matches!(t, SaveTarget::Folder { .. }), "no game folder known: {t:?}");
     }
 
     /// The `src_tag` copy of `from`'s preferences2.dat as pushed over `to`'s `target_tag` one.

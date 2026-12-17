@@ -5,6 +5,7 @@ mod delete;
 mod fs;
 mod layout;
 mod ops;
+pub mod pc_client;
 pub mod removed;
 mod report;
 mod restore;

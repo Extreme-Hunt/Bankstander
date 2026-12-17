@@ -193,7 +193,7 @@ impl Controller {
     /// folder, so on the desktop it works before that folder is chosen (as reading the
     /// accounts does); there is always one.
     pub(super) fn delete_layout(&self) -> Layout {
-        self.layout().unwrap_or_else(|| Layout::windows_default(PathBuf::new()))
+        self.game_layout()
     }
 
     /// Shows in Results that deleting `a`'s folders was refused.

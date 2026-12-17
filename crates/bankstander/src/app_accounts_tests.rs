@@ -778,7 +778,7 @@ fn refused_delete_keeps_open_session() {
 /// client's folder, and it reports in Results like any other run.
 #[test]
 fn delete_without_layout_reports() {
-    let Some(pc_users) = Layout::windows_default(PathBuf::new()).pc_users else { return };
+    let pc_users = test_pc_users();
     let pc = AccountId::new(Place::Pc, "5555555555555555555");
     let fs = Arc::new(MemFs::new());
     let base = norm(&pc_users.join(&pc.id));
@@ -788,6 +788,7 @@ fn delete_without_layout_reports() {
     let a = h.state_mut().as_mut().unwrap();
     assert!(a.ctl.sync_dir.is_none(), "no Backups folder chosen");
     a.ctl.use_fs_only_for_test(fs.clone());
+    with_test_pc_client(&mut a.ctl);
     a.ctl.refresh_accounts();
     wait_idle(&mut h);
     ask_delete(&mut h, "Test Main · PC");
@@ -994,9 +995,21 @@ fn force_close_needs_confirm() {
     assert!(!game_files(&fs, &l, &AccountId::fixture(Place::U0)).is_empty(), "the Delete was not retried");
 }
 
+/// The PC client's `users/` folder of the desktop tests (in their in-memory folders).
+fn test_pc_users() -> PathBuf {
+    PathBuf::from("/pc/Jagex/Old School Runescape/users")
+}
+
+/// Auto finds the test PC client ([`test_pc_users`]).
+fn with_test_pc_client(ctl: &mut crate::controller::Controller) {
+    let users = test_pc_users();
+    let dir = users.parent().unwrap().to_path_buf();
+    ctl.find_clients_for_test(Arc::new(move || vec![osrs_sync::pc_client::ClientFolder { dir: dir.clone(), users: users.clone() }]));
+}
+
 #[test]
 fn desktop_refusal_has_no_force_close() {
-    let Some(pc_users) = Layout::windows_default(PathBuf::new()).pc_users else { return };
+    let pc_users = test_pc_users();
     let pc = AccountId::new(Place::Pc, "5555555555555555555");
     let fs = Arc::new(MemFs::new());
     let base = norm(&pc_users.join(&pc.id));
@@ -1005,6 +1018,7 @@ fn desktop_refusal_has_no_force_close() {
     let mut h = harness("acct-force-desktop", vec2(1000.0, 900.0));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.use_fs_only_for_test(fs.clone());
+    with_test_pc_client(&mut a.ctl);
     a.ctl.refresh_accounts();
     wait_idle(&mut h);
     ask_delete(&mut h, "Test Main · PC");

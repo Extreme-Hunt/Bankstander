@@ -294,14 +294,17 @@ impl SettingsScreen {
     }
 }
 
-/// Desktop: the folder holding the backups (and the copies), "Backups folder", with its
-/// "Choose…"; and "Open folder…", to edit any folder holding the three files.
+/// Desktop: "Game folder", where the PC client keeps its accounts (Auto, or one chosen);
+/// the folder holding the backups (and the copies), "Backups folder", with its "Choose…";
+/// and "Open folder…", to edit any folder holding the three files.
 #[cfg(not(target_os = "android"))]
 fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>) {
     if ctl.phone() {
         return;
     }
     let idle = ctl.idle();
+    game_folder_panel(ui, ctl, idle);
+    ui.add_space(GAP);
     widgets::panel(ui, Some("Backups folder"), |ui| {
         if let Some(n) = ctl.sync_dir_note() {
             widgets::muted(ui, n);
@@ -322,6 +325,51 @@ fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspac
         }
     });
     ui.add_space(GAP);
+}
+
+/// "Game folder": the PC client's folder in use (Auto's find, or the one chosen, with why
+/// it isn't used when it isn't), "Choose game folder…" and "Use Auto".
+#[cfg(not(target_os = "android"))]
+fn game_folder_panel(ui: &mut egui::Ui, ctl: &mut Controller, idle: bool) {
+    let g = ctl.game_folder();
+    let (mut choose, mut auto) = (false, false);
+    widgets::panel(ui, Some("Game folder"), |ui| {
+        widgets::muted(ui, "Where the game client keeps its accounts: the Old School Runescape folder, holding users/.");
+        match &g.chosen {
+            None => match g.found.split_first() {
+                Some((first, others)) => {
+                    ui.label(RichText::new(format!("Auto: {}", first.dir.display())).color(theme::TEXT));
+                    if !others.is_empty() {
+                        let list: Vec<String> = others.iter().map(|c| c.dir.display().to_string()).collect();
+                        widgets::muted(ui, format!("Also found: {}. Choose one to use it instead.", list.join(", ")));
+                    }
+                }
+                None => {
+                    ui.label(RichText::new("Auto: no game folder found").color(FAIL));
+                    widgets::muted(ui, "If the game is installed, choose its folder (under Wine or Steam on Linux: inside the prefix's drive_c/users/<name>/AppData/Local/Jagex).");
+                }
+            },
+            Some(dir) => {
+                ui.label(RichText::new(dir.display().to_string()).color(theme::TEXT));
+                if let Some(p) = g.problem() {
+                    ui.label(RichText::new(p).color(FAIL));
+                }
+            }
+        }
+        if let Some(r) = &g.refused {
+            ui.label(RichText::new(r).color(FAIL));
+        }
+        ui.horizontal_wrapped(|ui| {
+            choose = button_if(ui, idle, "Choose game folder…");
+            auto = button_if(ui, idle && g.chosen.is_some(), "Use Auto");
+        });
+    });
+    // Acted on once the panel's borrow of `ctl` ends.
+    if choose {
+        ctl.choose_game_folder();
+    } else if auto {
+        ctl.auto_game_folder();
+    }
 }
 
 /// "Open folder…": picks a folder of game files (desktop) and opens it.

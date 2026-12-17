@@ -569,7 +569,7 @@ mod tests {
         write(&fs, &l, Keep::Forever).unwrap();
         assert_eq!(read(&fs, &l), Keep::Forever);
         // No sync folder: Forever, and nothing can be saved.
-        let none = Layout::windows_default(PathBuf::new());
+        let none = Layout::desktop(PathBuf::new(), None);
         assert_eq!(read(&fs, &none), Keep::Forever);
         assert!(write(&fs, &none, Keep::Last(9)).is_err());
     }
@@ -601,7 +601,7 @@ mod tests {
         assert!(try_read(&fs, &l).is_err(), "unreadable: an error");
         // Missing, or no sync folder: Forever either way.
         assert_eq!(try_read(&MemFs::new(), &l).unwrap(), Keep::Forever);
-        assert_eq!(try_read(&fs, &Layout::windows_default(PathBuf::new())).unwrap(), Keep::Forever);
+        assert_eq!(try_read(&fs, &Layout::desktop(PathBuf::new(), None)).unwrap(), Keep::Forever);
     }
 
     /// A prune also removes a backup's temporary file that a crash left in the account's

@@ -339,6 +339,15 @@ pub(crate) struct Controller {
     /// Used instead of opening the folder dialog (UI tests).
     #[cfg(all(test, not(target_os = "android")))]
     picked_for_test: Option<PathBuf>,
+    /// Settings > Game folder: the PC client's folder in use, desktop only.
+    #[cfg(not(target_os = "android"))]
+    game: crate::game_folder::GameFolder,
+    /// How Auto finds the PC client's folders (tests give their own).
+    #[cfg(not(target_os = "android"))]
+    find_clients: crate::game_folder::Find,
+    /// Used instead of opening the game folder dialog (UI tests).
+    #[cfg(all(test, not(target_os = "android")))]
+    picked_game_for_test: Option<PathBuf>,
     /// The accounts, and what the last account read found.
     pub(crate) accounts: Accounts,
     /// Read the names again when the running job is done (a restore).
@@ -422,6 +431,10 @@ impl Controller {
         prefs.writer().set_repaint(repaint.clone());
         let accepted = crate::versions::Accepted::from_doc(prefs.doc());
         let last_account = crate::settings::last_account(prefs.doc());
+        #[cfg(not(target_os = "android"))]
+        let find_clients = crate::game_folder::find_here();
+        #[cfg(not(target_os = "android"))]
+        let game = crate::game_folder::GameFolder::of(prefs.doc(), &find_clients);
         Controller {
             fs,
             repaint,
@@ -431,6 +444,12 @@ impl Controller {
             sync_dir_note: None,
             #[cfg(all(test, not(target_os = "android")))]
             picked_for_test: None,
+            #[cfg(not(target_os = "android"))]
+            game,
+            #[cfg(not(target_os = "android"))]
+            find_clients,
+            #[cfg(all(test, not(target_os = "android")))]
+            picked_game_for_test: None,
             accounts: Accounts::default(),
             names_next: true,
             #[cfg(test)]
@@ -470,10 +489,25 @@ impl Controller {
             return Some(Layout::android_default());
         }
         #[cfg(not(target_os = "android"))]
-        let l = self.sync_dir.clone().map(Layout::windows_default);
+        let l = self.sync_dir.clone().map(|s| Layout::desktop(s, self.pc_users()));
         #[cfg(target_os = "android")]
         let l = None;
         l
+    }
+
+    /// The PC client's `users/` folder in use (Settings > Game folder), if any.
+    pub(crate) fn pc_users(&self) -> Option<PathBuf> {
+        #[cfg(not(target_os = "android"))]
+        let users = self.game.users();
+        #[cfg(target_os = "android")]
+        let users = None;
+        users
+    }
+
+    /// The layout without a sync folder (the desktop before one is chosen): the game
+    /// folders only.
+    pub(crate) fn game_layout(&self) -> Layout {
+        self.layout().unwrap_or_else(|| Layout::desktop(PathBuf::new(), self.pc_users()))
     }
 
     /// Where the settings are written: the sync folder, else (the desktop before one is
@@ -525,6 +559,11 @@ impl Controller {
     fn settings_read(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, doc: osrs_sync::settings::Doc) {
         let target = self.settings_target();
         self.prefs.read(&target, doc);
+        // The game folder chosen elsewhere (another run on this OS): used from now on.
+        #[cfg(not(target_os = "android"))]
+        if crate::game_folder::chosen_in(self.prefs.doc()) != self.game.chosen {
+            self.game = crate::game_folder::GameFolder::of(self.prefs.doc(), &self.find_clients);
+        }
         let accepted = crate::versions::Accepted::from_doc(self.prefs.doc());
         if accepted != self.accepted {
             self.accepted = accepted;
@@ -737,6 +776,11 @@ impl Controller {
     /// Finds the accounts again, reads their files and their names (start-up, the
     /// Refresh button).
     pub(crate) fn refresh_accounts(&mut self) {
+        // The client may have been installed or moved meanwhile.
+        #[cfg(not(target_os = "android"))]
+        if !self.phone {
+            self.game.look(&self.find_clients);
+        }
         self.read_accounts(true, false);
     }
 
@@ -748,9 +792,8 @@ impl Controller {
     fn read_accounts(&mut self, names: bool, recheck_root: bool) {
         // The game folders don't need the sync folder, so desktop works before it is set;
         // only the copies in it do.
-        let l = self.layout();
-        let has_sync_dir = l.is_some();
-        let l = l.unwrap_or_else(|| Layout::windows_default(PathBuf::new()));
+        let has_sync_dir = self.layout().is_some();
+        let l = self.game_layout();
         self.names_next &= !names;
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
@@ -858,9 +901,10 @@ impl Controller {
     /// Opens `dir` (desktop).
     #[cfg(not(target_os = "android"))]
     pub(crate) fn open_folder(&mut self, ws: &Option<Workspace>, dir: &Path) {
-        let mut found = SaveTarget::for_folder(dir, self.sync_dir.as_deref());
+        let users = self.pc_users();
+        let mut found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
         if found.is_none() && self.ask_sync_dir() {
-            found = SaveTarget::for_folder(dir, self.sync_dir.as_deref());
+            found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
         }
         match found {
             Some((t, l)) => self.request_open(ws, t, l),
@@ -904,6 +948,49 @@ impl Controller {
     #[cfg(not(target_os = "android"))]
     pub(crate) fn sync_dir_note(&self) -> Option<&str> {
         self.sync_dir_note.as_deref()
+    }
+
+    /// Settings > Game folder as the app uses it.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn game_folder(&self) -> &crate::game_folder::GameFolder {
+        &self.game
+    }
+
+    /// "Choose game folder…": asks for the folder, checks it (a folder that isn't the
+    /// game's is refused and changes nothing), keeps it in the settings and reads the
+    /// accounts again.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn choose_game_folder(&mut self) {
+        #[cfg(test)]
+        let picked = self.picked_game_for_test.take();
+        #[cfg(not(test))]
+        let picked = rfd::FileDialog::new().set_title("Choose the game's folder (Old School Runescape, holding users)").pick_folder();
+        let Some(dir) = picked else { return };
+        let client = match osrs_sync::pc_client::check_game_folder(&osrs_sync::LocalFs, &dir) {
+            Ok(c) => c,
+            Err(e) => {
+                self.game.refused = Some(e.to_string());
+                return;
+            }
+        };
+        let Some(edit) = crate::game_folder::edit(Some(&client.dir)) else {
+            self.game.refused = Some(format!("{}: this folder's name can't be kept in the settings; move or rename it.", client.dir.display()));
+            return;
+        };
+        self.save_settings(edit);
+        self.game = crate::game_folder::GameFolder { chosen: Some(client.dir.clone()), checked: Some(Ok(client)), ..Default::default() };
+        self.refresh_accounts();
+    }
+
+    /// "Use Auto": the game folder is looked for again, the choice taken out of the
+    /// settings; then the accounts are read again.
+    #[cfg(not(target_os = "android"))]
+    pub(crate) fn auto_game_folder(&mut self) {
+        if let Some(edit) = crate::game_folder::edit(None) {
+            self.save_settings(edit);
+        }
+        self.game = crate::game_folder::GameFolder::default();
+        self.refresh_accounts();
     }
 
     /// "Choose…" beside the Backups folder: asks for it, then lists its copies and

@@ -1,4 +1,4 @@
-//! Bankstander, the OSRS settings editor (egui), for Windows and Android.
+//! Bankstander, the OSRS settings editor (egui), for Windows, Linux, macOS and Android.
 
 #[cfg(target_os = "android")]
 mod android;
@@ -10,6 +10,8 @@ pub(crate) mod controller;
 pub(crate) mod drafts;
 pub(crate) mod file_log;
 pub(crate) mod fonts;
+#[cfg(not(target_os = "android"))]
+pub(crate) mod game_folder;
 pub(crate) mod ground_state;
 pub(crate) mod herb_labels;
 pub(crate) mod icons;

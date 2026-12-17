@@ -267,7 +267,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::GameRunning => write!(f, "The game is running; close it first"),
             Refused::NoRoot => write!(f, "{NO_ROOT}"),
-            Refused::NoPcClient => write!(f, "No PC client was found on this machine"),
+            Refused::NoPcClient => write!(f, "No PC client was found on this machine; choose its folder under Settings > Game folder"),
             Refused::UnknownAccount(key) => {
                 write!(f, "Account {key} is not in the game on this device; log in with it once first")
             }

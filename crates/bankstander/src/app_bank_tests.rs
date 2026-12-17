@@ -1227,7 +1227,7 @@ fn locked_entryswaps_keeps_tags_editable() {
         None,
     );
     let mut a = App::styled(&h.ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
-    let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None).unwrap();
+    let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
     a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
     a.session_changed();
     a.items.db = bank_db();

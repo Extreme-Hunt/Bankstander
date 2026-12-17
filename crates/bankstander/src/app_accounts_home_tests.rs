@@ -2,7 +2,7 @@
 //! to edit it live, with its rarer actions behind ⋯; the app-level sections in Settings,
 //! behind the gear. Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, back, phone_on};
+use super::accounts_tests::{accounts_fs, back, phone_on, show};
 use super::*;
 use eframe::egui::accesskit::Role;
 use osrs_sync::SaveTarget;
@@ -166,11 +166,10 @@ fn no_accounts_found_offers_refresh() {
 /// folder…" in Settings; with the client there and no accounts yet, it says to log in.
 #[test]
 fn desktop_without_pc_client_points_to_open_folder() {
-    const NO_CLIENT: &str = "No PC client found on this computer. To edit a folder of game files, use Open folder… in Settings.";
+    const NO_CLIENT: &str = "No PC client found on this computer. Choose its folder under Game folder in Settings, or use Open folder… there to edit a folder of game files.";
     let desktop = |tag: &str, fs: MemFs, pc_users: Option<&str>| {
         let mut h = harness(tag, vec2(1000.0, 720.0));
-        let mut l = Layout::windows_default("/s".into());
-        l.pc_users = pc_users.map(Into::into);
+        let l = Layout::desktop("/s".into(), pc_users.map(Into::into));
         let a = h.state_mut().as_mut().unwrap();
         a.ctl.use_fs_for_test(Arc::new(fs), l);
         a.ctl.refresh_accounts();
@@ -381,4 +380,115 @@ fn settings_come_with_the_first_account_read() {
     for line in ["phone.font=runescape\n", "later.key=x\n", &format!("{}seeds=false\n", crate::settings::DEVICE), &format!("{}font=noto_sans\n", crate::settings::DEVICE)] {
         assert!(text.contains(line), "{line} in {text}");
     }
+}
+
+// ---- Settings > Game folder (desktop; Linux and macOS, review 3 F7) ---------------------
+
+/// A PC client folder in a temp folder: `<root>/Jagex/Old School Runescape` with one
+/// account holding a game file.
+fn temp_client(root: &Path) -> osrs_sync::pc_client::ClientFolder {
+    let dir = root.join("Jagex").join("Old School Runescape");
+    let account = dir.join("users").join("123456789");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join("entryswaps.dat"), b"x").unwrap();
+    osrs_sync::pc_client::ClientFolder { users: dir.join("users"), dir }
+}
+
+/// The desktop's Settings, with Auto finding `found`.
+fn game_folder_settings(tag: &str, found: Vec<osrs_sync::pc_client::ClientFolder>) -> AppHarness {
+    let mut h = harness(tag, vec2(1000.0, 900.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.find_clients_for_test(Arc::new(move || found.clone()));
+    show(&mut h, Screen::Settings);
+    bring_into_view(&mut h, "Choose game folder…");
+    h
+}
+
+/// The temp root of a Game folder test.
+fn game_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join("bankstander-ui-tests").join(format!("{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+#[test]
+fn game_folder_auto_says_what_it_found() {
+    let root = game_root("game-auto");
+    let (a, b) = (temp_client(&root.join("a")), temp_client(&root.join("b")));
+    let h = game_folder_settings("game-auto", vec![a.clone(), b.clone()]);
+    assert!(shown(&h, &format!("Auto: {}", a.dir.display())), "the first found is used");
+    assert!(h.query_by_label_contains(&b.dir.display().to_string()).is_some(), "the others are named");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(a.users.clone()));
+    assert!(h.query_by_role_and_label(Role::Button, "Use Auto").is_none_or(|b| b.accesskit_node().is_disabled()), "Auto already");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn game_folder_none_found_says_so() {
+    let h = game_folder_settings("game-none", Vec::new());
+    assert!(shown(&h, "Auto: no game folder found"));
+    assert!(h.query_by_role_and_label(Role::Button, "Choose game folder…").is_some());
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), None);
+}
+
+/// Choose…: a folder without accounts is refused (nothing kept); the game's folder (or
+/// any folder in it) is kept in the settings and used; Use Auto goes back.
+#[test]
+fn choosing_a_game_folder_checks_and_keeps_it() {
+    let root = game_root("game-choose");
+    let found = temp_client(&root.join("found"));
+    let mut h = game_folder_settings("game-choose", vec![found.clone()]);
+    let key = crate::game_folder::key();
+    // Refused: nothing changes.
+    let empty = root.join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    h.state_mut().as_mut().unwrap().ctl.pick_game_folder_for_test(empty.clone());
+    press_button(&mut h, "Choose game folder…");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("is not the game's folder").is_some(), "says why");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(found.users.clone()), "still Auto's");
+    app(&h).ctl.flush_settings();
+    assert!(!app(&h).ctl.saved_settings_for_test().contains(&key), "nothing kept");
+    // An account folder inside the game's folder: the game's folder is used and kept.
+    let chosen = temp_client(&root.join("mine"));
+    h.state_mut().as_mut().unwrap().ctl.pick_game_folder_for_test(chosen.users.join("123456789"));
+    press_button(&mut h, "Choose game folder…");
+    wait_idle(&mut h);
+    assert!(shown(&h, &chosen.dir.display().to_string()), "the folder in use");
+    assert!(h.query_by_label_contains("is not the game's folder").is_none(), "the refusal is gone");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(chosen.users.clone()));
+    app(&h).ctl.flush_settings();
+    let text = app(&h).ctl.saved_settings_for_test();
+    assert!(text.contains(&format!("{key}={}\n", chosen.dir.display())), "{text}");
+    // Use Auto.
+    press_button(&mut h, "Use Auto");
+    wait_idle(&mut h);
+    assert!(shown(&h, &format!("Auto: {}", found.dir.display())));
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(found.users.clone()));
+    app(&h).ctl.flush_settings();
+    assert!(!app(&h).ctl.saved_settings_for_test().contains(&key), "the key is out");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A chosen folder that is gone at start: no PC folder is used (never Auto's instead),
+/// and Settings says why.
+#[test]
+fn a_chosen_game_folder_gone_is_said_and_not_replaced() {
+    let root = game_root("game-gone");
+    let found = temp_client(&root.join("found"));
+    let gone = root.join("gone").join("Jagex").join("Old School Runescape");
+    let sync = root.join("sync");
+    std::fs::create_dir_all(&sync).unwrap();
+    std::fs::write(sync.join(osrs_sync::settings::FILE), format!("{}={}\n", crate::game_folder::key(), gone.display())).unwrap();
+    let cache = root.join("cache");
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), crate::icons::offline);
+    let mut h = with_app_made(Harness::builder().with_size(vec2(1000.0, 900.0)), make);
+    let f = found.clone();
+    h.state_mut().as_mut().unwrap().ctl.find_clients_for_test(Arc::new(move || vec![f.clone()]));
+    show(&mut h, Screen::Settings);
+    bring_into_view(&mut h, "Choose game folder…");
+    assert!(shown(&h, &gone.display().to_string()), "the chosen folder");
+    assert!(h.query_by_label_contains("is not the game's folder").is_some(), "and why it isn't used");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), None, "not Auto's instead");
+    let _ = std::fs::remove_dir_all(&root);
 }

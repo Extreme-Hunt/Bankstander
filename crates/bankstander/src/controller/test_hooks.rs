@@ -105,6 +105,22 @@ impl Controller {
         self.run(ws, Action::Open(target, layout));
     }
 
+    /// Auto's search finds what `find` says; it looks again at once.
+    pub(crate) fn find_clients_for_test(&mut self, find: crate::game_folder::Find) {
+        self.find_clients = find;
+        self.game.look(&self.find_clients);
+    }
+
+    /// The next game folder pick answers `dir` instead of opening the dialog.
+    pub(crate) fn pick_game_folder_for_test(&mut self, dir: PathBuf) {
+        self.picked_game_for_test = Some(dir);
+    }
+
+    /// The PC `users/` folder the layout uses (with or without a sync folder).
+    pub(crate) fn layout_pc_users_for_test(&self) -> Option<PathBuf> {
+        self.game_layout().pc_users
+    }
+
     /// The next folder pick answers `dir` instead of opening the dialog.
     pub(crate) fn pick_sync_dir_for_test(&mut self, dir: PathBuf) {
         self.picked_for_test = Some(dir);

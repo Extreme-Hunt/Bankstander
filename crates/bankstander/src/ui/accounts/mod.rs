@@ -55,7 +55,7 @@ const FORCE_WARNING: &str = "This stops the game on every profile (Personal and 
 const DELETE_TICK: &str = "I understand this can't be undone";
 
 /// Accounts on the desktop when the PC client's users folder isn't there.
-const NO_PC_CLIENT: &str = "No PC client found on this computer. To edit a folder of game files, use Open folder… in Settings.";
+const NO_PC_CLIENT: &str = "No PC client found on this computer. Choose its folder under Game folder in Settings, or use Open folder… there to edit a folder of game files.";
 
 /// At the top of Accounts when `su` is missing, refused or fails (Android).
 const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";

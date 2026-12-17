@@ -147,9 +147,10 @@ impl Layout {
         }
     }
 
-    pub fn windows_default(sync_dir: PathBuf) -> Layout {
-        let pc_users = std::env::var_os("LOCALAPPDATA")
-            .map(|l| PathBuf::from(l).join("Jagex").join("Old School Runescape").join("users"));
+    /// The desktop's layout: the sync folder `sync_dir` and the PC client's `users/` folder
+    /// (`None` when no game folder is known; see `pc_client`). The phone's folders are
+    /// there too, for the copies and backups of phone accounts.
+    pub fn desktop(sync_dir: PathBuf, pc_users: Option<PathBuf>) -> Layout {
         Layout {
             sync_dir,
             u0_users: PathBuf::from(U0_USERS),
@@ -227,7 +228,7 @@ fn norm_dir(p: &Path) -> String {
 
 /// Whether two paths name the same folder, however they were spelled: canonical
 /// paths when both exist, otherwise the normalised spelling.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
         if x == y {
             return true;
@@ -341,12 +342,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_pc_users_follows_localappdata() {
-        let l = Layout::windows_default(PathBuf::from("/s"));
-        match std::env::var_os("LOCALAPPDATA") {
-            Some(_) => assert!(norm(l.pc_users.as_ref().unwrap()).ends_with("/Jagex/Old School Runescape/users")),
-            None => assert!(l.pc_users.is_none()),
-        }
+    fn desktop_layout_takes_the_game_folder_given() {
+        let l = Layout::desktop(PathBuf::from("/s"), Some(PathBuf::from("/g/users")));
+        assert_eq!(l.users_root(Place::Pc), Some(Path::new("/g/users")));
         assert_eq!(norm(&l.u0_users), norm(&Layout::android_default().u0_users));
+        assert!(Layout::desktop(PathBuf::from("/s"), None).pc_users.is_none());
     }
 }
