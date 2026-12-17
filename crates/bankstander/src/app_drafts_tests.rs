@@ -537,8 +537,8 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
 }
 
 /// A draft of the main account's game files from an earlier day, as an older version
-/// named it, written to the app's drafts folder as `name` (its own file name unless given).
-fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
+/// named it, written to the app's drafts folder under its own file name.
+fn put_game_draft(h: &AppHarness) -> Draft {
     let l = Layout::android_default();
     let source = SaveTarget::Game(AccountId::fixture(Place::U0));
     let d = Draft {
@@ -548,7 +548,7 @@ fn put_game_draft(h: &AppHarness, name: Option<&str>) -> Draft {
         layout: l,
         files: vec![crate::drafts::DraftFile { kind: FileKind::EntrySwaps, bytes: crate::test_support::SWAPS.to_vec(), base: Some(crate::drafts::hash(crate::test_support::SWAPS)), opened: None }],
     };
-    let file = name.map_or_else(|| file_of(h, &source), |n| file_of(h, &source).with_file_name(n));
+    let file = file_of(h, &source);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, d.to_bytes().unwrap()).unwrap();
     d
@@ -568,7 +568,7 @@ fn restart(h: &mut AppHarness) {
 fn cancel_keeps_the_draft_when_another_source_is_edited() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("draft-two-sources", fs, l);
-    let a = put_game_draft(&h, None);
+    let a = put_game_draft(&h);
     let a_file = file_of(&h, &a.source);
     restart(&mut h);
     assert!(h.query_by_label_contains("Test Main · Personal from").is_some(), "A is asked about");
@@ -594,52 +594,16 @@ fn cancel_keeps_the_draft_when_another_source_is_edited() {
     assert!(hides_unsaved(&app(&h).ws.as_ref().unwrap().session));
 }
 
-/// The old `draft.bin` is offered like any other draft, and removed once answered.
-#[test]
-fn legacy_draft_bin_is_offered_and_then_removed() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("draft-legacy", fs, l);
-    let d = put_game_draft(&h, Some("draft.bin"));
-    let legacy = file_of(&h, &d.source).with_file_name("draft.bin");
-    restart(&mut h);
-    assert!(h.query_by_label_contains("Test Main · Personal from").is_some(), "offered");
-    press_label(&mut h, "Discard draft");
-    wait_idle(&mut h);
-    assert!(!legacy.exists(), "removed once answered");
-}
-
 /// A draft that would replace other unsaved edits can only be discarded or kept.
 #[test]
 fn a_restore_never_replaces_other_unsaved_edits() {
     let (mut h, _fs, _l) = dirty_main_copy("draft-busy");
-    put_game_draft(&h, None);
+    put_game_draft(&h);
     h.state_mut().as_mut().unwrap().begin(None);
     wait_idle(&mut h);
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_BUSY).is_some());
     assert!(h.query_by_label("Restore").is_none());
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the open edits stay");
-}
-
-/// The old file of a source that has a newer draft of its own can't be restored over
-/// it; Cancel keeps both.
-#[test]
-fn an_older_legacy_draft_is_not_restorable_beside_a_newer_one() {
-    let (fs, l) = accounts_fs();
-    let mut h = phone_on("draft-legacy-newer", fs, l);
-    let d = put_game_draft(&h, None);
-    // The old file is the older draft, so it is asked about first.
-    let legacy_file = file_of(&h, &d.source).with_file_name("draft.bin");
-    let mut old = put_game_draft(&h, Some("draft.bin"));
-    old.at -= chrono::Duration::days(1);
-    std::fs::write(&legacy_file, old.to_bytes().unwrap()).unwrap();
-    let named = std::fs::read(file_of(&h, &d.source)).unwrap();
-    restart(&mut h);
-    assert!(h.query_by_label(crate::ui::accounts::DRAFT_OLDER).is_some());
-    assert!(h.query_by_label("Restore").is_none());
-    press_label(&mut h, "Cancel");
-    wait_idle(&mut h);
-    assert_eq!(std::fs::read(file_of(&h, &d.source)).unwrap(), named, "the newer draft is untouched");
-    assert!(legacy_file.exists(), "both are kept");
 }
 
 /// A restored draft is what the start opens: the last account is not opened over it.
@@ -662,7 +626,7 @@ fn restored_draft_wins_over_last_account() {
 fn draft_question_names_the_account() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("draft-names-account", fs, l);
-    put_game_draft(&h, None);
+    put_game_draft(&h);
     restart(&mut h);
     assert!(h.query_by_label("Restore unsaved edits to Test Main · Personal from 2026-12-09 18:52?").is_some(), "named by its account");
     assert!(h.query_by_label_contains("game folder").is_none());

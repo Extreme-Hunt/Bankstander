@@ -359,7 +359,7 @@ impl App {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
         let fonts = crate::fonts::load(&fonts_dir);
-        let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
+        let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)));
         let paths = settings::LocalPaths::of(&cache_dir);
         let ctl = Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir.clone(), paths, drafts.clone());
         let display = DisplaySettings::from_doc(ctl.settings());

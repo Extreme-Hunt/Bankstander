@@ -259,7 +259,7 @@ impl AccountsScreen {
         // An old copy's edits go into its account's game.
         let target = &ask.ws.session.source;
         let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != *target);
-        let moved = ask.stored.legacy || d.source != *target;
+        let moved = d.source != *target;
         let (title, actions): (String, &[&str]) = match &ask.found {
             Found::Ready { .. } if busy || (moved && ctl.has_named_draft(target)) => {
                 lines.push(if busy { DRAFT_BUSY } else { DRAFT_OLDER }.into());
