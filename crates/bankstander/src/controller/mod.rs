@@ -673,10 +673,19 @@ impl Controller {
         match self.draft_queue.pop_front() {
             Some(stored) => {
                 let stored = Box::new(stored);
+                // I2: the phone reads its settings file with root, so not at start: it is
+                // read here first, or a file in a version answered "Continue" would be
+                // called read only and its edits skipped.
+                let target = self.settings_target();
+                let settings_dir = match &target {
+                    crate::settings::Target::Sync { dir, .. } if !self.prefs.read_before(&target) => Some(dir.clone()),
+                    _ => None,
+                };
                 self.start("Checking the unsaved edits…", move |fs| {
+                    let settings = settings_dir.and_then(|dir| osrs_sync::settings::read_in(fs, &dir).map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
                     let d = &stored.draft;
                     let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.restore_target()), layout: d.layout.clone() });
-                    Job::DraftChecked { stored, ws }
+                    Job::DraftChecked { stored, ws, settings }
                 });
             }
             None => self.after_draft(ws),

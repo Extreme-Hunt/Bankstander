@@ -439,6 +439,10 @@ struct State {
     failing: bool,
     /// What [`Keeper::take_failure`] says next.
     told: Option<Option<String>>,
+    /// Drafted files a restore left out as read only (their version's "Continue" not
+    /// known now), per source: written into every draft of that source, and left drafted
+    /// when its other edits are saved, discarded or edited back (I2: never deleted).
+    held: Vec<Draft>,
 }
 
 /// Keeps the drafts, one per source: written by [`Keeper::flush`], removed after a save or
@@ -589,13 +593,18 @@ impl Keeper {
             st.last = Some(rev);
             return false;
         }
-        let draft = Draft {
+        let mut draft = Draft {
             shown: snap.shown.clone(),
             at: chrono::Local::now().naive_local(),
             source: s.source.clone(),
             layout: snap.ws.layout.clone(),
             files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash), opened: s.original(kind).map(<[u8]>::to_vec) }).collect(),
         };
+        // The held files of this source go along, unless this run edits that file itself.
+        if let Some(held) = self.state().held.iter().find(|d| d.source == draft.source) {
+            let more: Vec<DraftFile> = held.files.iter().filter(|h| draft.files.iter().all(|f| f.kind != h.kind)).cloned().collect();
+            draft.files.extend(more);
+        }
         let bytes = match draft.to_bytes() {
             Ok(b) => b,
             Err(e) => {
@@ -637,12 +646,32 @@ impl Keeper {
         self.state().told.take()
     }
 
-    /// Removes `source`'s draft file if this run wrote it.
+    /// Removes `source`'s draft file if this run wrote it; with files held for it, the
+    /// file keeps only those (a failed write leaves it as it was: never deleted).
     fn remove_own(&self, st: &mut State, source: &SaveTarget) {
         if let Some(i) = st.written.iter().position(|s| s == source) {
             st.written.remove(i);
-            Self::delete_file(&self.path(source));
+            match st.held.iter().find(|d| d.source == *source) {
+                Some(held) => {
+                    if let Err(e) = held.to_bytes().map_err(io::Error::other).and_then(|b| write_atomic(&self.path(source), &b)) {
+                        log::warn!("draft not rewritten with only its read-only files: {e}");
+                    }
+                }
+                None => Self::delete_file(&self.path(source)),
+            }
         }
+    }
+
+    /// A restore into `source` left out `draft`'s files `kinds` as read only: they stay
+    /// drafted (see `State::held`).
+    pub(crate) fn hold(&self, draft: &Draft, source: &SaveTarget, kinds: &[FileKind]) {
+        let files: Vec<DraftFile> = draft.files.iter().filter(|f| kinds.contains(&f.kind)).cloned().collect();
+        if files.is_empty() {
+            return;
+        }
+        let mut st = self.state();
+        st.held.retain(|d| d.source != *source);
+        st.held.push(Draft { source: source.clone(), files, ..draft.clone() });
     }
 
     fn delete_file(path: &Path) {

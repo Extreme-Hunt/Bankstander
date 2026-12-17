@@ -702,7 +702,7 @@ impl Prefs {
     }
 
     /// Whether `target`'s settings file was read before.
-    fn read_before(&self, target: &Target) -> bool {
+    pub(crate) fn read_before(&self, target: &Target) -> bool {
         self.read_from.as_deref() == Some(target.dir())
     }
 

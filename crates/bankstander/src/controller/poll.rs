@@ -129,7 +129,10 @@ impl Controller {
                 false
             }
             Job::CopyChecked { dialog, found } => self.on_copy_checked(ws, dialog, found),
-            Job::DraftChecked { stored, ws: mut read } => {
+            Job::DraftChecked { stored, ws: mut read, settings } => {
+                if let Some(doc) = settings {
+                    self.settings_read(ws, out, doc);
+                }
                 read.session.set_versions(self.accepted.versions());
                 let found = drafts::check(&stored.draft, &read.session);
                 self.prompts.draft = Some(DraftAsk { stored, ws: read, found });

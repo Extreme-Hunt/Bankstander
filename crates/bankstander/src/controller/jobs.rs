@@ -211,7 +211,9 @@ pub(crate) enum Job {
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
     /// The draft found at start-up, and its source read afresh.
-    DraftChecked { stored: Box<Stored>, ws: Box<Workspace> },
+    /// `settings`: the sync folder's settings file, read first when it wasn't read yet (the
+    /// phone at start), so the draft check knows the "Continue" answers.
+    DraftChecked { stored: Box<Stored>, ws: Box<Workspace>, settings: Option<osrs_sync::settings::Doc> },
     /// The Copy dialog's choice, whether the game is closed (`check_closed`), and, unless
     /// it runs, the change check of `CopyChecked` made in the same job.
     CopyClosed { dialog: CopyDialog, closed: Result<(), Refused>, found: Option<Result<Checked, Refused>> },

@@ -616,11 +616,12 @@ impl Controller {
     /// Cancel goes on to the next draft; Cancel keeps this draft and the rest.
     pub(crate) fn draft_answered(&mut self, ws: &mut Option<Workspace>, answer: DraftAnswer, out: &mut Outcome) {
         let Some(mut ask) = self.prompts.draft.take() else { return };
-        let Found::Ready { apply, merged, .. } = &ask.found else {
+        let Found::Ready { apply, merged, skip, .. } = &ask.found else {
             assert!(!matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs), "Restore is offered only when ready");
             return self.draft_dropped(ws, ask, answer);
         };
         let clashing: Vec<FileKind> = merged.iter().filter(|(_, c)| !c.is_empty()).map(|(k, _)| *k).collect();
+        let read_only: Vec<FileKind> = skip.iter().filter(|(_, s)| matches!(s, drafts::Skip::ReadOnly(_))).map(|(k, _)| *k).collect();
         let apply: Vec<FileKind> = match answer {
             DraftAnswer::UseTheirs => apply.iter().copied().filter(|k| !clashing.contains(k)).collect(),
             _ => apply.clone(),
@@ -638,6 +639,7 @@ impl Controller {
                     log::warn!("draft: {} could not be read back, so it was left as it is", k.file_name());
                 }
                 self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
+                self.drafts.hold(&ask.stored.draft, &new.session.source, &read_only);
                 match self.replace(ws, new, out) {
                     Some(note) => self.error = Some(note.shown),
                     // Open now as an Open makes it: the next start opens it.

@@ -673,3 +673,86 @@ fn old_copy_draft_of_a_gone_account_offers_only_discard() {
     wait_idle(&mut h);
     assert!(!file_of(&h, &d.source).exists());
 }
+
+/// Test Main's entryswaps.dat in version 2: the phone's accounts, Test Main opened,
+/// "Continue" answered for that version, and both files edited (a swap and a hidden
+/// item), unsaved.
+fn dirty_main_v2(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
+    let (fs, l) = accounts_fs();
+    fs.put(&game_file(&l, FileKind::EntrySwaps), b"2\nAltar,Pray-at\nBanker,Bank,Talk-to\n");
+    let mut h = phone_on(tag, fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    assert_eq!(s.read_only(FileKind::EntrySwaps), None, "accepted");
+    crate::test_support::edit_swaps(s, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz drafted,Drop")));
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
+    h.run_steps(2);
+    (h, fs, l)
+}
+
+/// The sync folder's settings file says "Continue" to entryswaps.dat version 2.
+fn accepts_v2(fs: &MemFs, l: &Layout) {
+    fs.put(&l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/"), b"edit_version.entryswaps=2\n");
+}
+
+/// I2 (EC-1): the phone reads its settings file only with root, so at start it doesn't
+/// know the "Continue" answers yet. A draft of a file in an accepted version is still
+/// restored: the draft check reads the settings first, and never calls the file read only.
+#[test]
+fn a_draft_of_an_accepted_version_is_restored_on_the_phone() {
+    let (mut h, _fs, _l, d) = restart_with("draft-accepted-v2", dirty_main_v2, |_| {}, accepts_v2, None, |_| {});
+    assert_eq!(d.files.len(), 2, "both files drafted");
+    assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
+    assert!(h.query_by_label_contains("read only").is_none(), "the answer is known before the check");
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    let s = &app(&h).ws.as_ref().expect("opened").session;
+    assert_eq!(s.dirty(), vec![FileKind::EntrySwaps, FileKind::Preferences2], "both restored");
+    assert!(has_swap(s, "Zz drafted"));
+}
+
+/// The drafted swaps of `h`'s draft file, if it holds entryswaps.dat.
+fn drafted_swaps(h: &AppHarness) -> Option<Vec<u8>> {
+    draft(h)?.files.into_iter().find(|f| f.kind == FileKind::EntrySwaps).map(|f| f.bytes)
+}
+
+/// I2: a drafted file skipped as read only (its version's "Continue" is not known now:
+/// the settings file was lost, say) is never deleted. Restoring the other files, then
+/// drafting, saving or discarding them, keeps its edits drafted for a later start.
+#[test]
+fn a_draft_skipped_as_read_only_is_never_deleted() {
+    for end in ["flush", "save", "discard"] {
+        let (mut h, _fs, _l, d) = restart_with(&format!("draft-read-only-{end}"), dirty_main_v2, |_| {}, |_, _| {}, None, |_| {});
+        let kept = d.files.iter().find(|f| f.kind == FileKind::EntrySwaps).unwrap().bytes.clone();
+        assert!(h.query_by_label("entryswaps.dat is not restored: it is read only (version 2).").is_some(), "{end}: named");
+        press_label(&mut h, "Restore");
+        wait_idle(&mut h);
+        assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "{end}: the other file restored");
+        // The opened file's version is asked about again: "Not now" keeps it read only.
+        press_button(&mut h, "Not now");
+        h.run_steps(2);
+        match end {
+            "flush" => {
+                let a = h.state_mut().as_mut().unwrap();
+                crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Newer edit".into()));
+                h.run_steps(1);
+                close(&mut h);
+                let files: Vec<FileKind> = draft(&h).unwrap().files.iter().map(|f| f.kind).collect();
+                assert!(files.contains(&FileKind::Preferences2), "{end}: this run's edits drafted too: {files:?}");
+            }
+            "save" => {
+                press_button(&mut h, "Save");
+                wait_idle(&mut h);
+                assert!(app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "saved");
+            }
+            _ => {
+                discard_changes(&mut h);
+                wait_idle(&mut h);
+            }
+        }
+        close(&mut h);
+        assert_eq!(drafted_swaps(&h).as_ref(), Some(&kept), "{end}: the read-only file's edits stay drafted");
+    }
+}
