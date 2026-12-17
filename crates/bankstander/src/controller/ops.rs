@@ -229,9 +229,14 @@ impl Controller {
     /// "Back up now": every game file of `a` backed up as it is, as one set, in a job (see
     /// `osrs_sync::back_up_now`: read straight from the game, refused while it runs; a new
     /// set even when nothing changed). A toast says how it went. `relist`: started from
-    /// the Backups list, which is listed afresh in the same job and opens again.
+    /// the open Backups list, which stays open (its button off while it runs), is listed
+    /// afresh in the same job and says how it went itself (no toast).
     pub(crate) fn back_up_now(&mut self, a: AccountId, relist: bool) {
         let Some(l) = self.known_layout() else { return };
+        if let Some(d) = self.prompts.backups.as_mut().filter(|_| relist) {
+            d.running = true;
+            d.note = None;
+        }
         let title = format!("Back up {}", self.accounts.label(&a));
         let folder = relist.then(|| self.backups_folder(&l, &a));
         let clock = self.clock.clone();

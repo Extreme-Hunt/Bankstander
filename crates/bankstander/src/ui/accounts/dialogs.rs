@@ -82,7 +82,16 @@ impl AccountsScreen {
             |ui| {
                 // Only an account with its game folder here has files to back up.
                 if !read_only {
-                    back_up = named_button_if(ui, idle, "Back up now", &format!("Back up {label} now"));
+                    ui.horizontal(|ui| {
+                        back_up = named_button_if(ui, idle && !d.running, "Back up now", &format!("Back up {label} now"));
+                        if d.running && !idle {
+                            ui.add(egui::Spinner::new());
+                            ui.label(RichText::new("Backing up…").color(theme::MUTED));
+                        }
+                    });
+                    if let Some((note, failed)) = &d.note {
+                        ui.label(RichText::new(note).color(if *failed { FAIL } else { theme::TEXT }));
+                    }
                     ui.add_space(theme::SPACE_XS);
                 }
                 widgets::muted(ui, &d.folder);
@@ -118,10 +127,9 @@ impl AccountsScreen {
         if let Some(i) = chosen {
             ctl.backup_chosen(ws, i);
         } else if back_up {
-            // The list closes while it runs, and comes back with the new set.
-            if let Some(d) = ctl.prompts.backups.take() {
-                ctl.back_up_now(d.account, true);
-            }
+            // The list stays open: it shows the new set and says how it went.
+            let a = d.account.clone();
+            ctl.back_up_now(a, true);
         } else if closed {
             ctl.prompts.backups = None;
         }

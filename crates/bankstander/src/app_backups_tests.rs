@@ -84,8 +84,10 @@ fn back_up_now_in_the_more_menu_always_makes_a_snapshot() {
     assert!(h.query_by_label("Backed up (2 files)").is_some(), "the toast");
 }
 
-/// The Backups list has "Back up now" at its top: it backs up, and the list comes back
-/// with the new set at the top; its toast shows when the list closes.
+/// The Backups list has "Back up now" at its top. The list stays open: while the job runs
+/// the button is off with "Backing up…" beside it; then the list shows the new set at its
+/// top and says "Backed up (3 files)" under the button, with no toast. An error is said
+/// there too.
 #[test]
 fn back_up_now_at_the_top_of_the_backups_list() {
     let (fs, l) = accounts_fs();
@@ -98,14 +100,37 @@ fn back_up_now_at_the_top_of_the_backups_list() {
     assert!(!h.get_by_role_and_label(Role::Button, &back_up_in_list()).accesskit_node().is_disabled());
     press_label(&mut h, &back_up_in_list());
     wait_idle(&mut h);
-    h.run_steps(2);
     assert_eq!(sets(&fs, &l).len(), 2);
-    assert_eq!(restore_rows(&h).len(), 2, "the list again, with the new set");
-    // Toasts wait under a dialog: the toast shows once the list is closed.
-    assert!(h.query_by_label("Backed up (3 files)").is_none(), "hidden under the list");
+    assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some(), "the list stayed open");
+    assert_eq!(restore_rows(&h).len(), 2, "refreshed in place, the new set at the top");
+    assert!(h.query_by_label("Backed up (3 files)").is_some(), "said under the button");
     press_last(&mut h, "Cancel");
     h.run_steps(2);
-    assert!(h.query_by_label("Backed up (3 files)").is_some(), "the toast");
+    assert!(h.query_by_label("Backed up (3 files)").is_none(), "no toast as well");
+    // Refused while the game runs: said in the list, in the danger colour's line.
+    open_backups(&mut h);
+    fs.set_running(true);
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Not backed up: the game is running").is_some(), "said in the list");
+    assert_eq!(sets(&fs, &l).len(), 2);
+}
+
+/// While the list's Back up now runs, the button is off and "Backing up…" shows beside it
+/// (held by a gate on the job).
+#[test]
+fn back_up_now_in_the_list_shows_it_is_running() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), b"1\nx\n");
+    let mut h = phone_on("bk-now-list-running", fs.clone(), l.clone());
+    open_backups(&mut h);
+    let held = h.state_mut().as_mut().unwrap().ctl.hold_list_backup_for_test(main_id());
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("Backing up…").count(), 2, "beside the button, as in the job strip");
+    assert!(h.get_by_role_and_label(Role::Button, &back_up_in_list()).accesskit_node().is_disabled());
+    drop(held);
+    wait_idle(&mut h);
 }
 
 /// While the game runs Back up now writes nothing, and says why as other actions do.
@@ -283,6 +308,14 @@ fn snapshots_screenshots() {
             eprintln!("wrote {}", path.display());
         };
         shot(&mut h, "backups-list");
+        let held = h.state_mut().as_mut().unwrap().ctl.hold_list_backup_for_test(main_id());
+        shot(&mut h, "backups-list-running");
+        drop(held);
+        wait_idle(&mut h);
+        app(&h).ctl.next_second_for_test();
+        press_label(&mut h, &back_up_in_list());
+        wait_idle(&mut h);
+        shot(&mut h, "backups-list-backed-up");
         let first = restore_rows(&h).remove(0);
         press_label(&mut h, &first);
         h.run_steps(3);

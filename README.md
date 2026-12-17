@@ -172,7 +172,9 @@ A card's menu (the three dots):
   first" or "Discard" before copying over them.
 - **Back up now**: backs up the account's game files as they are, straight from the game,
   even when nothing changed since the last backup; a toast says "Backed up (N files)". It
-  refuses while the game runs. It is also at the top of the Backups list.
+  refuses while the game runs. It is also at the top of the Backups list, which stays
+  open: "Backing up…" beside the button while it runs, then the new set at the top and
+  the outcome under the button (no toast).
 - **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
   Save, Copy settings or Restore writes to the game, every game file the account has
   (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`; one it lacks is left out) is

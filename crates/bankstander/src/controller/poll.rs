@@ -54,6 +54,10 @@ impl Controller {
             None => return self.poll_quiet(ws, out),
         };
         self.jobs.job = None;
+        // Whatever ended, the Backups list's own "Back up now" no longer runs.
+        if let Some(d) = self.prompts.backups.as_mut() {
+            d.running = false;
+        }
         // A job that read the status it changed: taken in, and no account read after it.
         let (job, patch) = match job {
             Job::WithStatus(job, patch) => (*job, Some(patch)),
@@ -81,14 +85,23 @@ impl Controller {
             }
             Job::BackedUp { run, account, listed } => {
                 let toast = self.backup_toast(&run);
-                self.finish_run_toasted(out, run, toast);
-                match listed {
-                    Some((folder, Ok(sets))) => self.prompts.backups = Some(BackupsDialog::new(account, folder, sets)),
-                    Some((_, Err(why))) => {
-                        let title = format!("Backups of {}", self.accounts.label(&account));
-                        self.finish_run(failed_run(&title, why));
+                let open = self.prompts.backups.as_mut().filter(|d| d.account == account);
+                match (listed, open) {
+                    // From the open list: it says how it went, and shows the sets afresh.
+                    (Some((folder, sets)), Some(d)) => {
+                        let failed = toast.kind != ToastKind::Ok;
+                        let note = match sets {
+                            Ok(sets) => {
+                                *d = BackupsDialog::new(account, folder, sets);
+                                (toast.text, failed)
+                            }
+                            Err(why) => (why, true),
+                        };
+                        d.note = Some(note);
+                        self.results.push(run, false);
                     }
-                    None => {}
+                    // From ⋯, or the list was closed meanwhile: a toast.
+                    _ => self.finish_run_toasted(out, run, toast),
                 }
                 true
             }

@@ -163,6 +163,10 @@ pub(crate) struct BackupsDialog {
     pub(crate) sets: Vec<BackupSet>,
     /// `sets`, worded; the same order.
     pub(crate) rows: Vec<BackupRow>,
+    /// Its "Back up now" is running (the list stays open meanwhile).
+    pub(crate) running: bool,
+    /// How its last "Back up now" went, under the button, and whether it failed.
+    pub(crate) note: Option<(String, bool)>,
 }
 
 impl BackupsDialog {
@@ -171,7 +175,7 @@ impl BackupsDialog {
             .iter()
             .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
             .collect();
-        Self { account, folder, sets, rows }
+        Self { account, folder, sets, rows, running: false, note: None }
     }
 }
 

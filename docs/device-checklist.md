@@ -89,8 +89,8 @@ it doesn't, write what you saw under the item.
 9b. **Back up now and a partial restore.** On an account's card, ⋯ › Back up now; then
     open its Backups list, press Back up now at the top, tap the newest time, untick
     `entryswaps.dat` and Restore. Try Back up now once with the game running.
-    *Expected:* "Backed up (N files)" each time (N = the files the account has), the list
-    back with a new set at the top; the restore puts back only the ticked files (Results
+    *Expected:* "Backed up (N files)" each time (N = the files the account has): a toast
+    from ⋯; in the list, which stays open, under the button, with the new set at the top; the restore puts back only the ticked files (Results
     lists them) after a set of all the game files; with the game running, "Not backed up:
     the game is running" and no new set.
     - [ ] Back up now (⋯ and list)

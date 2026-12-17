@@ -50,6 +50,17 @@ impl Controller {
         self.clock.advance(2);
     }
 
+    /// The open Backups list's "Back up now" of `a`, as pressed, but its job held until
+    /// the returned handle is dropped (it then ends without a result).
+    pub(crate) fn hold_list_backup_for_test(&mut self, a: AccountId) -> Box<dyn std::any::Any> {
+        if let Some(d) = self.prompts.backups.as_mut().filter(|d| d.account == a) {
+            d.running = true;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        self.set_job("Backing up…", rx);
+        Box::new(tx)
+    }
+
     /// Starts a job that runs until the returned handle is dropped.
     pub(crate) fn start_held_job_for_test(&mut self) -> Box<dyn std::any::Any> {
         let (tx, rx) = std::sync::mpsc::channel();
