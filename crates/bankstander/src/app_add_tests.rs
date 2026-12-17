@@ -10,7 +10,7 @@ use eframe::egui::accesskit::Role;
 /// The Ground screen at `size` with the small item list and its add dialog open.
 fn open_ground_add(tag: &str, size: egui::Vec2) -> AppHarness {
     let mut h = harness(tag, size);
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     super::bank_tests::wait_sync_idle(&mut h);
     let tab = points(&h, h.get_by_label("Ground items").rect());
     click(&h, tab.center(), PointerButton::Primary);
@@ -166,7 +166,7 @@ fn add_dialog_clear_search_and_limit_note() {
     use crate::ui::picker::LIMIT_NOTE;
     let mut h = open_ground_add("add-limit-note", vec2(412.0, 915.0));
     let many: Vec<_> = (0..120).map(|i| osrs_items::Item { id: 10_000 + i, name: format!("Zed item {i}"), variant: false }).collect();
-    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(many);
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(many);
     assert!(h.query_all_by_role_and_label(Role::Button, "Clear search").next().is_some());
     type_text(&mut h, "zed");
     assert!(h.query_by_label(LIMIT_NOTE).is_some(), "more than {} matches: the note shows", crate::ui::picker::LIMIT);
@@ -182,7 +182,7 @@ fn limit_note_only_when_cut() {
     let mut h = open_ground_add("add-limit-cut", vec2(412.0, 915.0));
     for (n, note) in [(LIMIT - 1, false), (LIMIT, false), (LIMIT + 1, true)] {
         let items: Vec<_> = (0..n as i32).map(|i| osrs_items::Item { id: 10_000 + i, name: format!("Zed item {i}"), variant: false }).collect();
-        h.state_mut().as_mut().unwrap().db = ItemDb::from_items(items);
+        h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(items);
         dialog_type(&mut h, ADD_TITLE, "zed");
         assert_eq!(h.query_by_label(LIMIT_NOTE).is_some(), note, "{n} matches");
         assert_eq!(h.query_all_by_label_contains("Zed item ").count(), n.min(LIMIT), "{n} matches: rows listed");
@@ -199,7 +199,7 @@ fn add_dialog_rows_draw_shared_icons() {
     let tex = {
         let a = h.state_mut().as_mut().unwrap();
         a.icons.insert_for_test(&ctx, 257);
-        a.icons.texture(&ctx, &a.db, 257).expect("loaded").id()
+        a.icons.texture(&ctx, &a.items.db, 257).expect("loaded").id()
     };
     type_text(&mut h, "ran");
     let row = points(&h, h.get_by_label("Ranarr weed").rect());

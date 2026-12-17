@@ -107,7 +107,7 @@ fn visible_text_has_no_old_words() {
     plain_screens(&mut h, "phone", &mut out);
     // New swap, with its menu tabs.
     show(&mut h, Screen::Swaps);
-    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
     super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
     old_words(&h, "new swap", &mut out);
     // A card's ⋯ menu, then Backups… and the Copy dialog.

@@ -469,7 +469,7 @@ fn failed_font_refresh_shows_error_in_results_and_keeps_fonts() {
     h.run_steps(3);
     assert_eq!(h.query_all_by_label(e).count(), 2, "error in Results, and in a toast");
     assert!(h.query_by_label("The current fonts are kept; Refresh fonts tries again.").is_some());
-    assert_eq!(app(&h).fonts.count(), 0);
+    assert_eq!(app(&h).display.fonts.count(), 0);
     assert_eq!(h.ctx.fonts(|f| f.definitions().clone()), before, "fonts not reinstalled");
 }
 
@@ -610,7 +610,7 @@ fn font_choice_switches_every_text_and_is_saved() {
     let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
-    assert_eq!(app(&h).display.font, theme::FontChoice::NotoSans);
+    assert_eq!(app(&h).display.settings.font, theme::FontChoice::NotoSans);
     for fam in ["title", "label", "game", "body", "small", "overlay"] {
         assert_eq!(lead(&h, fam), "noto_sans", "{fam}");
     }
@@ -629,7 +629,7 @@ fn font_hint_shows_when_runescape_is_soft() {
     let hint = "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.";
     for (ppp, shown) in [(1.25, true), (1.0, false), (2.0, false)] {
         let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(ppp), &format!("font-hint-{ppp}"));
-        h.state_mut().as_mut().unwrap().display.ui_scale = Some(100);
+        h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(100);
         to_settings(&mut h);
         let f = || Some(osrs_fonts::testutil::sample_ttf());
         let ctx = h.ctx.clone();
@@ -646,7 +646,7 @@ fn font_hint_shows_when_runescape_is_soft() {
     // Android has no 200 %.
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(1.25), "font-hint-phone");
-    h.state_mut().as_mut().unwrap().display.ui_scale = Some(100);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(100);
     to_settings(&mut h);
     let f = || Some(osrs_fonts::testutil::sample_ttf());
     let ctx = h.ctx.clone();
@@ -681,7 +681,7 @@ fn first_start_offers_to_build_fonts_once() {
     bank_tests::wait_sync_idle(&mut h);
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()));
-    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
     press_button(&mut h, "Build");
     h.run_steps(1);
     assert!(app(&h).saved_display().build_offered, "kept");
@@ -701,7 +701,7 @@ fn build_offer_while_busy_still_refreshes_the_fonts() {
         FETCHED.store(true, std::sync::atomic::Ordering::SeqCst);
         Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()))
     };
-    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
     a.offer_build();
     h.run_steps(2);
     let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
@@ -728,7 +728,7 @@ fn successful_font_refresh_installs_the_fonts() {
     h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(built));
     h.run_steps(3);
     assert!(h.query_by_label(&line).is_some(), "{line} in Results");
-    assert_eq!(app(&h).fonts.count(), 3);
+    assert_eq!(app(&h).display.fonts.count(), 3);
     // In use at once, no restart.
     assert_eq!(fams(&h)[&egui::FontFamily::Name("game".into())][0], "rs_plain12");
     assert_eq!(fams(&h)[&egui::FontFamily::Name("body".into())][0], "rs_plain12");
@@ -786,7 +786,7 @@ fn app_with_saved_fonts(ctx: &egui::Context, tag: &str, ttf: &[u8]) -> App {
 fn wait_fonts(ctx: &egui::Context, a: &mut App) {
     crate::test_support::wait_until("font rebuild still running", || {
         a.poll_fonts(ctx);
-        a.fonts_rx.is_none()
+        a.display.fonts_rx.is_none()
     });
 }
 
@@ -803,22 +803,22 @@ fn old_saved_fonts_rebuild_themselves_once() {
     use std::sync::atomic::Ordering::SeqCst;
     let ctx = egui::Context::default();
     let mut a = app_with_saved_fonts(&ctx, "fonts-old", &osrs_fonts::testutil::old_ttf());
-    assert_eq!(a.fonts.count(), 3, "the old fonts are used meanwhile");
-    a.fonts_fetch = || {
+    assert_eq!(a.display.fonts.count(), 3, "the old fonts are used meanwhile");
+    a.display.fonts_fetch = || {
         OLD_FONT_FETCHES.fetch_add(1, SeqCst);
         current_fonts()
     };
     a.rebuild_old_fonts(&ctx);
-    assert!(a.fonts_rx.is_some(), "the rebuild runs in the background");
+    assert!(a.display.fonts_rx.is_some(), "the rebuild runs in the background");
     a.rebuild_old_fonts(&ctx);
     wait_fonts(&ctx, &mut a);
     assert_eq!(OLD_FONT_FETCHES.load(SeqCst), 1, "built once");
-    assert!(a.fonts.plain12.as_deref().is_some_and(osrs_fonts::is_current), "the new fonts installed");
+    assert!(a.display.fonts.plain12.as_deref().is_some_and(osrs_fonts::is_current), "the new fonts installed");
     let saved = crate::fonts::load(&crate::fonts::fonts_dir(&a.cache_dir));
     assert!(saved.plain12.as_deref().is_some_and(osrs_fonts::is_current), "and saved");
     assert!(a.ctl.results().is_empty(), "quiet: nothing in Results");
     a.rebuild_old_fonts(&ctx);
-    assert!(a.fonts_rx.is_none(), "current now: not again");
+    assert!(a.display.fonts_rx.is_none(), "current now: not again");
     assert_eq!(OLD_FONT_FETCHES.load(SeqCst), 1);
 }
 
@@ -827,14 +827,14 @@ fn old_saved_fonts_rebuild_themselves_once() {
 fn current_or_missing_fonts_start_no_rebuild() {
     let ctx = egui::Context::default();
     let mut a = app_with_saved_fonts(&ctx, "fonts-current", &osrs_fonts::testutil::sample_ttf());
-    a.fonts_fetch = || unreachable!("no rebuild");
+    a.display.fonts_fetch = || unreachable!("no rebuild");
     a.rebuild_old_fonts(&ctx);
-    assert!(a.fonts_rx.is_none());
+    assert!(a.display.fonts_rx.is_none());
     let mut b = open(&ctx, "fonts-none");
-    assert_eq!(b.fonts.count(), 0);
-    b.fonts_fetch = || unreachable!("no rebuild");
+    assert_eq!(b.display.fonts.count(), 0);
+    b.display.fonts_fetch = || unreachable!("no rebuild");
     b.rebuild_old_fonts(&ctx);
-    assert!(b.fonts_rx.is_none(), "never built: Refresh fonts builds them");
+    assert!(b.display.fonts_rx.is_none(), "never built: Refresh fonts builds them");
 }
 
 /// A rebuild that fails (offline) keeps the old fonts and only logs it.
@@ -843,10 +843,10 @@ fn failed_font_rebuild_keeps_the_old_fonts_quietly() {
     let ctx = egui::Context::default();
     let old = osrs_fonts::testutil::old_ttf();
     let mut a = app_with_saved_fonts(&ctx, "fonts-offline", &old);
-    a.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: timed out".into()));
+    a.display.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: timed out".into()));
     a.rebuild_old_fonts(&ctx);
     wait_fonts(&ctx, &mut a);
-    assert_eq!(a.fonts.plain12.as_deref(), Some(&old[..]), "the old fonts stay in use");
+    assert_eq!(a.display.fonts.plain12.as_deref(), Some(&old[..]), "the old fonts stay in use");
     assert!(a.ctl.results().is_empty(), "nothing in Results");
 }
 
@@ -937,10 +937,10 @@ fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     to_settings(&mut h);
     h.run_steps(1);
     assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
-    h.state_mut().as_mut().unwrap().menus_source =
+    h.state_mut().as_mut().unwrap().menus.source =
         crate::menus::Source { caches_json: held_caches_2778, build: |_| Ok(sample_menus(2778)) };
     press_label(&mut h, "Refresh menus");
-    assert!(app(&h).menus_rx.is_some(), "the build runs in the background");
+    assert!(app(&h).menus.rx.is_some(), "the build runs in the background");
     h.run_steps(1);
     assert!(h.query_by_label("Building the game menus…").is_some(), "busy line");
     assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled(), "one run at a time");
@@ -949,7 +949,7 @@ fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     let line = "Built the game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
     assert!(h.query_by_label(line).is_some(), "{line} in Results");
     assert!(h.query_by_label(STATUS_2778).is_some(), "status");
-    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)));
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)));
     let dir = crate::menus::menus_dir(&app(&h).cache_dir);
     assert_eq!(osrs_menus::load_index(&dir), Some(sample_menus(2778)), "saved beside the fonts");
 }
@@ -959,8 +959,8 @@ fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
     let mut h = harness("menus-failed", vec2(1000.0, 1400.0));
     to_settings(&mut h);
     let a = h.state_mut().as_mut().unwrap();
-    a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
-    a.menus_source = crate::menus::Source {
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2777)));
+    a.menus.source = crate::menus::Source {
         caches_json: caches_2778,
         build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: timed out".into())),
     };
@@ -970,14 +970,14 @@ fn failed_menu_refresh_keeps_the_menus_and_shows_the_error() {
     let e = "Could not build the menus: download failed: archive.openrs2.org: timed out";
     assert!(h.query_by_label(e).is_some(), "error in Results");
     assert!(h.query_by_label("The current menus are kept; Refresh menus tries again.").is_some());
-    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "menus unchanged");
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2777)), "menus unchanged");
 }
 
 #[test]
 fn menus_job_that_panics_or_vanishes_is_reported() {
     let mut h = harness("menus-panic", vec2(1000.0, 1400.0));
     to_settings(&mut h);
-    h.state_mut().as_mut().unwrap().menus_source =
+    h.state_mut().as_mut().unwrap().menus.source =
         crate::menus::Source { caches_json: || panic!("boom in menus"), build: |_| unreachable!() };
     h.run_steps(1);
     press_label(&mut h, "Refresh menus");
@@ -985,10 +985,10 @@ fn menus_job_that_panics_or_vanishes_is_reported() {
     assert!(h.query_by_label("Stopped with an error: boom in menus").is_some(), "failure in Results");
     let (tx, rx) = std::sync::mpsc::channel::<crate::menus::MenusJob>();
     drop(tx);
-    h.state_mut().as_mut().unwrap().menus_rx = Some(rx);
+    h.state_mut().as_mut().unwrap().menus.rx = Some(rx);
     wait_menus(&mut h);
     assert!(h.query_by_label("Stopped without a result.").is_some(), "failure in Results");
-    assert!(app(&h).menus.is_none());
+    assert!(app(&h).menus.index.is_none());
 }
 
 #[test]
@@ -997,8 +997,8 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
-    a.menus_source = crate::menus::Source { caches_json: held_check_caches_2778, build: |_| unreachable!() };
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2778)));
+    a.menus.source = crate::menus::Source { caches_json: held_check_caches_2778, build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     h.run_steps(1);
     assert!(h.query_by_label("Checking for newer game menus…").is_some(), "busy line");
@@ -1020,8 +1020,8 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus = Some(std::sync::Arc::new(sample_menus(2778)));
-    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2778)));
+    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     wait_menus(&mut h);
     assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
@@ -1037,7 +1037,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus_source = crate::menus::Source { caches_json: || panic!("no check without menus"), build: |_| unreachable!() };
+    a.menus.source = crate::menus::Source { caches_json: || panic!("no check without menus"), build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     assert!(!app(&h).menus_busy(), "no job");
     h.run_steps(2);
@@ -1052,17 +1052,17 @@ fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus = Some(std::sync::Arc::new(sample_menus(2777)));
-    a.menus_source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2777)));
+    a.menus.source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
     a.refresh_menus(&ctx, false);
     wait_menus(&mut h);
     let offer = "Newer game menus are out (cache 2778). Updating downloads a few MB.";
     assert!(h.query_by_label(offer).is_some(), "offered");
-    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2777)), "nothing built unasked");
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2777)), "nothing built unasked");
     assert_eq!(app(&h).ctl.log_len_for_test(), 0, "nothing in Results");
     press_label(&mut h, "Update menus");
     wait_menus(&mut h);
-    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)), "built when asked");
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)), "built when asked");
     assert!(h.query_by_label(STATUS_2778).is_some());
     assert!(h.query_by_label(offer).is_none(), "no longer offered");
     assert!(h.query_by_label("Update menus").is_none());
@@ -1077,12 +1077,12 @@ fn saved_menus_are_read_in_the_background() {
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
     crate::menus::save_index(&crate::menus::menus_dir(&a.cache_dir), &sample_menus(2778)).unwrap();
-    assert!(a.menus.is_none(), "not read while the app is made");
-    a.menus_source = crate::menus::Source { caches_json: caches_2778, build: |_| unreachable!() };
+    assert!(a.menus.index.is_none(), "not read while the app is made");
+    a.menus.source = crate::menus::Source { caches_json: caches_2778, build: |_| unreachable!() };
     a.load_menus(&ctx);
     assert!(app(&h).menus_busy());
     wait_menus(&mut h);
-    assert_eq!(app(&h).menus.as_deref(), Some(&sample_menus(2778)));
+    assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)));
     assert!(h.query_by_label(STATUS_2778).is_some());
     let dir = crate::menus::menus_dir(&app(&h).cache_dir);
     assert!(dir.join("menus-checked.txt").is_file(), "and checked");
@@ -1128,7 +1128,7 @@ fn shot_harness(tag: &str, size: egui::Vec2, ppp: f32) -> AppHarness {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let items = PathBuf::from(local).join("bankstander").join("cache").join("items.json");
         if let Ok(db) = osrs_items::load_cache(&items) {
-            a.db = db;
+            a.items.db = db;
         }
     }
     h
@@ -1184,8 +1184,8 @@ fn with_rs_fonts(h: &mut AppHarness) {
     theme::install_fonts(&h.ctx, &rs, crate::ui::theme::FontChoice::RuneScape);
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
-    a.fonts = rs;
-    a.fonts_ppp = ppp;
+    a.display.fonts = rs;
+    a.display.fonts_ppp = ppp;
 }
 
 #[test]
@@ -1313,14 +1313,14 @@ fn manual_refresh_blocked_while_items_load() {
     let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, None, crate::icons::offline);
     // A load is running (nothing sent yet).
     let (hold, rx) = std::sync::mpsc::channel();
-    app.db_rx = Some(rx);
+    app.items.rx = Some(rx);
     assert!(app.items_busy());
     app.load_db(&ctx, true);
     // Still the first load's channel: no second download was started.
     hold.send(Err("first".into())).unwrap();
-    assert_eq!(app.db_rx.as_ref().unwrap().try_recv().unwrap().unwrap_err(), "first");
+    assert_eq!(app.items.rx.as_ref().unwrap().try_recv().unwrap().unwrap_err(), "first");
     // Once it is done, a load may start again.
-    app.db_rx = None;
+    app.items.rx = None;
     assert!(!app.items_busy());
 }
 

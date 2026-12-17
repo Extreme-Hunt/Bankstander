@@ -454,8 +454,8 @@ fn versions_screenshots() {
             let mut h = shot_at(&format!("versions-shot-{name}"), (w, hgt), ppp);
             let ctx = h.ctx.clone();
             let a = h.state_mut().as_mut().unwrap();
-            a.display.font = choice;
-            let rs = a.fonts.clone();
+            a.display.settings.font = choice;
+            let rs = a.display.fonts.clone();
             a.install_fonts(&ctx, rs);
             use crate::test_support::{session_with, PREFS, SWAPS_ALT};
             let session = session_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]);

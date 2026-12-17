@@ -56,11 +56,11 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
     with_sync_content(a);
     a.ws = Some(phone_workspace());
     a.session_changed();
-    a.db = bank_db();
+    a.items.db = bank_db();
     a.ctl.set_phone_for_test();
     // The phone keeps the system's density (no Interface size): its desktop stand-in, a
     // window up to 2400 physical px wide in landscape, stays at 100 %.
-    a.display.ui_scale = Some(100);
+    a.display.settings.ui_scale = Some(100);
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_251_505);
     // Four accounts, two per profile, with long names.
     let four = super::accounts_tests::four();
@@ -126,7 +126,7 @@ fn hold_zero_keeps_the_layout() {
         let mut h = phone_harness(&format!("hold-zero-{}", size.0), size);
         h.ctx.set_os(egui::os::OperatingSystem::Android);
         let both = |h: &mut AppHarness, ms: u16| {
-            let display = &mut h.state_mut().as_mut().unwrap().display;
+            let display = &mut h.state_mut().as_mut().unwrap().display.settings;
             display.bank_drag_hold = DragHold::from_ms(ms).unwrap();
             display.swaps_drag_hold = DragHold::from_ms(ms).unwrap();
             h.run_steps(2);
@@ -164,7 +164,7 @@ fn each_scroll_area_follows_its_draggables_setting() {
     h.ctx.set_os(egui::os::OperatingSystem::Android);
     screen_tab(&mut h, "Bank", Screen::Bank);
     let bars = |h: &mut AppHarness, bank: u16, swaps: u16| {
-        let display = &mut h.state_mut().as_mut().unwrap().display;
+        let display = &mut h.state_mut().as_mut().unwrap().display.settings;
         display.bank_drag_hold = DragHold::from_ms(bank).unwrap();
         display.swaps_drag_hold = DragHold::from_ms(swaps).unwrap();
         h.run_steps(2);
@@ -528,7 +528,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
 fn open_tag_items(h: &AppHarness) -> Vec<String> {
     let a = app(h);
     let Ok(st) = a.bank.state() else { return Vec::new() };
-    st.tags.get(st.open).map_or_else(Vec::new, |t| t.items.iter().map(|i| a.db.get(i.id).map_or_else(|| format!("Item {}", i.id), |d| d.name.clone())).collect())
+    st.tags.get(st.open).map_or_else(Vec::new, |t| t.items.iter().map(|i| a.items.db.get(i.id).map_or_else(|| format!("Item {}", i.id), |d| d.name.clone())).collect())
 }
 
 /// Every tappable thing on the screen (the bottom navigation's cells too) and in its
@@ -820,13 +820,13 @@ pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     super::to_settings(h);
     out.extend(overflows(h, "settings"));
     let a = h.state_mut().as_mut().unwrap();
-    a.menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    a.menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
     h.run_steps(2);
     out.extend(overflows(h, "settings menus built"));
     let a = h.state_mut().as_mut().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
-    a.menus_rx = Some(rx);
-    a.menus_forced = true;
+    a.menus.rx = Some(rx);
+    a.menus.forced = true;
     let e = "Could not build the menus: download failed: https://archive.openrs2.org/caches/runescape/2778/archives/2/groups/10.dat: timed out";
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
     let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0, record_failures: 0 };
@@ -837,7 +837,7 @@ pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label(e).is_some(), "the error is in Results");
     out.extend(overflows(h, "settings menus refreshing"));
     drop(tx);
-    h.state_mut().as_mut().unwrap().menus_rx = None;
+    h.state_mut().as_mut().unwrap().menus.rx = None;
     h.run_steps(1);
 }
 
@@ -915,7 +915,7 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
         return expanded_bank_scenes(h, out);
     }
     // With no item list, "+ Add items" says why instead.
-    h.state_mut().as_mut().unwrap().db = ItemDb::default();
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::default();
     tap_on(h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some());
@@ -941,7 +941,7 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
 /// The rest of [`bank_scenes`] at Expanded, in the inspector: its Add items with no item
 /// list, then with results (one ✓), then the bank swaps of a tapped item.
 fn expanded_bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
-    h.state_mut().as_mut().unwrap().db = ItemDb::default();
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::default();
     h.run_steps(2);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some());
     out.extend(overflows(h, "bank inspector, no item list"));
@@ -1008,7 +1008,7 @@ const LONG_ITEM: &str = "Ranarr potion (unf) with an unusually long name for its
 fn with_long_item(h: &mut AppHarness) {
     let mut items: Vec<osrs_items::Item> = bank_db().search("", 100).into_iter().cloned().collect();
     items.push(osrs_items::Item { id: 99, name: LONG_ITEM.into(), variant: false });
-    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(items);
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(items);
     h.run_steps(1);
 }
 
@@ -1138,7 +1138,7 @@ fn landscape_list_has_room_and_bar_does_not_overlap() {
     assert!(app(&h).swaps_view.pane_rect_for_test().is_some(), "edit mode is the pane");
     list_clear_of_bar(&mut h, "edit mode");
     tap_on(&mut h, "Done", PointerButton::Primary);
-    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
     super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
     assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
     list_clear_of_bar(&mut h, "guided add");
@@ -1217,7 +1217,7 @@ pub(super) fn shot_at(tag: &str, (w, h): (f32, f32), ppp: f32) -> AppHarness {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         let items = PathBuf::from(local).join("bankstander").join("cache").join("items.json");
         if let Ok(db) = osrs_items::load_cache(&items) {
-            h.state_mut().as_mut().unwrap().db = db;
+            h.state_mut().as_mut().unwrap().items.db = db;
         }
     }
     super::bank_tests::with_icon_copy(&mut h, tag);
@@ -1301,7 +1301,7 @@ fn accounts_screenshots() {
 fn swap_editor_screenshots() {
     for (size, name) in [(SIZES[1], "portrait"), (SIZES[2], "landscape")] {
         let mut h = phone_shot(&format!("12c-shot-{name}"), size);
-        h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+        h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
         battlestaff_in_edit_mode(&mut h);
         save(&mut h, &format!("task-12c-edit-mode-{name}.png"));
         tap_on(&mut h, "Done", PointerButton::Primary);
@@ -1357,7 +1357,7 @@ fn print_boxes(h: &AppHarness, scene: &str) {
 fn density_screenshots() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = phone_shot("density-shot", SIZES[1]);
-    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
     for i in 0..2 {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
         crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push(format!("Density {i}")));
@@ -1393,7 +1393,7 @@ fn density_screenshots() {
     let items = names
         .iter()
         .enumerate()
-        .map(|(i, n)| osrs_formats::TagItem { id: a.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 8) as i32, row: (i / 8) as i32 })
+        .map(|(i, n)| osrs_formats::TagItem { id: a.items.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 8) as i32, row: (i / 8) as i32 })
         .collect();
     a.bank.set_open_items_for_test(items);
     h.remove_cursor();
@@ -1435,7 +1435,7 @@ fn herb_label_screenshots() {
     let items = names
         .iter()
         .enumerate()
-        .map(|(i, n)| osrs_formats::TagItem { id: a.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 4) as i32, row: (i / 4) as i32 })
+        .map(|(i, n)| osrs_formats::TagItem { id: a.items.db.id_for_name(n).unwrap_or_else(|| panic!("{n} not in the item list")), col: (i % 4) as i32, row: (i / 4) as i32 })
         .collect();
     a.bank.set_open_items_for_test(items);
     h.remove_cursor();
@@ -1633,7 +1633,7 @@ fn android_interface_size_at_125_fits_a_phone() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut out = Vec::new();
     let mut h = phone_harness("fit-125-412x915", (412.0, 915.0));
-    h.state_mut().as_mut().unwrap().display.ui_scale = Some(125);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(125);
     h.run_steps(3);
     assert_eq!(h.ctx.zoom_factor(), 1.25, "the size in use");
     accounts_scenes(&mut h, &mut out);
@@ -1660,9 +1660,9 @@ fn review2_task7_screenshots() {
         let mut h = shot_at(&format!("review2-t7-{name}"), size, ppp);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.display.ui_scale = pct.or(Some(100));
+        a.display.settings.ui_scale = pct.or(Some(100));
         // The offer is made only while no RuneScape font is built: Noto Sans meanwhile.
-        let rs = std::mem::take(&mut a.fonts);
+        let rs = std::mem::take(&mut a.display.fonts);
         a.install_fonts(&ctx, crate::fonts::RsFonts::default());
         a.offer_build();
         h.run_steps(3);

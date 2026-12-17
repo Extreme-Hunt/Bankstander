@@ -150,6 +150,150 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
     Ok(db)
 }
 
+/// The fonts, the text sizes and the interface size (the zoom), and the Display settings
+/// they follow. What ties them together:
+/// - The interface size in use is the one picked, else a default decided once at start
+///   and kept (`auto_scale`, never changed by resizing: a zoom changed mid-resize is drawn
+///   by egui over the last frame's rect scaled, its zoom-change pass, so the window showed
+///   a black band past it).
+/// - That default is measured in points at the system's scale: the monitor's pixels over
+///   the system scale, never over the app's own zoom, which would feed back.
+/// - Only a change of zoom is applied (`zoom_set`), so anything else that sets the zoom (a
+///   test's scale) stands until the size changes.
+/// - The text sizes follow the screen's scale (`fonts_ppp`), not the zoom, which scales
+///   them as they are.
+///
+/// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
+/// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
+/// so points at the zoom in use; times the zoom gives points at the system's scale.
+/// Re-check this on an egui upgrade: no test here runs egui-winit (see
+/// docs/device-checklist.md, the desktop checks).
+struct Display {
+    /// The installed RuneScape fonts (any may be missing).
+    fonts: crate::fonts::RsFonts,
+    /// The screen's scale the text sizes were picked for (see `theme::rs_sizes`).
+    fonts_ppp: f32,
+    /// The zoom factor "Interface size" last set (see [`Display::apply_zoom`]).
+    zoom_set: Option<f32>,
+    /// Desktop: the interface size used while none is picked, decided once at start (see
+    /// [`Display::ui_scale`]); not saved.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    auto_scale: Option<u16>,
+    /// Desktop, until [`Display::auto_scale`] is decided without a monitor size: the pass
+    /// and the window width (points at the system's scale) last seen.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
+    auto_seen: Option<(u64, f32)>,
+    /// The start's rebuild of fonts saved by an older build, while it runs.
+    fonts_rx: Option<Receiver<crate::fonts::Built>>,
+    /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
+    fonts_fetch: crate::fonts::Fetch,
+    /// Settings > Display (the herb labels, the holds, the interface size and the font).
+    settings: DisplaySettings,
+}
+
+impl Display {
+    /// The interface size in use, in percent: the one picked, else the default (see
+    /// [`Display`]). The default is `layout::auto_scale` of the monitor's width in points
+    /// at the system's scale, known from the first frames whatever the window's state;
+    /// with no monitor size, of the window's width in the same points (`width` is in
+    /// points at the zoom in use) once it is the same on two frames in a row (a restored
+    /// maximized window can report its restored size first). 100 % until then.
+    ///
+    /// On the phone: the one picked, if it is one of `layout::ANDROID_UI_SCALES`, else
+    /// 100 % (no default by width: the phone's density already fits its screen).
+    fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
+        if crate::ui::widgets::android_like() {
+            return self.settings.ui_scale.filter(|p| layout::ANDROID_UI_SCALES.contains(p)).unwrap_or(100);
+        }
+        if let Some(pct) = self.settings.ui_scale.or(self.auto_scale) {
+            return pct;
+        }
+        // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
+        let unzoomed = |pts: f32| pts * ctx.zoom_factor();
+        if let Some(m) = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0) {
+            return *self.auto_scale.insert(layout::auto_scale(unzoomed(m.x)));
+        }
+        let (pass, w) = (ctx.cumulative_pass_nr(), unzoomed(width));
+        match self.auto_seen {
+            Some((seen, last)) if seen + 1 == pass && last == w && w > 0.0 => return *self.auto_scale.insert(layout::auto_scale(w)),
+            Some((seen, _)) if seen == pass => {}
+            _ => self.auto_seen = Some((pass, w)),
+        }
+        100
+    }
+
+    /// Zooms the app to its interface size when that changes (on the phone over the
+    /// system's density). Only a change is applied, so anything else that sets the zoom
+    /// (a test's scale) stands until the size changes. The size classes follow by
+    /// themselves: they are measured in points, at the zoom in use. The system's font
+    /// size (Android's `fontScale`) is not read: following it would change the default
+    /// phone layout, and its larger steps leave too few points on a phone.
+    fn apply_zoom(&mut self, ctx: &egui::Context, width: f32) {
+        let z = f32::from(self.ui_scale(ctx, width)) / 100.0;
+        if self.zoom_set != Some(z) {
+            self.zoom_set = Some(z);
+            ctx.set_zoom_factor(z);
+        }
+    }
+
+    /// Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0: the next interface size up, down, or 100 %, to
+    /// be saved as a pick in Settings is. Not on Android.
+    fn zoom_keys(&mut self, ctx: &egui::Context, width: f32) -> Option<DisplaySettings> {
+        use egui::{Key, Modifiers};
+        if cfg!(target_os = "android") {
+            return None;
+        }
+        let (up, down, reset) = ctx.input_mut(|i| {
+            let up = i.consume_key(Modifiers::COMMAND, Key::Equals) | i.consume_key(Modifiers::COMMAND, Key::Plus);
+            (up, i.consume_key(Modifiers::COMMAND, Key::Minus), i.consume_key(Modifiers::COMMAND, Key::Num0))
+        });
+        let now = self.ui_scale(ctx, width);
+        let pct = if reset {
+            100
+        } else if up {
+            layout::step_scale(now, true)
+        } else if down {
+            layout::step_scale(now, false)
+        } else {
+            return None;
+        };
+        Some(DisplaySettings { ui_scale: Some(pct), ..self.settings })
+    }
+}
+
+/// The game's item and NPC menus, and their start-up read, check and builds.
+struct MenusState {
+    /// The menus, if built (swap editing falls back without them).
+    index: Option<Arc<MenuIndex>>,
+    /// The saved menus being read at start-up (off the UI thread: the file is large).
+    load: Option<Receiver<Option<MenuIndex>>>,
+    /// A newer cache the start-up check found, offered by "Update menus".
+    available: Option<u32>,
+    /// The start-up check or a "Refresh menus" run, while it runs.
+    rx: Option<Receiver<MenusJob>>,
+    /// Whether that run is "Refresh menus" (else the start-up check).
+    forced: bool,
+    /// The last start-up check couldn't reach the server (the saved menus are in use).
+    unchecked: bool,
+    /// Where those runs download from (OpenRS2; tests swap in their own).
+    source: menus::Source,
+}
+
+impl Default for MenusState {
+    fn default() -> MenusState {
+        MenusState { index: None, load: None, available: None, rx: None, forced: false, unchecked: false, source: menus::Source::OPENRS2 }
+    }
+}
+
+/// The item list, and its load or download while it runs.
+#[derive(Default)]
+struct ItemsState {
+    db: ItemDb,
+    rx: Option<Receiver<Result<ItemDb, String>>>,
+    /// Why the last load failed.
+    error: Option<String>,
+}
+
 pub struct App {
     cache_dir: PathBuf,
     screen: Screen,
@@ -166,9 +310,8 @@ pub struct App {
     stay_on: Option<Screen>,
     ground: GroundView,
     ws: Option<Workspace>,
-    db: ItemDb,
-    db_rx: Option<Receiver<Result<ItemDb, String>>>,
-    db_error: Option<String>,
+    /// The item list and its loading.
+    items: ItemsState,
     icons: Icons,
     /// Space kept clear for system bars and cutouts, in points `[l, t, r, b]`.
     safe_area: [f32; 4],
@@ -177,45 +320,15 @@ pub struct App {
     /// When to read the insets again (after start, rotation or resize).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     insets_watch: insets::Watch,
-    /// The installed RuneScape fonts (any may be missing).
-    fonts: crate::fonts::RsFonts,
-    /// The screen's scale the text sizes were picked for (see `theme::rs_sizes`).
-    fonts_ppp: f32,
-    /// The zoom factor "Interface size" last set (see [`App::apply_zoom`]).
-    zoom_set: Option<f32>,
-    /// Desktop: the interface size used while none is picked, decided once at start (see
-    /// [`App::ui_scale`]); not saved.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
-    auto_scale: Option<u16>,
-    /// Desktop, until [`App::auto_scale`] is decided without a monitor size: the pass and
-    /// the window width (points at the system's scale) last seen.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
-    auto_seen: Option<(u64, f32)>,
-    /// The start's rebuild of fonts saved by an older build, while it runs.
-    fonts_rx: Option<Receiver<crate::fonts::Built>>,
-    /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
-    fonts_fetch: crate::fonts::Fetch,
-    /// Settings > Display (the herb labels, the holds, the interface size and the font).
-    display: DisplaySettings,
+    /// The fonts, the text sizes, the interface size and the Display settings.
+    display: Display,
     /// `display.txt` as last read or saved: its lines this build doesn't read are kept.
     settings_file: SettingsFile,
     /// Saves `display.txt` off the UI thread; dropped (the app closing), it writes what
     /// is pending first.
     settings_writer: settings::Writer,
-    /// The game's item and NPC menus, if built (swap editing falls back without them).
-    menus: Option<Arc<MenuIndex>>,
-    /// The saved menus being read at start-up (off the UI thread: the file is large).
-    menus_load: Option<Receiver<Option<MenuIndex>>>,
-    /// A newer cache the start-up check found, offered by "Update menus".
-    menus_available: Option<u32>,
-    /// The start-up check or a "Refresh menus" run, while it runs.
-    menus_rx: Option<Receiver<MenusJob>>,
-    /// Whether that run is "Refresh menus" (else the start-up check).
-    menus_forced: bool,
-    /// The last start-up check couldn't reach the server (the saved menus are in use).
-    menus_unchecked: bool,
-    /// Where those runs download from (OpenRS2; tests swap in their own).
-    menus_source: menus::Source,
+    /// The game's menus and their loading, checks and builds.
+    menus: MenusState,
     /// How often Back sent the app to the background (see [`App::send_to_background`]).
     backgrounded: u32,
     /// A text field had the keyboard focus at the end of last frame: this frame's Escape
@@ -263,7 +376,7 @@ impl App {
     /// not cached are got with `fetch`. `last_account` is the account opened live last.
     fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, last_account: Option<osrs_sync::AccountId>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
-        // "Interface size" has its own steps and keys (see `App::zoom_keys`); egui's
+        // "Interface size" has its own steps and keys (see `Display::zoom_keys`); egui's
         // 10 % zoom keys would apply on top of them.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
@@ -285,19 +398,11 @@ impl App {
             stay_on: None,
             ground: GroundView::default(),
             ws: None,
-            db: ItemDb::default(),
-            db_rx: None,
-            db_error: None,
+            items: ItemsState::default(),
             safe_area: [0.0; 4],
             room: Room::of(egui::Vec2::ZERO),
             insets_watch: insets::Watch::default(),
-            menus: None,
-            menus_load: None,
-            menus_available: None,
-            menus_rx: None,
-            menus_forced: false,
-            menus_unchecked: false,
-            menus_source: menus::Source::OPENRS2,
+            menus: MenusState::default(),
             backgrounded: 0,
             typing: false,
             toasts: Toasts::default(),
@@ -309,14 +414,16 @@ impl App {
             last_written: last_account,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
-            fonts,
-            fonts_ppp: theme::native_ppp(ctx),
-            zoom_set: None,
-            auto_scale: None,
-            auto_seen: None,
-            fonts_rx: None,
-            fonts_fetch: osrs_fonts::fetch_fonts,
-            display: settings_file.display,
+            display: Display {
+                fonts,
+                fonts_ppp: theme::native_ppp(ctx),
+                zoom_set: None,
+                auto_scale: None,
+                auto_seen: None,
+                fonts_rx: None,
+                fonts_fetch: osrs_fonts::fetch_fonts,
+                settings: settings_file.display,
+            },
             settings_file,
             settings_writer: settings::Writer::spawn(settings_dir),
             cache_dir,
@@ -327,7 +434,7 @@ impl App {
     /// offers to build the fonts and menus ([Build] [Not now]). The item list downloads by
     /// itself; these are only built when asked.
     pub(crate) fn offer_build(&mut self) {
-        if self.fonts.usable() || self.display.build_offered {
+        if self.display.fonts.usable() || self.display.settings.build_offered {
             return;
         }
         let text = "Build the RuneScape fonts and game menus from the game cache (about 3 MB download)?".to_string();
@@ -338,7 +445,7 @@ impl App {
     /// ([`App::refresh_menus`]).
     fn load_menus(&mut self, ctx: &egui::Context) {
         let dir = menus::menus_dir(&self.cache_dir);
-        self.menus_load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&dir), |m| {
+        self.menus.load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&dir), |m| {
             log::warn!("reading the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
             None
         }));
@@ -349,14 +456,14 @@ impl App {
     /// ("Refresh menus", "Update menus"). The menus in use stay until a new index is
     /// built and saved. Without menus there is nothing to check.
     fn refresh_menus(&mut self, ctx: &egui::Context, forced: bool) {
-        let saved = self.menus.clone();
+        let saved = self.menus.index.clone();
         if !forced && saved.is_none() {
             return;
         }
         let dir = menus::menus_dir(&self.cache_dir);
-        let src = self.menus_source;
-        self.menus_forced = forced;
-        self.menus_rx = Some(spawn(
+        let src = self.menus.source;
+        self.menus.forced = forced;
+        self.menus.rx = Some(spawn(
             &Repaint::of(ctx),
             move || {
                 let now = std::time::SystemTime::now();
@@ -378,12 +485,12 @@ impl App {
     /// new ones are installed when saved; a failure (offline) is only logged, and the next
     /// start tries again. Fonts never built are offered once ([`App::offer_build`]).
     fn rebuild_old_fonts(&mut self, ctx: &egui::Context) {
-        if self.fonts_rx.is_some() || !crate::fonts::outdated(&self.fonts) {
+        if self.display.fonts_rx.is_some() || !crate::fonts::outdated(&self.display.fonts) {
             return;
         }
         let dir = crate::fonts::fonts_dir(&self.cache_dir);
-        let fetch = self.fonts_fetch;
-        self.fonts_rx = Some(spawn(&Repaint::of(ctx), move || crate::fonts::refresh(&dir, fetch), |m| {
+        let fetch = self.display.fonts_fetch;
+        self.display.fonts_rx = Some(spawn(&Repaint::of(ctx), move || crate::fonts::refresh(&dir, fetch), |m| {
             // Only logged (`poll_fonts`): the log's wording.
             Err(crate::fonts::RefreshError { message: panic_for_log(&m, PANIC_TEXT_LOGGED), kept: true })
         }));
@@ -391,14 +498,14 @@ impl App {
 
     /// Takes in the start's font rebuild, once it is done.
     fn poll_fonts(&mut self, ctx: &egui::Context) {
-        let r = match self.fonts_rx.as_ref().map(|rx| rx.try_recv()) {
+        let r = match self.display.fonts_rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => r,
             Some(Err(TryRecvError::Disconnected)) => {
                 Err(crate::fonts::RefreshError { message: "Stopped without a result.".into(), kept: true })
             }
             _ => return,
         };
-        self.fonts_rx = None;
+        self.display.fonts_rx = None;
         match r {
             Ok(built) => self.install_fonts(ctx, crate::fonts::to_rs_fonts(built)),
             Err(e) => log::warn!("rebuilding the fonts of an older build failed (kept: {}): {}", e.kept, e.message),
@@ -407,9 +514,9 @@ impl App {
 
     /// Installs `rs` (in the font chosen) and sizes the text for the current scale.
     fn install_fonts(&mut self, ctx: &egui::Context, rs: crate::fonts::RsFonts) {
-        install_rs(ctx, &rs, self.display.font, &crate::fonts::fonts_dir(&self.cache_dir));
-        self.fonts = rs;
-        self.fonts_ppp = theme::native_ppp(ctx);
+        install_rs(ctx, &rs, self.display.settings.font, &crate::fonts::fonts_dir(&self.cache_dir));
+        self.display.fonts = rs;
+        self.display.fonts_ppp = theme::native_ppp(ctx);
     }
 
     /// `display.txt` as saved, once the writer has written every change asked for (empty:
@@ -429,39 +536,39 @@ impl App {
 
     /// Is a menus read, check or build running?
     fn menus_busy(&self) -> bool {
-        self.menus_load.is_some() || self.menus_rx.is_some()
+        self.menus.load.is_some() || self.menus.rx.is_some()
     }
 
     fn poll_menus(&mut self, ctx: &egui::Context) {
-        let loaded = match self.menus_load.as_ref().map(|rx| rx.try_recv()) {
+        let loaded = match self.menus.load.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(ix)) => Some(ix),
             Some(Err(TryRecvError::Disconnected)) => Some(None),
             _ => None,
         };
         if let Some(ix) = loaded {
-            self.menus_load = None;
-            self.menus = ix.map(Arc::new);
+            self.menus.load = None;
+            self.menus.index = ix.map(Arc::new);
             self.refresh_menus(ctx, false);
         }
-        let job = match self.menus_rx.as_ref().map(|rx| rx.try_recv()) {
+        let job = match self.menus.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(job)) => job,
             Some(Err(TryRecvError::Disconnected)) => {
-                MenusJob { forced: self.menus_forced, result: Err(menus::Failed::other("Stopped without a result.".into())) }
+                MenusJob { forced: self.menus.forced, result: Err(menus::Failed::other("Stopped without a result.".into())) }
             }
             _ => return,
         };
-        self.menus_rx = None;
-        self.menus_unchecked = menus::unchecked(&job, self.menus.is_some());
-        if let Some((title, report)) = menus::report(&job, self.menus.is_some()) {
+        self.menus.rx = None;
+        self.menus.unchecked = menus::unchecked(&job, self.menus.index.is_some());
+        if let Some((title, report)) = menus::report(&job, self.menus.index.is_some()) {
             self.ctl.add_result(title, report, job.forced);
         }
         match job.result {
             Ok(Refreshed::Built(ix)) => {
-                self.menus = Some(Arc::new(ix));
-                self.menus_available = None;
+                self.menus.index = Some(Arc::new(ix));
+                self.menus.available = None;
             }
-            Ok(Refreshed::Available(id)) => self.menus_available = Some(id),
-            Ok(Refreshed::UpToDate) => self.menus_available = None,
+            Ok(Refreshed::Available(id)) => self.menus.available = Some(id),
+            Ok(Refreshed::UpToDate) => self.menus.available = None,
             Err(_) => {}
         }
     }
@@ -472,9 +579,9 @@ impl App {
         if self.items_busy() {
             return;
         }
-        self.db_error = None;
+        self.items.error = None;
         let dir = self.cache_dir.clone();
-        self.db_rx = Some(spawn(
+        self.items.rx = Some(spawn(
             &Repaint::of(ctx),
             move || if force { download_item_db(&dir) } else { load_item_db(&dir) },
             |m| {
@@ -486,7 +593,7 @@ impl App {
 
     /// Is the item list loading?
     fn items_busy(&self) -> bool {
-        self.db_rx.is_some()
+        self.items.rx.is_some()
     }
 
     /// The start's file work: a draft of unsaved edits is asked about first, then
@@ -578,16 +685,16 @@ impl App {
         let out = self.ctl.poll(&mut self.ws);
         self.apply(ctx, out);
         self.undo_when_idle();
-        let r = match self.db_rx.as_ref().map(|rx| rx.try_recv()) {
+        let r = match self.items.rx.as_ref().map(|rx| rx.try_recv()) {
             Some(Ok(r)) => Some(r),
             Some(Err(TryRecvError::Disconnected)) => Some(Err("loading stopped without a result".to_string())),
             _ => None,
         };
         if let Some(r) = r {
-            self.db_rx = None;
+            self.items.rx = None;
             match r {
-                Ok(db) => self.db = db,
-                Err(e) => self.db_error = Some(e),
+                Ok(db) => self.items.db = db,
+                Err(e) => self.items.error = Some(e),
             }
         }
     }
@@ -598,10 +705,10 @@ impl App {
             self.install_fonts(ctx, rs);
         }
         if let Some(s) = out.display {
-            let font = s.font != self.display.font;
-            self.display = s;
+            let font = s.font != self.display.settings.font;
+            self.display.settings = s;
             if font {
-                self.install_fonts(ctx, self.fonts.clone());
+                self.install_fonts(ctx, self.display.fonts.clone());
             }
             // Written on the writer's thread: a typed hold or a click never waits for the
             // disk here.
@@ -661,7 +768,7 @@ impl App {
         // The first start's offer: either answer is kept; Build builds the menus here,
         // and the controller refreshes the fonts once idle.
         if matches!(action, ToastAction::BuildGameData | ToastAction::BuildLater) {
-            let display = DisplaySettings { build_offered: true, ..self.display };
+            let display = DisplaySettings { build_offered: true, ..self.display.settings };
             self.apply(ctx, Outcome { display: Some(display), ..Outcome::default() });
             if action == ToastAction::BuildLater {
                 return;
@@ -845,13 +952,13 @@ impl App {
         self.came_back(ui.ctx());
         #[cfg(target_os = "android")]
         self.remember_last_account();
-        self.apply_zoom(ui.ctx(), ui.max_rect().width());
+        self.display.apply_zoom(ui.ctx(), ui.max_rect().width());
         // Crisp RuneScape text depends on the screen's scale (not on Interface size,
         // which scales it as it is): re-pick the sizes when it changes.
         let ppp = theme::native_ppp(ui.ctx());
-        if ppp != self.fonts_ppp {
-            self.fonts_ppp = ppp;
-            theme::size_text(ui.ctx(), &self.fonts, self.display.font);
+        if ppp != self.display.fonts_ppp {
+            self.display.fonts_ppp = ppp;
+            theme::size_text(ui.ctx(), &self.display.fonts, self.display.settings.font);
             ui.ctx().request_repaint();
         }
         text_input::poll(ui.ctx());
@@ -862,7 +969,9 @@ impl App {
         let safe = insets::shrink(full, self.safe_area);
         widgets::set_safe_rect(ui.ctx(), safe);
         let back = self.begin_back(ui.ctx());
-        self.zoom_keys(ui.ctx(), full.width());
+        if let Some(display) = self.display.zoom_keys(ui.ctx(), full.width()) {
+            self.apply(ui.ctx(), Outcome { display: Some(display), ..Outcome::default() });
+        }
         self.shortcuts(ui.ctx());
         let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(safe));
         self.layout(&mut inner);
@@ -908,85 +1017,6 @@ impl App {
             self.back_fallback(ui.ctx(), back == Back::Unclaimed);
         }
         self.typing = ui.ctx().text_edit_focused();
-    }
-
-    /// The interface size in use, in percent: the one picked, else the default, decided
-    /// once at start and kept (never changed by resizing: a zoom changed mid-resize is
-    /// drawn by egui over the last frame's rect scaled, its zoom-change pass, so the
-    /// window showed a black band past it). The default is `layout::auto_scale` of the
-    /// monitor's width in points at the system's scale (its pixels over the system scale,
-    /// never over the app's own zoom, which would feed back), known from the first frames
-    /// whatever the window's state; with no monitor size, of the window's width in the
-    /// same points (`width` is in points at the zoom in use) once it is the same on two
-    /// frames in a row (a restored maximized window can report its restored size first).
-    /// 100 % until then.
-    ///
-    /// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
-    /// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
-    /// so points at the zoom in use; times the zoom gives points at the system's scale.
-    /// Re-check this on an egui upgrade: no test here runs egui-winit (see
-    /// docs/device-checklist.md, the desktop checks).
-    ///
-    /// On the phone: the one picked, if it is one of `layout::ANDROID_UI_SCALES`, else
-    /// 100 % (no default by width: the phone's density already fits its screen).
-    fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
-        if crate::ui::widgets::android_like() {
-            return self.display.ui_scale.filter(|p| layout::ANDROID_UI_SCALES.contains(p)).unwrap_or(100);
-        }
-        if let Some(pct) = self.display.ui_scale.or(self.auto_scale) {
-            return pct;
-        }
-        // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
-        let unzoomed = |pts: f32| pts * ctx.zoom_factor();
-        if let Some(m) = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0) {
-            return *self.auto_scale.insert(layout::auto_scale(unzoomed(m.x)));
-        }
-        let (pass, w) = (ctx.cumulative_pass_nr(), unzoomed(width));
-        match self.auto_seen {
-            Some((seen, last)) if seen + 1 == pass && last == w && w > 0.0 => return *self.auto_scale.insert(layout::auto_scale(w)),
-            Some((seen, _)) if seen == pass => {}
-            _ => self.auto_seen = Some((pass, w)),
-        }
-        100
-    }
-
-    /// Zooms the app to its interface size when that changes (on the phone over the
-    /// system's density). Only a change is applied, so anything else that sets the zoom
-    /// (a test's scale) stands until the size changes. The size classes follow by
-    /// themselves: they are measured in points, at the zoom in use. The system's font
-    /// size (Android's `fontScale`) is not read: following it would change the default
-    /// phone layout, and its larger steps leave too few points on a phone.
-    fn apply_zoom(&mut self, ctx: &egui::Context, width: f32) {
-        let z = f32::from(self.ui_scale(ctx, width)) / 100.0;
-        if self.zoom_set != Some(z) {
-            self.zoom_set = Some(z);
-            ctx.set_zoom_factor(z);
-        }
-    }
-
-    /// Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0: the next interface size up, down, or 100 %;
-    /// saved as a pick in Settings is. Not on Android.
-    fn zoom_keys(&mut self, ctx: &egui::Context, width: f32) {
-        use egui::{Key, Modifiers};
-        if cfg!(target_os = "android") {
-            return;
-        }
-        let (up, down, reset) = ctx.input_mut(|i| {
-            let up = i.consume_key(Modifiers::COMMAND, Key::Equals) | i.consume_key(Modifiers::COMMAND, Key::Plus);
-            (up, i.consume_key(Modifiers::COMMAND, Key::Minus), i.consume_key(Modifiers::COMMAND, Key::Num0))
-        });
-        let now = self.ui_scale(ctx, width);
-        let pct = if reset {
-            100
-        } else if up {
-            layout::step_scale(now, true)
-        } else if down {
-            layout::step_scale(now, false)
-        } else {
-            return;
-        };
-        let display = DisplaySettings { ui_scale: Some(pct), ..self.display };
-        self.apply(ctx, Outcome { display: Some(display), ..Outcome::default() });
     }
 
     /// When the window gets the focus back (the app comes back to the foreground; Android
@@ -1188,7 +1218,7 @@ impl App {
     /// screen; on Medium and Expanded the top bar, then the screen. The job strip is the
     /// screen's: above its action bar, or at its bottom on a screen without one.
     fn layout(&mut self, ui: &mut egui::Ui) {
-        herb_labels::install(ui.ctx(), self.display);
+        herb_labels::install(ui.ctx(), self.display.settings);
         self.room = Room::of(ui.max_rect().size());
         self.room.job = self.ctl.job_label_any().map(str::to_owned);
         // Settings is the app's, not the open account's: no session bar there (and on
@@ -1259,25 +1289,25 @@ impl App {
                     .frame(frame)
                     .show(ui, |ui| {
                         let items = ItemsInfo {
-                            count: self.db.len(),
+                            count: self.items.db.len(),
                             busy: self.items_busy(),
-                            error: self.db_error.as_deref(),
-                            fonts: &self.fonts,
-                            fonts_rebuilding: self.fonts_rx.is_some(),
-                            display: self.display,
+                            error: self.items.error.as_deref(),
+                            fonts: &self.display.fonts,
+                            fonts_rebuilding: self.display.fonts_rx.is_some(),
+                            display: self.display.settings,
                             menus: MenusInfo {
-                                busy: if self.menus_load.is_some() {
+                                busy: if self.menus.load.is_some() {
                                     Some("Reading the game menus…")
                                 } else {
-                                    self.menus_rx.is_some().then_some(if self.menus_forced {
+                                    self.menus.rx.is_some().then_some(if self.menus.forced {
                                         "Building the game menus…"
                                     } else {
                                         "Checking for newer game menus…"
                                     })
                                 },
-                                status: menus::status(self.menus.as_deref()),
-                                unchecked: self.menus_unchecked,
-                                available: self.menus_available,
+                                status: menus::status(self.menus.index.as_deref()),
+                                unchecked: self.menus.unchecked,
+                                available: self.menus.available,
                             },
                         };
                         self.settings.ui(ui, &self.room, &mut self.ctl, &self.ws, items)
@@ -1290,11 +1320,11 @@ impl App {
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     let mut items =
                         Items {
-                            db: &self.db,
+                            db: &self.items.db,
                             icons: &mut self.icons,
                             loading: items_busy,
-                            error: self.db_error.as_deref(),
-                            menus: self.menus.as_deref(),
+                            error: self.items.error.as_deref(),
+                            menus: self.menus.index.as_deref(),
                         };
                     self.bank.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &mut items);
                 });
@@ -1303,14 +1333,14 @@ impl App {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
                     if let Some(w) = &mut self.ws {
-                        self.swaps_view.ui(ui, &self.room, &mut w.session, self.menus.as_deref(), &self.db, &mut self.icons);
+                        self.swaps_view.ui(ui, &self.room, &mut w.session, self.menus.index.as_deref(), &self.items.db, &mut self.icons);
                     }
                 });
             }
             Screen::Ground => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &self.db, &mut self.icons);
+                    self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &self.items.db, &mut self.icons);
                 });
             }
         }

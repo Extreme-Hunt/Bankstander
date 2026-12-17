@@ -26,7 +26,7 @@ pub(super) fn bank_db() -> ItemDb {
 
 pub(super) fn bank_harness(tag: &str, size: egui::Vec2) -> AppHarness {
     let mut h = harness(tag, size);
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     h
 }
 
@@ -233,7 +233,7 @@ fn bank_grid_shows_herb_label() {
     // The first item of the open tag stands in for a Ranarr seed (the list names it so).
     let id = tags(&h)[0].items[0].id;
     let item = |id: i32, name: &str| Item { id, name: name.into(), variant: false };
-    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![item(id, "Ranarr seed")]);
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(vec![item(id, "Ranarr seed")]);
     h.run_steps(3);
     assert!(!painted(&h, "R").is_empty(), "label shown");
     let (white, black) = (egui::Color32::WHITE, egui::Color32::BLACK);
@@ -242,11 +242,11 @@ fn bank_grid_shows_herb_label() {
     assert!(shapes.contains(&white), "seeds are white");
     assert!(shapes.contains(&black), "the 1 px shadow is painted in the dark colour");
     assert_eq!(shapes.iter().filter(|c| **c == black).count(), shapes.iter().filter(|c| **c == white).count(), "one shadow per label");
-    h.state_mut().as_mut().unwrap().display.seeds = false;
+    h.state_mut().as_mut().unwrap().display.settings.seeds = false;
     h.run_steps(3);
     assert!(painted(&h, "R").is_empty(), "label gone with the switch off");
-    h.state_mut().as_mut().unwrap().display.seeds = true;
-    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![item(id, "Grimy ranarr weed")]);
+    h.state_mut().as_mut().unwrap().display.settings.seeds = true;
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(vec![item(id, "Grimy ranarr weed")]);
     h.run_steps(3);
     let shapes = painted(&h, "R");
     assert!(shapes.contains(&theme::GRIMY), "grimy is green");
@@ -261,7 +261,7 @@ fn bank_grid_shows_plant_labels() {
     let ids: Vec<i32> = tags(&h)[0].items.iter().take(3).map(|i| i.id).collect();
     assert_eq!(ids.len(), 3, "the tag has three items");
     let item = |id: i32, name: &str| Item { id, name: name.into(), variant: false };
-    h.state_mut().as_mut().unwrap().db =
+    h.state_mut().as_mut().unwrap().items.db =
         ItemDb::from_items(vec![item(ids[0], "Oak seedling"), item(ids[1], "Oak seedling (w)"), item(ids[2], "Magic sapling")]);
     h.run_steps(3);
     let oak = painted(&h, "OAK");
@@ -269,7 +269,7 @@ fn bank_grid_shows_plant_labels() {
     assert!(oak.contains(&egui::Color32::WHITE), "the other is white");
     assert!(oak.iter().all(|c| [theme::WATERED, egui::Color32::WHITE, egui::Color32::BLACK].contains(c)), "{oak:?}");
     assert!(painted(&h, "MAG").contains(&egui::Color32::WHITE), "sapling label");
-    h.state_mut().as_mut().unwrap().display.plants = false;
+    h.state_mut().as_mut().unwrap().display.settings.plants = false;
     h.run_steps(3);
     assert!(painted(&h, "OAK").is_empty() && painted(&h, "MAG").is_empty(), "none with the switch off");
 }
@@ -282,7 +282,7 @@ fn herb_label_inside_its_cell() {
     wait_sync_idle(&mut h);
     to_bank(&mut h);
     let it = tags(&h)[0].items[0].clone();
-    h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![Item { id: it.id, name: "Ranarr seed".into(), variant: false }]);
+    h.state_mut().as_mut().unwrap().items.db = ItemDb::from_items(vec![Item { id: it.id, name: "Ranarr seed".into(), variant: false }]);
     h.run_steps(3);
     let cell = bank(&h).cell_rect_for_test(it.col, it.row);
     let labels: Vec<(egui::Rect, egui::Color32)> = flat_shapes(&h)
@@ -513,7 +513,7 @@ fn missing_sprite_shows_letters_everywhere() {
     assert!(!fams.is_empty(), "letters for Magic secateurs");
     assert!(fams.iter().all(|f| *f == overlay), "{fams:?}");
     assert!(painted(&h, "Ms").iter().all(|c| *c == theme::MUTED));
-    let unknown = tags(&h)[0].items.iter().any(|it| app(&h).db.get(it.id).is_none());
+    let unknown = tags(&h)[0].items.iter().any(|it| app(&h).items.db.get(it.id).is_none());
     assert_eq!(!painted(&h, "?").is_empty(), unknown, "\"?\" for an item the list doesn't know");
     for it in &tags(&h)[0].items {
         assert!(painted(&h, &it.id.to_string()).is_empty(), "no id {} in the grid", it.id);
@@ -550,7 +550,7 @@ fn display_switches_save_and_apply() {
     to_settings(&mut h);
     tap_on(&mut h, "Herb seeds", PointerButton::Primary);
     h.run_steps(2);
-    assert!(!app(&h).display.seeds);
+    assert!(!app(&h).display.settings.seeds);
     assert!(!app(&h).saved_display().seeds, "saved");
     tap_on(&mut h, "Label length Medium", PointerButton::Primary);
     h.run_steps(2);
@@ -566,7 +566,7 @@ fn drag_hold_settings_save_apply_and_reset() {
     let mut h = bank_harness("bank-drag-hold", vec2(1000.0, 1800.0));
     wait_sync_idle(&mut h);
     to_settings(&mut h);
-    let holds = |h: &AppHarness| (app(h).display.bank_drag_hold.ms(), app(h).display.swaps_drag_hold.ms());
+    let holds = |h: &AppHarness| (app(h).display.settings.bank_drag_hold.ms(), app(h).display.settings.swaps_drag_hold.ms());
     let saved = |h: &AppHarness| {
         let s = app(h).saved_display();
         (s.bank_drag_hold.ms(), s.swaps_drag_hold.ms())
@@ -636,7 +636,7 @@ fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
     use crate::settings::DragHold;
     let mut h = scrolling_bank("bank-hold-off");
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.settings.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let target = bank(&h).state().unwrap().first_free_cell();
     let from = bank(&h).cell_center_for_test(0, 2);
@@ -654,7 +654,7 @@ fn bank_hold_zero_swipe_on_an_empty_slot_scrolls() {
     use crate::settings::DragHold;
     let mut h = scrolling_bank("bank-hold-zero-empty");
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.settings.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = tags(&h);
     let free = bank(&h).state().unwrap().first_free_cell();
@@ -1230,7 +1230,7 @@ fn locked_entryswaps_keeps_tags_editable() {
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None).unwrap();
     a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
     a.session_changed();
-    a.db = bank_db();
+    a.items.db = bank_db();
     *h.state_mut() = Some(a);
     to_bank(&mut h);
     let from = bank(&h).cell_center_for_test(0, 2);
@@ -1476,7 +1476,7 @@ fn item_with_bank_swaps(h: &AppHarness) -> (usize, i32) {
     let idx = t
         .items
         .iter()
-        .position(|it| app(h).db.get(it.id).is_some_and(|i| f.lines.iter().any(|l| l.name == i.name && l.options.iter().any(|o| o.starts_with("Withdraw-") || o.starts_with("Deposit-")))))
+        .position(|it| app(h).items.db.get(it.id).is_some_and(|i| f.lines.iter().any(|l| l.name == i.name && l.options.iter().any(|o| o.starts_with("Withdraw-") || o.starts_with("Deposit-")))))
         .unwrap_or(0);
     (idx, t.items[idx].id)
 }

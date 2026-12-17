@@ -256,9 +256,9 @@ fn app_fonts(h: &mut super::AppHarness, rs: &Fonts) {
     theme::install_fonts(&h.ctx, &rs.rs, rs.choice);
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
-    a.fonts = rs.rs.clone();
-    a.display.font = rs.choice;
-    a.fonts_ppp = ppp;
+    a.display.fonts = rs.rs.clone();
+    a.display.settings.font = rs.choice;
+    a.display.fonts_ppp = ppp;
     h.run_steps(2);
 }
 
@@ -294,7 +294,7 @@ fn item_tooltip_title_uses_sans() {
         super::bank_tests::to_bank(&mut h);
         let id = super::bank_tests::tags(&h)[0].items[0].id;
         let item = osrs_items::Item { id, name: "Ranarr seed".into(), variant: false };
-        h.state_mut().as_mut().unwrap().db = osrs_items::ItemDb::from_items(vec![item]);
+        h.state_mut().as_mut().unwrap().items.db = osrs_items::ItemDb::from_items(vec![item]);
         app_fonts(&mut h, &rs);
         h.hover_at(super::bank_tests::centre_of(&h, "Ranarr seed"));
         h.run_steps(8);

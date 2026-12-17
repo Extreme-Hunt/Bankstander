@@ -29,7 +29,7 @@ pub(super) fn open_ground_add(h: &mut AppHarness, text: &str) {
 #[test]
 fn ground_hand_check() {
     let mut h = harness("ground-hand-check", vec2(1000.0, 720.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     let before = hidden(&h);
@@ -100,7 +100,7 @@ fn ground_hand_check() {
 /// The Ground screen with the small item list, the add dialog open.
 fn ground_add_harness(tag: &str) -> AppHarness {
     let mut h = harness(tag, vec2(412.0, 915.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     tap_on(&mut h, "+ Hide items", PointerButton::Primary);
@@ -168,7 +168,7 @@ fn ground_add_existing_name_ticks_without_change() {
 #[test]
 fn search_fields_still_filter() {
     let mut h = harness("search-still-filters", vec2(412.0, 915.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     let n = hidden(&h).len();
@@ -210,8 +210,8 @@ fn ground_shot_harness(tag: &str, size: egui::Vec2, ppp: f32) -> AppHarness {
     if std::env::var_os("BANKSTANDER_FONTS").is_some() {
         with_rs_fonts(&mut h);
     }
-    if h.state().as_ref().unwrap().db.is_empty() {
-        h.state_mut().as_mut().unwrap().db = bank_db();
+    if h.state().as_ref().unwrap().items.db.is_empty() {
+        h.state_mut().as_mut().unwrap().items.db = bank_db();
     }
     to_ground(&mut h);
     h
@@ -245,7 +245,7 @@ fn sprite_harness(tag: &str, loaded: bool) -> AppHarness {
     let mut h = harness(tag, vec2(360.0, 800.0));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.db = sprite_db();
+    a.items.db = sprite_db();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| {
         p.hidden_ground_items_mut().splice(0..0, ["  bucket ".to_owned(), "Gold*".to_owned(), "Zzz".to_owned()]);
     });
@@ -298,7 +298,7 @@ fn rows_aligned_without_sprite() {
 #[test]
 fn ground_names_use_plain_font() {
     let mut h = harness("ground-plain-font", vec2(412.0, 915.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     let first = hidden(&h)[0].clone();
@@ -326,7 +326,7 @@ fn save_finishing_keeps_the_open_add_dialog() {
 #[test]
 fn ground_hint_drops_more() {
     let mut h = harness("ground-hint", vec2(412.0, 915.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
     assert!(h.query_by_label_contains("Hold or right-click a name to remove it.").is_some());

@@ -1613,7 +1613,7 @@ fn interface_size_defaults_by_window_width() {
         let mut h = harness(&format!("zoom-default-{w}"), vec2(w, 1000.0));
         h.run_steps(3);
         assert_eq!(h.ctx.zoom_factor(), want, "{w} pt wide");
-        assert_eq!(app(&h).display.ui_scale, None, "{w}: never set");
+        assert_eq!(app(&h).display.settings.ui_scale, None, "{w}: never set");
         assert!(!display_file(&h).contains("ui_scale"), "{w}: nothing saved");
     }
 }
@@ -1637,7 +1637,7 @@ fn interface_size_keys_step_and_are_saved() {
         ctrl(&mut h, key);
         assert_eq!(h.ctx.zoom_factor(), want, "after Ctrl+{key:?}");
         let pct = (want * 100.0) as u16;
-        assert_eq!(app(&h).display.ui_scale, Some(pct));
+        assert_eq!(app(&h).display.settings.ui_scale, Some(pct));
         assert!(display_file(&h).contains(&format!("ui_scale={pct}\n")), "saved: {}", display_file(&h));
     }
 }
@@ -1659,7 +1659,7 @@ fn settings_interface_size_sets_the_zoom() {
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(h.ctx.zoom_factor(), 1.5);
-    assert_eq!(app(&h).display.ui_scale, Some(150));
+    assert_eq!(app(&h).display.settings.ui_scale, Some(150));
     assert!(display_file(&h).contains("ui_scale=150\n"));
     assert!(toggled(&h.get_by_label("Interface size 150%")));
 }
@@ -1684,7 +1684,7 @@ fn settings_offer_interface_size_steps_for_the_platform() {
             click(&h, at, PointerButton::Primary);
             h.run_steps(3);
             assert_eq!(h.ctx.zoom_factor(), 1.25, "the phone zooms too");
-            assert_eq!(app(&h).display.ui_scale, Some(125));
+            assert_eq!(app(&h).display.settings.ui_scale, Some(125));
         }
     }
 }
@@ -1708,8 +1708,8 @@ fn interface_size_scales_text_by_its_factor() {
         let mut h = harness(&format!("zoom-scales-{choice:?}"), vec2(1280.0, 800.0));
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.display.font = choice;
-        a.display.ui_scale = Some(100);
+        a.display.settings.font = choice;
+        a.display.settings.ui_scale = Some(100);
         a.install_fonts(&ctx, sweep_rs_fonts());
         h.run_steps(3);
         assert_eq!(h.ctx.zoom_factor(), 1.0);
@@ -1777,7 +1777,7 @@ fn resizing_across_the_wide_threshold_keeps_the_zoom() {
         let mut h = bank_tests::bank_harness(&tag, vec2(start, 1080.0));
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.display.font = choice;
+        a.display.settings.font = choice;
         a.install_fonts(&ctx, sweep_rs_fonts());
         let frame = |h: &mut AppHarness, w: f32| {
             let z = h.ctx.zoom_factor();
@@ -1885,7 +1885,7 @@ fn size_class_follows_the_interface_size() {
 fn desktop_at(tag: &str, phys: (f32, f32), pct: u16) -> AppHarness {
     let z = f32::from(pct) / 100.0;
     let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
-    h.state_mut().as_mut().unwrap().display.ui_scale = Some(pct);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(pct);
     h.run_steps(3);
     assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
     let points = h.ctx.content_rect().size();
@@ -1919,13 +1919,13 @@ fn desktop_in(tag: &str, phys: (f32, f32), pct: u16, choice: theme::FontChoice) 
     let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.display.font = choice;
+    a.display.settings.font = choice;
     a.install_fonts(&ctx, sweep_rs_fonts());
-    a.display.ui_scale = Some(pct);
+    a.display.settings.ui_scale = Some(pct);
     h.run_steps(3);
     let z = f32::from(pct) / 100.0;
     assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
-    let rs = theme::rs_in_use(&app(&h).fonts, choice);
+    let rs = theme::rs_in_use(&app(&h).display.fonts, choice);
     assert_eq!(rs, choice == theme::FontChoice::RuneScape, "{tag}");
     h
 }
@@ -2043,9 +2043,9 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
         let mut h = shot_at(&format!("followups-{name}{fonts}"), size, if pct.is_none() { 2.625 } else { 1.0 });
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.display.ui_scale = pct;
-        a.display.font = choice;
-        let rs = a.fonts.clone();
+        a.display.settings.ui_scale = pct;
+        a.display.settings.font = choice;
+        let rs = a.display.fonts.clone();
         a.install_fonts(&ctx, rs);
         h.run_steps(3);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
@@ -2082,9 +2082,9 @@ fn fontfix_screenshots() {
         let mut h = shot_at(&format!("fontfix-{name}{font}"), size, ppp);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.display.font = choice;
-        a.display.length = crate::settings::LabelLength::Medium;
-        let rs = a.fonts.clone();
+        a.display.settings.font = choice;
+        a.display.settings.length = crate::settings::LabelLength::Medium;
+        let rs = a.display.fonts.clone();
         a.install_fonts(&ctx, rs);
         h.run_steps(3);
         let shot = |h: &mut AppHarness, what: &str| {

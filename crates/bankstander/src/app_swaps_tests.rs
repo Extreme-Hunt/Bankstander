@@ -13,8 +13,8 @@ use osrs_formats::SwapLine;
 pub(super) fn swaps_harness(tag: &str, size: egui::Vec2, menus: Option<osrs_menus::MenuIndex>) -> AppHarness {
     let mut h = harness(tag, size);
     let a = h.state_mut().as_mut().unwrap();
-    a.db = bank_db();
-    a.menus = menus.map(std::sync::Arc::new);
+    a.items.db = bank_db();
+    a.menus.index = menus.map(std::sync::Arc::new);
     to_swaps(&mut h);
     h
 }
@@ -286,7 +286,7 @@ fn add_swap_menu_follows_menus_that_arrive_later() {
     let mut h = swaps_harness("swaps-guided-late-menus", vec2(412.0, 915.0), None);
     guided_add(&mut h, "Ardougne cloak 3");
     assert!(rows(&h).is_empty(), "no menus yet: nothing preselected");
-    h.state_mut().as_mut().unwrap().menus = Some(std::sync::Arc::new(sample_menus(2778)));
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(sample_menus(2778)));
     h.run_steps(2);
     assert_eq!(rows(&h), ["Wear", "Monastery Teleport", "Use", "Farm Teleport", "Drop"]);
 }
@@ -386,7 +386,7 @@ fn add_swap_names_existing_lines() {
 #[test]
 fn bank_panel_withdraw_offers_bank_set() {
     let mut h = harness("bank-swap-edit", vec2(1000.0, 720.0));
-    h.state_mut().as_mut().unwrap().db = bank_db();
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
     h.run_steps(1);
     let tab = points(&h, h.get_by_label("Bank").rect());
     click(&h, tab.center(), PointerButton::Primary);
@@ -825,14 +825,14 @@ fn hold_then_drag_chip_reorders() {
 fn swaps_hold_zero_drags_chips_at_once() {
     use crate::settings::DragHold;
     let mut h = scrolling_swaps("swaps-hold-off-bank");
-    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.settings.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = swaps(&h);
     let chips = line_rects(&h, BANKER).1;
     finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
     assert!(swaps(&h) == before, "the bank's setting leaves the chips alone");
     let mut h = scrolling_swaps("swaps-hold-off");
-    h.state_mut().as_mut().unwrap().display.swaps_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.settings.swaps_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = swaps(&h);
     let from = line_rects(&h, BANKER).0.center();
@@ -1503,7 +1503,7 @@ fn swap_card_heights_follow_fonts_installed_mid_frame() {
     for _ in 0..6 {
         h.run_steps(1);
     }
-    assert_eq!(app(&h).fonts.count(), 3, "the fonts went in");
+    assert_eq!(app(&h).display.fonts.count(), 3, "the fonts went in");
     let kept = app(&h).swaps_view.heights_for_test();
     h.state_mut().as_mut().unwrap().swaps_view.forget_heights_for_test();
     h.run_steps(1);
