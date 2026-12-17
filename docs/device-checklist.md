@@ -34,6 +34,7 @@ it doesn't, write what you saw under the item.
    - [ ] Your own phone
 
 2. **The root scripts parse under mksh.**
+   `adb shell rm -rf /data/local/tmp/osrs-scripts` (a second push would nest the folder),
    `adb push target/root-scripts /data/local/tmp/osrs-scripts`, then
    `adb shell 'for f in /data/local/tmp/osrs-scripts/*.sh; do sh -n "$f" || echo BAD "$f"; done'`.
    *Expected:* it prints nothing.
