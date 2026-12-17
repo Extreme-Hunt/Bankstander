@@ -18,6 +18,17 @@ for arg in "$@"; do
         *) usage >&2; exit 2 ;;
     esac
 done
+
+# The pinned cargo-apk (see android-env.sh): another version may pass the flags below on
+# differently. Checked before the gate, which takes minutes. One installed from git or a
+# path lists another line and is refused too. The list is read whole before grep, so a
+# grep that stops early can't fail the pipe (pipefail).
+installed=$(cargo install --list)
+grep -x 'cargo-apk v0\.10\.0:' <<<"$installed" >/dev/null || {
+    echo "cargo-apk 0.10.0 is needed: cargo install cargo-apk --version 0.10.0 --locked" >&2
+    exit 1
+}
+
 if [ "$check" = 1 ]; then
     bash scripts/check.sh --strict
 else
@@ -28,13 +39,6 @@ fi
 source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROOT (see README, Android)." >&2; exit 1; }
 # Git Bash has it; a Linux or macOS machine may not (the APK is read with it below).
 command -v unzip >/dev/null 2>&1 || { echo "unzip is needed to check the APK; install it (e.g. apt install unzip)." >&2; exit 1; }
-
-# The pinned cargo-apk (see android-env.sh): another version may pass the flags below on
-# differently.
-cargo install --list | grep -qx 'cargo-apk v0\.10\.0:' || {
-    echo "cargo-apk 0.10.0 is needed: cargo install cargo-apk --version 0.10.0 --locked" >&2
-    exit 1
-}
 
 # cargo-apk builds its own CARGO_ENCODED_RUSTFLAGS from RUSTFLAGS and ignores the
 # rustflags of .cargo/config.toml, so the 16 KB page size is passed here too.

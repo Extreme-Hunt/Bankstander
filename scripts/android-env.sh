@@ -102,7 +102,9 @@ fi
 unset ANDROID_SDK_HOME   # the old name of ANDROID_USER_HOME; set together, tools refuse
 
 # The packaging tool, as pinned (build-apk.sh checks the same).
-if ! cargo install --list 2>/dev/null | grep -qx 'cargo-apk v0\.10\.0:'; then
+# Read whole first: a `grep -q` in a pipe may end it early (a SIGPIPE under pipefail).
+_osrs_installed=$(cargo install --list 2>/dev/null || true)
+if ! grep -x 'cargo-apk v0\.10\.0:' <<<"$_osrs_installed" >/dev/null; then
     echo "android-env.sh: cargo-apk 0.10.0 is not installed; cargo install cargo-apk --version 0.10.0 --locked" >&2
 fi
 
@@ -114,5 +116,5 @@ if [ -z "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD:-}" ] && [ -f "$_osrs_signing/rel
     CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(cat "$_osrs_signing/release.password")"
     export CARGO_APK_RELEASE_KEYSTORE_PASSWORD
 fi
-unset _osrs_os _osrs_local _osrs_sdk_default _osrs_data _osrs_sdk _osrs_ndk _osrs_signing
+unset _osrs_os _osrs_local _osrs_sdk_default _osrs_data _osrs_sdk _osrs_ndk _osrs_signing _osrs_installed
 return 0 2>/dev/null || true

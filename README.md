@@ -127,7 +127,8 @@ the end ("Checks passed (skipped: …)"); only "All checks passed." means every 
 - `--strict`: the root-script tests always run (about 3 minutes more), and a skipped check
   fails the run. **Run `scripts/check.sh --strict` before each fast-forward of `main` and
   each APK build** (`scripts/build-apk.sh` runs it itself).
-- `--full`: the root-script tests always run, without failing on other skipped checks.
+- `--full`: the root-script tests run whatever is staged (with no POSIX sh they are
+  skipped, and the summary says so, not failed), without failing on other skipped checks.
 
 `scripts/install-hooks.sh` turns on the pre-commit hook: it sets `core.hooksPath` to the
 tracked `scripts/hooks`, for the main checkout and every worktree, and the hook runs
@@ -344,8 +345,13 @@ cached item list). The shots in the RuneScape fonts are left out of that filter:
 need `BANKSTANDER_FONTS` set to a scratch folder outside the repo, and build the fonts
 there from archive.openrs2.org when it has none (with it set, the other shots use those
 fonts too):
-`BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --ignored`. The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
-so they are never committed.
+
+```sh
+BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --ignored
+```
+
+The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never
+committed.
 
 ### Where the app finds the game
 
@@ -525,8 +531,9 @@ keytool -genkeypair -keystore "$D/release.keystore" -storepass "$PW" -keypass "$
     -dname "CN=Bankstander (local sideload)"
 ```
 
-cargo-apk is pinned to 0.10.0: `scripts/build-apk.sh` refuses another version (and
-`scripts/android-env.sh` says so), because a different one may pass the 16 KB page flag
+cargo-apk is pinned to 0.10.0: `scripts/build-apk.sh` refuses another version before
+its gate runs (and `scripts/android-env.sh` says so); one installed from git or a path is
+refused too, because a different one may pass the 16 KB page flag
 or the manifest settings on differently. Upstream (checked 2026-12-17): 0.10.0
 (2023-11-30) is still its newest release; the repository (rust-mobile/cargo-apk) is not
 archived and says nothing of deprecation, and still gets commits. If it is ever retired,
@@ -563,7 +570,8 @@ library cargo-apk packages) and checks that every native library in the APK load
 native library in …"). It ends with the version and size, and keeps a copy for a
 rollback: `dist/bankstander-<version>-<commit>.apk` (the commit as the build label
 shows it, with `-dirty` for uncommitted changes; `dist/` is git-ignored, and nothing
-deletes from it). It warns when `dist/` already holds another build of the same version:
+deletes from it). `dist/` is per checkout: a build in a worktree keeps its copy in that
+worktree's `dist/`, not in the main checkout's. It warns when `dist/` already holds another build of the same version:
 bump the version before putting that APK on the phone.
 
 Output: `target/release/apk/bankstander.apk`, and its copy in `dist/`.

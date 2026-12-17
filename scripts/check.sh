@@ -59,7 +59,10 @@ has_test_shell() {
     done
     return 1
 }
-if [ "$strict$full" != 00 ] || git diff --cached --name-only | grep -qE '(^|/)(rootfs|rootshell)\.rs$'; then
+# The staged names are read whole first: a `grep -q` in a pipe may end it early (a
+# SIGPIPE, a failure under pipefail).
+staged=$(git diff --cached --name-only 2>/dev/null || true)
+if [ "$strict$full" != 00 ] || grep -E '(^|/)(rootfs|rootshell)\.rs$' <<<"$staged" >/dev/null; then
     if has_test_shell; then
         step "cargo test -p osrs-sync -- --ignored sh_"
         cargo test -p osrs-sync -- --ignored sh_
