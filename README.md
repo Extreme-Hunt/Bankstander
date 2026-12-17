@@ -111,19 +111,23 @@ game folder, choose it under Settings › Game folder.
 
 ### The gate
 
-There is no CI (the repo has no remote): `scripts/check.sh` is the gate. It runs clippy
-(warnings are errors), the tests, the root-script tests when the staged change touches
-`rootfs.rs` or `rootshell.rs`, `cargo deny check` and `cargo apk check` (the Android env
-comes from `scripts/android-env.sh`, see "Build"). A check it can't run (cargo-deny not
-installed, no NDK) is skipped and named in the summary at the end ("Checks passed
-(skipped: …)"); only "All checks passed." means every check ran.
+There is no CI (the repo has no remote): `scripts/check.sh` is the gate. It runs its own
+test first (`scripts/test-check.sh`: which steps run and what the summary says, with a
+stand-in cargo), then clippy (warnings are errors), the tests, the root-script tests (with
+`--strict` or `--full`, or when the staged change touches `rootfs.rs` or `rootshell.rs`;
+they need a POSIX sh, `sh` or `dash`, which Git Bash has), `cargo deny check` and
+`cargo apk check` (the Android env comes from `scripts/android-env.sh`, see "Build"). A
+check it can't run (no POSIX sh, cargo-deny not installed, no NDK) or doesn't run (the
+root-script tests with nothing of theirs staged) is skipped and named in the summary at
+the end ("Checks passed (skipped: …)"); only "All checks passed." means every check ran.
 
 - `--quick`: clippy and the tests, plus the root-script tests when the staged change
   touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny or cargo apk
-  check.
-- `--strict`: a skipped check fails the run. **Run `scripts/check.sh --strict` before each
-  fast-forward of `main` and each APK build** (`scripts/build-apk.sh` runs it itself).
-- `--full`: the root-script tests always run (about 3 minutes; needs a POSIX sh).
+  check. Its summary names what it did not run.
+- `--strict`: the root-script tests always run (about 3 minutes more), and a skipped check
+  fails the run. **Run `scripts/check.sh --strict` before each fast-forward of `main` and
+  each APK build** (`scripts/build-apk.sh` runs it itself).
+- `--full`: the root-script tests always run, without failing on other skipped checks.
 
 `scripts/install-hooks.sh` turns on the pre-commit hook: it sets `core.hooksPath` to the
 tracked `scripts/hooks`, for the main checkout and every worktree, and the hook runs

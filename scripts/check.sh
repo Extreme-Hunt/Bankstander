@@ -2,13 +2,15 @@
 # The local checks (the repo has no remote, so no hosted CI): run them before committing,
 # or let the pre-commit hook do it (scripts/install-hooks.sh).
 #
-#   clippy (warnings are errors) -> tests -> the root-script tests (when the staged change
-#   touches rootfs.rs or rootshell.rs, or with --full) -> cargo deny -> cargo apk check
+#   check.sh's own test (scripts/test-check.sh) -> clippy (warnings are errors) -> tests
+#   -> the root-script tests (with --strict or --full, or when the staged change touches
+#   rootfs.rs or rootshell.rs; they need a POSIX sh) -> cargo deny -> cargo apk check
 #
-#   --strict   a skipped check (cargo-deny not installed, no Android NDK) fails the run.
-#              Required before each fast-forward of main and each APK build.
+#   --strict   the root-script tests always run, and a skipped check (no POSIX sh,
+#              cargo-deny not installed, no Android NDK) fails the run. Required before
+#              each fast-forward of main and each APK build.
 #   --quick    no cargo deny or cargo apk check (the pre-commit hook); never says all passed
-#   --full     the root-script tests always run (about 3 minutes; needs a POSIX sh)
+#   --full     the root-script tests always run (about 3 minutes)
 #
 # CARGO_DENY=false skips cargo deny. The Android env comes from scripts/android-env.sh when
 # ANDROID_NDK_ROOT isn't set. rustfmt is not a gate: the tree is not rustfmt-formatted.
@@ -35,19 +37,40 @@ step() { printf '\n==> %s\n' "$*"; }
 skipped=()
 skip() { skipped+=("$1"); echo "(skipped $1: $2)"; }
 
+# test-check.sh runs this script with a stand-in cargo; it sets OSRS_CHECK_SELFTEST.
+if [ -z "${OSRS_CHECK_SELFTEST:-}" ]; then
+    step "scripts/test-check.sh"
+    bash scripts/test-check.sh
+fi
+
 step "cargo clippy --workspace --all-targets -- -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 
 step "cargo test --workspace"
 cargo test --workspace
 
-if [ "$full" = 1 ] || git diff --cached --name-only | grep -qE '(^|/)(rootfs|rootshell)\.rs$'; then
-    step "cargo test -p osrs-sync -- --ignored sh_"
-    cargo test -p osrs-sync -- --ignored sh_
+# The shells the root-script tests run in (as rootfs.rs's test_shells picks them).
+has_test_shell() {
+    local s
+    for s in ${OSRS_TEST_SHELLS:-sh dash}; do
+        command -v "$s" >/dev/null 2>&1 && return 0
+    done
+    return 1
+}
+if [ "$strict$full" != 00 ] || git diff --cached --name-only | grep -qE '(^|/)(rootfs|rootshell)\.rs$'; then
+    if has_test_shell; then
+        step "cargo test -p osrs-sync -- --ignored sh_"
+        cargo test -p osrs-sync -- --ignored sh_
+    else
+        skip "root-script tests" "no POSIX sh on the PATH (sh or dash, or OSRS_TEST_SHELLS)"
+    fi
+else
+    skip "root-script tests" "nothing staged touches rootfs.rs or rootshell.rs; --strict or --full runs them"
 fi
 
 if [ "$quick" = 1 ]; then
-    printf '\nQuick checks passed (not run: cargo deny, cargo apk check).\n'
+    list=$( (IFS=,; echo "${skipped[*]:-}") | sed 's/,/, /g')
+    printf '\nQuick checks passed (not run: %scargo deny, cargo apk check).\n' "${list:+$list, }"
     printf 'Run scripts/check.sh --strict before each fast-forward of main and each APK build.\n'
     exit 0
 fi
