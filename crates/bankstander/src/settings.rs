@@ -18,6 +18,9 @@
 //! reads as that key's default here; only a change of that setting writes over it.
 //!
 //! Nothing here draws: the types are plain data, which the UI shows and edits.
+// Clippy 1.100.1 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 use std::collections::BTreeMap;
 use std::io;

@@ -1,6 +1,9 @@
 //! Editing operations for the swaps view. UI-independent so the bank-swaps editor can
 //! reuse them. Lines are only ever removed when they are exact duplicates of another
 //! line; same name with a different option set is a different menu and is kept.
+// Clippy 1.100.1 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 use osrs_formats::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
 use osrs_menus::{ItemMenus, MenuIndex, REMOVE, USE};

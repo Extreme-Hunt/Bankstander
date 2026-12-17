@@ -1,5 +1,8 @@
 //! The questions the controller asks (the dialogs' contents, which the Accounts screen
 //! draws): what each holds, the confirms' wording, and what each answer does.
+// Clippy 1.100.1 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 use super::*;
 

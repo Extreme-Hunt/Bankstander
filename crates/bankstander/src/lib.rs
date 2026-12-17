@@ -1,7 +1,4 @@
 //! Bankstander, the OSRS settings editor (egui), for Windows and Android.
-// Clippy 1.100 flags the tests' `thread_local!`s although each initializer is already
-// `const { … }` (a false positive, seen on a clean build of 1d47389 too).
-#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 #[cfg(target_os = "android")]
 mod android;

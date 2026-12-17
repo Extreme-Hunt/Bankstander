@@ -4,6 +4,9 @@
 //!
 //! Driven headless with egui_kittest (synthetic input into the app's own queue only) on
 //! the u0 test fixtures, held in memory at the Android sync folder.
+// Clippy 1.100.1 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 use super::bank_tests::{bank_db, retype, tap, tap_on};
 use super::*;

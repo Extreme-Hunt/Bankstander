@@ -1,5 +1,8 @@
 //! Touch sizes: the smallest tappable size, finger-sized rows and slots, and the
 //! test hooks that file what was painted where.
+// Clippy 1.100.1 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
 
 use eframe::egui::{self, Rect, Response, Sense, Ui};
 
