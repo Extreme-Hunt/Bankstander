@@ -1191,29 +1191,52 @@ impl App {
         herb_labels::install(ui.ctx(), self.display);
         self.room = Room::of(ui.max_rect().size());
         self.room.job = self.ctl.job_label_any().map(str::to_owned);
-        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
-        let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
-        if self.room.size.compact() {
-            // Its height known from the first frame (else that frame lays it out too low).
-            let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).exact_size(widgets::bottom_nav_height());
-            let nav = nav.show(ui, |ui| {
-                let mut screen = self.screen;
-                if widgets::bottom_nav(ui, &mut screen, &Screen::NAV) {
-                    self.screen = screen;
-                }
-            });
-            widgets::claim_bottom(ui.ctx(), nav.response.rect.top());
-        }
         // Settings is the app's, not the open account's: no session bar there (and on
         // Compact no top bar, unless a close waits).
         let session = self.screen != Screen::Settings;
+        if self.room.size.compact() {
+            self.layout_compact(ui, session);
+        } else {
+            self.layout_wide(ui, session);
+        }
+        self.layout_screen(ui);
+    }
+
+    /// Compact: the bottom navigation, and the top bar only with the session bar
+    /// (`session`) or while a close waits.
+    fn layout_compact(&mut self, ui: &mut egui::Ui, session: bool) {
+        // Its height known from the first frame (else that frame lays it out too low).
+        let nav = egui::Panel::bottom("nav").frame(egui::Frame::new().fill(theme::BAR)).resizable(false).exact_size(widgets::bottom_nav_height());
+        let nav = nav.show(ui, |ui| {
+            let mut screen = self.screen;
+            if widgets::bottom_nav(ui, &mut screen, &Screen::NAV) {
+                self.screen = screen;
+            }
+        });
+        widgets::claim_bottom(ui.ctx(), nav.response.rect.top());
         #[cfg(not(target_os = "android"))]
         let waiting = self.close_when_idle && self.ctl.busy();
         #[cfg(target_os = "android")]
         let waiting = false;
-        if session || waiting || !self.room.size.compact() {
-            egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, session));
+        if session || waiting {
+            self.top_panel(ui, session);
         }
+    }
+
+    /// Medium and Expanded: the top bar always (the screens are in it).
+    fn layout_wide(&mut self, ui: &mut egui::Ui, session: bool) {
+        self.top_panel(ui, session);
+    }
+
+    /// The top bar's panel (see [`App::top_bar`]).
+    fn top_panel(&mut self, ui: &mut egui::Ui, session: bool) {
+        let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
+        egui::Panel::top("top").frame(bar).show(ui, |ui| self.top_bar(ui, session));
+    }
+
+    /// The open screen, below the bars.
+    fn layout_screen(&mut self, ui: &mut egui::Ui) {
+        let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
         if self.screen.edits() && self.ws.is_none() {
             session_bar::job_strip(ui, &self.room);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| {

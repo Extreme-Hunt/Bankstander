@@ -204,6 +204,24 @@ pub fn menu_key(resp: &Response) -> bool {
 
 /// The Choose Option menu of `resp`, opened by a touch as `open` says.
 fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    let place = menu_place(resp, open);
+    menu_draw(resp, place, entries)
+}
+
+/// What [`menu_place`] decided for this frame's menu.
+struct MenuPlace {
+    /// Open, close or toggle it (`None`: as it was).
+    cmd: Option<SetOpenCommand>,
+    /// Whether a click outside it closes it.
+    close: PopupCloseBehavior,
+    /// Where it opens (a point), and on which side of it.
+    at: Rect,
+    align: RectAlign,
+}
+
+/// Whether `resp`'s menu opens or closes this frame (by a hold, a release, a key, a
+/// right click or a tap, as `open` says), and where: at the press, within the safe area.
+fn menu_place(resp: &Response, open: MenuOpen) -> MenuPlace {
     let ctx = &resp.ctx;
     let popup = Popup::default_response_id(resp);
     let hold = hold_id(resp);
@@ -264,6 +282,15 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
     let at = ctx.data(|d| d.get_temp(menu_pos_id(popup))).unwrap_or(resp.rect.center());
     let size = ctx.memory(|m| m.area_rect(popup)).map(|r| r.size());
     let (at, align) = place_popup(safe_rect(ctx), Rect::from_min_size(at, egui::Vec2::ZERO), 0.0, size);
+    MenuPlace { cmd, close, at, align }
+}
+
+/// Draws `resp`'s menu where `place` says: "Choose Option", the entries and "Cancel".
+/// The entry picked, if one was.
+fn menu_draw(resp: &Response, place: MenuPlace, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    let ctx = &resp.ctx;
+    let popup = Popup::default_response_id(resp);
+    let MenuPlace { cmd, close, at, align } = place;
     let mut picked = None;
     let menu = Popup::menu(resp)
         .open_memory(cmd)
