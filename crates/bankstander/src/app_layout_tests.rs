@@ -1675,7 +1675,7 @@ fn android_interface_size_at_125_fits_a_phone() {
 
 /// The open account's card shows its whole name on the phone (task 4 review I2): "editing"
 /// and the change pill go under the name when the head row has no room for them, at 327
-/// (360 dp at 110 %), 360 and 412 pt.
+/// (360 dp at 110 %) and 360 pt, and stay beside it where they fit, at 412 pt.
 #[test]
 fn the_open_cards_name_is_whole_on_the_phone() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
@@ -1690,6 +1690,14 @@ fn the_open_cards_name_is_whole_on_the_phone() {
         let font = eframe::egui::TextStyle::Body.resolve(&h.ctx.global_style());
         let whole = h.ctx.fonts_mut(|f| f.layout_no_wrap("Test Main".into(), font, eframe::egui::Color32::WHITE)).size().x;
         assert!(name.width() >= whole - 0.5, "{w}: the name is {:.1} of its {whole:.1} pt", name.width());
+        // Where they fit (412 pt), the marks stay on the name's row; else on a row under it.
+        let pill = points(&h, h.get_by_label("Unsaved: 1 change").rect());
+        let inline = name.y_range().contains(pill.center().y) && pill.left() > name.right();
+        if w >= 412.0 {
+            assert!(inline, "{w}: the pill {pill:?} beside the name {name:?}");
+        } else {
+            assert!(pill.top() >= name.bottom(), "{w}: the pill {pill:?} under the name {name:?}");
+        }
     }
 }
 
