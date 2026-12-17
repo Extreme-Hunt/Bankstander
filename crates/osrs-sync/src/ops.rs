@@ -530,15 +530,16 @@ fn push_to(
     // Every copy is read first: one that looks damaged stops its target before anything
     // of it is written. One source's copies are read once for all its targets.
     let mut shared = None;
-    for (i, t) in targets.into_iter().enumerate() {
-        // The user may start the game during a copy to several accounts.
+    for (i, &t) in targets.iter().enumerate() {
+        // The user may start the game during a copy to several accounts: this target and
+        // every one after it are not copied, each with its own line.
         if i > 0 {
             if let Err(r) = ensure_closed(fs) {
                 let why = match r {
                     Refused::GameRunning => "the game is running".to_string(),
                     r => r.to_string(),
                 };
-                rep.fail(format!("{}: not copied: {why}", t.key()));
+                targets[i..].iter().for_each(|t| rep.fail(format!("{}: not copied: {why}", t.key())));
                 break;
             }
         }
@@ -2975,20 +2976,24 @@ pub(crate) mod tests {
     }
 
     /// A copy to several accounts checks the game before each: once the user starts it,
-    /// the next account is not written, and the line says why.
+    /// no further account is written, and each of them has a line that says why.
     #[test]
     fn push_checks_the_game_before_each_target() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        let before_c = game_and_backups(&fs, &l, &c());
+        let (before_c, before_b) = (game_and_backups(&fs, &l, &c()), game_and_backups(&fs, &l, &b()));
         // The game starts as soon as the first account's files are being written.
         fs.set_running_after_writes(1);
-        let rep = push(&fs, &l, &PushSource::Each, &[a(), c()], &FileKind::ALL, now(), &Versions::default()).unwrap();
+        let rep = push(&fs, &l, &PushSource::Each, &[a(), c(), b()], &FileKind::ALL, now(), &Versions::default()).unwrap();
         for k in FileKind::ALL {
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("cur", &a(), k), "the first account is written");
         }
         assert_eq!(game_and_backups(&fs, &l, &c()), before_c, "the second is not");
-        assert_eq!(fail_texts(&rep), [format!("{}: not copied: the game is running", c().key())]);
+        assert_eq!(game_and_backups(&fs, &l, &b()), before_b, "nor the third");
+        assert_eq!(
+            fail_texts(&rep),
+            [format!("{}: not copied: the game is running", c().key()), format!("{}: not copied: the game is running", b().key())]
+        );
     }
 
     /// A push writes only the kinds asked for; the others are left as they are.
