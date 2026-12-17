@@ -53,8 +53,11 @@ it doesn't, write what you saw under the item.
    *Expected:* one line per app run (and again after Check again), "root writes flush
    with …" naming a per-file method (an `fsync` or `dd`), not "sync (no per-file flush
    found)". The same line appears in Settings › Results ›
-   Copy log.
+   Copy log. After the rename each write also flushes its folder (an `fsync` opens a
+   folder; with `dd` or none, `sync`): no line "written, but its folder could not be
+   flushed" in the log.
    - [ ] One line, method: ________
+   - [ ] No "could not be flushed" line.
 
 5. **Drafts flush on pause.** Open an account, make an edit, press Home, then
    `adb shell am kill dev.bankstander.app` and reopen the app.

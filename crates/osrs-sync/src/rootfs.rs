@@ -169,7 +169,10 @@ fn in_app_data(dst: &str) -> bool {
 ///   start (the umask), and the rename keeps that, so the file needs no `fix_app_perms`
 ///   after;
 /// - flushed to storage, then renamed over `dst` (atomic on one filesystem). This is the
-///   fallback flush, `sync` (see [`write_script_with`] for the per-file one).
+///   fallback flush, `sync` (see [`write_script_with`] for the per-file one);
+/// - then its folder flushed too, which is what commits the rename (on f2fs, else only at
+///   the next checkpoint: a power loss could bring the old file back). The file is in
+///   place by then, so a folder flush that fails is said ([`DIR_UNSYNCED`]), not an error.
 ///
 /// Any failure removes the temporary file and stops with `dst` untouched.
 ///
@@ -195,6 +198,13 @@ enum Flush {
 
 /// How many per-file flushes [`flush_cmd`] knows.
 const FLUSHES: usize = 5;
+
+/// The per-file flushes [`flush_cmd`] `0..DIR_FLUSHES` (the `fsync`s, which open a path
+/// read-only) flush a folder as well; `dd` can't.
+const DIR_FLUSHES: usize = 4;
+
+/// Said on stdout by a write whose folder flush after the rename failed.
+const DIR_UNSYNCED: &str = "OSRS_DIR_UNSYNCED";
 
 /// Per-file flush `i` of `file` (shell-quoted): toybox's or busybox's `fsync` on the
 /// `PATH`, the root managers' busybox (KernelSU, Magisk, APatch), or `dd` rewriting the
@@ -265,7 +275,18 @@ fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String 
             );
         }
     }
-    s += "mv -f -- \"$t\" \"$d\" || f";
+    s += "mv -f -- \"$t\" \"$d\" || f; ";
+    // The folder: with the write's own flush if it is an `fsync`, else `sync`.
+    let dir = sh_quote(dir);
+    let global = format!("sync -- {dir} 2>/dev/null || sync");
+    let dir_flush = match flush {
+        Some(Flush::File(i)) if i < DIR_FLUSHES => format!("{} >/dev/null 2>&1 || sync", flush_cmd(i, &dir).unwrap_or_default()),
+        Some(_) => global,
+        None => format!(
+            "if [ -n \"$__osrs_ok\" ] && [ \"$__osrs_i\" -lt {DIR_FLUSHES} ]; then \"__osrs_m$__osrs_i\" {dir} >/dev/null 2>&1 || sync; else {global}; fi"
+        ),
+    };
+    s += &format!("{{ {dir_flush}; }} || echo {DIR_UNSYNCED}");
     s
 }
 
@@ -1046,6 +1067,10 @@ impl Fs for RootFs {
             let mut shell = self.shell();
             let flush = shell.state.flush();
             let out = shell.run_ok(&write_script_with(&tmp, p, flush))?;
+            if String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == DIR_UNSYNCED) {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                log::warn!("{}", log_safe(&format!("{name} written, but its folder could not be flushed")));
+            }
             if flush.is_none() {
                 let found = parse_flush(&out.stdout);
                 // For checking on a device which flush its root writes use.
@@ -1339,7 +1364,9 @@ mod tests {
             // The context is the policy's (restorecon), else the folder's.
             "restorecon -- \"$t\" 2>/dev/null || { c=$(stat -c %C -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1' 2>/dev/null) && chcon -h -- \"$c\" \"$t\" 2>/dev/null; }; ",
             "sync -- \"$t\" 2>/dev/null || sync; ",
-            "mv -f -- \"$t\" \"$d\" || f",
+            "mv -f -- \"$t\" \"$d\" || f; ",
+            // Then the folder, which commits the rename.
+            "{ sync -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1' 2>/dev/null || sync; } || echo OSRS_DIR_UNSYNCED",
         ];
         let mut last = 0;
         for step in steps {
@@ -1347,7 +1374,7 @@ mod tests {
             assert!(i >= last, "{step:?} out of order in {s}");
             last = i;
         }
-        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"));
+        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f; { sync -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1' 2>/dev/null || sync; } || echo OSRS_DIR_UNSYNCED"), "{s}");
         // Nothing but the rename writes to the target, and nothing follows a link by chmod.
         assert!(!s.contains("cp ") && !s.contains("> \"$d\"") && !s.contains("chmod"), "{s}");
         // Nothing about the old target's owner or label is copied onto the new file.
@@ -1357,7 +1384,7 @@ mod tests {
         assert!(!s.contains("chown") && !s.contains("chmod") && !s.contains("restorecon"), "{s}");
         assert!(s.contains("( umask 077; set -C; cat -- '/cache/osrs-2.tmp' > \"$t\" ) || f; "), "{s}");
         assert!(s.contains("&& f; sync -- "), "{s}");
-        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"));
+        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f; { sync -- '/storage/emulated/0/Documents/bankstander/current/u0-1' 2>/dev/null || sync; } || echo OSRS_DIR_UNSYNCED"), "{s}");
     }
 
     /// A write flushes only its own file when a per-file flush is known: that command
@@ -1372,7 +1399,7 @@ mod tests {
         let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), Some(Flush::File(0)));
         let flush = "fsync -- \"$t\" >/dev/null 2>&1 || sync; ";
         assert!(at(&s, "chown -h") < at(&s, flush) && at(&s, flush) < at(&s, "mv -f --"), "{s}");
-        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f"), "{s}");
+        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f; { fsync -- '/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1' >/dev/null 2>&1 || sync; } || echo OSRS_DIR_UNSYNCED"), "{s}");
         assert!(!s.contains("sync -- \"$t\" 2>/dev/null || sync"), "no global sync first: {s}");
         let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), Some(Flush::File(4)));
         assert!(s.contains("dd if=\"$t\" of=\"$t\" conv=notrunc,fsync bs=65536 >/dev/null 2>&1 || sync; mv -f"), "{s}");
@@ -1389,6 +1416,57 @@ mod tests {
         assert_eq!(parse_flush(b"OSRS_FSYNC=none\n"), Flush::Global);
         assert_eq!(parse_flush(b""), Flush::Global);
         assert_eq!(parse_flush(b"OSRS_FSYNC=9\n"), Flush::Global, "no such command");
+    }
+
+    /// The rename is made durable too (A1): right after the `mv`, in the same command (no
+    /// extra round trip), the file's folder is flushed with the write's own flush when it
+    /// is an `fsync` (they open a folder as well as a file), else with `sync`. A folder
+    /// flush that fails is said on stdout, never a failed write: the file is in place.
+    #[test]
+    fn rootfs_write_flushes_its_folder_after_the_rename() {
+        let dir = "'/data/user/0/com.jagex.oldscape.android/files/Old School Runescape/users/1'";
+        let mv = "mv -f -- \"$t\" \"$d\" || f; ";
+        let tail = |flush| {
+            let s = write_script_with("/cache/osrs-1.tmp".as_ref(), GAME_FILE.as_ref(), flush);
+            let i = s.find(mv).unwrap_or_else(|| panic!("no rename in {s}"));
+            s[i + mv.len()..].to_string()
+        };
+        let global = format!("{{ sync -- {dir} 2>/dev/null || sync; }} || echo OSRS_DIR_UNSYNCED");
+        assert_eq!(tail(Some(Flush::Global)), global);
+        for i in 0..4 {
+            let cmd = flush_cmd(i, dir).unwrap();
+            assert_eq!(tail(Some(Flush::File(i))), format!("{{ {cmd} >/dev/null 2>&1 || sync; }} || echo OSRS_DIR_UNSYNCED"));
+        }
+        // `dd` can't rewrite a folder: what is there, `sync`.
+        assert_eq!(tail(Some(Flush::File(4))), global);
+        // Probed in this command: the probe's pick if it is an `fsync`, else `sync`.
+        assert_eq!(
+            tail(None),
+            format!(
+                "{{ if [ -n \"$__osrs_ok\" ] && [ \"$__osrs_i\" -lt 4 ]; then \"__osrs_m$__osrs_i\" {dir} >/dev/null 2>&1 || sync; \
+                 else sync -- {dir} 2>/dev/null || sync; fi; }} || echo OSRS_DIR_UNSYNCED"
+            )
+        );
+        // The sync folder's writes too.
+        let s = write_script_with("/c/s.tmp".as_ref(), "/storage/emulated/0/Documents/bankstander/current/u0-1/entryswaps.dat".as_ref(), Some(Flush::File(0)));
+        assert!(s.ends_with("mv -f -- \"$t\" \"$d\" || f; { fsync -- '/storage/emulated/0/Documents/bankstander/current/u0-1' >/dev/null 2>&1 || sync; } || echo OSRS_DIR_UNSYNCED"), "{s}");
+    }
+
+    /// A folder flush that failed after the rename is not a failed write (the file is in
+    /// place; it is logged), and costs no extra command.
+    #[test]
+    fn rootfs_write_with_an_unsynced_folder_succeeds() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let scripts = Arc::new(Mutex::new(Vec::new()));
+        let seen = scripts.clone();
+        let (launch, _) = fakes(move |_, s| {
+            seen.lock().unwrap().push(s.to_string());
+            ok("OSRS_FSYNC=0\nOSRS_DIR_UNSYNCED\n")
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        fs.write(Path::new(GAME_FILE), b"x").unwrap();
+        assert_eq!(state.flush(), Some(Flush::File(0)), "the probe's answer is still read");
+        assert_eq!(scripts.lock().unwrap().len(), 1, "one command per write");
     }
 
     /// Many paths are checked in one script: each path's own symlink check (builtins only),
@@ -1616,6 +1694,76 @@ mod tests {
         assert!(ok && out.is_empty(), "{err}");
         assert_eq!(sh(&format!("cat {}", sh_quote(&file))).1, b"again");
         assert_eq!(sh(&format!("ls -A {}", sh_quote(&root))).1, b"f.dat\nstaged\n", "no temporary file left");
+        assert!(sh(&format!("rm -rf -- {}", sh_quote(&root))).0);
+    }
+
+    /// The folder flush after the rename in a real `sh` (A1): `fsync` and `sync` are
+    /// replaced by functions that log what they were given and the file's bytes at that
+    /// moment, so the log shows the folder flushed once the new file is in place, with the
+    /// write's own flush (known or just probed), else `sync`. A folder flush that fails
+    /// is said, and the write still succeeds. Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_write_flushes_the_folder() {
+        for shell in some_shells() {
+            write_flushes_the_folder(&shell);
+        }
+    }
+
+    fn write_flushes_the_folder(shell: &str) {
+        let sh = |script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let root = format!("/tmp/osrs-sync-dirflush-{shell}-{}", std::process::id());
+        let dir = format!("{root}/it's here");
+        let (staged, file, log) = (format!("{root}/staged"), format!("{dir}/f.dat"), format!("{root}/log"));
+        assert!(sh(&format!("mkdir -p {} && printf old > {}", sh_quote(&dir), sh_quote(&file))).0);
+        // Logs `<cmd> dir|file <bytes of f.dat>`; fails on a path that isn't there.
+        let fakes = |fsync_rc: u8, sync_rc: u8| {
+            format!(
+                "__log() {{ __c=$1; shift; [ \"$1\" = -- ] && shift; [ -e \"$1\" ] || return 1; \
+                 if [ -d \"$1\" ]; then __k=\"dir $1\"; else __k=file; fi; \
+                 printf '%s %s %s\\n' \"$__c\" \"$__k\" \"$(cat {f})\" >> {l}; }}; \
+                 fsync() {{ __log fsync \"$@\" || return 1; return {fsync_rc}; }}; \
+                 sync() {{ [ $# -eq 0 ] && {{ printf 'sync all %s\\n' \"$(cat {f})\" >> {l}; return {sync_rc}; }}; __log sync \"$@\" || return 1; return {sync_rc}; }}; ",
+                f = sh_quote(&file),
+                l = sh_quote(&log)
+            )
+        };
+        let write = |n: u32, flush: Option<Flush>, fsync_rc: u8, sync_rc: u8| {
+            let bytes = format!("v{n}");
+            assert!(sh(&format!("printf {bytes} > {} && rm -f -- {}", sh_quote(&staged), sh_quote(&log))).0);
+            let (ok, out, err) = sh(&format!("{}{}", fakes(fsync_rc, sync_rc), write_script_with(Path::new(&staged), Path::new(&file), flush)));
+            assert!(ok, "{shell} {flush:?}: {err}");
+            assert_eq!(sh(&format!("cat {}", sh_quote(&file))).1, bytes);
+            (out, sh(&format!("cat {}", sh_quote(&log))).1)
+        };
+        let dir_line = |cmd: &str, n: u32| format!("{cmd} dir {dir} v{n}\n");
+        // Known per-file flush: the file before the rename, its folder after.
+        let (out, log) = write(1, Some(Flush::File(0)), 0, 0);
+        assert_eq!(out, "");
+        assert_eq!(log, format!("fsync file old\n{}", dir_line("fsync", 1)), "{shell}");
+        // Probed: the probe picks the fake `fsync` (it fails on a path that isn't there).
+        let (out, log) = write(2, None, 0, 0);
+        assert_eq!(out, "OSRS_FSYNC=0\n");
+        assert!(log.ends_with(&dir_line("fsync", 2)), "{shell}: {log}");
+        // Only `sync`: the file's then the folder's.
+        let (out, log) = write(3, Some(Flush::Global), 0, 0);
+        assert_eq!(out, "");
+        assert_eq!(log, format!("sync file v2\n{}", dir_line("sync", 3)), "{shell}");
+        // `dd` for the file; the folder with `sync`.
+        let (out, log) = write(4, Some(Flush::File(4)), 0, 0);
+        assert_eq!(out, "");
+        assert_eq!(log, dir_line("sync", 4), "{shell}");
+        // A folder `fsync` that fails falls back to a plain `sync`; when that fails too, it
+        // is said and the write still stands.
+        let (out, log) = write(5, Some(Flush::File(0)), 1, 0);
+        assert_eq!(out, "");
+        assert!(log.ends_with(&format!("{}sync all v5\n", dir_line("fsync", 5))), "{shell}: {log}");
+        let (out, _) = write(6, Some(Flush::File(0)), 1, 1);
+        assert_eq!(out, "OSRS_DIR_UNSYNCED\n", "{shell}");
+        assert_eq!(sh(&format!("ls -A {}", sh_quote(&dir))).1, "f.dat\n", "no temporary file left");
         assert!(sh(&format!("rm -rf -- {}", sh_quote(&root))).0);
     }
 
