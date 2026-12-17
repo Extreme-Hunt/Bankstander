@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::fs::{EntryKind, Fs};
+use crate::fs::Fs;
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::report::why;
 
@@ -97,14 +97,14 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
 /// (see `backup::parse_backup_name`), whether or not it still has a game folder or a
 /// copy. Lenient like [`accounts_with_copies`]: a failed listing leaves accounts out of
 /// this display list. Folders that aren't account keys (opened plain folders back up into
-/// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the listings: one
-/// per account.
+/// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the listings' names
+/// (P3-3: no stat of every backup on each refresh): one per account.
 pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let root = l.backups_root();
     let keys = fs.list_dir(&root).unwrap_or_default();
     let has_backup = |a: &AccountId| {
-        let entries = fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default();
-        entries.iter().any(|e| e.kind == EntryKind::File && crate::backup::parse_backup_name(&e.name).is_some())
+        let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
+        names.iter().any(|n| crate::backup::parse_backup_name(n).is_some())
     };
     let mut found: Vec<AccountId> = keys.iter().filter_map(|k| AccountId::from_key(k)).filter(has_backup).collect();
     sort_accounts(&mut found);

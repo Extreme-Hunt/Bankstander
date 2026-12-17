@@ -288,11 +288,12 @@ fn grouped(dir: &Path, entries: Vec<crate::fs::Entry>) -> Vec<BackupSet> {
 }
 
 /// When `a`'s newest backup was made: the newest instant a backup name in
-/// `osrs_backups/<key>/` says (plain files only), as [`list_backups`]'s first set; `None`
-/// without one. One listing; nothing is grouped.
+/// `osrs_backups/<key>/` says, as [`list_backups`]'s first set; `None` without one. Names
+/// only (one `list_dir`, no stat of each file: every refresh asks, P3-3), so a folder
+/// named like a backup would count: this only fills a card's line.
 pub fn last_backup_at(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Option<DateTime<Utc>> {
-    let entries = fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default();
-    entries.iter().filter(|e| e.kind == EntryKind::File).filter_map(|e| parse(&e.name)).map(|p| p.at).max()
+    let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
+    names.iter().filter_map(|n| parse(n)).map(|p| p.at).max()
 }
 
 /// `a`'s backups of its `kind` file, newest first, by the instants their names say: plain
@@ -728,6 +729,12 @@ mod tests {
         assert_eq!(list_backups(&fs, &l, &a).len(), 3);
         assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
         assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
+        // P3-3: names only (one `list_dir`), never a stat of every backup.
+        let counted = crate::fs::counting::Counting::new(fs);
+        assert_eq!(last_backup_at(&counted, &l, &a), Some(utc(10, 25, 1, 30)));
+        assert_eq!(counted.calls(), std::collections::BTreeMap::from([("list_dir", 1)]));
+        assert!(crate::accounts::accounts_with_backups(&counted, &l).contains(&a));
+        assert_eq!(counted.of("list_entries"), 0, "{:?}", counted.calls());
     }
 
     /// The strict listing: a missing folder has none; one that can't be listed is an
