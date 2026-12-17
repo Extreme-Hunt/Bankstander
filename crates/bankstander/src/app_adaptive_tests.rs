@@ -1973,7 +1973,7 @@ fn large_desktops_bank_fits_and_keys_work() {
     }
 }
 
-/// Review PNGs for the desktop follow-ups (`.superpowers/sdd/2026-12-16-followups/`,
+/// Review PNGs for the desktop follow-ups (`.superpowers/shots/followups/`,
 /// git-ignored): the phone (412x915 at x2.625) and 1920x1080 and 2560x1440 at each
 /// interface size, Swaps with a line open and the bank, in each font ("-rs" RuneScape, needs
 /// `BANKSTANDER_FONTS` as the other screenshots do; "-noto" Noto Sans).
@@ -1991,7 +1991,7 @@ fn followups_screenshots() {
 fn followups_shots(choice: theme::FontChoice, fonts: &str) {
     use super::layout_tests::{screen_tab, shot_at};
     let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
+    let dir = crate::test_support::review_png_dir("followups");
     let runs = std::iter::once((PHONE, None)).chain(LARGE_DESKTOPS.map(|(size, pct)| (size, Some(pct))));
     for (size, pct) in runs {
         let name = match pct {
@@ -2028,7 +2028,7 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
     }
 }
 
-/// Review PNGs for the font fixes (`.superpowers/sdd/2026-12-16-followups/`, git-ignored):
+/// Review PNGs for the font fixes (`.superpowers/shots/fontfix/`, git-ignored):
 /// the bank (herb labels at their medium length), Settings and Swaps on the phone
 /// (412x915 at x2.625) and on a 1920x1080 desktop at 1.25 px per point (Windows 125 %,
 /// where no crisp size is within 15 % for some roles), in each font ("-rs" needs
@@ -2038,7 +2038,7 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
 fn fontfix_screenshots() {
     use super::layout_tests::{screen_tab, shot_at};
     let suffix = std::env::var("OSRS_SHOT_SUFFIX").unwrap_or_default();
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
+    let dir = crate::test_support::review_png_dir("fontfix");
     let mut fonts = vec![(theme::FontChoice::NotoSans, "-noto")];
     if std::env::var_os("BANKSTANDER_FONTS").is_some() {
         fonts.insert(0, (theme::FontChoice::RuneScape, "-rs"));

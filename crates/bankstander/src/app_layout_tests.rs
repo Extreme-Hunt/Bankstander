@@ -1326,10 +1326,10 @@ fn swap_editor_screenshots() {
     }
 }
 
-/// Writes `h`'s frame as `name` in UX step 6's review folder (git-ignored).
+/// Writes `h`'s frame as `name` in the density review folder (`.superpowers/shots/density/`, git-ignored).
 fn save_density(h: &mut AppHarness, name: &str) {
     let img = h.render().expect("wgpu render");
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-ux-step6-density").join(name);
+    let path = crate::test_support::review_png_dir("density").join(name);
     img.save(&path).unwrap();
     eprintln!("wrote {}", path.display());
 }

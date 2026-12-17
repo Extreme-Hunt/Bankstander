@@ -95,3 +95,35 @@ pub fn unsaved_prefs_edit(s: &mut Session, area: crate::session::Area, f: impl F
     let files = edited.encode().unwrap();
     assert!(s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice()))).is_empty());
 }
+
+/// The folder a review-PNG test (the ignored wgpu `*screenshots` tests) writes `group`'s
+/// PNGs to: `.superpowers/shots/<group>` at the repo root, created if missing. Git-ignored
+/// by the tracked root `.gitignore`: the PNGs show game art and are never committed.
+pub fn review_png_dir(group: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/shots").join(group);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    dir
+}
+
+#[test]
+fn review_png_dir_is_created_under_shots() {
+    let dir = review_png_dir("t");
+    assert!(dir.ends_with(".superpowers/shots/t"), "{}", dir.display());
+    assert!(dir.is_dir());
+    let _ = std::fs::remove_dir(&dir);
+}
+
+/// The shots are ignored by the tracked root `.gitignore` itself, not only by an
+/// untracked `.superpowers/.gitignore` a fresh clone doesn't have (U10). Skipped (said
+/// on stderr) without git.
+#[test]
+fn shot_folder_is_git_ignored() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let Ok(out) = std::process::Command::new("git").current_dir(&root).args(["check-ignore", "-v", ".superpowers/shots/x.png"]).output() else {
+        eprintln!("shot_folder_is_git_ignored: no git; not run");
+        return;
+    };
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "not ignored: {said}");
+    assert!(said.starts_with(".gitignore:"), "ignored by {said}, not the tracked root .gitignore");
+}

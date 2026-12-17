@@ -8,6 +8,8 @@ backup-retention.txt
 *.tmp
 # Claude Code worktrees/settings
 .claude/
+# Review notes and the review PNGs (game art and fonts): never committed
+.superpowers/
 
 # Rust build output
 target/

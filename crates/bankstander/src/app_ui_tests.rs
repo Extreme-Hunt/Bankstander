@@ -988,13 +988,11 @@ fn saved_menus_are_read_in_the_background() {
 
 // ---- Screenshots -----------------------------------------------------------------
 
-fn out_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-02-bankstander")
-}
-
+/// Writes `h`'s frame as `name` in the editor's review folder (`.superpowers/shots/editor/`,
+/// git-ignored).
 fn save(h: &mut AppHarness, name: &str) {
     let img = h.render().expect("wgpu render");
-    let path = out_dir().join(name);
+    let path = crate::test_support::review_png_dir("editor").join(name);
     img.save(&path).unwrap();
     eprintln!("wrote {}", path.display());
 }

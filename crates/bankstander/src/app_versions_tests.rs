@@ -436,14 +436,14 @@ fn the_question_and_the_strip_fit_phone_and_desktop() {
     }
 }
 
-/// Review PNGs of the question and the read-only state (`.superpowers/sdd/2026-12-16-followups/`,
+/// Review PNGs of the question and the read-only state (`.superpowers/shots/versions/`,
 /// git-ignored), on the phone (412x915 at x2.625) and the desktop (1920x1080), in each
 /// font ("-rs" needs `BANKSTANDER_FONTS`).
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn versions_screenshots() {
     use super::layout_tests::shot_at;
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.superpowers/sdd/2026-12-16-followups");
+    let dir = crate::test_support::review_png_dir("versions");
     let mut fonts = vec![(crate::ui::theme::FontChoice::NotoSans, "noto")];
     if std::env::var_os("BANKSTANDER_FONTS").is_some() {
         fonts.insert(0, (crate::ui::theme::FontChoice::RuneScape, "rs"));
