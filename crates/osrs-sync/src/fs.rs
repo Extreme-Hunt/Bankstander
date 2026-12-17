@@ -229,30 +229,53 @@ fn proc_running(proc: &Path) -> io::Result<bool> {
 }
 
 /// Why this app runs in a sandbox that can't see the game, if it does: a Flatpak
-/// (`<root>/.flatpak-info`), a container (`$container` set), or bwrap as PID 1 of its own
-/// PID namespace (`<proc>/1/comm`).
+/// (`<root>/.flatpak-info`), or bwrap as PID 1 of its own PID namespace
+/// (`<proc>/1/comm`). `$container` alone is not one: toolbox, distrobox and podman set it
+/// but share the host's processes, so `/proc` sees the game there.
 #[cfg(any(target_os = "linux", test))]
-fn sandbox(root: &Path, proc: &Path, container: Option<std::ffi::OsString>) -> Option<&'static str> {
+fn sandbox(root: &Path, proc: &Path) -> Option<&'static str> {
     if root.join(".flatpak-info").exists() {
         return Some("a Flatpak");
-    }
-    if container.is_some_and(|c| !c.is_empty()) {
-        return Some("a container");
     }
     let init = std::fs::read_to_string(proc.join("1").join("comm")).unwrap_or_default();
     (init.trim() == "bwrap").then_some("a bwrap sandbox")
 }
 
-/// Whether `ps -axo comm=,args=` output (macOS) lists the PC client.
+/// Whether `ps` (macOS) lists the PC client: `comm` is the output of `ps -axo pid=,comm=`
+/// (each process's program), `args` that of `ps -axo pid=,args=` (its arguments). A
+/// process counts by its program's name, or, for a Wine loader (a Windows client under
+/// Wine, CrossOver or Whisky), by the name of the program it runs, its first argument:
+/// never by any other argument (a path into the client's folder, say). This app's own
+/// process (`own`) and a line without a pid never count.
 #[cfg(any(target_os = "macos", test))]
-fn ps_lists_client(out: &str) -> bool {
-    const NAMES: [&str; 3] = [PC_CLIENT_PROCESS, "osclient", "Old School RuneScape"];
-    let named = |s: &str| NAMES.iter().any(|n| s.eq_ignore_ascii_case(n));
-    // Each line is the program, then its arguments (`comm=,args=`), with `/` or `\` paths:
-    // a path part that is a name, or one whose first word is (`osclient.exe --x`).
-    out.lines().flat_map(|l| l.split(['/', '\\'])).any(|part| {
-        let part = part.trim();
-        named(part) || part.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(PC_CLIENT_PROCESS) || w.eq_ignore_ascii_case("osclient"))
+fn ps_lists_client(comm: &str, args: &str, own: u32) -> bool {
+    const NAMES: [&str; 4] = [PC_CLIENT_PROCESS, "osclient", "Old School RuneScape", "Old School RuneScape.exe"];
+    let base = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).trim().to_string();
+    let named = |p: &str| NAMES.iter().any(|n| base(p).eq_ignore_ascii_case(n));
+    // A line's pid and the rest, when the pid is another process's.
+    let other = |line: &str| -> Option<String> {
+        let line = line.trim_start();
+        let (pid, rest) = line.split_once(char::is_whitespace)?;
+        let pid: u32 = pid.parse().ok()?;
+        (pid != own).then(|| rest.trim().to_string())
+    };
+    if comm.lines().filter_map(other).any(|program| named(&program)) {
+        return true;
+    }
+    args.lines().filter_map(other).any(|line| {
+        // The loader's path has no blanks (wine, wine64, wine64-preloader, wineloader);
+        // the program it runs may (`C:\Program Files (x86)\…\osclient.exe --x`), so
+        // it runs to its `.exe`, or else to the first blank.
+        let Some((loader, rest)) = line.split_once(char::is_whitespace) else { return false };
+        if !base(loader).to_ascii_lowercase().starts_with("wine") {
+            return false;
+        }
+        let rest = rest.trim_start();
+        let program = match rest.to_ascii_lowercase().find(".exe") {
+            Some(i) => &rest[..i + 4],
+            None => rest.split_whitespace().next().unwrap_or(""),
+        };
+        named(program)
     })
 }
 
@@ -465,22 +488,26 @@ impl Fs for LocalFs {
     /// Linux: the client runs under Wine; `/proc` names it (see [`proc_running`]).
     #[cfg(target_os = "linux")]
     fn game_running(&self) -> io::Result<bool> {
-        // A sandbox sees only its own processes: can't tell (callers take it as running).
-        if let Some(what) = sandbox(Path::new("/"), Path::new("/proc"), std::env::var_os("container")) {
+        // A sandbox sees only its own processes: can't tell, so nothing is written.
+        if let Some(what) = sandbox(Path::new("/"), Path::new("/proc")) {
             return Err(io::Error::other(format!("the app runs in {what}, which can't see the game")));
         }
         proc_running(Path::new("/proc"))
     }
     /// macOS: `/bin/ps` (by its full path, as `tasklist` is) lists the programs running
-    /// and their arguments (a Windows client under Wine, CrossOver or Whisky shows there).
+    /// and their arguments (a Windows client under Wine, CrossOver or Whisky shows there):
+    /// see [`ps_lists_client`].
     #[cfg(target_os = "macos")]
     fn game_running(&self) -> io::Result<bool> {
-        let out = std::process::Command::new("/bin/ps").args(["-axo", "comm=,args="]).output()?;
-        if !out.status.success() {
-            // Callers treat an error as "running", the safe answer.
-            return Err(io::Error::other(format!("ps failed ({})", out.status)));
-        }
-        Ok(ps_lists_client(&String::from_utf8_lossy(&out.stdout)))
+        let ps = |fields: &str| -> io::Result<String> {
+            let out = std::process::Command::new("/bin/ps").args(["-axo", fields]).output()?;
+            if !out.status.success() {
+                // Callers can't tell then: nothing is written to the game.
+                return Err(io::Error::other(format!("ps failed ({})", out.status)));
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        Ok(ps_lists_client(&ps("pid=,comm=")?, &ps("pid=,args=")?, std::process::id()))
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     fn game_running(&self) -> io::Result<bool> {
@@ -505,6 +532,8 @@ mod mem {
         files: BTreeMap<String, Vec<u8>>,
         dirs: BTreeSet<String>,
         running: bool,
+        /// `game_running` fails with this (see `MemFs::set_running_unknown`).
+        running_unknown: Option<String>,
         /// How many times `stop_game` was called.
         stops: usize,
         /// Root access is missing or refused (see `MemFs::set_root`).
@@ -594,6 +623,10 @@ mod mem {
         }
         pub fn set_running(&self, r: bool) {
             self.state.lock().unwrap().running = r;
+        }
+        /// Makes `game_running` fail with `why` (it can't tell), or answer again (`None`).
+        pub fn set_running_unknown(&self, why: Option<&str>) {
+            self.state.lock().unwrap().running_unknown = why.map(str::to_string);
         }
         /// How many times `stop_game` was called.
         pub fn stops(&self) -> usize {
@@ -716,7 +749,11 @@ mod mem {
             Ok(None)
         }
         fn game_running(&self) -> io::Result<bool> {
-            Ok(self.state.lock().unwrap().running)
+            let st = self.state.lock().unwrap();
+            match &st.running_unknown {
+                Some(why) => Err(io::Error::other(why.clone())),
+                None => Ok(st.running),
+            }
         }
         fn stop_game(&self) -> io::Result<()> {
             let mut st = self.state.lock().unwrap();
@@ -993,31 +1030,44 @@ mod tests {
         std::fs::create_dir_all(proc.join("1")).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(proc.join("1").join("comm"), "systemd\n").unwrap();
-        assert!(sandbox(&root, &proc, None).is_none(), "a plain system");
-        assert!(sandbox(&root, &proc, Some("".into())).is_none(), "an empty $container");
-        assert!(sandbox(&root, &proc, Some("flatpak".into())).is_some(), "$container");
+        // A plain system, or toolbox, distrobox and podman, which set $container but share
+        // the host's processes, so /proc sees the game there: no sandbox ($container is
+        // not read at all, I-2).
+        assert!(sandbox(&root, &proc).is_none(), "a plain system");
         std::fs::write(proc.join("1").join("comm"), "bwrap\n").unwrap();
-        assert!(sandbox(&root, &proc, None).is_some(), "bwrap as PID 1");
+        assert!(sandbox(&root, &proc).is_some(), "bwrap as PID 1");
         std::fs::write(proc.join("1").join("comm"), "systemd\n").unwrap();
         std::fs::write(root.join(".flatpak-info"), "[Application]\n").unwrap();
-        assert!(sandbox(&root, &proc, None).is_some(), "/.flatpak-info");
+        assert!(sandbox(&root, &proc).is_some(), "/.flatpak-info");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// macOS: `ps -axo comm=,args=` lists each process's program and arguments; the client's name there is
-    /// not confirmed, so the Windows name and the app's name both count.
+    /// macOS: `ps -axo pid=,comm=` lists each process's program, `ps -axo pid=,args=` its
+    /// arguments; the client's name there is not confirmed, so the Windows name and the
+    /// app's name both count. Only the program counts (or the one a Wine loader runs),
+    /// never an argument naming the client's folder, and never this app's own process.
     #[test]
     fn ps_finds_the_pc_client() {
-        assert!(ps_lists_client("/sbin/launchd\n/Applications/Old School RuneScape.app/Contents/MacOS/osclient\n"));
-        assert!(ps_lists_client("/Applications/Old School RuneScape.app/Contents/MacOS/Old School RuneScape\n"));
-        assert!(ps_lists_client("  /x/OSCLIENT.EXE\n"));
-        // `comm=,args=`: a Windows client under Wine, CrossOver or Whisky is seen by its
-        // arguments.
-        assert!(ps_lists_client("/usr/local/bin/wine64-preloader C:\\Program Files (x86)\\Jagex\\osclient.exe --x\n"));
-        assert!(ps_lists_client("wine64-preloader Z:\\Users\\me\\osclient.exe\n"));
-        assert!(!ps_lists_client("/usr/bin/grep grep osclient.exe\n"), "only a mention");
-        assert!(!ps_lists_client("/sbin/launchd\n/usr/bin/osclient-helper\n/bin/zsh\n"));
-        assert!(!ps_lists_client(""));
+        let own = 4242;
+        let found = |comm: &str, args: &str| ps_lists_client(comm, args, own);
+        assert!(found("  1 /sbin/launchd\n 77 /Applications/Old School RuneScape.app/Contents/MacOS/osclient\n", ""));
+        assert!(found(" 77 /Applications/Old School RuneScape.app/Contents/MacOS/Old School RuneScape\n", ""));
+        assert!(found("77 /x/OSCLIENT.EXE\n", ""));
+        // A Windows client under Wine, CrossOver or Whisky is seen by its arguments.
+        assert!(found("90 /usr/local/bin/wine64-preloader\n", "90 /usr/local/bin/wine64-preloader C:\\Program Files (x86)\\Jagex\\osclient.exe --x\n"));
+        assert!(found("", "90 wine64-preloader Z:\\Users\\me\\osclient.exe\n"));
+        assert!(found("", "90 /opt/wine/bin/wine Z:\\Users\\me\\Old School RuneScape\\osclient.exe\n"));
+        // Mentions are not the program.
+        assert!(!found("12 /usr/bin/grep\n", "12 grep osclient.exe\n"), "only a mention");
+        assert!(!found("  1 /sbin/launchd\n 5 /usr/bin/osclient-helper\n 6 /bin/zsh\n", ""));
+        let folder = "/Users/me/Library/Application Support/Jagex/Old School Runescape/users/123";
+        assert!(!found("50 /usr/local/bin/code\n", &format!("50 /usr/local/bin/code {folder}\n")), "a path into the client's folder");
+        assert!(!found("", &format!("51 /usr/local/bin/wine64-preloader C:\\x\\notepad.exe {folder}/osclient.exe\n")), "an argument of another Windows program");
+        // This app itself, started with the client's folder, or named like it.
+        assert!(!found(&format!("{own} /Applications/bankstander.app/Contents/MacOS/bankstander\n"), &format!("{own} bankstander {folder}\n")));
+        assert!(!found(&format!("{own} /x/osclient\n"), ""), "this app's own process");
+        assert!(!found("", ""));
+        assert!(!found("not a pid osclient\n", ""), "a line without a pid");
     }
 
     #[test]

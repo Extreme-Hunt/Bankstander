@@ -128,21 +128,23 @@ pub fn force_close_game(fs: &dyn Fs) -> Report {
     rep
 }
 
-/// Refused without root (the game check couldn't run), and while the game runs. An
-/// unreadable process list is treated as "running", the safe answer.
+/// Refused without root (the game check couldn't run), and while the game runs. A check
+/// that can't tell (an unreadable process list, a sandbox that can't see the game) is
+/// refused too, saying why (`CheckFailed`), never taken as "closed".
 pub(crate) fn ensure_closed(fs: &dyn Fs) -> Result<(), Refused> {
     check_closed(fs)
 }
 
-/// [`ensure_closed`] for callers outside the crate: refused without root and while the
-/// game runs.
+/// [`ensure_closed`] for callers outside the crate: refused without root, while the game
+/// runs, and when whether it runs can't be told.
 pub fn check_closed(fs: &dyn Fs) -> Result<(), Refused> {
     if !fs.root_ok() {
-        Err(Refused::NoRoot)
-    } else if fs.game_running().unwrap_or(true) {
-        Err(Refused::GameRunning)
-    } else {
-        Ok(())
+        return Err(Refused::NoRoot);
+    }
+    match fs.game_running() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(Refused::GameRunning),
+        Err(e) => Err(Refused::CheckFailed(format!("Whether the game is running can't be told ({e}), so nothing was written to the game"))),
     }
 }
 
@@ -3474,6 +3476,22 @@ pub(crate) mod tests {
         fs.set_root(false);
         assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::NoRoot));
         assert_eq!(snapshot(&fs), all, "nothing written");
+    }
+
+    /// M-2: a running check that can't tell (a Flatpak that can't see the game, `ps`
+    /// failing) is refused with its reason, not as "The game is running", and nothing is
+    /// written.
+    #[test]
+    fn a_running_check_that_cannot_tell_says_why() {
+        let (fs, l) = seeded();
+        let all = snapshot(&fs);
+        fs.set_running_unknown(Some("the app runs in a Flatpak, which can't see the game"));
+        let want = Refused::CheckFailed("Whether the game is running can't be told (the app runs in a Flatpak, which can't see the game), so nothing was written to the game".into());
+        assert_eq!(check_closed(&fs), Err(want.clone()));
+        assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(want));
+        assert_eq!(snapshot(&fs), all, "nothing written");
+        fs.set_running_unknown(None);
+        assert_eq!(check_closed(&fs), Ok(()));
     }
 
     /// I1: tapping Back up now again and again while nothing changes never pushes older,
