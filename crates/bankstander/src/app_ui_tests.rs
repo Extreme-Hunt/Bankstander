@@ -486,13 +486,22 @@ fn wait_idle(h: &mut AppHarness) {
 /// would add the harness's 0.1 s, so a slow job (a loaded machine) would age a toast
 /// past its time while the test only waits. For tests that keep a toast across a job.
 fn wait_idle_still(h: &mut AppHarness) {
+    wait_still(h, "Accounts screen still busy", |h| !app(h).ctl.busy_for_test());
+    h.run_steps(2);
+}
+
+/// Runs a frame at a time until `done` says yes (see `test_support::wait_until`), with
+/// the app's clock held where it is: waiting on a thread (a job, a draft's writer) takes
+/// no frame time, however slow the machine. The clock runs on afterwards (the harness
+/// keeps a time it is given for every later frame, so it is handed back).
+fn wait_still(h: &mut AppHarness, what: &str, mut done: impl FnMut(&mut AppHarness) -> bool) {
     let now = h.ctx.input(|i| i.time);
-    crate::test_support::wait_until("Accounts screen still busy", || {
+    crate::test_support::wait_until(what, || {
         h.input_mut().time = Some(now);
         h.run_steps(1);
-        !app(h).ctl.busy_for_test()
+        done(h)
     });
-    h.run_steps(2);
+    h.input_mut().time = None;
 }
 
 /// Settings › Results › "Copy log" puts the log's last lines on the clipboard, newest

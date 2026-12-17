@@ -57,20 +57,25 @@ fn close_writes_the_draft_of_unsaved_edits_only() {
 
 /// While edits are unsaved, a draft is written without a close: within 30 s of the
 /// frame clock (0.1 s a step), and again for newer edits no sooner than 30 s after.
+/// The frame clock stops in the frame that starts the write, and stays still while the
+/// test waits for the writer thread (V-4: a slow thread on a loaded machine would
+/// otherwise run the clock on to the next write).
 #[test]
 fn unsaved_edits_are_drafted_at_most_every_30_s() {
     let (mut h, _fs, _l) = dirty_main_game("draft-periodic");
+    let keeper = app(&h).drafts.clone();
     let mut steps = 0;
-    crate::test_support::wait_until("the draft is written", || {
+    while keeper.writes_started_for_test() == 0 && steps < 301 {
         h.run_steps(1);
         steps += 1;
-        draft(&h).is_some()
-    });
-    assert!(steps <= 310, "within 30 s ({steps} steps)");
+    }
+    assert_eq!(keeper.writes_started_for_test(), 1, "within 30 s ({steps} steps)");
+    wait_still(&mut h, "the draft is written", |h| draft(h).is_some());
     let first = draft(&h).unwrap().files;
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Newer edit".into()));
     h.run_steps(200);
+    assert_eq!(keeper.writes_started_for_test(), 1, "not again within 30 s");
     assert_eq!(draft(&h).unwrap().files, first, "not again within 30 s");
     crate::test_support::wait_until("the newer edits are drafted", || {
         h.run_steps(1);

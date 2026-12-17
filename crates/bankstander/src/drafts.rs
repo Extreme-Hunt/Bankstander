@@ -450,6 +450,8 @@ struct State {
     stale: bool,
     /// When the last periodic write was due (the frame clock), or the first offer.
     since: Option<f64>,
+    /// How many periodic writes were started (offered [`Offer::Due`]).
+    dues: usize,
     /// The last write failed (and it was told).
     failing: bool,
     /// What [`Keeper::take_failure`] says next.
@@ -555,7 +557,16 @@ impl Keeper {
             return Offer::Wait(left);
         }
         st.since = Some(now);
+        st.dues += 1;
         Offer::Due
+    }
+
+    /// How many periodic writes this keeper has started: counted in the frame that gives
+    /// [`Offer::Due`], so a test can stop the frame clock there, however late the writer
+    /// thread runs.
+    #[cfg(test)]
+    pub(crate) fn writes_started_for_test(&self) -> usize {
+        self.state().dues
     }
 
     /// The kept session was edited back to the files as opened, and is no longer open

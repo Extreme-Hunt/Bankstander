@@ -426,7 +426,8 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "delete confirm (backups only)"));
     out.extend(buttons_on_screen(h, "delete confirm (backups only)", &["Delete for good", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Delete for good").last().unwrap().rect(), PointerButton::Primary);
-    wait_idle(h);
+    // The clock held, so the result's toast is still up for the overflow check.
+    wait_idle_still(h);
     h.run_steps(3);
     assert!(h.query_by_label("More for Wwwwwwwwwwww Backups Only · Work").is_none(), "deleted");
     out.extend(overflows(h, "deleted (backups only)"));
@@ -473,7 +474,8 @@ fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(3);
     let long = format!("{} 6789 · Personal", super::accounts_tests::LONG);
     super::accounts_tests::more(h, &long, "Remove from list");
-    wait_idle(h);
+    // The clock held while the status is read again, so the toast is still there (V-5).
+    wait_idle_still(h);
     h.run_steps(3);
     // Removed at once, with an Undo toast.
     out.extend(overflows(h, "remove toast"));
