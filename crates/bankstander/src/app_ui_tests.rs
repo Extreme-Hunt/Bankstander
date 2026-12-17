@@ -686,7 +686,13 @@ fn first_start_offers_to_build_fonts_once() {
     bank_tests::wait_sync_idle(&mut h);
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()));
-    a.menus.source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    // Offline after a moment, as a real request is: an instant failure could be taken in
+    // within the same step, racing the check that the build started.
+    let slow_offline = |v: &osrs_menus::Validators| {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        offline(v)
+    };
+    a.menus.source = crate::menus::Source { caches_json: slow_offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
     press_button(&mut h, "Build");
     h.run_steps(1);
     assert!(app(&h).saved_display().build_offered, "kept");
