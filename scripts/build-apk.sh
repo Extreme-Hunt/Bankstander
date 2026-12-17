@@ -2,8 +2,26 @@
 # Builds the release APK (target/release/apk/bankstander.apk) and checks that its native
 # library loads on 16 KB-page devices: every LOAD segment aligned to 0x4000 or more.
 # Bump the patch version (Cargo.toml) for each APK put on the phone.
+#
+# It runs the gate, scripts/check.sh --strict, first. --skip-check leaves that out: only
+# right after a green strict run of the same tree.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+usage() { echo "usage: scripts/build-apk.sh [--skip-check]"; }
+check=1
+for arg in "$@"; do
+    case "$arg" in
+        --skip-check) check=0 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
+    esac
+done
+if [ "$check" = 1 ]; then
+    bash scripts/check.sh --strict
+else
+    echo "(skipped scripts/check.sh --strict: --skip-check)"
+fi
 
 # shellcheck source=android-env.sh
 source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROOT (see README, Android)." >&2; exit 1; }
@@ -21,7 +39,8 @@ readelf=$(ls "$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf* 2>
 libs=$(mktemp -d)
 trap 'rm -rf "$libs"' EXIT
 # By exact name: Git Bash's unzip matches no wildcard here.
-unzip -Z1 "$apk" | grep '\.so$' | while IFS= read -r name; do unzip -q -o "$apk" "$name" -d "$libs"; done
+# No .so: grep finds nothing, which is not an error here; the check below says so.
+unzip -Z1 "$apk" | { grep '\.so$' || true; } | while IFS= read -r name; do unzip -q -o "$apk" "$name" -d "$libs"; done
 found=0
 while IFS= read -r so; do
     found=1

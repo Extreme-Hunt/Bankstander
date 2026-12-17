@@ -87,7 +87,7 @@ installed, no NDK) is skipped and named in the summary at the end ("Checks passe
   touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny or cargo apk
   check.
 - `--strict`: a skipped check fails the run. **Run `scripts/check.sh --strict` before each
-  fast-forward of `main` and each APK build.**
+  fast-forward of `main` and each APK build** (`scripts/build-apk.sh` runs it itself).
 - `--full`: the root-script tests always run (about 3 minutes; needs a POSIX sh).
 
 `scripts/install-hooks.sh` turns on the pre-commit hook: it sets `core.hooksPath` to the
@@ -323,19 +323,20 @@ Git Bash, from the repo root:
 ```sh
 export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop"); once per shell
 source scripts/android-env.sh               # the Android env; once per shell
-scripts/check.sh --strict                   # required before each APK build
-scripts/build-apk.sh                        # the signed release APK
+scripts/build-apk.sh                        # the gate (check.sh --strict), then the signed release APK
 ```
 
 `scripts/android-env.sh` sets `ANDROID_HOME`, `ANDROID_NDK_ROOT`, `JAVA_HOME` (a JDK:
 build.rs runs javac; a JRE there is replaced), `ANDROID_USER_HOME` and the release
 keystore and its password from `%LOCALAPPDATA%\bankstander\signing\`, each unless already
 set, and unsets `ANDROID_SDK_HOME`. With no NDK it sets nothing and says so.
-`scripts/build-apk.sh` sources it, builds the `bankstander-android` crate (not
+`scripts/build-apk.sh` first runs `scripts/check.sh --strict` and stops if it fails;
+`--skip-check` leaves that out, only right after a green strict run of the same tree. It
+then sources the env, builds the `bankstander-android` crate (not
 `bankstander`: it holds the APK's settings, `[package.metadata.android]`, and is the
 library cargo-apk packages) and checks that every native library in the APK loads on
-16 KB-page devices (each LOAD segment aligned to 0x4000). It ends with the version and
-size.
+16 KB-page devices (each LOAD segment aligned to 0x4000; an APK with none fails, "No
+native library in …"). It ends with the version and size.
 
 Output: `target/release/apk/bankstander.apk`.
 

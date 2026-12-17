@@ -6,7 +6,9 @@ release candidate, fill in the boxes, and record the outcome (see the end).
 
 Before you start:
 
-- Run `scripts/check.sh --strict`, then build the APK with `scripts/build-apk.sh`.
+- Build the APK with `scripts/build-apk.sh`: it runs `scripts/check.sh --strict` first
+  and stops if that fails (`--skip-check` leaves the gate out, only right after a green
+  strict run of the same tree).
 - Write the root scripts with `cargo test -p osrs-sync -- --ignored dump_root_scripts`
   (they land in `target/root-scripts/`).
 - Write the review PNGs with `cargo test -p bankstander screenshots -- --ignored`
