@@ -152,18 +152,38 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 
 /// "Interface size" steps (see `settings::UI_SCALES`).
 pub use crate::settings::UI_SCALES;
-/// The phone's "Interface size" steps: a 412 dp phone at 150 % would have under 330 pt.
-pub const ANDROID_UI_SCALES: [u16; 2] = [100, 125];
+/// The narrowest a step may leave the screen, in points: a 412 dp phone keeps 125 %
+/// (330 pt), not 150 % (275 pt).
+pub const MIN_SCALED_WIDTH: f32 = 320.0;
 
-/// The "Interface size" steps this platform offers: [`ANDROID_UI_SCALES`] on the phone,
-/// [`UI_SCALES`] on the desktop.
-pub fn ui_scales() -> &'static [u16] {
-    if crate::ui::widgets::android_like() {
-        &ANDROID_UI_SCALES
+/// The "Interface size" steps for a screen `width` points wide at 100 %: those that
+/// leave it at least [`MIN_SCALED_WIDTH`] wide, and 100 % always.
+pub fn ui_scales_for(width: f32) -> Vec<u16> {
+    UI_SCALES.into_iter().filter(|&p| p == 100 || width * 100.0 / f32::from(p) >= MIN_SCALED_WIDTH).collect()
+}
+
+/// The "Interface size" steps offered now (see [`ui_scales_for`]): on the phone of the
+/// screen's width (turned to landscape, more), on the desktop of the monitor's (a
+/// narrow window keeps its size), all of them while no monitor size is known. Widths
+/// are in points at 100 %: egui-winit gives them at the zoom in use.
+pub fn offered_scales(ctx: &egui::Context) -> Vec<u16> {
+    let width = if crate::ui::widgets::android_like() {
+        Some(ctx.viewport_rect().width())
     } else {
-        &UI_SCALES
+        ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0)
+    };
+    match width {
+        Some(w) => ui_scales_for(w * ctx.zoom_factor()),
+        None => UI_SCALES.to_vec(),
     }
 }
+
+/// The step used for the pick `pct` where `offered` are offered: the largest offered
+/// step not above it (100 % at least). The pick itself is kept.
+pub fn fit_scale(pct: u16, offered: &[u16]) -> u16 {
+    offered.iter().copied().filter(|&s| s <= pct).max().unwrap_or(100)
+}
+
 /// From this monitor width in points at the system's scale (or, with no monitor size, the
 /// window's at start), the size never picked is 125 % (decided once: resizing never
 /// changes it).
@@ -179,13 +199,14 @@ pub fn auto_scale(width: f32) -> u16 {
     }
 }
 
-/// The next interface size up (`up`) or down from `pct` (a step, or between steps),
-/// staying at the ends.
-pub fn step_scale(pct: u16, up: bool) -> u16 {
+/// The next interface size of `offered` up (`up`) or down from `pct` (a step, or
+/// between steps), staying at the ends.
+pub fn step_scale(pct: u16, up: bool, offered: &[u16]) -> u16 {
+    let (lo, hi) = (offered.first().copied().unwrap_or(100), offered.last().copied().unwrap_or(100));
     if up {
-        UI_SCALES.into_iter().find(|&s| s > pct).unwrap_or(UI_SCALES[UI_SCALES.len() - 1])
+        offered.iter().copied().find(|&s| s > pct).unwrap_or(hi)
     } else {
-        UI_SCALES.into_iter().rev().find(|&s| s < pct).unwrap_or(UI_SCALES[0])
+        offered.iter().rev().copied().find(|&s| s < pct).unwrap_or(lo)
     }
 }
 
@@ -289,13 +310,32 @@ mod tests {
         assert_eq!(auto_scale(2199.0), 100);
         assert_eq!(auto_scale(2200.0), 125);
         assert_eq!(auto_scale(3440.0), 125);
-        assert_eq!(step_scale(100, true), 125);
-        assert_eq!(step_scale(150, true), 200);
-        assert_eq!(step_scale(200, true), 200, "stays at the top");
-        assert_eq!(step_scale(100, false), 100, "stays at the bottom");
-        assert_eq!(step_scale(150, false), 125);
-        assert_eq!(step_scale(110, true), 125, "between steps: the next one");
-        assert_eq!(step_scale(110, false), 100);
+        let all = UI_SCALES;
+        assert_eq!(step_scale(100, true, &all), 125);
+        assert_eq!(step_scale(150, true, &all), 200);
+        assert_eq!(step_scale(200, true, &all), 200, "stays at the top");
+        assert_eq!(step_scale(100, false, &all), 100, "stays at the bottom");
+        assert_eq!(step_scale(150, false, &all), 125);
+        assert_eq!(step_scale(110, true, &all), 125, "between steps: the next one");
+        assert_eq!(step_scale(110, false, &all), 100);
+        assert_eq!(step_scale(125, true, &[100, 125]), 125, "stays at the top offered");
+        assert_eq!(step_scale(150, false, &[100, 125]), 125);
+    }
+
+    /// The steps that leave at least 320 pt: a 412 dp phone 100/125, a 600 pt tablet
+    /// 100/125/150, 800 pt and wider all four; 100 % always.
+    #[test]
+    fn interface_size_steps_fit_the_width() {
+        assert_eq!(ui_scales_for(412.0), [100, 125]);
+        assert_eq!(ui_scales_for(600.0), [100, 125, 150]);
+        assert_eq!(ui_scales_for(800.0), UI_SCALES);
+        assert_eq!(ui_scales_for(1280.0), UI_SCALES);
+        assert_eq!(ui_scales_for(640.0), UI_SCALES, "exactly 320 at 200 %");
+        assert_eq!(ui_scales_for(200.0), [100], "100 % always");
+        assert_eq!(fit_scale(150, &[100, 125]), 125, "the largest offered step under the pick");
+        assert_eq!(fit_scale(125, &[100, 125]), 125);
+        assert_eq!(fit_scale(200, &UI_SCALES), 200);
+        assert_eq!(fit_scale(200, &[100]), 100);
     }
 
     #[test]

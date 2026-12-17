@@ -133,8 +133,8 @@ pub(crate) struct DisplaySettings {
     /// chips). A file without them: the default.
     pub bank_drag_hold: DragHold,
     pub swaps_drag_hold: DragHold,
-    /// "Interface size" in percent (one of [`UI_SCALES`]; on the phone one of
-    /// `layout::ANDROID_UI_SCALES`), `None` until the user
+    /// "Interface size" in percent (one of [`UI_SCALES`]; one the screen has no room
+    /// for is used as a smaller step, see `layout::fit_scale`), `None` until the user
     /// picks one (until then the default decided at start from the monitor, see
     /// `layout::auto_scale`).
     pub ui_scale: Option<u16>,

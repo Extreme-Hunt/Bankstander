@@ -106,8 +106,12 @@ it doesn't, write what you saw under the item.
 
 13. **Interface size 125 % on the phone.** Settings › Display › Interface size 125 %,
     then visit Accounts, Swaps (a line open), Bank, Ground items and Settings.
-    *Expected:* no clipped or overlapping controls; every button reachable.
+    *Expected:* no clipped or overlapping controls; every button reachable. Turned to
+    landscape, Interface size offers 150 % and 200 % too (the steps that leave at least
+    320 pt); 150 % picked there is shown at 125 % back in portrait and returns in
+    landscape.
     - [ ] No clipping
+    - [ ] Landscape offers more steps
 
 14. **A drag on the ≡ handle.** Open a swap line's editor, hold an option's ≡ still for
     a moment (the default hold, 250 ms; the handles have no setting of their own), then

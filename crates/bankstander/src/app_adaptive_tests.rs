@@ -1664,29 +1664,109 @@ fn settings_interface_size_sets_the_zoom() {
     assert!(toggled(&h.get_by_label("Interface size 150%")));
 }
 
-/// Interface size offers the platform's steps (U2): the phone 100 % and 125 % only (a
-/// 412 dp phone at 150 % would have under 330 pt), with no Ctrl keys to name; the
-/// desktop its four.
+/// The "Interface size" steps Settings offers, by their accessible names.
+fn offered_sizes(h: &AppHarness) -> Vec<String> {
+    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Interface size "))).filter_map(|n| n.accesskit_node().label()).collect()
+}
+
+/// Sets the monitor's width to `w` points at 100 %, given (as egui-winit does) in points
+/// at the zoom in use: call again after a zoom.
+fn set_monitor(h: &mut AppHarness, w: f32) {
+    let z = h.ctx.zoom_factor();
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(w / z, 1080.0 / z));
+}
+
+/// Interface size offers the steps that leave the screen at least 320 pt wide
+/// (`layout::ui_scales_for`): 412 pt 100/125, 600 pt 100/125/150, 800 and 1280 pt all
+/// four. On the phone of the screen's width now, with no Ctrl keys to name; on the
+/// desktop of the monitor's width, not the window's (a narrow window keeps them), and
+/// with no monitor size known all four. A phone's pick zooms it.
 #[test]
-fn settings_offer_interface_size_steps_for_the_platform() {
-    for phone in [true, false] {
-        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
-        let mut h = harness(&format!("zoom-steps-{phone}"), vec2(412.0, 1600.0));
+fn settings_offer_interface_size_steps_that_fit_the_screen() {
+    let all = ["100%", "125%", "150%", "200%"];
+    let keys = "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).";
+    for (w, n) in [(412.0, 2), (600.0, 3), (800.0, 4), (1280.0, 4)] {
+        let want: Vec<String> = all[..n].iter().map(|p| format!("Interface size {p}")).collect();
+        {
+            let _phone = crate::ui::widgets::phone_touch_for_test();
+            let mut h = harness(&format!("zoom-steps-phone-{w}"), vec2(w, 1600.0));
+            bank_tests::wait_sync_idle(&mut h);
+            h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+            h.run_steps(2);
+            assert_eq!(offered_sizes(&h), want, "phone {w} pt");
+            assert!(h.query_by_label(keys).is_none(), "phone {w}: no keys");
+        }
+        let mut h = harness(&format!("zoom-steps-desktop-{w}"), vec2(412.0, 1600.0));
+        set_monitor(&mut h, w);
         bank_tests::wait_sync_idle(&mut h);
         h.state_mut().as_mut().unwrap().screen = Screen::Settings;
         h.run_steps(2);
-        let offered: Vec<String> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Interface size "))).filter_map(|n| n.accesskit_node().label()).collect();
-        let want: &[&str] = if phone { &["Interface size 100%", "Interface size 125%"] } else { &["Interface size 100%", "Interface size 125%", "Interface size 150%", "Interface size 200%"] };
-        assert_eq!(offered, want, "phone {phone}");
-        assert_eq!(h.query_by_label("Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).").is_some(), !phone, "phone {phone}: the keys");
-        if phone {
-            let at = points(&h, h.get_by_label("Interface size 125%").rect()).center();
-            click(&h, at, PointerButton::Primary);
-            h.run_steps(3);
-            assert_eq!(h.ctx.zoom_factor(), 1.25, "the phone zooms too");
-            assert_eq!(app(&h).display.settings.ui_scale, Some(125));
-        }
+        assert_eq!(offered_sizes(&h), want, "desktop, a {w} pt monitor");
+        assert!(h.query_by_label(keys).is_some(), "desktop {w}: the keys");
     }
+    let mut h = harness("zoom-steps-no-monitor", vec2(412.0, 1600.0));
+    bank_tests::wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    h.run_steps(2);
+    assert_eq!(offered_sizes(&h), all.map(|p| format!("Interface size {p}")), "no monitor size: all four");
+
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("zoom-steps-phone-pick", vec2(412.0, 1600.0));
+    bank_tests::wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+    h.run_steps(2);
+    let at = points(&h, h.get_by_label("Interface size 125%").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "the phone zooms too");
+    assert_eq!(app(&h).display.settings.ui_scale, Some(125));
+}
+
+/// A pick the screen has no room for uses the largest step offered under it, and stays
+/// the pick: 150 % on a 412 pt phone in portrait is 125 % (selected in Settings); turned
+/// to landscape (915 pt) it is 150 % again. Nothing is saved meanwhile.
+#[test]
+fn a_size_too_big_for_the_screen_falls_back_and_is_kept() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("zoom-fit-phone", vec2(412.0, 915.0));
+    bank_tests::wait_sync_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.display.settings.ui_scale = Some(150);
+    a.screen = Screen::Settings;
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "portrait: 125 %");
+    assert_eq!(app(&h).display.settings.ui_scale, Some(150), "the pick is kept");
+    assert!(toggled(&h.get_by_label("Interface size 125%")), "the size in use");
+    // The window's points are at the zoom in use (see `desktop_at`).
+    h.set_size(vec2(915.0 / 1.25, 412.0 / 1.25));
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.5, "landscape: the pick");
+    assert_eq!(app(&h).display.settings.ui_scale, Some(150));
+    assert!(toggled(&h.get_by_label("Interface size 150%")));
+    assert!(!display_file(&h).contains("ui_scale"), "nothing saved: {}", display_file(&h));
+}
+
+/// Ctrl+= and Ctrl+- step through the steps offered only: on a 600 pt monitor 150 % is
+/// the top. A narrow window on a wide monitor keeps its size (the monitor counts).
+#[test]
+fn interface_size_keys_step_through_the_offered_steps() {
+    let mut h = harness("zoom-keys-600", vec2(600.0, 800.0));
+    set_monitor(&mut h, 600.0);
+    h.run_steps(2);
+    for (key, want) in [(egui::Key::Equals, 1.25), (egui::Key::Equals, 1.5), (egui::Key::Equals, 1.5), (egui::Key::Minus, 1.25)] {
+        set_monitor(&mut h, 600.0);
+        ctrl(&mut h, key);
+        assert_eq!(h.ctx.zoom_factor(), want, "after Ctrl+{key:?}");
+    }
+    let mut h = harness("zoom-narrow-window", vec2(1000.0, 800.0));
+    set_monitor(&mut h, 1920.0);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(200);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 2.0);
+    set_monitor(&mut h, 1920.0);
+    h.set_size(vec2(160.0, 400.0));
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 2.0, "a 320 px window on a 1920 monitor keeps 200 %");
 }
 
 /// The physical pixel height of `text` laid out in `style`, as drawn this frame.

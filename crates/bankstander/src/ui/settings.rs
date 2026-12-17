@@ -422,13 +422,14 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     });
 }
 
-/// "Interface size": the platform's zoom steps (`layout::ui_scales`), the one in use
-/// selected (on the desktop the default until one is picked, see `layout::auto_scale`;
-/// on the phone 100 %), zooming over the system's density.
+/// "Interface size": the zoom steps that fit the screen (`layout::offered_scales`), the
+/// one in use selected (on the desktop the default until one is picked, see
+/// `layout::auto_scale`; on the phone 100 %; a pick with no room now, the step it falls
+/// back to), zooming over the system's density.
 fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     ui.label(RichText::new("Interface size").color(theme::TEXT));
     let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
-    let steps: Vec<(u16, String)> = layout::ui_scales().iter().map(|&p| (p, format!("{p}%"))).collect();
+    let steps: Vec<(u16, String)> = layout::offered_scales(ui.ctx()).into_iter().map(|p| (p, format!("{p}%"))).collect();
     let options: Vec<(u16, &str)> = steps.iter().map(|(p, l)| (*p, l.as_str())).collect();
     if widgets::segmented_named(ui, &mut pct, &options, |l| format!("Interface size {l}")) {
         s.ui_scale = Some(pct);

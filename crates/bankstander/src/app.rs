@@ -199,14 +199,19 @@ impl Display {
     /// points at the zoom in use) once it is the same on two frames in a row (a restored
     /// maximized window can report its restored size first). 100 % until then.
     ///
-    /// On the phone: the one picked, if it is one of `layout::ANDROID_UI_SCALES`, else
-    /// 100 % (no default by width: the phone's density already fits its screen).
+    /// On the phone: the one picked, else 100 % (no default by width: the phone's
+    /// density already fits its screen).
+    ///
+    /// A pick the screen has no room for now (see `layout::offered_scales`: a phone in
+    /// portrait, a smaller monitor) uses the largest step offered under it; the pick is
+    /// kept, for a screen with room.
     fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
+        let fit = |pct| layout::fit_scale(pct, &layout::offered_scales(ctx));
         if crate::ui::widgets::android_like() {
-            return self.settings.ui_scale.filter(|p| layout::ANDROID_UI_SCALES.contains(p)).unwrap_or(100);
+            return fit(self.settings.ui_scale.unwrap_or(100));
         }
         if let Some(pct) = self.settings.ui_scale.or(self.auto_scale) {
-            return pct;
+            return fit(pct);
         }
         // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
         let unzoomed = |pts: f32| pts * ctx.zoom_factor();
@@ -236,8 +241,9 @@ impl Display {
         }
     }
 
-    /// Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0: the next interface size up, down, or 100 %, to
-    /// be saved as a pick in Settings is. Not on Android.
+    /// Ctrl+= (Ctrl++), Ctrl+- and Ctrl+0: the next interface size offered (see
+    /// `layout::offered_scales`) up, down, or 100 %, to be saved as a pick in Settings
+    /// is. Not on Android.
     fn zoom_keys(&mut self, ctx: &egui::Context, width: f32) -> Option<DisplaySettings> {
         use egui::{Key, Modifiers};
         if cfg!(target_os = "android") {
@@ -251,9 +257,9 @@ impl Display {
         let pct = if reset {
             100
         } else if up {
-            layout::step_scale(now, true)
+            layout::step_scale(now, true, &layout::offered_scales(ctx))
         } else if down {
-            layout::step_scale(now, false)
+            layout::step_scale(now, false, &layout::offered_scales(ctx))
         } else {
             return None;
         };
