@@ -879,19 +879,26 @@ fn read_checked(fs: &dyn Fs, p: &Path, a: &AccountId, kind: FileKind, found: &mu
 /// copy as it is (the game file missing or damaged), with the copy. A game file of `from`
 /// that can't be read stops the copy before the push, so nothing is flagged for it.
 /// Only `kinds` are looked at: the files the push is given (see [`push`]).
+///
+/// A source with no game folder on this device (a phone account's copy on the desktop, a
+/// PC account's on the phone) is copied from its copy as it is, without a pull: each file
+/// is compared with the copy.
 pub fn copy_conflicts(fs: &dyn Fs, l: &Layout, from: &AccountId, targets: &[AccountId], kinds: &[FileKind], ok: &Versions) -> Result<Found, Refused> {
     if !fs.root_ok() {
         return Err(Refused::NoRoot);
     }
-    let Some(base) = from.base(l) else { return Ok(Found::default()) };
-    let srcs: Copies = read_copies(fs, l, from, kinds)
-        .into_iter()
-        .map(|(k, p, d)| match read_if_there(fs, &base.join(k.file_name())) {
-            Ok(Some(game)) if looks_damaged_at_rest(k, &game).is_none() => (k, p, Ok(Some(game))),
-            Ok(_) => (k, p, d),
-            Err(e) => (k, p, Err(e)),
-        })
-        .collect();
+    let copies = read_copies(fs, l, from, kinds);
+    let srcs: Copies = match from.base(l) {
+        None => copies,
+        Some(base) => copies
+            .into_iter()
+            .map(|(k, p, d)| match read_if_there(fs, &base.join(k.file_name())) {
+                Ok(Some(game)) if looks_damaged_at_rest(k, &game).is_none() => (k, p, Ok(Some(game))),
+                Ok(_) => (k, p, d),
+                Err(e) => (k, p, Err(e)),
+            })
+            .collect(),
+    };
     let mut found = Found::default();
     for t in distinct(targets) {
         target_conflicts(fs, l, t, from, &srcs, ok, &mut found);
@@ -3584,5 +3591,83 @@ pub(crate) mod tests {
         assert!(rep.failures > 0, "an unreadable copy is not overwritten: {:#?}", rep.lines);
         fs.clear_failures();
         assert_ne!(fs.get(&copy).unwrap(), bytes("new", &a(), k), "the copy is left as it was");
+    }
+
+    // Task 8: a copy whose account has no game folder on this device (the phone's copy on
+    // the desktop, the PC's on the phone) copied to this device's accounts.
+
+    /// The phone account's copy only, and the PC client's account of the same game
+    /// account (same id): nothing of the phone's game folder is there.
+    fn phone_copy_and_pc() -> (MemFs, Layout) {
+        let fs = MemFs::new();
+        let l = layout();
+        for k in FileKind::ALL {
+            fs.put(&game_file(&l, &pc_a(), k), &bytes("game", &pc_a(), k));
+            fs.put(&cur_file(&l, &a(), k), &bytes("phone", &a(), k));
+        }
+        fs.put(&norm(&crate::synced::record_path(&l, &a())), b"phone's record");
+        (fs, l)
+    }
+
+    /// Everything under `a`'s copy folder, as it is.
+    fn copy_folder(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<(String, Option<Vec<u8>>)> {
+        let dir = format!("{}/", norm(&l.current_copies(a)));
+        snapshot(fs).into_iter().filter(|(p, _)| p.starts_with(&dir)).collect()
+    }
+
+    /// The phone's copy goes to the PC entry of the same game account: its files are the
+    /// copy's, its preferences2.dat keeps the PC's name, the PC's files are backed up
+    /// whole first, and the phone's copy and its record are left exactly as they were.
+    #[test]
+    fn push_pc_from_a_phone_copy_to_the_same_account() {
+        let (fs, l) = phone_copy_and_pc();
+        let before = copy_folder(&fs, &l, &a());
+        let rep = push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
+        assert_eq!(rep.op_failures(), 0, "{:#?}", rep.lines);
+        for k in [FileKind::EntrySwaps, FileKind::EntrySwapsAlt] {
+            assert_eq!(fs.get(&game_file(&l, &pc_a(), k)).unwrap(), bytes("phone", &a(), k), "{k:?}");
+        }
+        assert_eq!(fs.get(&game_file(&l, &pc_a(), FileKind::Preferences2)).unwrap(), moved("phone", &a(), "game", &pc_a()));
+        assert_eq!(name_of(&fs.get(&game_file(&l, &pc_a(), FileKind::Preferences2)).unwrap()), Some(format!("game:{}", pc_a().key())));
+        assert_eq!(count_under(&fs, &backups(&pc_a())), 3, "a full snapshot of the PC's files first");
+        assert_eq!(count_under(&fs, &backups(&a())), 0, "the source is not backed up: nothing of it is written");
+        assert_eq!(copy_folder(&fs, &l, &a()), before, "the phone's copy and its synced.txt are untouched");
+    }
+
+    /// A file of the PC's in another version than the phone's copy is left as it is
+    /// (accepted or not); the other files are copied.
+    #[test]
+    fn push_pc_from_a_phone_copy_keeps_the_version_rule() {
+        let (fs, l) = phone_copy_and_pc();
+        let theirs = in_version(FileKind::EntrySwaps, &bytes("game", &pc_a(), FileKind::EntrySwaps), "2");
+        fs.put(&game_file(&l, &pc_a(), FileKind::EntrySwaps), &theirs);
+        let rep = push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], &FileKind::ALL, now(), &accepting(&[(crate::Format::Swaps, "2")])).unwrap();
+        assert_eq!(fail_texts(&rep), [format!("{}: entryswaps.dat not copied: the game's is version 2; the copy is version 1", pc_a().key())]);
+        assert_eq!(fs.get(&game_file(&l, &pc_a(), FileKind::EntrySwaps)).unwrap(), theirs);
+        assert_eq!(fs.get(&game_file(&l, &pc_a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("phone", &a(), FileKind::EntrySwapsAlt));
+    }
+
+    /// The change check of a copy from a copy compares with the copy, which is what the
+    /// push writes: on the phone (no PC client) the PC's copy against a phone account
+    /// changed since its last sync, and the phone's copy on the desktop.
+    #[test]
+    fn copy_conflicts_from_a_copy_compare_with_the_copy() {
+        let k = FileKind::EntrySwaps;
+        let (fs, mut l) = seeded();
+        seed_current(&fs, &l, "cur");
+        assert_eq!(pull_account(&fs, &l, &a(), now()).unwrap().failures, 0);
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
+        // The phone: no PC client, the PC account's copy is the source.
+        l.pc_users = None;
+        let want = vec![conflict(a(), k, Side::Game)];
+        assert_eq!(copy_conflicts(&fs, &l, &pc_a(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, want);
+        // The copy holding what the game has now: nothing is lost.
+        fs.put(&cur_file(&l, &pc_a(), k), b"1\nplayed\n");
+        assert!(copy_conflicts(&fs, &l, &pc_a(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().is_empty());
+        // The push from it is the same push.
+        fs.put(&game_file(&l, &a(), k), b"1\nplayed again\n");
+        let rep = push(&fs, &l, &PushSource::From(pc_a()), &[a()], &[k], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
+        assert_eq!(rep.op_failures(), 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n");
     }
 }
