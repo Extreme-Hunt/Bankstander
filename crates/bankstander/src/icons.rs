@@ -129,15 +129,6 @@ impl Icons {
     }
 
     fn with_fetch(cache_dir: &Path, fetch: Fetch, workers: usize) -> Icons {
-        // The wiki pictures earlier builds cached; never read again. Best effort.
-        let old = cache_dir.join("icons");
-        std::thread::spawn(move || {
-            if old.is_dir() {
-                if let Err(e) = std::fs::remove_dir_all(&old) {
-                    log::info!("removing the old icon cache {}: {e}", old.display());
-                }
-            }
-        });
         let shared = Arc::new(Shared { queue: Mutex::new(Queue::default()), ready: Condvar::new() });
         let (done_tx, done) = channel::<(i32, Loaded)>();
         for _ in 0..workers {
@@ -495,7 +486,7 @@ mod tests {
         let cut = png_of(36, 32)[..20].to_vec();
         assert!(load_or_fetch(&dir, 4151, |_| Ok(cut.clone()), now()).is_err());
         assert!(!cache_path(&dir, 4151).exists(), "a cut-off PNG neither");
-        // A bad file cached by an older build: deleted and fetched again.
+        // A bad file in the cache: deleted and fetched again.
         write_atomic(&cache_path(&dir, 4151), b"<html>").unwrap();
         let img = load_or_fetch(&dir, 4151, |_| Ok(png_of(36, 32)), now()).unwrap();
         assert_eq!(img.size, [36, 32]);
@@ -709,16 +700,6 @@ mod tests {
         assert_eq!(icons.file(&ctx, &db_of(952), 952), None);
         settle(&mut icons, &ctx);
         assert_eq!(icons.file(&ctx, &db_of(952), 952), Some(cache_path(&dir, 952)), "fetched and cached");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn old_wiki_icon_cache_is_removed() {
-        let dir = tmp_dir("icons-old");
-        std::fs::create_dir_all(dir.join("icons")).unwrap();
-        std::fs::write(dir.join("icons").join("Ranarr_seed_5.png"), b"x").unwrap();
-        let _icons = Icons::new(&dir, crate::icons::offline);
-        crate::test_support::wait_until("the old wiki pictures are gone", || !dir.join("icons").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
