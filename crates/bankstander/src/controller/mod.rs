@@ -352,6 +352,10 @@ pub(crate) struct Controller {
     /// Used instead of opening the game folder dialog (UI tests).
     #[cfg(all(test, not(target_os = "android")))]
     picked_game_for_test: Option<PathBuf>,
+    /// The start folder, opened once the first account read has looked for the game
+    /// folder (so a PC client account folder opens as that account).
+    #[cfg(not(target_os = "android"))]
+    start_after_look: Option<PathBuf>,
     /// The accounts, and what the last account read found.
     pub(crate) accounts: Accounts,
     /// Read the names again when the running job is done (a restore).
@@ -455,6 +459,8 @@ impl Controller {
             find_clients,
             #[cfg(all(test, not(target_os = "android")))]
             picked_game_for_test: None,
+            #[cfg(not(target_os = "android"))]
+            start_after_look: None,
             accounts: Accounts::default(),
             names_next: true,
             #[cfg(test)]
@@ -738,12 +744,22 @@ impl Controller {
     /// folder, and read the accounts.
     #[cfg_attr(target_os = "android", allow(unused_variables))]
     fn after_draft(&mut self, ws: &Option<Workspace>) {
-        #[cfg(not(target_os = "android"))]
-        if let Some(dir) = self.start_dir.take() {
-            self.open_folder(ws, &dir);
-        }
         // The account read opens the last account, if nothing else is open by then.
         self.reopen.due = true;
+        #[cfg(not(target_os = "android"))]
+        if let Some(dir) = self.start_dir.take() {
+            if self.game.looked || self.phone {
+                self.open_folder(ws, &dir);
+            } else {
+                // Opened by the account read once it has looked for the game folder: it
+                // is opened instead of the last account.
+                self.start_after_look = Some(dir);
+                self.reopen.due = false;
+                if self.busy() {
+                    self.due.accounts = true;
+                }
+            }
+        }
         if !self.busy() {
             self.refresh_accounts();
         }

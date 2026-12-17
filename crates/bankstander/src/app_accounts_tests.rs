@@ -1007,6 +1007,57 @@ fn with_test_pc_client(ctl: &mut crate::controller::Controller) {
     ctl.find_clients_for_test(Arc::new(move || vec![osrs_sync::pc_client::ClientFolder { dir: dir.clone(), users: users.clone() }]));
 }
 
+/// A desktop with the test PC client's account `pc` on `fs` (its folder in the client's
+/// `users/`), a backups folder `/s`, no session open, nothing looked for yet.
+fn desktop_with_pc_account(tag: &str, pc: &AccountId) -> (AppHarness, Arc<MemFs>, String) {
+    let fs = Arc::new(MemFs::new());
+    let base = norm(&test_pc_users().join(&pc.id));
+    fs.put(&format!("{base}/preferences2.dat"), &prefs_named("Test Main"));
+    fs.put(&format!("{base}/entryswaps.dat"), SWAPS);
+    let mut h = harness(tag, vec2(1000.0, 900.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = None;
+    a.ctl.use_fs_only_for_test(fs.clone());
+    a.ctl.sync_dir = Some(PathBuf::from("/s"));
+    (h, fs, base)
+}
+
+/// Re-review New 1: a start folder (the command line) that is a PC client account's
+/// folder waits for the first look for the game folder, then opens as that account (its
+/// snapshot kept in step), not as a plain folder.
+#[test]
+fn a_start_folder_in_the_pc_client_opens_as_that_account() {
+    let pc = AccountId::new(Place::Pc, "5555555555555555555");
+    let (mut h, _fs, _) = desktop_with_pc_account("acct-start-pc", &pc);
+    let a = h.state_mut().as_mut().unwrap();
+    with_test_pc_client(&mut a.ctl);
+    a.begin(Some(test_pc_users().join(&pc.id)));
+    wait_idle(&mut h);
+    wait_idle(&mut h);
+    assert_eq!(source(&h), SaveTarget::Game(pc));
+}
+
+/// Re-review New 1: a folder shaped like a client account folder (`users/<id>`) opened
+/// while the game folder is not known needs the game closed all the same.
+#[test]
+fn an_account_shaped_folder_needs_the_game_closed_unknown_client_or_not() {
+    let pc = AccountId::new(Place::Pc, "5555555555555555555");
+    let (mut h, fs, base) = desktop_with_pc_account("acct-shaped-pc", &pc);
+    let dir = test_pc_users().join(&pc.id);
+    let (target, layout) = SaveTarget::for_folder(&dir, Some(Path::new("/s")), None).unwrap();
+    assert!(matches!(target, SaveTarget::Folder { .. }), "the client is not known: {target:?}");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.open_for_test(&a.ws, target, layout);
+    wait_idle(&mut h);
+    edit_open(&mut h);
+    fs.set_running(true);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_for_test(&a.ws);
+    wait_idle(&mut h);
+    assert!(in_results(&mut h, "Refused: The game is running; close it first"), "{:?}", results(&mut h));
+    assert_eq!(fs.get(&format!("{base}/entryswaps.dat")).unwrap(), SWAPS, "nothing written");
+}
+
 #[test]
 fn desktop_refusal_has_no_force_close() {
     let pc_users = test_pc_users();

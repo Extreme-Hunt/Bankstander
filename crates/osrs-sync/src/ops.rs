@@ -36,6 +36,12 @@ pub enum SaveTarget {
     Folder { dir: PathBuf, backup_dir: PathBuf },
 }
 
+/// Whether `dir` is shaped like a game account folder: `users/<decimal id>` (any case).
+fn account_shaped(dir: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::layout::is_account_id(&name(dir)) && dir.parent().is_some_and(|p| name(p).eq_ignore_ascii_case("users"))
+}
+
 impl SaveTarget {
     /// The account's working copies, `current/<key>/`.
     pub fn current(l: &Layout, a: &AccountId) -> SaveTarget {
@@ -43,11 +49,13 @@ impl SaveTarget {
     }
 
     /// Whether a save to it must find the game closed: the game's folder, and a PC client
-    /// account folder (the client writes those on exit, over anything saved there).
+    /// account folder (the client writes those on exit, over anything saved there): the
+    /// known client's, and any folder shaped like one (`users/<id>`), as the client's
+    /// folder may not be known yet, or be another install's.
     pub fn needs_game_closed(&self, l: &Layout) -> bool {
         match self {
             SaveTarget::Game(_) => true,
-            SaveTarget::Folder { dir, .. } => l.is_pc_account_dir(dir),
+            SaveTarget::Folder { dir, .. } => l.is_pc_account_dir(dir) || account_shaped(dir),
         }
     }
 
@@ -3302,6 +3310,15 @@ pub(crate) mod tests {
         let pc = SaveTarget::Folder { dir: pc_a().base(&l).unwrap(), backup_dir: "/bk".into() };
         assert!(pc.needs_game_closed(&l));
         assert!(!SaveTarget::Folder { dir: "/elsewhere".into(), backup_dir: "/bk".into() }.needs_game_closed(&l));
+        // Shaped like a client account folder (`users/<id>`): closed too, whether or not
+        // the client's folder is known (a start folder opens before it is looked for).
+        let none = Layout::desktop("/s".into(), None);
+        for dir in ["/x/Old School Runescape/users/123", "/y/Users/42"] {
+            assert!(SaveTarget::Folder { dir: dir.into(), backup_dir: "/bk".into() }.needs_game_closed(&none), "{dir}");
+        }
+        for dir in ["/x/users/notes", "/x/backup/123", "/s/current/pc-123"] {
+            assert!(!SaveTarget::Folder { dir: dir.into(), backup_dir: "/bk".into() }.needs_game_closed(&none), "{dir}");
+        }
     }
 
     /// A pull whose account listing failed says so: logging in is not the problem.

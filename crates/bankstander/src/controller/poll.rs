@@ -186,6 +186,15 @@ impl Controller {
         self.apply_status(data);
         #[cfg(not(target_os = "android"))]
         self.follow_game_setting();
+        // The start folder, now that the game folder was looked for (or can't be: the
+        // folders are not readable; a folder shaped like an account's still needs the game
+        // closed, see `SaveTarget::needs_game_closed`).
+        #[cfg(not(target_os = "android"))]
+        if self.game.looked || !root {
+            if let Some(dir) = self.start_after_look.take() {
+                self.open_folder(ws, &dir);
+            }
+        }
         if std::mem::take(&mut self.reopen.due) {
             self.reopen_last(ws, root);
         }
