@@ -1303,7 +1303,8 @@ fn with_rs_fonts(h: &mut AppHarness) {
 
 #[test]
 #[ignore = "renders with wgpu; needs BANKSTANDER_FONTS=<scratch dir> and downloads the fonts there if missing"]
-fn font_screenshots() {
+// Not named `*screenshots`: that filter runs the shots that need nothing set up.
+fn font_shots_needs_env() {
     let runs = [("fonts-wide", vec2(1000.0, 720.0), 1.0, ""), ("fonts-narrow", vec2(420.0, 900.0), 2.0, "-narrow")];
     for (tag, size, ppp, suffix) in runs {
         let mut h = shot_harness(tag, size, ppp);

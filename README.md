@@ -133,8 +133,9 @@ the end ("Checks passed (skipped: …)"); only "All checks passed." means every 
 tracked `scripts/hooks`, for the main checkout and every worktree, and the hook runs
 `scripts/check.sh --quick`. Each ignored test says in its `#[ignore = "…"]` why it is left
 out of the usual run: the root-script tests under bash (the phone's own shell is not), the
-benchmarks, a check against a real file, the screenshot tests (see "Settings" below), and
-two that download from archive.openrs2.org:
+benchmarks, a check against a real file, the screenshot tests (see "Settings" below), the
+dump of the root scripts for the device checklist (`dump_root_scripts`, into
+`target/root-scripts/`), and two that download from archive.openrs2.org:
 
 ```sh
 scripts/check.sh --strict
@@ -142,6 +143,7 @@ cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash
 cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
 cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from archive.openrs2.org
+cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root-scripts/*.sh
 ```
 
 ## Using the app
@@ -311,7 +313,11 @@ app's own event queue, on the `osrs-formats` test fixtures; no test reads the re
 `current/`). Review screenshots are rendered with wgpu by the ignored `*screenshots`
 tests, all run by one filter: `cargo test -p bankstander screenshots -- --ignored`. They
 write `*.png` into `.superpowers/shots/<group>/` (made if missing; two of them need the
-cached item list). The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
+cached item list). The shots in the RuneScape fonts are left out of that filter: they
+need `BANKSTANDER_FONTS` set to a scratch folder outside the repo, and build the fonts
+there from archive.openrs2.org when it has none (with it set, the other shots use those
+fonts too):
+`BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --ignored`. The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
 so they are never committed.
 
 ### Where the app finds the game
@@ -455,20 +461,21 @@ SDK="$LOCALAPPDATA/Android/Sdk"
 mkdir -p "$SDK/cmdline-tools"
 unzip -q cmdline.zip -d x && mv x/cmdline-tools "$SDK/cmdline-tools/latest"
 
-# 2. Platform, build-tools and NDK (answering "y" accepts only these packages' licenses)
+# 2. JDK 17 (Temurin zip, the newest 17) -> %LOCALAPPDATA%\Programs\jdk-17.<version>,
+#    where scripts/android-env.sh looks for it; sdkmanager (step 3) needs it too
+mkdir -p /tmp/dl-jdk && cd /tmp/dl-jdk
+curl -sSfL -o jdk.zip "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jdk/hotspot/normal/eclipse"
+unzip -q jdk.zip -d x && mkdir -p "$LOCALAPPDATA/Programs" && mv x/jdk-17* "$LOCALAPPDATA/Programs/"
+export JAVA_HOME=$(ls -d "$LOCALAPPDATA"/Programs/jdk-17* | tail -n 1)
+
+# 3. Platform, build-tools and NDK (answering "y" accepts only these packages' licenses)
 unset ANDROID_SDK_HOME   # see the note below
-export JAVA_HOME="/c/Program Files/Eclipse Adoptium/jre-17.0.21.9-hotspot"
 yes y | "$SDK/cmdline-tools/latest/bin/sdkmanager.bat" --sdk_root="$SDK" \
     "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264"
 
-# 3. JDK 17 (Temurin zip) -> %LOCALAPPDATA%\Programs\jdk-17.0.21.1+2
-mkdir -p /tmp/dl-jdk && cd /tmp/dl-jdk
-curl -sSfL -o jdk.zip "https://api.adoptium.net/v3/binary/latest/17/ga/windows/x64/jdk/hotspot/normal/eclipse"
-unzip -q jdk.zip -d x && mkdir -p "$LOCALAPPDATA/Programs" && mv x/jdk-17.0.21.1+2 "$LOCALAPPDATA/Programs/"
-
-# 4. Rust target and packaging tool
+# 4. Rust target and packaging tool (cargo-apk pinned: see below)
 rustup target add aarch64-linux-android
-cargo install cargo-apk --locked          # v0.10.0
+cargo install cargo-apk --version 0.10.0 --locked
 
 # 5. A local signing key for release APKs (kept outside the repo; reuse it so
 #    `adb install -r` can upgrade the app). Back up this signing folder: a phone only
@@ -480,6 +487,13 @@ keytool -genkeypair -keystore "$D/release.keystore" -storepass "$PW" -keypass "$
     -alias bankstander -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Bankstander (local sideload)"
 ```
+
+cargo-apk is pinned to 0.10.0: `scripts/build-apk.sh` refuses another version (and
+`scripts/android-env.sh` says so), because a different one may pass the 16 KB page flag
+or the manifest settings on differently. Upstream (checked 2026-12-17): 0.10.0
+(2023-11-30) is still its newest release; the repository (rust-mobile/cargo-apk) is not
+archived and says nothing of deprecation, and still gets commits. If it is ever retired,
+xbuild (rust-mobile/xbuild) is the way on.
 
 Note: this PC has a user-level `ANDROID_SDK_HOME=C:\Android` (for the old adb in
 that folder). sdkmanager and cargo-apk would write caches/keys to
@@ -509,9 +523,13 @@ then sources the env, builds the `bankstander-android` crate (not
 `bankstander`: it holds the APK's settings, `[package.metadata.android]`, and is the
 library cargo-apk packages) and checks that every native library in the APK loads on
 16 KB-page devices (each LOAD segment aligned to 0x4000; an APK with none fails, "No
-native library in …"). It ends with the version and size.
+native library in …"). It ends with the version and size, and keeps a copy for a
+rollback: `dist/bankstander-<version>-<commit>.apk` (the commit as the build label
+shows it, with `-dirty` for uncommitted changes; `dist/` is git-ignored, and nothing
+deletes from it). It warns when `dist/` already holds another build of the same version:
+bump the version before putting that APK on the phone.
 
-Output: `target/release/apk/bankstander.apk`.
+Output: `target/release/apk/bankstander.apk`, and its copy in `dist/`.
 
 If rustc reports an internal compiler error during const evaluation
 (seen twice, in `crc32fast` and `moxcms`, never when re-run), run the same
@@ -525,8 +543,18 @@ told apart and `adb install -r` takes it as an update. Then:
 
 ```sh
 /c/Android/platform-tools/adb.exe install -r target/release/apk/bankstander.apk
-/c/Android/platform-tools/adb.exe install -r -d target/release/apk/bankstander.apk   # back to an older version
 ```
+
+To roll back to an earlier build, install its copy from `dist/` (`-d` lets a lower
+version replace a higher one; the app's data, settings and drafts stay):
+
+```sh
+ls -t dist/                                    # newest first: bankstander-<version>-<commit>.apk
+/c/Android/platform-tools/adb.exe install -r -d dist/bankstander-0.1.1-abc1234.apk
+```
+
+The copies in `dist/` are signed with the same key, so the phone takes any of them. An
+APK built before `dist/` existed is not there: check out its commit and rebuild it.
 
 The app writes its log (Info and above, never text you typed) to `log.txt`: on the
 desktop in the app's own folder (Windows `%LOCALAPPDATA%\bankstander\log.txt`), on the phone beside the drafts
