@@ -1,4 +1,5 @@
-//! The four RuneScape interface fonts, built at run time from OpenRS2 cache groups.
+//! The three RuneScape interface fonts the app's text uses (Plain 11, Plain 12, Bold 12),
+//! built at run time from OpenRS2 cache groups.
 //!
 //! Each font is an index-8 sprite group of 256 glyph frames (one per CP-1252 byte) plus
 //! an index-13 group holding 256 advances and the ascent. Both are found by the font's
@@ -22,11 +23,10 @@ pub enum Face {
     Plain11,
     Plain12,
     Bold12,
-    Quill8,
 }
 
 impl Face {
-    pub const ALL: [Face; 4] = [Face::Plain11, Face::Plain12, Face::Bold12, Face::Quill8];
+    pub const ALL: [Face; 3] = [Face::Plain11, Face::Plain12, Face::Bold12];
 
     /// The cache name its groups are found by (djb2-hashed).
     pub fn name(self) -> &'static str {
@@ -34,7 +34,6 @@ impl Face {
             Face::Plain11 => "p11_full",
             Face::Plain12 => "p12_full",
             Face::Bold12 => "b12_full",
-            Face::Quill8 => "q8_full",
         }
     }
 
@@ -44,7 +43,6 @@ impl Face {
             Face::Plain11 => "RuneScape-Plain-11",
             Face::Plain12 => "RuneScape-Plain-12",
             Face::Bold12 => "RuneScape-Bold-12",
-            Face::Quill8 => "RuneScape-Quill-8",
         }
     }
 
@@ -54,7 +52,6 @@ impl Face {
             Face::Plain11 => "RuneScape Plain 11",
             Face::Plain12 => "RuneScape Plain 12",
             Face::Bold12 => "RuneScape Bold 12",
-            Face::Quill8 => "RuneScape Quill 8",
         }
     }
 }
@@ -143,7 +140,7 @@ mod tests {
         let ttf = testutil::sample_ttf();
         let cut = ttf[..ttf.len() / 2].to_vec();
         assert!(!font_parses(&cut));
-        save_fonts(&dir, &[(Face::Plain11, ttf.clone()), (Face::Quill8, cut)]).unwrap();
+        save_fonts(&dir, &[(Face::Plain11, ttf.clone()), (Face::Bold12, cut)]).unwrap();
         assert_eq!(load_fonts(&dir), vec![(Face::Plain11, ttf)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -164,5 +161,12 @@ mod tests {
         let newer = testutil::ttf_of_build(BUILD_VERSION + 1);
         assert_eq!(build_version(&newer), Some(BUILD_VERSION + 1));
         assert!(is_current(&newer));
+    }
+
+    /// The three faces the app's text uses; Quill 8 (never drawn) is not built.
+    #[test]
+    fn the_three_text_faces_are_built() {
+        let stems: Vec<&str> = Face::ALL.iter().map(|f| f.file_stem()).collect();
+        assert_eq!(stems, ["RuneScape-Plain-11", "RuneScape-Plain-12", "RuneScape-Bold-12"]);
     }
 }

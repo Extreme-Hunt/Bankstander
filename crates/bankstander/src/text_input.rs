@@ -752,7 +752,7 @@ mod tests {
         theme::install_fonts(&ctx, &Default::default(), crate::ui::theme::FontChoice::RuneScape);
         ctx.set_pixels_per_point(2.625);
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
+        let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() };
         let styles = theme::text_styles(&rs, theme::FontChoice::RuneScape, 2.625);
         ctx.all_styles_mut(|s| s.text_styles = styles.clone());
         ctx
@@ -766,7 +766,7 @@ mod tests {
     fn native_text_is_the_size_of_the_text_it_covers() {
         use crate::ui::theme;
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None };
+        let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() };
         for choice in [theme::FontChoice::RuneScape, theme::FontChoice::NotoSans] {
             for ppp in [1.0, 1.25, 1.5, 2.0, 2.625, 3.0] {
                 let ctx = egui::Context::default();

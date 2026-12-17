@@ -1876,7 +1876,7 @@ fn sweep_rs_fonts() -> crate::fonts::RsFonts {
     let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(std::path::Path::new(&d)));
     built.filter(crate::fonts::RsFonts::usable).unwrap_or_else(|| {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
+        crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() }
     })
 }
 

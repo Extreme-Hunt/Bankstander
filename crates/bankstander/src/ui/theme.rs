@@ -481,7 +481,7 @@ mod tests {
     /// Every RuneScape face "built" (the test face stands in for each).
     fn built() -> RsFonts {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() }
+        RsFonts { plain11: f(), plain12: f(), bold12: f() }
     }
 
     const ROLE_NAMES: [&str; 6] = ["title", "label", "game", "body", "small", "overlay"];

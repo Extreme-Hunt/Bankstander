@@ -12,14 +12,13 @@ pub struct RsFonts {
     pub plain11: Option<Vec<u8>>,
     pub plain12: Option<Vec<u8>>,
     pub bold12: Option<Vec<u8>>,
-    pub quill8: Option<Vec<u8>>,
 }
 
 impl RsFonts {
-    /// How many of the four faces are present.
+    /// How many of the faces are present.
     #[cfg(test)]
     pub fn count(&self) -> usize {
-        [&self.plain11, &self.plain12, &self.bold12, &self.quill8].iter().filter(|f| f.is_some()).count()
+        [&self.plain11, &self.plain12, &self.bold12].iter().filter(|f| f.is_some()).count()
     }
 
     /// Whether the faces the text roles use (Plain 11, Plain 12, Bold 12) are all there
@@ -40,7 +39,6 @@ pub fn to_rs_fonts(fonts: Vec<(Face, Vec<u8>)>) -> RsFonts {
             Face::Plain11 => &mut rs.plain11,
             Face::Plain12 => &mut rs.plain12,
             Face::Bold12 => &mut rs.bold12,
-            Face::Quill8 => &mut rs.quill8,
         };
         *slot = Some(bytes);
     }
@@ -54,7 +52,7 @@ pub fn load(dir: &Path) -> RsFonts {
 
 /// Whether any face in use was saved by an older build of `osrs_fonts` (none built: no).
 pub fn outdated(rs: &RsFonts) -> bool {
-    [&rs.plain11, &rs.plain12, &rs.bold12, &rs.quill8].into_iter().flatten().any(|b| !osrs_fonts::is_current(b))
+    [&rs.plain11, &rs.plain12, &rs.bold12].into_iter().flatten().any(|b| !osrs_fonts::is_current(b))
 }
 
 /// The faces a refresh built, or why it failed.
@@ -180,8 +178,8 @@ mod tests {
         let dir = scratch("atomic");
         let old: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, format!("old {f:?}").into_bytes())).collect();
         save_fonts(&dir, &old).unwrap();
-        // The last face's temp path is a directory, so its write fails after three succeeded.
-        std::fs::create_dir(dir.join("RuneScape-Quill-8.ttf.tmp")).unwrap();
+        // The last face's temp path is a directory, so its write fails after the others succeeded.
+        std::fs::create_dir(dir.join("RuneScape-Bold-12.ttf.tmp")).unwrap();
         let before = snapshot(&dir);
         let new: Vec<(Face, Vec<u8>)> = Face::ALL.iter().map(|&f| (f, b"new".to_vec())).collect();
         let (_, replaced_some) = save_fonts(&dir, &new).unwrap_err();
@@ -192,10 +190,22 @@ mod tests {
 
     #[test]
     fn to_rs_fonts_maps_each_face() {
-        let rs = to_rs_fonts(vec![(Face::Quill8, vec![8]), (Face::Plain11, vec![11])]);
-        assert_eq!(rs.quill8, Some(vec![8]));
+        let rs = to_rs_fonts(vec![(Face::Bold12, vec![12]), (Face::Plain11, vec![11])]);
+        assert_eq!(rs.bold12, Some(vec![12]));
         assert_eq!(rs.plain11, Some(vec![11]));
-        assert!(rs.plain12.is_none() && rs.bold12.is_none());
+        assert!(rs.plain12.is_none());
         assert_eq!(rs.count(), 2);
+    }
+
+    /// Quill 8 was never drawn: it is no longer built, and an old build's file of it left
+    /// on disk (never read) doesn't make the fonts count as outdated.
+    #[test]
+    fn quill8_is_no_longer_built() {
+        assert_eq!(Face::ALL.len(), 3);
+        let dir = scratch("quill8");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("RuneScape-Quill-8.ttf"), osrs_fonts::testutil::old_ttf()).unwrap();
+        assert!(!outdated(&load(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

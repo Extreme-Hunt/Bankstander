@@ -35,7 +35,7 @@ impl Fonts {
 /// Every RuneScape face "built" (the test face stands in for each).
 fn built() -> RsFonts {
     let f = || Some(osrs_fonts::testutil::sample_ttf());
-    RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() }
+    RsFonts { plain11: f(), plain12: f(), bold12: f() }
 }
 
 /// The font set-ups: none built, all built, all built but Noto Sans chosen.

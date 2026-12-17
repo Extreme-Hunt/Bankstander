@@ -524,7 +524,7 @@ fn font_choice_switches_every_text_and_is_saved() {
     let note = "The RuneScape fonts aren't built yet: Noto Sans is used until they are.";
     assert!(h.query_by_label(note).is_some(), "none built: the note");
     let f = || Some(osrs_fonts::testutil::sample_ttf());
-    let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
+    let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() };
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().install_fonts(&ctx, rs);
     h.run_steps(2);
@@ -560,7 +560,7 @@ fn successful_font_refresh_installs_the_fonts() {
     h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(built));
     h.run_steps(3);
     assert!(h.query_by_label(&line).is_some(), "{line} in Results");
-    assert_eq!(app(&h).fonts.count(), 4);
+    assert_eq!(app(&h).fonts.count(), 3);
     // In use at once, no restart.
     assert_eq!(fams(&h)[&egui::FontFamily::Name("game".into())][0], "rs_plain12");
     assert_eq!(fams(&h)[&egui::FontFamily::Name("body".into())][0], "rs_plain12");
@@ -603,7 +603,7 @@ fn wait_menus(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// An app over a cache folder whose saved fonts are `ttf` (all four faces).
+/// An app over a cache folder whose saved fonts are `ttf` (every face).
 fn app_with_saved_fonts(ctx: &egui::Context, tag: &str, ttf: &[u8]) -> App {
     let cache = scratch_current(tag).parent().unwrap().join("cache");
     let dir = crate::fonts::fonts_dir(&cache);
@@ -635,7 +635,7 @@ fn old_saved_fonts_rebuild_themselves_once() {
     use std::sync::atomic::Ordering::SeqCst;
     let ctx = egui::Context::default();
     let mut a = app_with_saved_fonts(&ctx, "fonts-old", &osrs_fonts::testutil::old_ttf());
-    assert_eq!(a.fonts.count(), 4, "the old fonts are used meanwhile");
+    assert_eq!(a.fonts.count(), 3, "the old fonts are used meanwhile");
     a.fonts_fetch = || {
         OLD_FONT_FETCHES.fetch_add(1, SeqCst);
         current_fonts()

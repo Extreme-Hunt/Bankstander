@@ -374,7 +374,7 @@ fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
 }
 
 /// The fonts line: whether the text is in the RuneScape faces (chosen and usable), else
-/// how many of the three faces the text uses are built (Quill 8 isn't one of them).
+/// how many of the three faces the text uses are built.
 fn fonts_status(rs: &crate::fonts::RsFonts, choice: FontChoice, rebuilding: bool) -> String {
     let built = [&rs.plain11, &rs.plain12, &rs.bold12].iter().filter(|f| f.is_some()).count();
     match built {
@@ -428,16 +428,14 @@ mod tests {
     use crate::fonts::RsFonts;
 
     /// The fonts line says what the text is in: the RuneScape faces only while they are
-    /// used (chosen and usable), counting the three the text uses (not Quill 8).
+    /// used (chosen and usable), counting the three the text uses.
     #[test]
     fn fonts_status_says_what_the_text_is_in() {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        let all = RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
-        let no_quill = RsFonts { quill8: None, ..all.clone() };
+        let all = RsFonts { plain11: f(), plain12: f(), bold12: f() };
         let no_plain11 = RsFonts { plain11: None, ..all.clone() };
         let (rs, noto) = (FontChoice::RuneScape, FontChoice::NotoSans);
         assert_eq!(fonts_status(&all, rs, false), "RuneScape fonts in use");
-        assert_eq!(fonts_status(&no_quill, rs, false), "RuneScape fonts in use", "Quill 8 isn't used");
         assert_eq!(fonts_status(&all, noto, false), "RuneScape fonts built; Font is Noto Sans");
         assert_eq!(fonts_status(&no_plain11, rs, false), "2 of 3 RuneScape fonts built; Refresh fonts builds the rest (until then, Noto Sans is used)");
         assert_eq!(fonts_status(&RsFonts::default(), rs, false), "RuneScape fonts not built yet; Refresh fonts builds them (until then, Noto Sans is used)");

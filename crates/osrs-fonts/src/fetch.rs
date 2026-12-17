@@ -8,7 +8,7 @@ use crate::{build_face, djb2, format_err, latest_cache_id, Face, FontError};
 const SPRITES: u32 = 8;
 const METRICS: u32 = 13;
 
-/// Downloads the newest live cache's font groups and builds all four faces. Any failure
+/// Downloads the newest live cache's font groups and builds every face ([`Face::ALL`]). Any failure
 /// fails the whole call.
 pub fn fetch_fonts() -> Result<Vec<(Face, Vec<u8>)>, FontError> {
     let rs2 = OpenRs2::new();
@@ -36,7 +36,7 @@ mod tests {
 
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
-    fn live_openrs2_builds_four_fonts() {
+    fn live_openrs2_builds_every_face() {
         let fonts = fetch_fonts().unwrap();
         assert_eq!(fonts.iter().map(|f| f.0).collect::<Vec<_>>(), Face::ALL);
         for (face, ttf) in &fonts {
