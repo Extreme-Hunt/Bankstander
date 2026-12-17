@@ -17,6 +17,9 @@ impl Controller {
     pub(crate) fn poll(&mut self, ws: &mut Option<Workspace>) -> Outcome {
         let mut out = Outcome::default();
         self.poll_job(ws, &mut out);
+        if self.idle() && std::mem::take(&mut self.due.fonts) {
+            self.refresh_fonts();
+        }
         if self.idle() {
             if let Some(action) = self.due.toast.take() {
                 self.toast_action(ws, action);

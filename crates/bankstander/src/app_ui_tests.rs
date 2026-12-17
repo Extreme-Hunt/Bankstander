@@ -643,6 +643,16 @@ fn font_hint_shows_when_runescape_is_soft() {
             assert!(h.query_by_label(hint).is_none(), "{ppp}: not when Noto Sans is chosen");
         }
     }
+    // Android has no 200 %.
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(1.25), "font-hint-phone");
+    h.state_mut().as_mut().unwrap().display.ui_scale = Some(100);
+    to_settings(&mut h);
+    let f = || Some(osrs_fonts::testutil::sample_ttf());
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().install_fonts(&ctx, crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() });
+    h.run_steps(2);
+    assert!(h.query_by_label("RuneScape text is crisp at 100 %; Noto Sans is sharper at this size.").is_some(), "the phone's sizes only");
 }
 
 /// At start, with no RuneScape font built, one toast offers to build the fonts and menus
@@ -677,6 +687,32 @@ fn first_start_offers_to_build_fonts_once() {
     assert!(app(&h).saved_display().build_offered, "kept");
     assert!(app(&h).menus_busy(), "the menus' build started");
     assert_eq!(app(&h).ctl.job_label_any(), Some("Downloading the RuneScape fonts…"), "the fonts' refresh started");
+}
+
+/// Build pressed while a job runs: the fonts' refresh waits for it, and another toast's
+/// button pressed meanwhile doesn't drop it (the offer isn't made again).
+#[test]
+fn build_offer_while_busy_still_refreshes_the_fonts() {
+    static FETCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let mut h = harness("build-offer-busy", vec2(1000.0, 720.0));
+    bank_tests::wait_sync_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.fonts_fetch = || {
+        FETCHED.store(true, std::sync::atomic::Ordering::SeqCst);
+        Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()))
+    };
+    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    a.offer_build();
+    h.run_steps(2);
+    let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
+    h.run_steps(2); // the job strip moves the toast up
+    press_button(&mut h, "Build");
+    h.run_steps(1);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.toast_action(&mut a.ws, crate::controller::ToastAction::ShowResults);
+    drop(held);
+    bank_tests::wait_sync_idle(&mut h);
+    assert!(FETCHED.load(std::sync::atomic::Ordering::SeqCst), "the fonts' refresh ran");
 }
 
 #[test]

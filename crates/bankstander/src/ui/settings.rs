@@ -462,7 +462,9 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     if s.font == FontChoice::RuneScape && !rs_usable {
         widgets::muted(ui, "The RuneScape fonts aren't built yet: Noto Sans is used until they are.");
     } else if s.font == FontChoice::RuneScape && !theme::rs_crisp(ui.ctx()) {
-        widgets::muted(ui, "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.");
+        // The crisp sizes the platform offers (Android has no 200 %).
+        let crisp = if widgets::android_like() { "100 %" } else { "100 % and 200 %" };
+        widgets::muted(ui, format!("RuneScape text is crisp at {crisp}; Noto Sans is sharper at this size."));
     }
     ui.add_space(theme::SPACE_S);
 }

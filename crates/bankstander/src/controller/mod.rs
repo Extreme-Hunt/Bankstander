@@ -310,6 +310,9 @@ struct Deferred {
     disk_check: bool,
     /// A toast's button pressed meanwhile: done then.
     toast: Option<ToastAction>,
+    /// The first start's Build pressed meanwhile: the fonts' refresh, kept apart from
+    /// `toast` so a later button can't drop it (the offer isn't made again).
+    fonts: bool,
 }
 
 /// The app's controller (see the module doc). The app owns it and hands it the open
@@ -532,7 +535,10 @@ impl Controller {
     /// once that is so (see `poll`), so a tap while the read after a save runs is not lost.
     pub(crate) fn toast_action(&mut self, ws: &mut Option<Workspace>, action: ToastAction) {
         if !self.idle() {
-            self.due.toast = Some(action);
+            match action {
+                ToastAction::BuildGameData => self.due.fonts = true,
+                _ => self.due.toast = Some(action),
+            }
             return;
         }
         match action {

@@ -364,7 +364,9 @@ pub fn fonts_revision(ctx: &egui::Context) -> u64 {
 }
 
 /// [`slot_label_sizes`] for the fonts installed and the screen's scale, worked out once
-/// per scale and install (kept in `ctx`'s memory, not per cell and frame).
+/// per scale and install (kept in `ctx`'s memory, not per cell and frame). Keyed by
+/// [`fonts_revision`]: fonts set past [`install_fonts`] aren't seen, and the app sets
+/// none that way.
 pub fn slot_sizes(ctx: &egui::Context) -> Arc<Vec<f32>> {
     let installed = ctx.data(|d| d.get_temp::<Installed>(installed_id()));
     let ppp = native_ppp(ctx);
