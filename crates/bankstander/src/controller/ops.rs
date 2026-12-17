@@ -91,10 +91,47 @@ impl Controller {
     }
 
     /// "Copy settings…" on `from`'s row: the Copy dialog, every file ticked, with the other
-    /// accounts on this device as targets, none ticked.
+    /// accounts on this device as targets, none ticked. A source with no game folder on
+    /// this device (Task 8: the phone's copy on the desktop) is copied from its copy: which
+    /// files it has and when they were last written are checked first, in a job (see
+    /// `copy_source_read`).
     pub(crate) fn open_copy(&mut self, from: AccountId) {
-        let targets = self.accounts.found.iter().filter(|a| **a != from).map(|a| (a.clone(), false)).collect();
-        self.prompts.copy = Some(CopyDialog { from, targets, files: FileKind::ALL.map(|k| (k, true)).to_vec() });
+        if self.accounts.found.contains(&from) {
+            let targets = self.copy_targets(&from);
+            self.prompts.copy = Some(CopyDialog { from, from_copy: None, targets, files: FileKind::ALL.map(|k| (k, true)).to_vec() });
+            return;
+        }
+        let Some(l) = self.known_layout() else { return };
+        let label = format!("Reading the copy of {}…", self.accounts.label(&from));
+        self.start(&label, move |fs| {
+            let paths: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(&from, *k)).collect();
+            let files = FileKind::ALL.into_iter().zip(fs.stat_many(&paths)).collect();
+            Job::CopySource { from, files }
+        });
+    }
+
+    /// The Copy dialog's targets for `from`: this device's accounts but `from`, none ticked.
+    /// The PC entry of the phone account copied from is one (another account here).
+    fn copy_targets(&self, from: &AccountId) -> Vec<(AccountId, bool)> {
+        self.accounts.found.iter().filter(|a| *a != from).map(|a| (a.clone(), false)).collect()
+    }
+
+    /// The copy of `from` (no game folder on this device) as checked (`Job::CopySource`):
+    /// the Copy dialog with a tick for each file it has, all ticked, and the line saying
+    /// where the files come from and how fresh. A file whose check failed is offered: the
+    /// copy then says why it can't be read.
+    ///
+    /// Ruling (Task 8): "last synced" is the newest time the copy's files were written,
+    /// not `synced.txt`: the record holds no time, isn't rewritten by every write of the
+    /// copy (a Save to the copy's folder leaves it) and may be missing or moved aside as
+    /// damaged; the files are what is copied, and a sync tool keeps their times. Cost: a
+    /// tool that doesn't keep them shows when they arrived.
+    pub(super) fn copy_source_read(&mut self, from: AccountId, files: Vec<(FileKind, std::io::Result<Option<osrs_sync::FileInfo>>)>) {
+        let kinds = files.iter().filter(|(_, i)| !matches!(i, Ok(None))).map(|(k, _)| (*k, true)).collect();
+        let at = files.iter().filter_map(|(_, i)| i.as_ref().ok()?.as_ref()?.modified).max().map(chrono::DateTime::<chrono::Utc>::from);
+        let line = copy_source_line(from.place, at, &chrono::Local);
+        let targets = self.copy_targets(&from);
+        self.prompts.copy = Some(CopyDialog { from, from_copy: Some(line), targets, files: kinds });
     }
 
     /// Next in the Copy dialog: first checks that the game is closed (a running game is a

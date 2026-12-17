@@ -37,14 +37,22 @@ impl AccountsScreen {
         let title = format!("Copy {}'s settings", accounts.label(&d.from));
         let any = d.targets.iter().any(|t| t.1) && d.files.iter().any(|f| f.1);
         let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, widgets::Backdrop::Keeps, |ui| {
+            // A source with no game folder here: where its files come from, and how fresh.
+            if let Some(line) = &d.from_copy {
+                widgets::muted(ui, line);
+                ui.add_space(theme::SPACE_S);
+            }
             ui.label(RichText::new("Copy:").color(theme::TEXT));
+            if d.files.is_empty() {
+                widgets::muted(ui, "Its copy has no files left.");
+            }
             for (k, on) in &mut d.files {
                 widgets::checkbox(ui, on, copy_tick(*k));
             }
             ui.add_space(theme::SPACE_S);
             ui.label(RichText::new("To:").color(theme::TEXT));
             if d.targets.is_empty() {
-                widgets::muted(ui, "No other accounts on this device.");
+                widgets::muted(ui, if d.from_copy.is_some() { "No accounts on this device." } else { "No other accounts on this device." });
             }
             for (t, on) in &mut d.targets {
                 widgets::checkbox(ui, on, &accounts.label(t));

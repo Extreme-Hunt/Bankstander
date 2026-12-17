@@ -68,6 +68,10 @@ pub(crate) struct DraftAsk {
 #[derive(Debug, Clone)]
 pub(crate) struct CopyDialog {
     pub(crate) from: AccountId,
+    /// The source has no game folder on this device (the phone's copy on the desktop, the
+    /// PC's on the phone): its copy in `current/` is copied as it is, without a pull, and
+    /// this line says where the files come from and how fresh (see [`copy_source_line`]).
+    pub(crate) from_copy: Option<String>,
     pub(crate) targets: Vec<(AccountId, bool)>,
     /// The files to copy, each ticked or not (all at first).
     pub(crate) files: Vec<(FileKind, bool)>,
@@ -441,7 +445,7 @@ impl Controller {
         }
         lines.push(BACKS_UP.into());
         let folded = names.iter().flat_map(|t| kinds.iter().map(|k| format!("{from} -> {t}: {}", k.file_name())).collect::<Vec<_>>()).collect();
-        let op = SyncOp::Copy { from: d.from, to, kinds };
+        let op = SyncOp::Copy { from: d.from, to, kinds, from_copy: d.from_copy.is_some() };
         let (button, action, alt) = match unsaved {
             Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
             None => ("Copy", Action::Sync(op), None),
@@ -717,9 +721,40 @@ impl Controller {
     }
 }
 
+/// Where a copy's files come from and how fresh, for the Copy dialog of a source with no
+/// game folder on this device: "From the phone's copy, last synced 17 Dec 2026, 21:40"
+/// (the PC's copy for a PC account), in `tz`. `at`: when its files were last written,
+/// the newest of them (`None`: not known).
+pub(crate) fn copy_source_line<Tz: chrono::TimeZone>(place: osrs_sync::Place, at: Option<chrono::DateTime<chrono::Utc>>, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let side = if place == osrs_sync::Place::Pc { "the PC's copy" } else { "the phone's copy" };
+    match at {
+        Some(t) => format!("From {side}, last synced {}", t.with_timezone(tz).format("%-d %b %Y, %H:%M")),
+        None => format!("From {side} (when it was last synced is not known)"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 8: the copy's source and freshness in local time, with the year (a copy may be
+    /// old), and plainly unknown without a time.
+    #[test]
+    fn copy_source_line_wording() {
+        use chrono::TimeZone;
+        let cet = chrono::FixedOffset::east_opt(3600).unwrap();
+        let at = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 20, 40, 0).unwrap();
+        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(at), &cet), "From the phone's copy, last synced 17 Dec 2026, 21:40");
+        assert_eq!(copy_source_line(osrs_sync::Place::U10, Some(at), &cet), "From the phone's copy, last synced 17 Dec 2026, 21:40");
+        assert_eq!(copy_source_line(osrs_sync::Place::Pc, Some(at), &cet), "From the PC's copy, last synced 17 Dec 2026, 21:40");
+        // 23:30 UTC on 31 Dec is already the next year there.
+        let late = chrono::Utc.with_ymd_and_hms(2025, 12, 31, 23, 30, 0).unwrap();
+        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(late), &cet), "From the phone's copy, last synced 1 Jan 2026, 00:30");
+        assert_eq!(copy_source_line(osrs_sync::Place::Pc, None, &cet), "From the PC's copy (when it was last synced is not known)");
+    }
 
     /// R3-UI-9: a backup's size reads at a glance: bytes below 1 KB, else KB or MB with
     /// one decimal (1 KB = 1024 bytes), never a long run of digits.

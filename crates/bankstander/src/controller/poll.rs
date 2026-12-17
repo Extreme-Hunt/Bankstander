@@ -132,6 +132,10 @@ impl Controller {
                 false
             }
             Job::CopyChecked { dialog, found } => self.on_copy_checked(ws, dialog, found),
+            Job::CopySource { from, files } => {
+                self.copy_source_read(from, files);
+                false
+            }
             Job::DraftChecked { stored, ws: mut read, settings } => {
                 if let Some(doc) = settings {
                     self.settings_read(ws, out, doc);
@@ -534,7 +538,7 @@ impl Controller {
         match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
             Ok(f) => self.copy_confirm(dialog, ws, &f),
             Err(r) => {
-                let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), kinds: dialog.kinds(), from: dialog.from });
+                let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), kinds: dialog.kinds(), from_copy: dialog.from_copy.is_some(), from: dialog.from });
                 self.refuse(title, Refusal::Sync(r));
             }
         }

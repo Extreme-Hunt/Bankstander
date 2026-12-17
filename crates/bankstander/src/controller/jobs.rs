@@ -249,6 +249,9 @@ pub(crate) enum Job {
     /// `settings`: the sync folder's settings file, read first when it wasn't read yet (the
     /// phone at start), so the draft check knows the "Continue" answers.
     DraftChecked { stored: Box<Stored>, ws: Box<Workspace>, settings: Option<osrs_sync::settings::Doc> },
+    /// "Copy settings…" of an account with no game folder on this device: its copy's
+    /// files as checked (for the Copy dialog: which there are, and when last written).
+    CopySource { from: AccountId, files: Vec<(FileKind, std::io::Result<Option<osrs_sync::FileInfo>>)> },
     /// The Copy dialog's choice, whether the game is closed (`check_closed`), and, unless
     /// it runs, the change check of `CopyChecked` made in the same job.
     CopyClosed { dialog: CopyDialog, closed: Result<(), Refused>, found: Option<Result<Checked, Refused>> },
@@ -461,23 +464,26 @@ pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
 }
 
 /// Runs "Copy settings to other accounts": refused while the game runs; `from`'s copy
-/// refreshed from its game files (`pull_account`), and only if that went through, its
-/// files of `kinds` written to `to` (the PC client's accounts for a PC source). One report for both steps; a
-/// refusal or a failure of the first stops it there. A game file in a version
+/// refreshed from its game files (`pull_account`; not for a source with no game folder
+/// on this device, `from_copy`, whose copy is pushed as it is), and only if that went
+/// through, its files of `kinds` written to `to` (the PC client's accounts for PC
+/// targets). One report for both steps; a refusal or a failure of the first stops it there. A game file in a version
 /// bankstander doesn't know is read or written over only when `ok` allows it (see
 /// `osrs_sync::Versions::check`).
 pub(super) fn sync_op(fs: &dyn Fs, l: &Layout, op: SyncOp, at: chrono::DateTime<chrono::Utc>, ok: &osrs_sync::Versions) -> Result<Report, Refused> {
-    let SyncOp::Copy { from, to, kinds } = op;
+    let SyncOp::Copy { from, to, kinds, from_copy } = op;
     // Without root the steps refuse themselves (`NoRoot`).
     if let Err(Refused::GameRunning) = osrs_sync::check_closed(fs) {
         return Err(Refused::GameRunning);
     }
-    let mut rep = osrs_sync::pull_account(fs, l, &from, at)?;
+    let mut rep = if from_copy { Report::default() } else { osrs_sync::pull_account(fs, l, &from, at)? };
     if rep.op_failures() > 0 {
         return Ok(rep);
     }
     let src = PushSource::From(from.clone());
-    let pushed = if from.place == Place::Pc { osrs_sync::push_pc(fs, l, &src, &to, &kinds, at, ok) } else { osrs_sync::push(fs, l, &src, &to, &kinds, at, ok) }?;
+    // The targets are this device's accounts: the PC client's, or the phone's.
+    let pc = to.first().map_or(from.place, |t| t.place) == Place::Pc;
+    let pushed = if pc { osrs_sync::push_pc(fs, l, &src, &to, &kinds, at, ok) } else { osrs_sync::push(fs, l, &src, &to, &kinds, at, ok) }?;
     rep.append(pushed);
     Ok(rep)
 }

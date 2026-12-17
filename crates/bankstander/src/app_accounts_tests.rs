@@ -2578,3 +2578,151 @@ fn card_status_not_found() {
 
 #[path = "app_perf_tests.rs"]
 mod perf_tests;
+
+// ---- Copy settings from a copy with no game folder on this device (Task 8) ----------
+
+/// Test Main's phone copy (u0, the fixture id) as synced to the desktop: its swaps and its
+/// preferences2.dat with a hidden ground item, no shift-click swaps, a sync record; the
+/// files last written `synced`. The PC client has Test Main (the same game account) and
+/// Test Alt.
+fn phone_copy_on_desktop(synced: std::time::SystemTime) -> (Arc<MemFs>, Layout) {
+    let fs = MemFs::new();
+    let l = Layout::desktop("/s".into(), Some(test_pc_users()));
+    for (a, name) in [(AccountId::fixture(Place::Pc), "Test Main"), (AccountId::new(Place::Pc, "12222222222222222222"), "Test Alt")] {
+        fs.put(&game_file(&l, &a, FileKind::Preferences2), &prefs_named(name));
+        fs.put(&game_file(&l, &a, FileKind::EntrySwaps), SWAPS);
+    }
+    let phone = AccountId::fixture(Place::U0);
+    for (k, data) in [(FileKind::EntrySwaps, SWAPS_ALT.to_vec()), (FileKind::Preferences2, with_hidden(&prefs_named("Test Main"), "Phone only"))] {
+        let p = norm(&l.current_path(&phone, k));
+        fs.put(&p, &data);
+        fs.set_modified(&p, synced);
+    }
+    fs.put(&format!("{}/synced.txt", norm(&l.current_copies(&phone))), b"the phone's record\n");
+    (Arc::new(fs), l)
+}
+
+/// The desktop's Accounts screen (`size`) on `fs` and `l`, after its first account read.
+fn desktop_on(tag: &str, size: egui::Vec2, fs: Arc<MemFs>, l: Layout) -> AppHarness {
+    let mut h = harness(tag, size);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    h
+}
+
+/// Everything in `a`'s copy folder, as it is.
+fn copy_folder(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<(String, Option<Vec<u8>>)> {
+    let dir = format!("{}/", norm(&l.current_copies(a)));
+    fs.paths().into_iter().filter(|p| p.starts_with(&dir)).map(|p| (p.clone(), fs.get(&p))).collect()
+}
+
+/// The phone's card on the desktop offers Copy settings; its dialog says where the files
+/// come from and how fresh, ticks only the files the copy has, and lists the PC client's
+/// accounts, the same game account's PC entry included. The copy backs that account up
+/// first, writes the phone's files (its own name kept), and leaves the phone's copy as it
+/// was.
+#[test]
+fn desktop_copies_a_phone_copy_to_the_pc() {
+    let synced = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+    let (fs, l) = phone_copy_on_desktop(synced);
+    let (phone, pc) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::Pc));
+    let mut h = desktop_on("copy-from-phone-copy", vec2(1000.0, 900.0), fs.clone(), l.clone());
+    let before = copy_folder(&fs, &l, &phone);
+    open_copy(&mut h, "Test Main · Personal");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(shown(&h, "Copy Test Main · Personal's settings"), "the dialog");
+    let when = crate::controller::copy_source_line(Place::U0, Some(chrono::DateTime::<chrono::Utc>::from(synced)), &chrono::Local);
+    assert!(when.starts_with("From the phone's copy, last synced "), "{when}");
+    assert!(shown(&h, &when), "the freshness line: {when}");
+    assert!(shown(&h, "Swaps") && shown(&h, "Bank tags, ground items and client settings"));
+    assert!(!shown(&h, "Shift-click swaps"), "the copy has no entryswapsalt.dat");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · PC").is_some(), "the same game account's PC entry");
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Alt · PC").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · Personal").is_none(), "never the source");
+    copy_next(&mut h, &["Test Main · PC"]);
+    assert!(shown(&h, "Copy Test Main · Personal to Test Main · PC?"), "the confirm");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, &pc, FileKind::EntrySwaps)).unwrap(), SWAPS_ALT);
+    let prefs = fs.get(&game_file(&l, &pc, FileKind::Preferences2)).unwrap();
+    let p = Prefs::parse(&prefs).unwrap();
+    assert!(p.hidden_ground_items().iter().any(|x| x == "Phone only"), "the phone's settings");
+    assert_eq!(Prefs::read_str(&prefs, osrs_sync::NAME_KEY).as_deref(), Some("Test Main"));
+    let backups = backup_files(&fs, &l, &pc);
+    assert!(backups.iter().any(|b| b.contains("/entryswaps_") && fs.get(b).unwrap() == SWAPS), "backed up first: {backups:#?}");
+    assert_eq!(copy_folder(&fs, &l, &phone), before, "the phone's copy and synced.txt are untouched");
+    assert!(shown(&h, "Copied to 1 account"), "the toast");
+    assert_eq!(results(&mut h)[0], "Copy Test Main · Personal to 1 account");
+}
+
+/// On the phone the same: a PC account's copy goes to the phone's accounts.
+#[test]
+fn phone_copies_a_pc_copy_to_its_accounts() {
+    let (fs, l) = accounts_fs();
+    let pc = AccountId::fixture(Place::Pc);
+    let copy = norm(&l.current_path(&pc, FileKind::EntrySwaps));
+    fs.put(&copy, SWAPS_ALT);
+    let mut h = phone_on("copy-from-pc-copy", fs.clone(), l.clone());
+    open_copy(&mut h, "Test Main · PC");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(shown(&h, &crate::controller::copy_source_line(Place::Pc, None, &chrono::Local)));
+    assert!(shown(&h, "Swaps") && !shown(&h, "Shift-click swaps"), "only the file the copy has");
+    copy_next(&mut h, &["Test Alt · Work"]);
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, &AccountId::fixture(Place::U10), FileKind::EntrySwaps)).unwrap(), SWAPS_ALT);
+    assert_eq!(fs.get(&copy).unwrap(), SWAPS_ALT, "the PC's copy is untouched");
+    assert!(shown(&h, "Copied to 1 account"), "the toast");
+}
+
+/// Review PNGs of the Copy dialog of a copy (`.superpowers/shots/copy-from-copy/`,
+/// git-ignored): the phone's copy on a 1920x1080 desktop and in a 412x915 window, and the
+/// PC's copy on the phone (412x915 at x2.625).
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn copy_from_copy_screenshots() {
+    let dir = crate::test_support::review_png_dir("copy-from-copy");
+    let synced = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+    for (name, size, ppp, phone) in [("desktop-1920x1080", (1920.0, 1080.0), 1.0, false), ("desktop-412x915", (412.0, 915.0), 1.0, false), ("phone-412x915", (412.0, 915.0), 2.625, true)] {
+        let _touch = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = with_app(Harness::builder().with_size(vec2(size.0, size.1)).with_pixels_per_point(ppp).wgpu(), &format!("copy-from-copy-{name}"));
+        if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+            with_rs_fonts(&mut h);
+        }
+        let (fs, l, from) = if phone {
+            let (fs, l) = accounts_fs();
+            let pc = AccountId::fixture(Place::Pc);
+            for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
+                let p = norm(&l.current_path(&pc, k));
+                fs.put(&p, if k == FileKind::EntrySwaps { SWAPS_ALT.to_vec() } else { prefs_named("Test Main") }.as_slice());
+                fs.set_modified(&p, synced);
+            }
+            (fs, l, "Test Main · PC")
+        } else {
+            let (fs, l) = phone_copy_on_desktop(synced);
+            (fs, l, "Test Main · Personal")
+        };
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            if phone {
+                a.ctl.set_phone_for_test();
+            }
+            a.ctl.use_fs_for_test(fs, l);
+            a.ctl.refresh_accounts();
+        }
+        wait_idle(&mut h);
+        open_copy(&mut h, from);
+        wait_idle(&mut h);
+        h.run_steps(2);
+        press_role(&mut h, Role::CheckBox, if phone { "Test Alt · Work" } else { "Test Main · PC" });
+        h.remove_cursor();
+        h.run_steps(3);
+        let path = dir.join(format!("copy-dialog-{name}.png"));
+        h.render().expect("wgpu render").save(&path).unwrap();
+        eprintln!("wrote {}", path.display());
+    }
+}

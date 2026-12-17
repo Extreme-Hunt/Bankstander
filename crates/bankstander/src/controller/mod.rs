@@ -52,7 +52,7 @@ pub(crate) use toasts::short_when;
 #[cfg(test)]
 pub(crate) use prompts::size_text;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
-pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, DraftBlock, Prompts, RetentionAsk};
+pub(crate) use prompts::{copy_source_line, retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, DraftBlock, Prompts, RetentionAsk};
 pub(crate) use toasts::{Toast, ToastAction, ToastKind};
 pub(crate) use versions::VersionAsk;
 #[cfg(test)]
@@ -116,8 +116,10 @@ impl Clock {
 enum SyncOp {
     /// "Copy settings to accounts…": `from`'s copy refreshed from its game files, then
     /// its files of `kinds` (the Copy dialog's ticks) pushed to exactly the accounts `to`
-    /// the confirm listed (of `from`'s side).
-    Copy { from: AccountId, to: Vec<AccountId>, kinds: Vec<FileKind> },
+    /// the confirm listed (this device's). `from_copy`: `from` has no game folder on this
+    /// device (the phone's copy on the desktop, the PC's on the phone): its copy is
+    /// pushed as it is, never refreshed or written.
+    Copy { from: AccountId, to: Vec<AccountId>, kinds: Vec<FileKind>, from_copy: bool },
 }
 
 impl SyncOp {

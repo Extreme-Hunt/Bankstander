@@ -208,7 +208,7 @@ impl AccountsScreen {
         ui.horizontal_wrapped(|ui| {
             // The ⋯ entries' names, with the "…" of a button that opens a dialog (the
             // game-style menu leaves it out): the same actions.
-            for (m, entry) in self.more_entries(found, ctl.accounts.backups.contains(&a)) {
+            for (m, entry) in self.more_entries(found, ctl.accounts.copies.contains(&a), ctl.accounts.backups.contains(&a)) {
                 let text = match m {
                     More::Copy | More::Backups => format!("{}…", entry.verb),
                     More::BackUp => entry.verb.to_string(),
@@ -295,7 +295,7 @@ impl AccountsScreen {
         let found = ctl.accounts.found.contains(a);
         let status = self.card_status(ctl, a, open, found);
         let saved = ctl.accounts.last_backup.get(a).map(|&at| last_backup(at, chrono::Utc::now(), &chrono::Local));
-        let more = self.more_entries(found, ctl.accounts.backups.contains(a));
+        let more = self.more_entries(found, ctl.accounts.copies.contains(a), ctl.accounts.backups.contains(a));
         let mut picked = None;
         let builder = egui::UiBuilder::new().id_salt(("account-card", a.key())).sense(if found { egui::Sense::click() } else { egui::Sense::hover() });
         let card = ui.scope_builder(builder, |ui| {
@@ -373,14 +373,17 @@ impl AccountsScreen {
         (found && idle && card.clicked()).then_some(CardTap::Open)
     }
 
-    /// The ⋯ entries of `a`'s card, with what each does: Copy settings and Back up now only
-    /// for an account with its game folder here; Backups only when it has some; Delete
-    /// last, in red.
+    /// The ⋯ entries of `a`'s card, with what each does: Copy settings for an account with
+    /// its game folder here or a copy (Task 8: the phone's copy on the desktop is copied
+    /// to the PC's accounts); Back up now only with its game folder here; Backups only
+    /// when it has some; Delete last, in red.
     /// No "…" on them: the game's own menus never use one.
-    fn more_entries(&self, found: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
+    fn more_entries(&self, found: bool, has_copy: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
-        if found {
+        if found || has_copy {
             v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts", None)));
+        }
+        if found {
             v.push((More::BackUp, widgets::MenuEntry::new("Back up now", None)));
         }
         if has_backups {

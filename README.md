@@ -246,6 +246,21 @@ A card's menu (the three dots):
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
   backups, after listing exactly those folders and a tick.
 
+#### Copy your phone's settings to the PC
+
+On the desktop, the phone's accounts (their copies in `current/u0-<id>/` and
+`current/u10-<id>/`, synced from the phone) have cards saying "Not found in the game on this
+device". Their menu has **Copy settings to accounts** too: it copies the phone's copy to the
+PC client's accounts you tick, the PC entry of the same game account included (same id,
+`pc-<id>`). The dialog says where the files come from and how fresh ("From the phone's
+copy, last synced 17 Dec 2026, 21:40": the newest time the copy's files were written, which
+a sync tool such as Syncthing keeps), and ticks only the files the copy has. Everything else
+is as any Copy settings: each PC account is backed up whole first, keeps its own account
+name, never gets a file in another version than its own, and the game must be closed. The
+phone's copy and its `synced.txt` are never changed by it (it is copied as it is, not
+refreshed: sync the phone first for its newest settings). On the phone it works the same
+way the other way round: a PC account's copy goes to the phone's accounts.
+
 ### Settings
 
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
