@@ -21,7 +21,7 @@ reviews) are in `.superpowers/sdd/`, which git ignores.
 - [x] No migrations or old paths left: settings files before `settings.txt`, the menus'
   move out of `cache/fonts`, the old drafts folder, `draft.bin` and draft format 1, the
   old icon cache, backup names without the `Z` (no longer backups); dead code removed
-- [ ] Writes to the game back up only the game's files, never the snapshot in `current/`
+- [x] Writes to the game (Save, Copy settings, Restore) back up only the game's files, never the snapshot in `current/`; a Copy's refresh of its source's snapshot backs up nothing
 
 ## Open
 

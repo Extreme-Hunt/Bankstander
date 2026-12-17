@@ -191,8 +191,7 @@ mod tests {
         let rep = crate::test_support::pull_every(&fs, &l, at());
         let lines = texts(&rep, &l);
         assert!(lines.iter().any(|x| x == "… 2222 · Work: entryswaps.dat -> current/u10-12222222222222222222/"), "{lines:#?}");
-        let backup = "Backup: osrs_backups/u10-12222222222222222222/entryswaps_20261202_224505Z.dat";
-        assert!(lines.iter().any(|x| x == backup), "{lines:#?}");
+        assert!(!lines.iter().any(|x| x.starts_with("Backup")), "the copies are not backed up: {lines:#?}");
     }
 
     #[test]

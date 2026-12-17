@@ -228,10 +228,10 @@ pub(crate) mod tests {
         // A kind not in the set is left alone, in the game and in the copy.
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("game", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("cur", &a(), FileKind::EntrySwapsAlt));
-        // Backed up first: the game's files in round 1, the copy's in round 2 (as a save).
+        // Backed up first: the game's files (the copy is brought in line without a backup).
         let dir = backups(&a());
         assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
-        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps));
+        assert!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).is_none(), "no backup of the copy");
         // The report names the backup as the source of each game file.
         let from_set = |x: &ReportLine| matches!(&x.subject, Some(Subject::Copied { from: End::File(p), to: End::Game { .. } }) if set.files.iter().any(|f| f.1 == *p));
         assert_eq!(rep.lines.iter().filter(|x| from_set(x)).count(), 2, "{:#?}", rep.lines);
@@ -297,7 +297,7 @@ pub(crate) mod tests {
             let stem = k.file_name().trim_end_matches(".dat");
             assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
             assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z_2.dat")).unwrap(), bytes("game", &a(), k), "the game's, a name of its own");
-            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z_3.dat")).unwrap(), bytes("cur", &a(), k), "the copy's, the next round");
+            assert!(fs.get(&format!("{dir}{stem}_20261203_100000Z_3.dat")).is_none(), "no backup of the copy");
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
         }
     }

@@ -121,7 +121,8 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   each file first, in `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore**.
   It refuses while the game runs (on the phone, **Force close game** is offered), because
   the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
-  the account's snapshot in `current/<place>-<id>/` in step.
+  the account's snapshot in `current/<place>-<id>/` in step (the snapshot itself is never
+  backed up: backups hold only the game's files).
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
   edited are read again quietly. If you edited a file the game also changed, Save asks:
   **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
@@ -159,7 +160,7 @@ A card's menu (the three dots):
 - **Copy settings to other accounts…**: copies the files you tick (**Swaps**,
   **Shift-click swaps**, and **Bank tags, ground items and client settings**; all three at
   first) over those of the accounts you tick (none at first). It refreshes the source's snapshot from its
-  game files first, backs up what it replaces, refuses while the game runs, and warns before
+  game files first, backs up the game files it replaces, refuses while the game runs, and warns before
   replacing a game file that changed since the last copy (each Save and Copy records, per
   account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
   copies from is open with unsaved edits, it offers "Save and copy" or "Copy without them"

@@ -1,7 +1,7 @@
 //! One job's memory of what it read: on the phone every file operation is a root
 //! command (10–25 ms each), and one job checks the same files and folders many times
-//! (a copy discovers the accounts for its pull and again for its push, backs up a file
-//! it has just read, lists one backup folder for every file it backs up).
+//! (a copy discovers the accounts for its pull and again for its push, backs up a game
+//! file it has just read, lists one backup folder for every file it backs up).
 //!
 //! [`CachedFs`] answers a check or read it has already made from memory, and keeps that
 //! memory in line with what the job itself writes, makes or removes. It lives as long as

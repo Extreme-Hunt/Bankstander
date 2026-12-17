@@ -700,9 +700,9 @@ fn restore_time(h: &mut AppHarness, time: &str) {
     h.run_steps(50);
 }
 
-/// Real operations, then the list: a copy's backup of its source's copy, a save's two sets
-/// (the game's and the copy's, one state) and a restore's two sets (likewise) are one row
-/// each, and after a restore the state before it is listed and can be restored.
+/// Real operations, then the list: a copy backs up nothing of its source (its copy in
+/// `current/` is never backed up), a save backs up the game's file (one row), a restore
+/// the game's files as they were (one more row), and restoring that row undoes it.
 #[test]
 fn backups_list_has_one_row_per_distinct_state() {
     let (fs, l) = accounts_fs();
@@ -712,27 +712,29 @@ fn backups_list_has_one_row_per_distinct_state() {
     // Copying from Test Main makes its copy first.
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     wait_a_second(&h);
-    // The game changes outside the app; the next copy backs up the copy (round 1).
+    // The game changes outside the app; the next copy refreshes the copy, backing up
+    // nothing of Test Main.
     fs.put(&game, SWAPS_ALT);
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     wait_a_second(&h);
-    // A save backs up the game's file and the copy's, which now match.
+    // A save backs up the game's file.
     open_main_game(&mut h);
     edit_and_save(&mut h);
     let edited = fs.get(&game).unwrap();
     assert_ne!(edited, SWAPS_ALT);
     h.run_steps(50);
     let times = backup_times(&mut h);
-    assert_eq!(times.len(), 2, "the copy's and the save's: {times:?}");
+    assert_eq!(times.len(), 1, "the save's: {times:?}");
     assert!(!times.iter().any(|t| t.contains('(')), "no round marks: {times:?}");
-    // The oldest holds what the copy had before the second copy: the original.
+    // It holds what the game had before the save.
     wait_a_second(&h);
-    restore_time(&mut h, &times[1]);
-    assert_eq!(fs.get(&game).unwrap(), original, "the copy's backup is in the game");
+    restore_time(&mut h, &times[0]);
+    assert_eq!(fs.get(&game).unwrap(), SWAPS_ALT, "the save's backup is in the game");
+    assert_ne!(SWAPS_ALT, original.as_slice());
     wait_a_second(&h);
-    // The restore backed up the game and the copy as they were: that state is one row.
+    // The restore backed up the game as it was: one more row.
     let times = backup_times(&mut h);
-    assert_eq!(times.len(), 3, "the restore adds one row: {times:?}");
+    assert_eq!(times.len(), 2, "the restore adds one row: {times:?}");
     // ...and restoring it undoes the restore.
     wait_a_second(&h);
     press_label(&mut h, &format!("Restore from {}", times[0]));

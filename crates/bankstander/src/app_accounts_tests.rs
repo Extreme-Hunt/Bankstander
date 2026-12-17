@@ -1032,12 +1032,10 @@ fn deleted_account_absent_from_copy_without_restart() {
     fs.put(&game_file(&l, &x, FileKind::Preferences2), &prefs_named("Test Alt"));
     fs.put(&game_file(&l, &x, FileKind::EntrySwaps), SWAPS);
     let mut h = phone_on("acct-delete-then-sync", fs.clone(), l.clone());
-    // Copied, then copied again after the game changed its swaps, so it has a copy in
-    // current/ and a backup in osrs_backups/.
-    make_copies(&mut h, &fs, &l);
-    fs.put(&game_file(&l, &x, FileKind::EntrySwaps), &[SWAPS, b"Zz test item,Drop,Use\n"].concat());
-    make_copies(&mut h, &fs, &l);
+    // Copied, so it has a copy in current/, and a backup in osrs_backups/.
     let backups = format!("{}/", norm(&l.backup_dir_for(&x)));
+    fs.put(&format!("{backups}entryswaps_20261201_120000Z.dat"), SWAPS);
+    make_copies(&mut h, &fs, &l);
     assert!(fs.paths().iter().any(|p| p.starts_with(&backups)), "a backup to delete");
     ask_delete(&mut h, "Test Alt · Personal");
     assert!(shown(&h, "Delete Test Alt · Personal permanently"));
@@ -2094,6 +2092,7 @@ fn a_finished_save_logs_what_it_wrote() {
     let lines = crate::test_log::lines();
     let line = lines.iter().find(|l| l.starts_with("Save: wrote ") && l.contains("wrote entryswaps.dat of u0-…")).unwrap_or_else(|| panic!("{lines:?}"));
     assert!(line.contains("; backups entryswaps_"), "{line}");
+    assert_eq!(line.matches("entryswaps_").count(), 1, "the game file's backup only, none of the copy: {line}");
     assert!(!line.contains("Test Main") && !line.contains("Zz logged"), "{line}");
 }
 

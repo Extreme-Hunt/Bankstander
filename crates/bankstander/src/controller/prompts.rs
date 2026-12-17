@@ -140,11 +140,10 @@ impl BackupsDialog {
 }
 
 /// `sets` (newest first) with the sets taken in the same second that hold the same files
-/// (same kinds, same bytes) as one, the lowest round kept: a save or a restore backs up the
-/// game's files of the kinds it writes, then the copy's of those same kinds. The copy
-/// mirrors only the kinds last written through it, so the two sets often hold the same
-/// bytes, and are then one state to go back to; when they differ both stay. Sets that
-/// can't be read stay as they are.
+/// (same kinds, same bytes) as one, the lowest round kept: they are one state to go back
+/// to. A backups folder may hold such pairs (a save or a restore used to back up the
+/// snapshot in `current/` too, the round after the game's files); sets that differ both
+/// stay. Sets that can't be read stay as they are.
 pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) -> Vec<BackupSet> {
     type Files = Vec<(FileKind, Vec<u8>)>;
     let content = |s: &BackupSet| -> Option<Files> {

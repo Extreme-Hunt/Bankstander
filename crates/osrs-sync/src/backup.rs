@@ -186,7 +186,7 @@ pub struct BackupSet {
     /// When, as a UTC instant ([`shown_time`] shows it in local time).
     pub at: DateTime<Utc>,
     /// The `_N` suffix the set's names share: 1 for none. Two saves in the same second
-    /// (a game save backs up the game file and its copy) make rounds 1 and 2.
+    /// make rounds 1 and 2.
     pub round: u32,
     /// Each file: what it is a backup of, where it is, its size in bytes. In
     /// `FileKind::ALL` order.
