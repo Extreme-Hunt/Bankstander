@@ -2,7 +2,7 @@
 # The local checks (the repo has no remote, so no hosted CI): run them before committing,
 # or let the pre-commit hook do it (scripts/install-hooks.sh).
 #
-#   check.sh's own test (scripts/test-check.sh) -> clippy (warnings are errors) -> tests
+#   the scripts' own tests (test-check.sh, test-android-env.sh) -> clippy (warnings are errors) -> tests
 #   -> the root-script tests (with --strict or --full, or when the staged change touches
 #   rootfs.rs or rootshell.rs; they need a POSIX sh) -> cargo deny -> cargo apk check
 #
@@ -41,6 +41,8 @@ skip() { skipped+=("$1"); echo "(skipped $1: $2)"; }
 if [ -z "${OSRS_CHECK_SELFTEST:-}" ]; then
     step "scripts/test-check.sh"
     bash scripts/test-check.sh
+    step "scripts/test-android-env.sh"
+    bash scripts/test-android-env.sh
 fi
 
 step "cargo clippy --workspace --all-targets -- -D warnings"
