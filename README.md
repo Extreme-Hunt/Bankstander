@@ -322,7 +322,10 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   advanced way to edit any folder holding files with the game's names (its backups go to
   `osrs_backups/<folder name>/` of the backups folder). A PC client account's own folder
   (`users/<id>` of the client) opens as that account: its Save takes the account's
-  snapshot and keeps `current/pc-<id>/` in step, as from its card.
+  snapshot and keeps `current/pc-<id>/` in step, as from its card. A folder given on the
+  command line opens once the game folder has been looked for, so this holds for it too.
+  Any folder shaped like an account's (`users/<id>`) is saved only with the game closed,
+  whether or not it is the client in use.
 - **Results**: the last runs, with every line of what they did.
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.
@@ -358,7 +361,8 @@ counts:
   `~/.var/app/com.adamcake.Bolt` and `~/.local/share/bolt-launcher`. Each search looks
   into no more than 300 folders and checks no more than 300 names; a
   `libraryfolders.vdf` over 64 KB is not read; nothing on a network mount (NFS, SMB,
-  sshfs and the like, from `/proc/self/mounts`) is looked into, since a gone server can
+  sshfs, autofs and the like, from `/proc/self/mounts`), nor through a symlink that
+  leads into one (links are read, not followed), is looked into, since a gone server can
   block for minutes (choose such a folder under Game folder instead). The Steam and Wine
   paths follow the usual prefix layout; Lutris and Bolt are guesses, not checked on a
   real install.
@@ -370,8 +374,10 @@ Wherever the client is, Settings › Game folder can point at it. Desktop accoun
 `tasklist` for `osclient.exe`; on Linux it reads `/proc` (a process named
 `osclient.exe`, or running it under Wine); on macOS it lists the programs and their
 arguments with `ps` (`osclient`, `osclient.exe` or `Old School RuneScape`, also under
-Wine, CrossOver or Whisky; a guess until checked on a Mac). If that check fails, or
-`/proc` shows no process but the app's own (a sandbox), it counts as running.
+Wine, CrossOver or Whisky; a guess until checked on a Mac). If that check fails, the
+app runs in a sandbox that can't see the game (a Flatpak: `/.flatpak-info`, `$container`
+set, or `bwrap` as process 1), or `/proc` shows no process but the app's own, it counts
+as running: nothing is written to the game.
 
 ### Where things are kept
 
