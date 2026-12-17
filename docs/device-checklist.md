@@ -75,6 +75,10 @@ it doesn't, write what you saw under the item.
    start a job (Check again), and leave the root manager's prompt unanswered.
    *Expected:* the job ends with the timeout text, and the app stays usable.
    - [ ] Timeout text shown: ________
+   - [ ] One grant prompt only: with the grant cleared, start the app and leave the root
+     manager's prompt for more than 15 s before granting. The first shell is retried once
+     then (A2), so a second prompt may stack on the first (final review M-6). Note
+     whether it does: ________
 
 7. **The listing works under mksh and toybox.** Open Accounts.
    *Expected:* both profiles (u0 and u10) are listed, with their accounts' names.
