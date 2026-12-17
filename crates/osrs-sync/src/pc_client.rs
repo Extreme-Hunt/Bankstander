@@ -243,19 +243,35 @@ pub fn check_game_folder(fs: &dyn Fs, picked: &Path) -> Result<ClientFolder, Gam
     let picked = picked.as_path();
     let parent = picked.parent().filter(|p| !p.as_os_str().is_empty());
     let account = picked.file_name().is_some_and(|n| is_account_id(&n.to_string_lossy()));
-    let client = client_at(fs, picked)
-        .or_else(|| parent.filter(|_| named(picked, "users")).and_then(|p| client_at(fs, p)))
-        .or_else(|| parent.filter(|p| account && named(p, "users")).and_then(|p| p.parent()).and_then(|g| client_at(fs, g)))
-        .or_else(|| client_in(fs, picked))
-        .or_else(|| child_ci(fs, picked, "Old School Runescape").and_then(|c| client_at(fs, &c)))
-        .ok_or_else(|| GameFolderProblem::NoUsers(picked.to_path_buf()))?;
-    let mut ids = fs.list_dir(&client.users).unwrap_or_default();
-    ids.retain(|id| is_account_id(id));
-    let has_files = |id: &String| FileKind::ALL.iter().any(|k| matches!(fs.info(&client.users.join(id).join(k.file_name())), Ok(Some(_))));
-    if ids.iter().any(has_files) {
-        Ok(client)
-    } else {
-        Err(GameFolderProblem::NoAccounts(client.users))
+    // Every reading of the pick, in order; the first holding an account is the game's.
+    let mut found: Vec<ClientFolder> = Vec::new();
+    found.extend(client_at(fs, picked));
+    found.extend(parent.filter(|_| named(picked, "users")).and_then(|p| client_at(fs, p)));
+    found.extend(parent.filter(|p| account && named(p, "users")).and_then(|p| p.parent()).and_then(|g| client_at(fs, g)));
+    found.extend(client_in(fs, picked));
+    found.extend(child_ci(fs, picked, "Old School Runescape").and_then(|c| client_at(fs, &c)));
+    // A Wine prefix, its drive_c, drive_c/users or one Windows user's folder (Linux).
+    let user_locals = |u: &Path| child_ci(fs, u, "AppData").and_then(|a| child_ci(fs, &a, "Local"));
+    let mut locals = prefix_locals(fs, picked);
+    if named(picked, "drive_c") {
+        locals.extend(parent.map(|pfx| prefix_locals(fs, pfx)).unwrap_or_default());
+    }
+    if named(picked, "users") && parent.is_some_and(|p| named(p, "drive_c")) {
+        locals.extend(parent.and_then(Path::parent).map(|pfx| prefix_locals(fs, pfx)).unwrap_or_default());
+    }
+    locals.extend(user_locals(picked));
+    found.extend(locals.iter().filter_map(|l| client_in(fs, l)));
+    let has_files = |c: &ClientFolder| {
+        let mut ids = fs.list_dir(&c.users).unwrap_or_default();
+        ids.retain(|id| is_account_id(id));
+        ids.iter().any(|id| FileKind::ALL.iter().any(|k| matches!(fs.info(&c.users.join(id).join(k.file_name())), Ok(Some(_)))))
+    };
+    match found.iter().position(has_files) {
+        Some(i) => Ok(found.swap_remove(i)),
+        None => match found.into_iter().next() {
+            Some(c) => Err(GameFolderProblem::NoAccounts(c.users)),
+            None => Err(GameFolderProblem::NoUsers(picked.to_path_buf())),
+        },
     }
 }
 
@@ -425,6 +441,24 @@ mod tests {
             let got = check_game_folder(&fs, Path::new(&picked)).unwrap_or_else(|e| panic!("{picked}: {e}"));
             assert_eq!((norm(&got.dir), norm(&got.users)), (norm(&want.dir), norm(&want.users)), "{picked}");
         }
+    }
+
+    /// Linux: the user picks the Wine prefix, or its `drive_c` (whose `users/` holds the
+    /// Windows user names, not accounts): the client inside is found.
+    #[test]
+    fn a_picked_wine_prefix_finds_the_client_inside() {
+        let fs = MemFs::new();
+        let dir = format!("/p/drive_c/users/steamuser/AppData/Local/{CLIENT}");
+        client(&fs, &dir);
+        fs.mkdir("/p/drive_c/users/Public");
+        for picked in ["/p", "/p/drive_c", "/p/drive_c/users", "/p/drive_c/users/steamuser"] {
+            let got = check_game_folder(&fs, Path::new(picked)).unwrap_or_else(|e| panic!("{picked}: {e}"));
+            assert_eq!(norm(&got.dir), dir, "{picked}");
+        }
+        // A prefix without the client: refused as before.
+        let fs = MemFs::new();
+        fs.mkdir("/q/drive_c/users/me/AppData/Local");
+        assert!(check_game_folder(&fs, Path::new("/q/drive_c")).is_err());
     }
 
     #[test]
