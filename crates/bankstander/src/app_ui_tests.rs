@@ -495,6 +495,32 @@ fn wait_idle_still(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
+/// Settings › Results › "Copy log" puts the log's last lines on the clipboard, newest
+/// last, even before anything ran.
+#[test]
+fn copy_log_copies_the_last_lines() {
+    let mut h = harness("copy-log", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    let dir = crate::file_log::dir_for(&app(&h).cache_dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lines: String = (0..300).map(|i| format!("2026-12-17 09:00:00+01:00 INFO  t: line {i}\n")).collect();
+    std::fs::write(dir.join("log.txt"), lines).unwrap();
+    to_swaps(&mut h);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    let at = bring_into_view(&mut h, "Copy log").center();
+    click(&h, at, PointerButton::Primary);
+    h.step();
+    let copied = h.output().platform_output.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("copied");
+    assert!(copied.trim_end().ends_with("line 299"), "{copied}");
+    assert_eq!(copied.lines().count(), 200, "the last 200 lines");
+    assert!(copied.lines().next().unwrap().ends_with("line 100"));
+}
+
 #[test]
 fn panicking_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-panic", vec2(1000.0, 720.0));

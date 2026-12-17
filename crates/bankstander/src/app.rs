@@ -277,7 +277,7 @@ impl App {
             icons: Icons::new(&cache_dir, fetch),
             ctl: Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir, settings_dir.clone(), drafts.clone(), last_account.clone()),
             accounts: AccountsScreen,
-            settings: SettingsScreen::default(),
+            settings: SettingsScreen::new(crate::file_log::dir_for(&cache_dir)),
             drafts,
             screen: Screen::Accounts,
             swaps_view: SwapsView::default(),

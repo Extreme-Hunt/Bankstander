@@ -3,6 +3,8 @@ package dev.bankstander.app;
 import android.app.Activity;
 import android.app.Application;
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -1252,6 +1254,23 @@ public final class AndroidUi {
         synchronized (RESULTS) {
             return RESULTS.poll();
         }
+    }
+
+    /**
+     * Puts {@code text} on the phone's clipboard (Settings' "Copy log"), on the UI thread.
+     * Throws when the clipboard service is missing, so the caller can say so.
+     */
+    public static void copyText(final Activity act, final String text) {
+        final ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm == null) {
+            throw new IllegalStateException("no clipboard");
+        }
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                cm.setPrimaryClip(ClipData.newPlainText("bankstander log", text));
+            }
+        });
     }
 
     /** Moves the app's task to the background (Back at the root of the app), on the UI thread. */

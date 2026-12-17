@@ -8,7 +8,6 @@ pub(crate) mod background;
 pub(crate) mod bank_state;
 pub(crate) mod controller;
 pub(crate) mod drafts;
-#[cfg(not(target_os = "android"))]
 pub(crate) mod file_log;
 pub(crate) mod fonts;
 pub(crate) mod herb_labels;
@@ -82,9 +81,7 @@ pub fn run_desktop() -> eframe::Result<()> {
         .map(|d| d.join("bankstander").join("cache"))
         .unwrap_or_else(|| std::env::temp_dir().join("bankstander"));
     // The log goes beside the drafts folder: <data folder>/bankstander/log.txt.
-    if let Some(base) = drafts::dir_for(&cache).parent() {
-        file_log::install(base);
-    }
+    file_log::install(&file_log::dir_for(&cache), None);
     install_panic_hook();
     eframe::run_native(
         TITLE,
@@ -168,9 +165,16 @@ fn window_icon() -> eframe::egui::IconData {
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
-    android_logger::init_once(
+    // internal_data_path is <app data>/files; the cache dir is its sibling.
+    let cache = app
+        .internal_data_path()
+        .and_then(|p| p.parent().map(|d| d.join("cache")))
+        .unwrap_or_else(std::env::temp_dir);
+    // Logcat, and log.txt in the cache folder (Settings' "Copy log" reads it).
+    let logcat = android_logger::AndroidLogger::new(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("bankstander"),
     );
+    file_log::install(&file_log::dir_for(&cache), Some(Box::new(logcat)));
     install_panic_hook();
     // Android may destroy the Activity yet keep the process ("Don't keep activities", or
     // an OEM's memory policy); coming back then creates a new Activity and calls this
@@ -214,11 +218,6 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
     }
     android::init(&app);
-    // internal_data_path is <app data>/files; the cache dir is its sibling.
-    let cache = app
-        .internal_data_path()
-        .and_then(|p| p.parent().map(|d| d.join("cache")))
-        .unwrap_or_else(std::env::temp_dir);
     let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
     let result = eframe::run_native(
         TITLE,

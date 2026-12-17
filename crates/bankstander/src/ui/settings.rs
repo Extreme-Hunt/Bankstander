@@ -86,13 +86,25 @@ pub struct ItemsInfo<'a> {
 
 #[derive(Default)]
 pub struct SettingsScreen {
+    /// The folder of the app's log (`file_log`), which "Copy log" reads.
+    log_dir: std::path::PathBuf,
+    /// What the last "Copy log" did: whether it worked, and what it says.
+    log_note: Option<(bool, String)>,
     /// The third-party notices are shown ("Licences").
     licences: bool,
     /// "Keep backups" being changed, when it differs from the saved setting.
     keep_edit: Option<KeepEdit>,
 }
 
+/// The log lines "Copy log" copies, the newest last.
+const LOG_LINES: usize = 200;
+
 impl SettingsScreen {
+    /// Settings whose "Copy log" reads the log in `log_dir`.
+    pub fn new(log_dir: std::path::PathBuf) -> SettingsScreen {
+        SettingsScreen { log_dir, ..SettingsScreen::default() }
+    }
+
     #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, ctl: &mut Controller, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
@@ -105,7 +117,7 @@ impl SettingsScreen {
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
-                log_section(ui, ctl);
+                self.log_section(ui, ctl);
                 ui.add_space(GAP);
                 #[cfg(not(target_os = "android"))]
                 folders_section(ui, ctl, ws);
@@ -182,53 +194,81 @@ impl SettingsScreen {
 /// Where the item list and the item pictures come from, shown first under "Licences".
 pub(crate) const ITEM_DATA_LINE: &str = "Item data: OSRS Wiki (CC BY-NC-SA 3.0). Item icons and herb labels: RuneLite.";
 
-/// "Results": the last runs, newest first (absent before the first). A finished run
-/// (or a toast's Details) scrolls it into view.
-fn log_section(ui: &mut egui::Ui, ctl: &mut Controller) {
-    if ctl.results().is_empty() {
-        return;
-    }
-    ui.add_space(GAP);
-    let accounts = &ctl.accounts;
-    let label = |a: &AccountId| accounts.label(a);
-    // The game's process is often still cached after the user left it: offer to stop it.
-    let (phone, idle) = (ctl.phone(), !ctl.busy() && !ctl.prompts.force_close);
-    let mut ask_force = false;
-    let r = widgets::panel(ui, Some("Results"), |ui| {
-        for (n, run) in ctl.results().iter().enumerate() {
-            if n > 0 {
+impl SettingsScreen {
+    /// "Results": "Copy log", then the last runs, newest first. A finished run (or a toast's
+    /// Details) scrolls it into view.
+    fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller) {
+        ui.add_space(GAP);
+        let accounts = &ctl.accounts;
+        let label = |a: &AccountId| accounts.label(a);
+        // The game's process is often still cached after the user left it: offer to stop it.
+        let (phone, idle) = (ctl.phone(), !ctl.busy() && !ctl.prompts.force_close);
+        let mut ask_force = false;
+        let r = widgets::panel(ui, Some("Results"), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if button_if(ui, true, "Copy log") {
+                    self.log_note = Some(self.copy_log(ui.ctx()));
+                }
+                if let Some((ok, note)) = &self.log_note {
+                    ui.label(RichText::new(note).color(if *ok { theme::MUTED } else { FAIL }));
+                }
+            });
+            for run in ctl.results().iter() {
                 ui.separator();
-            }
-            ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
-            match &run.result {
-                Err(r) => {
-                    ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
-                    if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
-                        ask_force = true;
+                ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
+                match &run.result {
+                    Err(r) => {
+                        ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
+                        if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
+                            ask_force = true;
+                        }
+                    }
+                    Ok(rep) => {
+                        for l in &rep.lines {
+                            // Backups and skips are the quieter lines; copies and failures stand out.
+                            let color = match (&l.subject, l.ok) {
+                                (_, false) => FAIL,
+                                (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
+                                _ => theme::TEXT,
+                            };
+                            ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
+                        }
+                        if rep.failures > 0 {
+                            ui.label(RichText::new(format!("{} failed or missing", rep.failures)).color(FAIL));
+                        } else {
+                            ui.label(RichText::new("Done").color(OK));
+                        }
                     }
                 }
-                Ok(rep) => {
-                    for l in &rep.lines {
-                        // Backups and skips are the quieter lines; copies and failures stand out.
-                        let color = match (&l.subject, l.ok) {
-                            (_, false) => FAIL,
-                            (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
-                            _ => theme::TEXT,
-                        };
-                        ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
-                    }
-                    if rep.failures > 0 {
-                        ui.label(RichText::new(format!("{} failed or missing", rep.failures)).color(FAIL));
-                    } else {
-                        ui.label(RichText::new("Done").color(OK));
-                    }
-                }
             }
+        });
+        ctl.prompts.force_close |= ask_force;
+        if ctl.take_scroll() {
+            r.scroll_to_me(Some(egui::Align::TOP));
         }
-    });
-    ctl.prompts.force_close |= ask_force;
-    if ctl.take_scroll() {
-        r.scroll_to_me(Some(egui::Align::TOP));
+    }
+
+    /// "Copy log": the log's last [`LOG_LINES`] lines to the clipboard (Android: the
+    /// phone's, through `AndroidUi.copyText`), so a log reaches any messenger without adb.
+    /// What it did, for the note beside the button.
+    fn copy_log(&self, ctx: &egui::Context) -> (bool, String) {
+        let Some(text) = crate::file_log::tail(&self.log_dir, LOG_LINES) else {
+            return (false, "No log yet.".into());
+        };
+        let n = text.lines().count();
+        #[cfg(target_os = "android")]
+        let copied = crate::android::copy_text(&text);
+        #[cfg(not(target_os = "android"))]
+        let copied: Result<(), String> = {
+            ctx.copy_text(text);
+            Ok(())
+        };
+        #[cfg(target_os = "android")]
+        let _ = ctx;
+        match copied {
+            Ok(()) => (true, format!("Copied the last {n} lines.")),
+            Err(e) => (false, format!("Could not copy the log: {e}")),
+        }
     }
 }
 

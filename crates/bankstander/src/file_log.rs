@@ -1,7 +1,8 @@
-//! The desktop log: `log.txt` beside the drafts folder, Info and above. It is
-//! the only trace of a failure there (a draft that could not be written, a job that
-//! stopped), since a desktop build has no console. Like every log line of this app it
-//! never holds text the user typed.
+//! The app's log file, `log.txt`, Info and above: on the desktop beside the drafts
+//! folder, the only trace of a failure there (a draft that could not be written, a job
+//! that stopped), since a desktop build has no console; on Android in the app's cache
+//! folder, next to logcat, so a phone away from adb has one too (Settings › Results ›
+//! "Copy log"). Like every log line of this app it never holds text the user typed.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -19,11 +20,13 @@ pub(crate) struct FileLog {
     max_bytes: u64,
     /// One line at a time, so rotation and append don't interleave across threads.
     write: std::sync::Mutex<()>,
+    /// Another logger every record goes to as well (Android: logcat).
+    also: Option<Box<dyn log::Log>>,
 }
 
 impl FileLog {
     fn new(dir: &Path, max_bytes: u64) -> FileLog {
-        FileLog { dir: dir.to_path_buf(), max_bytes, write: std::sync::Mutex::new(()) }
+        FileLog { dir: dir.to_path_buf(), max_bytes, write: std::sync::Mutex::new(()), also: None }
     }
 
     fn append(&self, line: &str) -> std::io::Result<()> {
@@ -50,6 +53,9 @@ impl log::Log for FileLog {
     }
 
     fn log(&self, record: &log::Record) {
+        if let Some(also) = &self.also {
+            also.log(record);
+        }
         if self.enabled(record.metadata()) {
             // With the offset: the backups' names are UTC.
             let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%:z");
@@ -57,15 +63,43 @@ impl log::Log for FileLog {
         }
     }
 
-    fn flush(&self) {}
+    fn flush(&self) {
+        if let Some(also) = &self.also {
+            also.flush();
+        }
+    }
 }
 
-/// Makes the file in `dir` the logger of this process, at Info. Another logger already
-/// installed is left alone.
-pub(crate) fn install(dir: &Path) {
-    if log::set_boxed_logger(Box::new(FileLog::new(dir, MAX_BYTES))).is_ok() {
+/// Makes the file in `dir` the logger of this process, at Info; every record goes to
+/// `also` too. Another logger already installed is left alone.
+pub(crate) fn install(dir: &Path, also: Option<Box<dyn log::Log>>) {
+    let file = FileLog { also, ..FileLog::new(dir, MAX_BYTES) };
+    if log::set_boxed_logger(Box::new(file)).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
+}
+
+/// The folder of the log of the app whose cache folder is `cache`: Android, that cache
+/// folder; elsewhere beside the drafts folder (`<data folder>/bankstander/`).
+pub(crate) fn dir_for(cache: &Path) -> PathBuf {
+    if cfg!(target_os = "android") {
+        return cache.to_path_buf();
+    }
+    let drafts = crate::drafts::dir_for(cache);
+    drafts.parent().map_or_else(|| cache.to_path_buf(), Path::to_path_buf)
+}
+
+/// The log's last `n` lines in `dir`, oldest first (the rotated file's end, then the
+/// current one's), each with its line break; `None` when there is no log yet.
+pub(crate) fn tail(dir: &Path, n: usize) -> Option<String> {
+    let read = |name| std::fs::read(dir.join(name)).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let (old, new) = (read(OLD_NAME), read(NAME));
+    if old.is_none() && new.is_none() {
+        return None;
+    }
+    let all = old.unwrap_or_default() + &new.unwrap_or_default();
+    let lines: Vec<&str> = all.lines().collect();
+    Some(lines[lines.len().saturating_sub(n)..].iter().map(|l| format!("{l}\n")).collect())
 }
 
 #[cfg(test)]
@@ -128,6 +162,19 @@ mod tests {
             && digits(23..25)
             && b[25] == b' ';
         assert!(shape, "{line}");
+    }
+
+    /// The last lines, across a rotation: the old file's end, then the new one.
+    #[test]
+    fn tail_reads_the_last_lines_across_the_rotation() {
+        let dir = scratch("tail");
+        assert_eq!(tail(&dir, 3), None, "no log yet");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(OLD_NAME), "a\nb\nc\n").unwrap();
+        std::fs::write(dir.join(NAME), "d\ne\n").unwrap();
+        assert_eq!(tail(&dir, 3).as_deref(), Some("c\nd\ne\n"));
+        assert_eq!(tail(&dir, 10).as_deref(), Some("a\nb\nc\nd\ne\n"));
+        assert_eq!(tail(&dir, 1).as_deref(), Some("e\n"));
     }
 
     #[test]
