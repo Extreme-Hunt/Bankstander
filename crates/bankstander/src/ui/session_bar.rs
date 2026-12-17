@@ -2,8 +2,8 @@
 //! Save), the change sheet behind the count, the job strip and toasts.
 
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Id, Margin, RichText, Stroke};
-use osrs_sync::AccountId;
 
+use crate::controller::{Toast, ToastAction, ToastKind};
 use crate::ui::layout::Room;
 use crate::ui::{theme, widgets};
 
@@ -244,77 +244,11 @@ pub(crate) fn read_only_strip(ui: &mut egui::Ui, text: &str) -> bool {
     again
 }
 
-/// What a toast's button does.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ToastAction {
-    /// Restore `backups`, a save's own backups of the game files it wrote over (asks
-    /// first).
-    RestoreSave { account: AccountId, backups: Vec<std::path::PathBuf> },
-    ForceClose,
-    RetrySave,
-    /// Show the Results log.
-    ShowResults,
-    /// Undo the snackbar's edit: the open session's last edit, made at this revision (see
-    /// `Session::revision`) in the session of this source. Once the session has moved on
-    /// (another edit, an undo, a save, another account), it does nothing.
-    Undo(u64, osrs_sync::SaveTarget),
-    /// Put an account removed from the list back.
-    PutBack(AccountId),
-    /// "Edit anyway…" on a read-only file's toast: its question again.
-    EditAnyway(crate::controller::VersionAsk),
+/// A toast's own Area: each has its own, so its size is its own and stays put.
+fn toast_area(t: &Toast) -> Id {
+    Id::new(("toast", t.id))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToastKind {
-    /// Fades after [`SHOWN_FOR`].
-    Ok,
-    /// Stays until dismissed.
-    Failed,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct Toast {
-    pub text: String,
-    pub kind: ToastKind,
-    /// At most two buttons, after the text.
-    pub actions: Vec<(&'static str, ToastAction)>,
-    /// How long an `Ok` toast stays, in seconds; it fades out over the last [`FADE`].
-    pub lasts: f32,
-    /// Its own Area's, given by [`Toasts::push`] (0 until then).
-    id: u64,
-}
-
-impl Toast {
-    /// A toast of [`SHOWN_FOR`].
-    pub(crate) fn new(text: String, kind: ToastKind, actions: Vec<(&'static str, ToastAction)>) -> Toast {
-        Toast { text, kind, actions, lasts: SHOWN_FOR, id: 0 }
-    }
-
-    /// `text` and an Undo button doing `undo`, for [`UNDO_FOR`].
-    pub(crate) fn undoable(text: String, undo: ToastAction) -> Toast {
-        Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR, id: 0 }
-    }
-
-    /// The snackbar of a remove or reorder in the open session of `source`, which made it
-    /// `revision`: `text` and Undo.
-    pub(crate) fn snack(text: String, revision: u64, source: osrs_sync::SaveTarget) -> Toast {
-        Toast::undoable(text, ToastAction::Undo(revision, source))
-    }
-
-    fn is_snack(&self) -> bool {
-        self.actions.iter().any(|(_, a)| matches!(a, ToastAction::Undo(..)))
-    }
-
-    /// Its Area: each toast has its own, so its size is its own and stays put.
-    fn area(&self) -> Id {
-        Id::new(("toast", self.id))
-    }
-}
-
-/// How long an `Ok` toast stays by default, in seconds.
-const SHOWN_FOR: f32 = 4.0;
-/// How long a toast offering Undo stays.
-const UNDO_FOR: f32 = 5.0;
 const FADE: f64 = 0.5;
 /// Toasts kept at once (the oldest Ok one goes first, a Failed one only if all are).
 const MOST: usize = 3;
@@ -411,8 +345,8 @@ impl Toasts {
                 ToastKind::Ok => theme::SUCCESS,
                 ToastKind::Failed => theme::DANGER,
             };
-            let measured = if s.drawn { ctx.memory(|m| m.area_rect(t.area())) } else { None };
-            egui::Area::new(t.area())
+            let measured = if s.drawn { ctx.memory(|m| m.area_rect(toast_area(t))) } else { None };
+            egui::Area::new(toast_area(t))
                 .sizing_pass(!s.drawn)
                 .order(egui::Order::Foreground)
                 .pivot(Align2::CENTER_BOTTOM)
@@ -466,7 +400,7 @@ impl Toasts {
     /// The Areas of the toasts shown, oldest first.
     #[cfg(test)]
     pub(crate) fn area_ids_for_test(&self) -> Vec<Id> {
-        self.shown.iter().map(|s| s.toast.area()).collect()
+        self.shown.iter().map(|s| toast_area(&s.toast)).collect()
     }
 
     /// The texts of the toasts kept to show, oldest first: those drawn, those not drawn
@@ -486,7 +420,7 @@ mod tests {
     #[test]
     fn bar_symbols_have_glyphs() {
         let ctx = egui::Context::default();
-        theme::install_fonts(&ctx, &theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let _ = ctx.run_ui(Default::default(), |_| {});
         let body = egui::TextStyle::Body.resolve(&ctx.global_style());
         for s in [change_count(2), chip_text("Test Main")] {

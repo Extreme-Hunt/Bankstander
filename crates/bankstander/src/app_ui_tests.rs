@@ -524,7 +524,7 @@ fn font_choice_switches_every_text_and_is_saved() {
     let note = "The RuneScape fonts aren't built yet: Noto Sans is used until they are.";
     assert!(h.query_by_label(note).is_some(), "none built: the note");
     let f = || Some(osrs_fonts::testutil::sample_ttf());
-    let rs = theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
+    let rs = crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: f() };
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().install_fonts(&ctx, rs);
     h.run_steps(2);
@@ -535,13 +535,12 @@ fn font_choice_switches_every_text_and_is_saved() {
     let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
-    assert_eq!(app(&h).labels.font, theme::FontChoice::NotoSans);
+    assert_eq!(app(&h).display.font, theme::FontChoice::NotoSans);
     for fam in ["title", "label", "game", "body", "small", "overlay"] {
         assert_eq!(lead(&h, fam), "noto_sans", "{fam}");
     }
     assert!(toggled(&h, "Font Noto Sans"));
-    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    assert!(std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("font=noto_sans\n"), "saved");
+    assert!(app(&h).saved_display_text().contains("font=noto_sans\n"), "saved");
     let at = points(&h, h.get_by_label("Font RuneScape").rect()).center();
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);

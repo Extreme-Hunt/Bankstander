@@ -1786,7 +1786,7 @@ mod tests {
     fn themed() -> egui::Context {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        theme::install_fonts(&ctx, &theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         ctx
     }
 

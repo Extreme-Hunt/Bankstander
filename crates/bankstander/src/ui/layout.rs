@@ -150,8 +150,8 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add).inner
 }
 
-/// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
-pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
+/// "Interface size" steps (see `settings::UI_SCALES`).
+pub use crate::settings::UI_SCALES;
 /// From this monitor width in points at the system's scale (or, with no monitor size, the
 /// window's at start), the size never picked is 125 % (decided once: resizing never
 /// changes it).

@@ -84,8 +84,8 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     h.run_steps(2);
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
-    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    assert!(crate::versions::Accepted::load(&dir).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
+    let dir = crate::settings::dir_for(&app(&h).cache_dir);
+    assert!(crate::versions::Accepted::load(&dir, std::path::Path::new("")).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
     assert!(try_edit(&mut h));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_now(&mut a.ws);
@@ -159,7 +159,7 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
 #[test]
 fn continue_not_saved_says_so() {
     let (mut h, _fs, _l) = opened_v2("versions-not-saved");
-    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
+    let dir = crate::settings::dir_for(&app(&h).cache_dir);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
     std::fs::write(&dir, b"a file where the folder goes").unwrap();
@@ -454,7 +454,7 @@ fn versions_screenshots() {
             let mut h = shot_at(&format!("versions-shot-{name}"), (w, hgt), ppp);
             let ctx = h.ctx.clone();
             let a = h.state_mut().as_mut().unwrap();
-            a.labels.font = choice;
+            a.display.font = choice;
             let rs = a.fonts.clone();
             a.install_fonts(&ctx, rs);
             use crate::test_support::{session_with, PREFS, SWAPS_ALT};

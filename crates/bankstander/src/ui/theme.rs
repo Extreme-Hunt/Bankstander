@@ -8,6 +8,10 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Shadow, Stroke, TextStyle,
 };
 
+use crate::fonts::RsFonts;
+/// Settings > Display > "Font" (see `settings::FontChoice`).
+pub use crate::settings::FontChoice;
+
 // Surfaces.
 pub const BG: Color32 = Color32::from_rgb(0x18, 0x14, 0x10);
 pub const PANEL: Color32 = Color32::from_rgb(0x22, 0x1c, 0x14);
@@ -92,9 +96,6 @@ pub const TOUCH_ROW: f32 = 40.0;
 /// Seconds a touch is held still before it counts as a long-press (menu or tooltip).
 /// Detected by `widgets` itself; egui's click timing is left at its default.
 pub const LONG_PRESS: f64 = 0.5;
-/// Seconds a touch is held still before it may drag what it is on (see
-/// `widgets::drag_gesture`); a move before that scrolls.
-pub const DRAG_HOLD: f64 = 0.25;
 
 // Spacing: a 4-point scale.
 pub const SPACE_XS: f32 = 4.0;
@@ -137,38 +138,6 @@ const PLAIN: [&str; 3] = ["noto_sans", "noto_emoji", "emoji_icons"];
 
 /// Font units per em of the RuneScape faces (`osrs_fonts`): one unit is one pixel.
 pub const RS_EM_UNITS: f32 = 16.0;
-
-/// Settings > Display > "Font": the RuneScape faces (the default) or Noto Sans for every
-/// text. Android's native text fields keep the system font either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontChoice {
-    #[default]
-    RuneScape,
-    NotoSans,
-}
-
-/// RuneScape fonts built on the device (Task 10c); `None` uses Noto Sans.
-#[derive(Debug, Clone, Default)]
-pub struct RsFonts {
-    pub plain11: Option<Vec<u8>>,
-    pub plain12: Option<Vec<u8>>,
-    pub bold12: Option<Vec<u8>>,
-    pub quill8: Option<Vec<u8>>,
-}
-
-impl RsFonts {
-    /// How many of the four faces are present.
-    #[cfg(test)]
-    pub fn count(&self) -> usize {
-        [&self.plain11, &self.plain12, &self.bold12, &self.quill8].iter().filter(|f| f.is_some()).count()
-    }
-
-    /// Whether the faces the text roles use (Plain 11, Plain 12, Bold 12) are all there
-    /// and parse: only then can "Font: RuneScape" apply.
-    pub fn usable(&self) -> bool {
-        [&self.plain11, &self.plain12, &self.bold12].iter().all(|f| f.as_deref().is_some_and(osrs_fonts::font_parses))
-    }
-}
 
 /// Whether the text is in the RuneScape faces: chosen, and all usable (else Noto Sans,
 /// whatever the choice).

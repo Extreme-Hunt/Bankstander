@@ -60,7 +60,7 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
     a.ctl.set_phone_for_test();
     // The phone keeps the system's density (no Interface size): its desktop stand-in, a
     // window up to 2400 physical px wide in landscape, stays at 100 %.
-    a.labels.ui_scale = Some(100);
+    a.display.ui_scale = Some(100);
     let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_251_505);
     // Four accounts, two per profile, with long names.
     let four = super::accounts_tests::four();
@@ -120,15 +120,15 @@ fn placed(h: &AppHarness) -> Vec<String> {
 /// the swaps list are laid out as at 250, on each phone width.
 #[test]
 fn hold_zero_keeps_the_layout() {
-    use crate::ui::widgets::DragHold;
+    use crate::settings::DragHold;
     let _phone = crate::ui::widgets::phone_touch_for_test();
     for size in [SIZES[0], SIZES[1]] {
         let mut h = phone_harness(&format!("hold-zero-{}", size.0), size);
         h.ctx.set_os(egui::os::OperatingSystem::Android);
         let both = |h: &mut AppHarness, ms: u16| {
-            let labels = &mut h.state_mut().as_mut().unwrap().labels;
-            labels.bank_drag_hold = DragHold::from_ms(ms).unwrap();
-            labels.swaps_drag_hold = DragHold::from_ms(ms).unwrap();
+            let display = &mut h.state_mut().as_mut().unwrap().display;
+            display.bank_drag_hold = DragHold::from_ms(ms).unwrap();
+            display.swaps_drag_hold = DragHold::from_ms(ms).unwrap();
             h.run_steps(2);
         };
         let compare = |h: &mut AppHarness, scene: &str| {
@@ -158,15 +158,15 @@ fn hold_zero_keeps_the_layout() {
 /// at 0, their scroll bars show at rest.
 #[test]
 fn each_scroll_area_follows_its_draggables_setting() {
-    use crate::ui::widgets::DragHold;
+    use crate::settings::DragHold;
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = phone_harness("bars-split", SIZES[1]);
     h.ctx.set_os(egui::os::OperatingSystem::Android);
     screen_tab(&mut h, "Bank", Screen::Bank);
     let bars = |h: &mut AppHarness, bank: u16, swaps: u16| {
-        let labels = &mut h.state_mut().as_mut().unwrap().labels;
-        labels.bank_drag_hold = DragHold::from_ms(bank).unwrap();
-        labels.swaps_drag_hold = DragHold::from_ms(swaps).unwrap();
+        let display = &mut h.state_mut().as_mut().unwrap().display;
+        display.bank_drag_hold = DragHold::from_ms(bank).unwrap();
+        display.swaps_drag_hold = DragHold::from_ms(swaps).unwrap();
         h.run_steps(2);
         crate::ui::widgets::bars_shown_for_test(&h.ctx)
     };

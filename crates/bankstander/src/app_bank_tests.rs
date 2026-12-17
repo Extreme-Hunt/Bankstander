@@ -242,10 +242,10 @@ fn bank_grid_shows_herb_label() {
     assert!(shapes.contains(&white), "seeds are white");
     assert!(shapes.contains(&black), "the 1 px shadow is painted in the dark colour");
     assert_eq!(shapes.iter().filter(|c| **c == black).count(), shapes.iter().filter(|c| **c == white).count(), "one shadow per label");
-    h.state_mut().as_mut().unwrap().labels.seeds = false;
+    h.state_mut().as_mut().unwrap().display.seeds = false;
     h.run_steps(3);
     assert!(painted(&h, "R").is_empty(), "label gone with the switch off");
-    h.state_mut().as_mut().unwrap().labels.seeds = true;
+    h.state_mut().as_mut().unwrap().display.seeds = true;
     h.state_mut().as_mut().unwrap().db = ItemDb::from_items(vec![item(id, "Grimy ranarr weed")]);
     h.run_steps(3);
     let shapes = painted(&h, "R");
@@ -269,7 +269,7 @@ fn bank_grid_shows_plant_labels() {
     assert!(oak.contains(&egui::Color32::WHITE), "the other is white");
     assert!(oak.iter().all(|c| [theme::WATERED, egui::Color32::WHITE, egui::Color32::BLACK].contains(c)), "{oak:?}");
     assert!(painted(&h, "MAG").contains(&egui::Color32::WHITE), "sapling label");
-    h.state_mut().as_mut().unwrap().labels.plants = false;
+    h.state_mut().as_mut().unwrap().display.plants = false;
     h.run_steps(3);
     assert!(painted(&h, "OAK").is_empty() && painted(&h, "MAG").is_empty(), "none with the switch off");
 }
@@ -550,12 +550,11 @@ fn display_switches_save_and_apply() {
     to_settings(&mut h);
     tap_on(&mut h, "Herb seeds", PointerButton::Primary);
     h.run_steps(2);
-    assert!(!app(&h).labels.seeds);
-    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    assert!(!crate::herb_labels::load(&dir).seeds, "saved");
+    assert!(!app(&h).display.seeds);
+    assert!(!app(&h).saved_display().seeds, "saved");
     tap_on(&mut h, "Medium", PointerButton::Primary);
     h.run_steps(2);
-    assert_eq!(crate::herb_labels::load(&dir).length, crate::herb_labels::LabelLength::Medium);
+    assert_eq!(app(&h).saved_display().length, crate::settings::LabelLength::Medium);
 }
 
 /// "Bank: hold before dragging (ms)" and "Swaps: hold before dragging (ms)": number
@@ -567,10 +566,9 @@ fn drag_hold_settings_save_apply_and_reset() {
     let mut h = bank_harness("bank-drag-hold", vec2(1000.0, 1800.0));
     wait_sync_idle(&mut h);
     to_settings(&mut h);
-    let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    let holds = |h: &AppHarness| (app(h).labels.bank_drag_hold.ms(), app(h).labels.swaps_drag_hold.ms());
-    let saved = |dir: &std::path::Path| {
-        let s = crate::herb_labels::load(dir);
+    let holds = |h: &AppHarness| (app(h).display.bank_drag_hold.ms(), app(h).display.swaps_drag_hold.ms());
+    let saved = |h: &AppHarness| {
+        let s = app(h).saved_display();
         (s.bank_drag_hold.ms(), s.swaps_drag_hold.ms())
     };
     // Each setting's field: the first below its title.
@@ -606,11 +604,11 @@ fn drag_hold_settings_save_apply_and_reset() {
     let refused = "0 to 1000 ms.";
     set(&mut h, 0, "0");
     assert_eq!(holds(&h), (0, 250), "the bank's alone");
-    assert_eq!(saved(&dir), (0, 250), "saved");
+    assert_eq!(saved(&h), (0, 250), "saved");
     set(&mut h, 1, "5x00");
     assert_eq!(values(&h)[1], "500", "digits only");
     assert_eq!(holds(&h), (0, 500), "the swaps' alone");
-    assert_eq!(saved(&dir), (0, 500));
+    assert_eq!(saved(&h), (0, 500));
     assert!(h.query_by_label(refused).is_none());
     set(&mut h, 0, "1500");
     assert_eq!(values(&h)[0], "1500");
@@ -625,7 +623,7 @@ fn drag_hold_settings_save_apply_and_reset() {
     tap_on(&mut h, "Reset Bank: hold before dragging (ms) to default", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(holds(&h), (250, 500), "reset the bank's only");
-    assert_eq!(saved(&dir), (250, 500));
+    assert_eq!(saved(&h), (250, 500));
     assert_eq!(values(&h), ["250", "500"]);
     assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging (ms) to default").accesskit_node().is_disabled());
     assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging (ms) to default").accesskit_node().is_disabled());
@@ -635,10 +633,10 @@ fn drag_hold_settings_save_apply_and_reset() {
 /// chips still wait for their own (250 ms) hold.
 #[test]
 fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
-    use crate::ui::widgets::DragHold;
+    use crate::settings::DragHold;
     let mut h = scrolling_bank("bank-hold-off");
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let target = bank(&h).state().unwrap().first_free_cell();
     let from = bank(&h).cell_center_for_test(0, 2);
@@ -653,10 +651,10 @@ fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
 /// nothing moves.
 #[test]
 fn bank_hold_zero_swipe_on_an_empty_slot_scrolls() {
-    use crate::ui::widgets::DragHold;
+    use crate::settings::DragHold;
     let mut h = scrolling_bank("bank-hold-zero-empty");
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
-    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = tags(&h);
     let free = bank(&h).state().unwrap().first_free_cell();

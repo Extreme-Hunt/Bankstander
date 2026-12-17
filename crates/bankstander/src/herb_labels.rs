@@ -35,13 +35,10 @@
 //! green tint and watered seedlings a blue one; the tints are the app's own, RuneLite
 //! has neither.
 
-use std::io;
-use std::path::Path;
-
 use eframe::egui::{self, pos2, Color32, Painter, Rect};
 
+use crate::settings::{DisplaySettings, LabelLength};
 use crate::ui::theme;
-use crate::ui::widgets::DragHold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HerbKind {
@@ -56,37 +53,6 @@ pub enum PlantStage {
     Seedling,
     Watered,
     Sapling,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LabelLength {
-    Short,
-    Medium,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LabelSettings {
-    pub seeds: bool,
-    pub herbs: bool,
-    pub grimy: bool,
-    pub plants: bool,
-    pub length: LabelLength,
-    /// "Bank: hold before dragging" (bank items and tags), and "Swaps: …" (the swap
-    /// chips). Kept with the display settings; a file without them: Short.
-    pub bank_drag_hold: DragHold,
-    pub swaps_drag_hold: DragHold,
-    /// "Interface size" in percent (one of `layout::UI_SCALES`; desktop), `None` until
-    /// the user picks one (until then the default decided at start from the monitor, see
-    /// `layout::auto_scale`).
-    pub ui_scale: Option<u16>,
-    /// "Font": the RuneScape faces (the default) or Noto Sans.
-    pub font: theme::FontChoice,
-}
-
-impl Default for LabelSettings {
-    fn default() -> Self {
-        LabelSettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: theme::FontChoice::RuneScape }
-    }
 }
 
 /// One herb: the clean item's name, its seed's name (if it has one), and RuneLite's
@@ -198,7 +164,7 @@ pub fn classify(item_name: &str) -> Option<(HerbKind, usize)> {
 }
 
 /// The label to draw on an item called `item_name`, if its kind is switched on.
-pub fn label(item_name: &str, s: &LabelSettings) -> Option<(&'static str, HerbKind)> {
+pub fn label(item_name: &str, s: &DisplaySettings) -> Option<(&'static str, HerbKind)> {
     let (kind, i) = classify(item_name)?;
     let on = match kind {
         HerbKind::Seed => s.seeds,
@@ -221,107 +187,19 @@ pub fn ink(kind: HerbKind) -> Color32 {
     }
 }
 
-// ---- Settings on disk and in the UI context --------------------------------------
-
-const FILE: &str = "display.txt";
-
-/// The saved settings; a missing or corrupt file means the defaults.
-pub fn load(dir: &Path) -> LabelSettings {
-    std::fs::read_to_string(dir.join(FILE)).ok().and_then(|t| parse(&t)).unwrap_or_default()
-}
-
-/// Saves the settings, whole (see `osrs_sync::write_atomic`).
-pub fn save(dir: &Path, s: &LabelSettings) -> io::Result<()> {
-    osrs_sync::write_atomic(&dir.join(FILE), render(s).as_bytes())
-}
-
-fn render(s: &LabelSettings) -> String {
-    let length = if s.length == LabelLength::Short { "short" } else { "medium" };
-    let mut text = format!(
-        "seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\nbank_drag_hold={}\nswaps_drag_hold={}\n",
-        s.seeds,
-        s.herbs,
-        s.grimy,
-        s.plants,
-        s.bank_drag_hold.ms(),
-        s.swaps_drag_hold.ms()
-    );
-    if let Some(pct) = s.ui_scale {
-        text.push_str(&format!("ui_scale={pct}\n"));
-    }
-    if s.font == theme::FontChoice::NotoSans {
-        text.push_str("font=noto_sans\n");
-    }
-    text
-}
-
-fn parse(text: &str) -> Option<LabelSettings> {
-    let mut s = LabelSettings::default();
-    let mut seen = 0;
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let (k, v) = line.split_once('=')?;
-        let flag = || v.trim().parse::<bool>().ok();
-        match k.trim() {
-            "seeds" => s.seeds = flag()?,
-            "herbs" => s.herbs = flag()?,
-            "grimy" => s.grimy = flag()?,
-            "plants" => s.plants = flag()?,
-            "length" => {
-                s.length = match v.trim() {
-                    "short" => LabelLength::Short,
-                    "medium" => LabelLength::Medium,
-                    _ => return None,
-                }
-            }
-            "bank_drag_hold" | "swaps_drag_hold" => {
-                // Milliseconds (past the range: the most there is); the previous build
-                // saved Off, Short or Long.
-                let ms = match v.trim() {
-                    "off" => 0,
-                    "short" => 250,
-                    "long" => 500,
-                    n => n.parse::<u32>().ok()?.min(u32::from(DragHold::MAX_MS)) as u16,
-                };
-                let h = DragHold::from_ms(ms)?;
-                if k.trim() == "bank_drag_hold" {
-                    s.bank_drag_hold = h;
-                } else {
-                    s.swaps_drag_hold = h;
-                }
-            }
-            "font" => {
-                s.font = match v.trim() {
-                    "runescape" => theme::FontChoice::RuneScape,
-                    "noto_sans" => theme::FontChoice::NotoSans,
-                    _ => return None,
-                }
-            }
-            "ui_scale" => {
-                let pct = v.trim().parse::<u16>().ok()?;
-                s.ui_scale = Some(pct).filter(|p| crate::ui::layout::UI_SCALES.contains(p));
-                s.ui_scale?;
-            }
-            _ => return None,
-        }
-        // Keys added later may be missing from an older file.
-        if !matches!(k.trim(), "plants" | "bank_drag_hold" | "swaps_drag_hold" | "ui_scale" | "font") {
-            seen += 1;
-        }
-    }
-    (seen == 4).then_some(s)
-}
+// ---- The settings in the UI context ----------------------------------------------
 
 fn key() -> egui::Id {
-    egui::Id::new("herb-label-settings")
+    egui::Id::new("display-settings")
 }
 
 /// Makes `s` the settings every item slot of this context draws with.
-pub fn install(ctx: &egui::Context, s: LabelSettings) {
+pub fn install(ctx: &egui::Context, s: DisplaySettings) {
     ctx.data_mut(|d| d.insert_temp(key(), s));
 }
 
 /// The settings in use (the defaults until [`install`]ed).
-pub fn current(ctx: &egui::Context) -> LabelSettings {
+pub fn current(ctx: &egui::Context) -> DisplaySettings {
     ctx.data(|d| d.get_temp(key())).unwrap_or_default()
 }
 
@@ -395,7 +273,7 @@ mod tests {
 
     #[test]
     fn label_respects_switches_and_length() {
-        let mut s = LabelSettings::default();
+        let mut s = DisplaySettings::default();
         assert_eq!(label("Ranarr weed", &s), Some(("R", HerbKind::Clean)));
         assert_eq!(label("Grimy torstol", &s), Some(("TOR", HerbKind::Grimy)));
         s.length = LabelLength::Medium;
@@ -407,77 +285,6 @@ mod tests {
         s.grimy = false;
         assert_eq!(label("Ranarr seed", &s), None);
         assert_eq!(label("Grimy ranarr weed", &s), None);
-    }
-
-    #[test]
-    fn settings_roundtrip_and_corrupt_is_default() {
-        let dir = std::env::temp_dir().join(format!("bankstander-herb-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(load(&dir), LabelSettings::default(), "missing");
-        let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
-        for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
-            let s = LabelSettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None, font: theme::FontChoice::RuneScape };
-            save(&dir, &s).unwrap();
-            assert_eq!(load(&dir), s, "each kept on its own");
-        }
-        // A file from before the hold settings: its own values, and both Short.
-        std::fs::write(dir.join("display.txt"), "seeds=false\nherbs=true\ngrimy=true\nplants=true\nlength=medium\n").unwrap();
-        let old = load(&dir);
-        assert_eq!((old.seeds, old.length, old.bank_drag_hold.ms(), old.swaps_drag_hold.ms()), (false, LabelLength::Medium, 250, 250));
-        // Saved in milliseconds.
-        save(&dir, &LabelSettings { bank_drag_hold: DragHold::from_ms(0).unwrap(), ..LabelSettings::default() }).unwrap();
-        let text = std::fs::read_to_string(dir.join("display.txt")).unwrap();
-        assert!(text.contains("bank_drag_hold=0\n") && text.contains("swaps_drag_hold=250\n"), "{text}");
-        // The words the previous build saved: Off, Short and Long.
-        for (word, ms) in [("off", 0), ("short", 250), ("long", 500)] {
-            std::fs::write(dir.join("display.txt"), format!("seeds=true\nherbs=true\ngrimy=true\nplants=true\nlength=short\nbank_drag_hold={word}\nswaps_drag_hold={word}\n")).unwrap();
-            let s = load(&dir);
-            assert_eq!((s.bank_drag_hold.ms(), s.swaps_drag_hold.ms()), (ms, ms), "{word}");
-        }
-        // Past the range (edited by hand): the most there is.
-        std::fs::write(dir.join("display.txt"), "seeds=true\nherbs=true\ngrimy=true\nplants=true\nlength=short\nbank_drag_hold=5000\n").unwrap();
-        assert_eq!(load(&dir).bank_drag_hold.ms(), 1000);
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["display.txt"], "no temporary file is left");
-        std::fs::write(dir.join("display.txt"), "seeds=maybe\n").unwrap();
-        assert_eq!(load(&dir), LabelSettings::default(), "corrupt");
-        std::fs::write(dir.join("display.txt"), [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(load(&dir), LabelSettings::default(), "binary");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// "Interface size": saved only once picked, one of the four steps; another number
-    /// (edited by hand) makes the file unreadable, as any bad value does.
-    #[test]
-    fn ui_scale_is_saved_once_picked() {
-        let dir = std::env::temp_dir().join(format!("bankstander-ui-scale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        save(&dir, &LabelSettings::default()).unwrap();
-        assert!(!std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("ui_scale"), "never picked");
-        for pct in crate::ui::layout::UI_SCALES {
-            let s = LabelSettings { ui_scale: Some(pct), ..LabelSettings::default() };
-            save(&dir, &s).unwrap();
-            assert_eq!(load(&dir), s);
-        }
-        let text = render(&LabelSettings::default()).replace("length=short\n", "length=short\nui_scale=137\n");
-        assert_eq!(parse(&text), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// "Font": RuneScape unless Noto Sans was picked (an older file has none).
-    #[test]
-    fn font_choice_is_saved() {
-        let dir = std::env::temp_dir().join(format!("bankstander-font-choice-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(load(&dir).font, theme::FontChoice::RuneScape, "the default");
-        let s = LabelSettings { font: theme::FontChoice::NotoSans, ..LabelSettings::default() };
-        save(&dir, &s).unwrap();
-        assert!(std::fs::read_to_string(dir.join("display.txt")).unwrap().contains("font=noto_sans\n"));
-        assert_eq!(load(&dir), s);
-        let text = render(&LabelSettings::default()) + "font=runescape\n";
-        assert_eq!(parse(&text).unwrap().font, theme::FontChoice::RuneScape);
-        assert_eq!(parse(&(render(&LabelSettings::default()) + "font=comic\n")), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -504,7 +311,7 @@ mod tests {
 
     #[test]
     fn plant_labels_respect_the_switch_and_length() {
-        let mut s = LabelSettings::default();
+        let mut s = DisplaySettings::default();
         let stage = |st| HerbKind::Plant(st);
         assert_eq!(label("Oak sapling", &s), Some(("OAK", stage(PlantStage::Sapling))));
         s.length = LabelLength::Medium;
@@ -519,11 +326,11 @@ mod tests {
 
     /// The RuneScape faces: the built ones in `BANKSTANDER_FONTS` when it has them, else
     /// the test face for each.
-    fn rs_fonts() -> theme::RsFonts {
-        let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(Path::new(&d)));
-        built.filter(theme::RsFonts::usable).unwrap_or_else(|| {
+    fn rs_fonts() -> crate::fonts::RsFonts {
+        let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(std::path::Path::new(&d)));
+        built.filter(crate::fonts::RsFonts::usable).unwrap_or_else(|| {
             let f = || Some(osrs_fonts::testutil::sample_ttf());
-            theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
+            crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
         })
     }
 
@@ -586,13 +393,5 @@ mod tests {
             }
             assert_eq!(seen, labels.len() * cells.len(), "{choice:?} at {ppp}: every label drawn");
         }
-    }
-
-    #[test]
-    fn old_display_file_keeps_choices() {
-        let s = parse("seeds=false\nherbs=true\ngrimy=false\nlength=medium\n").unwrap();
-        assert!(!s.seeds && s.herbs && !s.grimy && s.plants);
-        assert_eq!(s.length, LabelLength::Medium);
-        assert!(!parse(&render(&LabelSettings { plants: false, ..s })).unwrap().plants);
     }
 }

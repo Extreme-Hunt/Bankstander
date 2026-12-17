@@ -814,16 +814,16 @@ fn hold_then_drag_chip_reorders() {
 /// instead, a swipe on a chip still scrolls.
 #[test]
 fn swaps_hold_zero_drags_chips_at_once() {
-    use crate::ui::widgets::DragHold;
+    use crate::settings::DragHold;
     let mut h = scrolling_swaps("swaps-hold-off-bank");
-    h.state_mut().as_mut().unwrap().labels.bank_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = swaps(&h);
     let chips = line_rects(&h, BANKER).1;
     finger_drag(&mut h, chips[2].center(), chips[0].center(), 0);
     assert!(swaps(&h) == before, "the bank's setting leaves the chips alone");
     let mut h = scrolling_swaps("swaps-hold-off");
-    h.state_mut().as_mut().unwrap().labels.swaps_drag_hold = DragHold::from_ms(0).unwrap();
+    h.state_mut().as_mut().unwrap().display.swaps_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = swaps(&h);
     let from = line_rects(&h, BANKER).0.center();

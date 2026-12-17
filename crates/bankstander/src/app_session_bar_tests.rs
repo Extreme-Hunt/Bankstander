@@ -929,7 +929,7 @@ fn toast_buttons_hold_still_when_an_older_toast_expires() {
     wait_idle(&mut h);
     h.state_mut().as_mut().unwrap().toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
     h.run_steps(10);
-    let failed = Toast::new("Not saved".into(), ToastKind::Failed, vec![("Retry", crate::ui::session_bar::ToastAction::RetrySave)]);
+    let failed = Toast::new("Not saved".into(), ToastKind::Failed, vec![("Retry", crate::controller::ToastAction::RetrySave)]);
     h.state_mut().as_mut().unwrap().toasts.push(failed);
     h.run_steps(3);
     assert!(h.query_by_label("Saved").is_some(), "the Ok toast still shows");

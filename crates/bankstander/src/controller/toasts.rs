@@ -1,7 +1,76 @@
 //! The toasts finished jobs show: how a save, a copy or a restore went, and the Failed
-//! toast of a run that has none of its own.
+//! toast of a run that has none of its own. The toast types are here, as data; the
+//! session bar (`ui::session_bar::Toasts`) draws them.
 
 use super::*;
+
+/// What a toast's button does.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ToastAction {
+    /// Restore `backups`, a save's own backups of the game files it wrote over (asks
+    /// first).
+    RestoreSave { account: AccountId, backups: Vec<std::path::PathBuf> },
+    ForceClose,
+    RetrySave,
+    /// Show the Results log.
+    ShowResults,
+    /// Undo the snackbar's edit: the open session's last edit, made at this revision (see
+    /// `Session::revision`) in the session of this source. Once the session has moved on
+    /// (another edit, an undo, a save, another account), it does nothing.
+    Undo(u64, osrs_sync::SaveTarget),
+    /// Put an account removed from the list back.
+    PutBack(AccountId),
+    /// "Edit anyway…" on a read-only file's toast: its question again.
+    EditAnyway(super::VersionAsk),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToastKind {
+    /// Fades after [`SHOWN_FOR`].
+    Ok,
+    /// Stays until dismissed.
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Toast {
+    pub text: String,
+    pub kind: ToastKind,
+    /// At most two buttons, after the text.
+    pub actions: Vec<(&'static str, ToastAction)>,
+    /// How long an `Ok` toast stays, in seconds; it fades out at the end (see `session_bar::Toasts`).
+    pub lasts: f32,
+    /// Its own Area's (`session_bar::Toasts::push` gives it; 0 until then).
+    pub(crate) id: u64,
+}
+
+impl Toast {
+    /// A toast of [`SHOWN_FOR`].
+    pub(crate) fn new(text: String, kind: ToastKind, actions: Vec<(&'static str, ToastAction)>) -> Toast {
+        Toast { text, kind, actions, lasts: SHOWN_FOR, id: 0 }
+    }
+
+    /// `text` and an Undo button doing `undo`, for [`UNDO_FOR`].
+    pub(crate) fn undoable(text: String, undo: ToastAction) -> Toast {
+        Toast { text, kind: ToastKind::Ok, actions: vec![("Undo", undo)], lasts: UNDO_FOR, id: 0 }
+    }
+
+    /// The snackbar of a remove or reorder in the open session of `source`, which made it
+    /// `revision`: `text` and Undo.
+    pub(crate) fn snack(text: String, revision: u64, source: osrs_sync::SaveTarget) -> Toast {
+        Toast::undoable(text, ToastAction::Undo(revision, source))
+    }
+
+    /// Whether it is a snackbar (it offers Undo).
+    pub(crate) fn is_snack(&self) -> bool {
+        self.actions.iter().any(|(_, a)| matches!(a, ToastAction::Undo(..)))
+    }
+}
+
+/// How long an `Ok` toast stays by default, in seconds.
+const SHOWN_FOR: f32 = 4.0;
+/// How long a toast offering Undo stays.
+const UNDO_FOR: f32 = 5.0;
 
 impl Controller {
     /// "The game changed preferences2.dat too. Your edits are kept; …": `kinds`, merged

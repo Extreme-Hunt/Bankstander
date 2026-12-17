@@ -11,8 +11,8 @@ use osrs_sync::{AccountId, Refused, Subject};
 
 use crate::controller::report::{line_text, refusal_line};
 use crate::controller::{Controller, Outcome, Refusal};
-use crate::herb_labels::{LabelLength, LabelSettings};
-use crate::ui::widgets::DragHold;
+use crate::settings::{DisplaySettings, LabelLength};
+use crate::settings::DragHold;
 use crate::session::Workspace;
 use crate::ui::accounts::{button_if, error_line};
 use crate::ui::layout::{self, Room, READABLE_W};
@@ -76,12 +76,12 @@ pub struct ItemsInfo<'a> {
     pub busy: bool,
     pub error: Option<&'a str>,
     /// The RuneScape faces built.
-    pub fonts: &'a theme::RsFonts,
+    pub fonts: &'a crate::fonts::RsFonts,
     /// The start's rebuild of fonts saved by an older build runs (see `App::rebuild_old_fonts`).
     pub fonts_rebuilding: bool,
     pub menus: MenusInfo,
-    /// The herb label settings in use.
-    pub labels: LabelSettings,
+    /// The Display settings in use.
+    pub display: DisplaySettings,
 }
 
 #[derive(Default)]
@@ -102,7 +102,7 @@ impl SettingsScreen {
                 error_line(ui, ctl);
                 items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
-                display_section(ui, items.labels, items.fonts.usable(), &mut out);
+                display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
                 log_section(ui, ctl);
@@ -287,7 +287,7 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
             if let Some(e) = items.error {
                 ui.label(RichText::new(format!("Item list: {e}")).color(theme::DANGER));
             }
-            let fonts = fonts_status(items.fonts, items.labels.font, items.fonts_rebuilding);
+            let fonts = fonts_status(items.fonts, items.display.font, items.fonts_rebuilding);
             ui.label(RichText::new(fonts).color(theme::TEXT));
             ui.horizontal_wrapped(|ui| match items.menus.busy {
                 Some(label) => {
@@ -361,7 +361,7 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
 /// "Interface size" (desktop): the zoom steps, the one in use selected (the default
 /// until one is picked, see `layout::auto_scale`). Android keeps the system's density.
 #[cfg(not(target_os = "android"))]
-fn interface_size(ui: &mut egui::Ui, s: &mut LabelSettings) {
+fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     ui.label(RichText::new("Interface size").color(theme::TEXT));
     let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
     let steps = layout::UI_SCALES.map(|p| (p, format!("{p}%")));
@@ -375,7 +375,7 @@ fn interface_size(ui: &mut egui::Ui, s: &mut LabelSettings) {
 
 /// The fonts line: whether the text is in the RuneScape faces (chosen and usable), else
 /// how many of the three faces the text uses are built (Quill 8 isn't one of them).
-fn fonts_status(rs: &theme::RsFonts, choice: FontChoice, rebuilding: bool) -> String {
+fn fonts_status(rs: &crate::fonts::RsFonts, choice: FontChoice, rebuilding: bool) -> String {
     let built = [&rs.plain11, &rs.plain12, &rs.bold12].iter().filter(|f| f.is_some()).count();
     match built {
         _ if rebuilding => "Updating the RuneScape fonts…".to_string(),
@@ -389,7 +389,7 @@ fn fonts_status(rs: &theme::RsFonts, choice: FontChoice, rebuilding: bool) -> St
 
 /// "Font": the RuneScape faces or Noto Sans for every text; RuneScape not built yet (or
 /// not all of it) says Noto Sans is used meanwhile.
-fn font_choice(ui: &mut egui::Ui, s: &mut LabelSettings, rs_usable: bool) {
+fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     ui.label(RichText::new("Font").color(theme::TEXT));
     let options = [(FontChoice::RuneScape, "RuneScape"), (FontChoice::NotoSans, "Noto Sans")];
     widgets::segmented_named(ui, &mut s.font, &options, |l| format!("Font {l}"));
@@ -400,10 +400,10 @@ fn font_choice(ui: &mut egui::Ui, s: &mut LabelSettings, rs_usable: bool) {
 }
 
 /// "Display": the font, the interface size (desktop) and the herb labels on item slots.
-fn display_section(ui: &mut egui::Ui, labels: LabelSettings, rs_usable: bool, out: &mut Outcome) {
+fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
-            let mut s = labels;
+            let mut s = display;
             font_choice(ui, &mut s, rs_usable);
             #[cfg(not(target_os = "android"))]
             interface_size(ui, &mut s);
@@ -415,8 +415,8 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, rs_usable: bool, ou
             widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
             hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
             hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
-            if s != labels {
-                out.labels = Some(s);
+            if s != display {
+                out.display = Some(s);
             }
         });
     });
@@ -425,7 +425,7 @@ fn display_section(ui: &mut egui::Ui, labels: LabelSettings, rs_usable: bool, ou
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme::RsFonts;
+    use crate::fonts::RsFonts;
 
     /// The fonts line says what the text is in: the RuneScape faces only while they are
     /// used (chosen and usable), counting the three the text uses (not Quill 8).

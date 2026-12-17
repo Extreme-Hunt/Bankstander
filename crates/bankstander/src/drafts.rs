@@ -33,6 +33,12 @@ pub(crate) const INTERVAL: f64 = 30.0;
 const LEGACY_FILE: &str = "draft.bin";
 /// The first line of a draft file: what it is, and the format's version. Format 2 adds
 /// each file's opened-from bytes (an `opened` line after its bytes).
+///
+/// Extending the format: a reader skips a `key value` line whose key it doesn't know, and
+/// when that value is `bytes <n>`, the `n` bytes and the line break after it too. So a
+/// new line a reader may ignore keeps this version: a key of its own, and any bytes it
+/// carries announced as `bytes <n>`. Raise the version only for a change older readers
+/// must not read past (a known line's meaning changes, say).
 const MAGIC: &str = "bankstander draft 2";
 /// Format 1's first line: still read, without opened-from bytes.
 const MAGIC_1: &str = "bankstander draft 1";
@@ -267,7 +273,13 @@ impl Draft {
                         _ => return Err("an opened line is out of place".into()),
                     }
                 }
-                _ => return Err("a line is unknown".into()),
+                // A later build's line (see `MAGIC`): skipped, with its bytes if it has any.
+                _ => {
+                    if let Some(n) = value.strip_prefix("bytes ") {
+                        let n: usize = n.parse().map_err(|_| "an unknown line's length is unreadable")?;
+                        r.bytes(n)?;
+                    }
+                }
             }
         }
         if !r.rest.is_empty() {
@@ -849,6 +861,34 @@ pub(crate) mod tests {
         for bad in bad {
             assert!(Draft::parse(bad).is_err());
         }
+    }
+
+    /// A later build's line this build doesn't know (`future 1`) is skipped: the draft
+    /// still reads, with the same files.
+    #[test]
+    fn a_draft_with_an_unknown_line_still_reads() {
+        let d = sample();
+        same(&Draft::parse(&insert_before(&d.to_bytes().unwrap(), b"time ", b"future 1\n")).unwrap(), &d);
+    }
+
+    /// `bytes` with `extra` put in before the first `at`.
+    fn insert_before(bytes: &[u8], at: &[u8], extra: &[u8]) -> Vec<u8> {
+        let i = bytes.windows(at.len()).position(|w| w == at).unwrap();
+        [&bytes[..i], extra, &bytes[i..]].concat()
+    }
+
+    /// An unknown line whose value is `bytes <n>` is followed by `n` bytes (and a line
+    /// break), skipped with it.
+    #[test]
+    fn an_unknown_line_with_bytes_is_skipped() {
+        let d = sample();
+        let good = d.to_bytes().unwrap();
+        same(&Draft::parse(&insert_before(&good, b"file ", b"blob bytes 3\nxyz\n")).unwrap(), &d);
+        // Its bytes may hold anything, a line that reads as `end` included.
+        same(&Draft::parse(&insert_before(&good, b"file ", b"blob bytes 4\nend\n\n")).unwrap(), &d);
+        // Cut short inside them: refused.
+        let at = good.windows(5).position(|w| w == b"file ").unwrap();
+        assert!(Draft::parse(&[&good[..at], b"blob bytes 99\nxy"].concat()).is_err());
     }
 
     /// The u0 fixtures as the open session, in a layout whose game folder is the fixtures'.

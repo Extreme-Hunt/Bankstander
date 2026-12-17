@@ -68,7 +68,7 @@ impl Controller {
         }
         self.declined.retain(|d| *d != answer);
         self.accepted.versions_mut().insert(ask.format, &ask.version);
-        if let Err(e) = self.accepted.save(&self.fonts_dir) {
+        if let Err(e) = self.accepted.save(&self.settings_dir) {
             log::warn!("saving the file versions to edit failed: {e}");
             // It holds for this run; the next asks again, and says why now.
             let text = format!("Kept until the app closes: versions.txt could not be saved ({e})");

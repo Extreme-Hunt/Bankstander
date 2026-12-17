@@ -6,7 +6,28 @@ use std::path::{Path, PathBuf};
 
 use osrs_fonts::{Face, FontError};
 
-use crate::ui::theme::RsFonts;
+/// RuneScape fonts built on the device (Task 10c); `None` uses Noto Sans.
+#[derive(Debug, Clone, Default)]
+pub struct RsFonts {
+    pub plain11: Option<Vec<u8>>,
+    pub plain12: Option<Vec<u8>>,
+    pub bold12: Option<Vec<u8>>,
+    pub quill8: Option<Vec<u8>>,
+}
+
+impl RsFonts {
+    /// How many of the four faces are present.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        [&self.plain11, &self.plain12, &self.bold12, &self.quill8].iter().filter(|f| f.is_some()).count()
+    }
+
+    /// Whether the faces the text roles use (Plain 11, Plain 12, Bold 12) are all there
+    /// and parse: only then can "Font: RuneScape" apply.
+    pub fn usable(&self) -> bool {
+        [&self.plain11, &self.plain12, &self.bold12].iter().all(|f| f.as_deref().is_some_and(osrs_fonts::font_parses))
+    }
+}
 
 pub fn fonts_dir(cache_dir: &Path) -> PathBuf {
     cache_dir.join("fonts")

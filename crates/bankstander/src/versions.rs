@@ -8,7 +8,8 @@ use std::path::Path;
 
 pub use osrs_sync::{Format, Versions};
 
-/// Where the answers are kept, beside the display settings.
+/// Where the answers are kept: in the settings folder (`settings::dir_for`), beside the
+/// display settings.
 const FILE: &str = "versions.txt";
 
 /// The versions the user said to edit anyway, per format (see `osrs_sync::Versions`),
@@ -32,10 +33,11 @@ impl Accepted {
         &mut self.versions
     }
 
-    /// The saved answers in `dir`; a missing or unreadable file is none. A line this
-    /// build doesn't read is kept for the next save, not used.
-    pub fn load(dir: &Path) -> Accepted {
-        let Ok(text) = std::fs::read_to_string(dir.join(FILE)) else { return Accepted::default() };
+    /// The saved answers in `dir` (copied there once from `old_dir`, where earlier
+    /// versions kept them: see `settings::read_moved`); a missing or unreadable file is
+    /// none. A line this build doesn't read is kept for the next save, not used.
+    pub fn load(dir: &Path, old_dir: &Path) -> Accepted {
+        let Some(text) = crate::settings::read_moved(dir, old_dir, FILE) else { return Accepted::default() };
         let mut a = Accepted::default();
         for line in text.lines().filter(|l| !l.trim().is_empty()) {
             let parsed = line.split_once('=').and_then(|(k, v)| {
@@ -69,7 +71,8 @@ mod tests {
     fn accepted_round_trips() {
         let dir = std::env::temp_dir().join(format!("bankstander-versions-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(Accepted::load(&dir), Accepted::default(), "missing");
+        let old = dir.join("old");
+        assert_eq!(Accepted::load(&dir, &old), Accepted::default(), "missing");
         let mut a = Accepted::default();
         assert!(!a.versions().contains(Format::Swaps, "2"));
         a.versions_mut().insert(Format::Swaps, "2");
@@ -78,20 +81,20 @@ mod tests {
         assert!(a.versions().contains(Format::Swaps, "2") && a.versions().contains(Format::Prefs, "6"));
         assert!(!a.versions().contains(Format::Prefs, "2"), "per file kind");
         a.save(&dir).unwrap();
-        assert_eq!(Accepted::load(&dir), a);
+        assert_eq!(Accepted::load(&dir, &old), a);
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=2\npreferences2=6\n");
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, [FILE], "no temporary file is left");
         // A line of a later build's (another format) is not used, and kept when saved.
         std::fs::write(dir.join(FILE), "entryswaps=02\nbank=3\n").unwrap();
-        let mut later = Accepted::load(&dir);
+        let mut later = Accepted::load(&dir, &old);
         assert!(later.versions().contains(Format::Swaps, "2"), "02 is 2");
         assert!(!later.versions().contains(Format::Prefs, "3"));
         later.versions_mut().insert(Format::Prefs, "6");
         later.save(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=02\npreferences2=6\nbank=3\n");
         std::fs::write(dir.join(FILE), [0xff, 0xfe]).unwrap();
-        assert_eq!(Accepted::load(&dir), Accepted::default(), "binary");
+        assert_eq!(Accepted::load(&dir, &old), Accepted::default(), "binary");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

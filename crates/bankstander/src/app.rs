@@ -12,7 +12,7 @@ use osrs_menus::MenuIndex;
 
 use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Keeper, Offer};
-use crate::herb_labels::{self, LabelSettings};
+use crate::herb_labels;
 use crate::icons::Icons;
 use crate::menus::{self, MenusJob, Refreshed};
 use crate::text_input;
@@ -21,10 +21,11 @@ use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::layout::{self, Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
-use crate::ui::session_bar::{self, BarTap, Toast, ToastAction, ToastKind, Toasts};
+use crate::ui::session_bar::{self, BarTap, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
-use crate::controller::{Controller, FsMaker, Outcome};
+use crate::settings::{self, DisplaySettings, SettingsFile};
+use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
 use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen};
 use crate::ui::{theme, widgets};
@@ -61,7 +62,7 @@ fn write_last_account(file: &Path, a: &osrs_sync::AccountId) -> std::io::Result<
 
 /// Installs the fonts for `choice`, and tells the native dialog where the RuneScape fonts
 /// are when the text is in them (else it keeps the system font too).
-fn install_rs(ctx: &egui::Context, rs: &theme::RsFonts, choice: theme::FontChoice, dir: &Path) {
+fn install_rs(ctx: &egui::Context, rs: &crate::fonts::RsFonts, choice: theme::FontChoice, dir: &Path) {
     theme::install_fonts(ctx, rs, choice);
     let rs_dir = if theme::rs_in_use(rs, choice) { dir } else { Path::new("") };
     crate::native_bus::set_fonts_dir(rs_dir);
@@ -177,7 +178,7 @@ pub struct App {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     insets_watch: insets::Watch,
     /// The installed RuneScape fonts (any may be missing).
-    fonts: theme::RsFonts,
+    fonts: crate::fonts::RsFonts,
     /// The screen's scale the text sizes were picked for (see `theme::rs_sizes`).
     fonts_ppp: f32,
     /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
@@ -195,8 +196,13 @@ pub struct App {
     fonts_rx: Option<Receiver<crate::fonts::Built>>,
     /// Where that rebuild downloads the fonts from (OpenRS2; tests swap in their own).
     fonts_fetch: crate::fonts::Fetch,
-    /// The herb labels on item slots (saved beside the fonts).
-    labels: LabelSettings,
+    /// Settings > Display (the herb labels, the holds, the interface size and the font).
+    display: DisplaySettings,
+    /// `display.txt` as last read or saved: its lines this build doesn't read are kept.
+    settings_file: SettingsFile,
+    /// Saves `display.txt` off the UI thread; dropped (the app closing), it writes what
+    /// is pending first.
+    settings_writer: settings::Writer,
     /// The game's item and NPC menus, if built (swap editing falls back without them).
     menus: Option<Arc<MenuIndex>>,
     /// The saved menus being read at start-up (off the UI thread: the file is large).
@@ -260,12 +266,14 @@ impl App {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
         let fonts = crate::fonts::load(&fonts_dir);
-        let labels = herb_labels::load(&fonts_dir);
-        install_rs(ctx, &fonts, labels.font, &fonts_dir);
+        // Earlier versions kept the settings with the fonts.
+        let settings_dir = settings::dir_for(&cache_dir);
+        let settings_file = SettingsFile::load(&settings_dir, &fonts_dir);
+        install_rs(ctx, &fonts, settings_file.display.font, &fonts_dir);
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         App {
             icons: Icons::new(&cache_dir, fetch),
-            ctl: Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir, drafts.clone(), last_account.clone()),
+            ctl: Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir, settings_dir.clone(), drafts.clone(), last_account.clone()),
             accounts: AccountsScreen,
             settings: SettingsScreen::default(),
             drafts,
@@ -305,7 +313,9 @@ impl App {
             auto_seen: None,
             fonts_rx: None,
             fonts_fetch: osrs_fonts::fetch_fonts,
-            labels,
+            display: settings_file.display,
+            settings_file,
+            settings_writer: settings::Writer::spawn(settings_dir),
             cache_dir,
         }
     }
@@ -378,10 +388,25 @@ impl App {
     }
 
     /// Installs `rs` (in the font chosen) and sizes the text for the current scale.
-    fn install_fonts(&mut self, ctx: &egui::Context, rs: theme::RsFonts) {
-        install_rs(ctx, &rs, self.labels.font, &crate::fonts::fonts_dir(&self.cache_dir));
+    fn install_fonts(&mut self, ctx: &egui::Context, rs: crate::fonts::RsFonts) {
+        install_rs(ctx, &rs, self.display.font, &crate::fonts::fonts_dir(&self.cache_dir));
         self.fonts = rs;
         self.fonts_ppp = theme::native_ppp(ctx);
+    }
+
+    /// `display.txt` as saved, once the writer has written every change asked for (empty:
+    /// none saved).
+    #[cfg(test)]
+    pub(crate) fn saved_display_text(&self) -> String {
+        self.settings_writer.flush();
+        std::fs::read_to_string(settings::dir_for(&self.cache_dir).join("display.txt")).unwrap_or_default()
+    }
+
+    /// The Display settings as saved (see [`App::saved_display_text`]).
+    #[cfg(test)]
+    pub(crate) fn saved_display(&self) -> DisplaySettings {
+        self.settings_writer.flush();
+        SettingsFile::load(&settings::dir_for(&self.cache_dir), Path::new("")).display
     }
 
     /// Is a menus read, check or build running?
@@ -531,15 +556,16 @@ impl App {
         if let Some(rs) = out.fonts {
             self.install_fonts(ctx, rs);
         }
-        if let Some(s) = out.labels {
-            let font = s.font != self.labels.font;
-            self.labels = s;
+        if let Some(s) = out.display {
+            let font = s.font != self.display.font;
+            self.display = s;
             if font {
                 self.install_fonts(ctx, self.fonts.clone());
             }
-            if let Err(e) = herb_labels::save(&crate::fonts::fonts_dir(&self.cache_dir), &s) {
-                log::warn!("saving the display settings failed: {e}");
-            }
+            // Written on the writer's thread: a typed hold or a click never waits for the
+            // disk here.
+            self.settings_file = self.settings_file.with(s);
+            self.settings_writer.save(self.settings_file.clone());
         }
         let stay = if out.opened { self.stay_on.take() } else { None };
         if out.opened {
@@ -749,11 +775,13 @@ impl eframe::App for App {
         }
     }
 
-    /// The desktop window closes: unsaved edits are drafted.
+    /// The desktop window closes: unsaved edits are drafted, and a settings change not
+    /// written yet is.
     fn on_exit(&mut self) {
         if self.drafts.flush() {
             log::info!("draft written");
         }
+        self.settings_writer.flush();
     }
 }
 
@@ -771,7 +799,7 @@ impl App {
         let ppp = theme::native_ppp(ui.ctx());
         if ppp != self.fonts_ppp {
             self.fonts_ppp = ppp;
-            theme::size_text(ui.ctx(), &self.fonts, self.labels.font);
+            theme::size_text(ui.ctx(), &self.fonts, self.display.font);
             ui.ctx().request_repaint();
         }
         text_input::poll(ui.ctx());
@@ -841,7 +869,7 @@ impl App {
     /// frames in a row (a restored maximized window can report its restored size first).
     /// 100 % until then.
     fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
-        if let Some(pct) = self.labels.ui_scale.or(self.auto_scale) {
+        if let Some(pct) = self.display.ui_scale.or(self.auto_scale) {
             return pct;
         }
         // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
@@ -892,8 +920,8 @@ impl App {
         } else {
             return;
         };
-        let labels = herb_labels::LabelSettings { ui_scale: Some(pct), ..self.labels };
-        self.apply(ctx, Outcome { labels: Some(labels), ..Outcome::default() });
+        let display = DisplaySettings { ui_scale: Some(pct), ..self.display };
+        self.apply(ctx, Outcome { display: Some(display), ..Outcome::default() });
     }
 
     /// When the window gets the focus back (the app comes back to the foreground; Android
@@ -1095,7 +1123,7 @@ impl App {
     /// screen; on Medium and Expanded the top bar, then the screen. The job strip is the
     /// screen's: above its action bar, or at its bottom on a screen without one.
     fn layout(&mut self, ui: &mut egui::Ui) {
-        herb_labels::install(ui.ctx(), self.labels);
+        herb_labels::install(ui.ctx(), self.display);
         self.room = Room::of(ui.max_rect().size());
         self.room.job = self.ctl.job_label_any().map(str::to_owned);
         let bar = egui::Frame::new().fill(theme::BAR).inner_margin(egui::Margin::symmetric(theme::SPACE_S as i8, theme::SPACE_S as i8));
@@ -1148,7 +1176,7 @@ impl App {
                             error: self.db_error.as_deref(),
                             fonts: &self.fonts,
                             fonts_rebuilding: self.fonts_rx.is_some(),
-                            labels: self.labels,
+                            display: self.display,
                             menus: MenusInfo {
                                 busy: if self.menus_load.is_some() {
                                     Some("Reading the game menus…")

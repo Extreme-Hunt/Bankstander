@@ -19,6 +19,7 @@ pub(crate) mod notices;
 #[cfg(any(target_os = "android", test))]
 mod restart;
 pub(crate) mod session;
+pub(crate) mod settings;
 pub(crate) mod swaps_state;
 pub(crate) mod text_input;
 pub(crate) mod versions;

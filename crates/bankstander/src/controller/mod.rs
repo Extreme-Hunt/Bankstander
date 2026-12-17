@@ -25,10 +25,8 @@ use osrs_sync::Found as Checked;
 use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
-use crate::herb_labels::LabelSettings;
 use crate::session::{self, Session, Workspace};
-use crate::ui::session_bar::{Toast, ToastAction, ToastKind};
-use crate::ui::theme::RsFonts;
+use crate::fonts::RsFonts;
 
 mod accounts;
 mod jobs;
@@ -52,6 +50,7 @@ pub(crate) use accounts::{place_label, Accounts};
 pub(crate) use jobs::jobs_running;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
 pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, Prompts, RetentionAsk};
+pub(crate) use toasts::{Toast, ToastAction, ToastKind};
 pub(crate) use versions::VersionAsk;
 #[cfg(test)]
 pub(crate) use prompts::{set_time_calls, set_time_calls_reset};
@@ -248,8 +247,8 @@ pub(crate) struct Outcome {
     pub fonts: Option<RsFonts>,
     /// "Refresh menus" was pressed.
     pub refresh_menus: bool,
-    /// The Display switches were changed.
-    pub labels: Option<LabelSettings>,
+    /// The Display settings were changed.
+    pub display: Option<crate::settings::DisplaySettings>,
     /// Toasts to show (a save, a restore or a copy finished).
     pub toasts: Vec<Toast>,
 }
@@ -343,6 +342,8 @@ pub(crate) struct Controller {
     error: Option<String>,
     /// Where "Refresh fonts" saves the built fonts.
     fonts_dir: PathBuf,
+    /// The app's settings folder (`settings::dir_for`), where `versions.txt` is kept.
+    settings_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
     toasts: Vec<Toast>,
     /// For each source saved, the revision of its session the last save of it went
@@ -368,7 +369,7 @@ pub(crate) struct Controller {
     /// What waits for no job to run and no dialog to be open.
     due: Deferred,
     /// The file versions bankstander doesn't know that the user said to edit anyway
-    /// ("Continue"), kept beside the display settings.
+    /// ("Continue"), kept in the settings folder beside the display settings.
     accepted: crate::versions::Accepted,
     /// The versions answered "Not now" in this run, per format: not asked about again
     /// until "Edit anyway…".
@@ -383,10 +384,12 @@ impl Controller {
         repaint: Repaint,
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
+        settings_dir: PathBuf,
         drafts: Arc<Keeper>,
         last_account: Option<AccountId>,
     ) -> Controller {
-        let accepted = crate::versions::Accepted::load(&fonts_dir);
+        // Earlier versions kept the answers with the fonts.
+        let accepted = crate::versions::Accepted::load(&settings_dir, &fonts_dir);
         Controller {
             fs,
             repaint,
@@ -414,6 +417,7 @@ impl Controller {
             start_dir: None,
             reopen: StartReopen { last: last_account, ..StartReopen::default() },
             fonts_dir,
+            settings_dir,
             remove_undo: RemoveUndo::Idle,
             due: Deferred::default(),
             accepted,
@@ -795,5 +799,33 @@ impl Controller {
             self.refresh_accounts();
             self.sync_dir_note = note;
         }
+    }
+}
+
+#[cfg(test)]
+mod layering_tests {
+    /// The controller, the fonts and the settings are data and jobs: they build without the
+    /// UI modules (nothing in them names the `ui` module by its crate path).
+    #[test]
+    fn controller_builds_without_ui() {
+        let needle = concat!("crate::", "ui");
+        let files = [
+            ("controller/mod.rs", include_str!("mod.rs")),
+            ("controller/accounts.rs", include_str!("accounts.rs")),
+            ("controller/jobs.rs", include_str!("jobs.rs")),
+            ("controller/ops.rs", include_str!("ops.rs")),
+            ("controller/poll.rs", include_str!("poll.rs")),
+            ("controller/prompts.rs", include_str!("prompts.rs")),
+            ("controller/report.rs", include_str!("report.rs")),
+            ("controller/save.rs", include_str!("save.rs")),
+            ("controller/test_hooks.rs", include_str!("test_hooks.rs")),
+            ("controller/toasts.rs", include_str!("toasts.rs")),
+            ("controller/versions.rs", include_str!("versions.rs")),
+            ("fonts.rs", include_str!("../fonts.rs")),
+            ("settings.rs", include_str!("../settings.rs")),
+            ("versions.rs", include_str!("../versions.rs")),
+        ];
+        let found: Vec<&str> = files.iter().filter(|(_, text)| text.contains(needle)).map(|(name, _)| *name).collect();
+        assert!(found.is_empty(), "these name the UI: {found:?}");
     }
 }

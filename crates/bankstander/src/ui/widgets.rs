@@ -11,6 +11,7 @@ use eframe::egui::{
 };
 
 use crate::icons::Icons;
+use crate::settings::DragHold;
 use crate::ui::layout::{Room, ACTION_MAX_W};
 use crate::ui::session_bar;
 use crate::ui::theme::{self, game_style, label_style};
@@ -1782,38 +1783,6 @@ enum Hold {
     Off,
 }
 
-/// "Hold before dragging (ms)" (Settings > Display): how long a touch on a draggable must
-/// be held still before a move drags it rather than scrolling, 0 to [`DragHold::MAX_MS`]
-/// milliseconds. At 0 a move past the touch slop drags at once (a swipe that starts off
-/// the draggables still scrolls). A mouse never waits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DragHold(u16);
-
-impl Default for DragHold {
-    /// [`theme::DRAG_HOLD`].
-    fn default() -> Self {
-        DragHold((theme::DRAG_HOLD * 1000.0) as u16)
-    }
-}
-
-impl DragHold {
-    pub const MAX_MS: u16 = 1000;
-    pub const OFF: DragHold = DragHold(0);
-
-    /// `ms` if in range (0 to [`Self::MAX_MS`]).
-    pub fn from_ms(ms: u16) -> Option<Self> {
-        (ms <= Self::MAX_MS).then_some(DragHold(ms))
-    }
-
-    pub fn ms(self) -> u16 {
-        self.0
-    }
-
-    pub fn secs(self) -> f64 {
-        f64::from(self.0) / 1000.0
-    }
-}
-
 /// The scroll bar of a scroll area whose draggables drag at once (a hold of 0, touch):
 /// shown at rest, slim at the content's edge, taking no width from it, so the layout is
 /// the same whatever the hold. Ruling: its hit area is narrower than a finger (48 dp);
@@ -1883,7 +1852,7 @@ pub fn escape_cancels_drag(ctx: &egui::Context, dragging: bool) -> bool {
     dragging && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
-/// [`drag_gesture_held`] with the default hold ([`theme::DRAG_HOLD`]): for what no
+/// [`drag_gesture_held`] with the default hold ([`DragHold::DEFAULT_MS`]): for what no
 /// setting covers (the editor's ≡ handles).
 pub fn drag_gesture(ui: &Ui, resp: &Response) -> DragGesture {
     drag_gesture_held(ui, resp, DragHold::default())
@@ -2322,7 +2291,7 @@ mod tests {
         fn sized(size: egui::Vec2) -> Harness {
             let ctx = egui::Context::default();
             theme::apply(&ctx);
-            theme::install_fonts(&ctx, &theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+            theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
             Harness { ctx, t: 0.0, size, shapes: Vec::new(), repaint_in: std::time::Duration::MAX }
         }
 
@@ -2732,7 +2701,7 @@ mod tests {
         let seen = touch_drag_gestures_with(DragHold::from_ms(500).unwrap(), 0.55);
         assert!(seen.ends_with(&[Started, Dragging, Released]), "{seen:?}");
         assert_eq!(DragHold::default().ms(), 250);
-        assert_eq!([DragHold::OFF.secs(), DragHold::default().secs(), DragHold::from_ms(500).unwrap().secs()], [0.0, theme::DRAG_HOLD, 0.5]);
+        assert_eq!([DragHold::OFF.secs(), DragHold::default().secs(), DragHold::from_ms(500).unwrap().secs()], [0.0, 0.25, 0.5]);
         assert_eq!(DragHold::from_ms(1000).map(DragHold::ms), Some(1000));
         assert!(DragHold::from_ms(1001).is_none(), "0 to 1000 ms");
     }

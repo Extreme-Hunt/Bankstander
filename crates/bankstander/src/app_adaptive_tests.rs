@@ -1593,8 +1593,7 @@ fn desktop_option_row_height_is_unchanged() {
 // ---- Interface size (desktop zoom) ----------------------------------------------------
 
 fn display_file(h: &AppHarness) -> String {
-    let dir = crate::fonts::fonts_dir(&app(h).cache_dir);
-    std::fs::read_to_string(dir.join("display.txt")).unwrap_or_default()
+    app(h).saved_display_text()
 }
 
 /// Never set: 125 % on a window at least 2200 pt wide at 100 %, else 100 %; nothing is
@@ -1605,7 +1604,7 @@ fn interface_size_defaults_by_window_width() {
         let mut h = harness(&format!("zoom-default-{w}"), vec2(w, 1000.0));
         h.run_steps(3);
         assert_eq!(h.ctx.zoom_factor(), want, "{w} pt wide");
-        assert_eq!(app(&h).labels.ui_scale, None, "{w}: never set");
+        assert_eq!(app(&h).display.ui_scale, None, "{w}: never set");
         assert!(!display_file(&h).contains("ui_scale"), "{w}: nothing saved");
     }
 }
@@ -1629,7 +1628,7 @@ fn interface_size_keys_step_and_are_saved() {
         ctrl(&mut h, key);
         assert_eq!(h.ctx.zoom_factor(), want, "after Ctrl+{key:?}");
         let pct = (want * 100.0) as u16;
-        assert_eq!(app(&h).labels.ui_scale, Some(pct));
+        assert_eq!(app(&h).display.ui_scale, Some(pct));
         assert!(display_file(&h).contains(&format!("ui_scale={pct}\n")), "saved: {}", display_file(&h));
     }
 }
@@ -1651,7 +1650,7 @@ fn settings_interface_size_sets_the_zoom() {
     click(&h, at, PointerButton::Primary);
     h.run_steps(3);
     assert_eq!(h.ctx.zoom_factor(), 1.5);
-    assert_eq!(app(&h).labels.ui_scale, Some(150));
+    assert_eq!(app(&h).display.ui_scale, Some(150));
     assert!(display_file(&h).contains("ui_scale=150\n"));
     assert!(toggled(&h.get_by_label("Interface size 150%")));
 }
@@ -1675,8 +1674,8 @@ fn interface_size_scales_text_by_its_factor() {
         let mut h = harness(&format!("zoom-scales-{choice:?}"), vec2(1280.0, 800.0));
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.labels.font = choice;
-        a.labels.ui_scale = Some(100);
+        a.display.font = choice;
+        a.display.ui_scale = Some(100);
         a.install_fonts(&ctx, sweep_rs_fonts());
         h.run_steps(3);
         assert_eq!(h.ctx.zoom_factor(), 1.0);
@@ -1744,7 +1743,7 @@ fn resizing_across_the_wide_threshold_keeps_the_zoom() {
         let mut h = bank_tests::bank_harness(&tag, vec2(start, 1080.0));
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.labels.font = choice;
+        a.display.font = choice;
         a.install_fonts(&ctx, sweep_rs_fonts());
         let frame = |h: &mut AppHarness, w: f32| {
             let z = h.ctx.zoom_factor();
@@ -1852,7 +1851,7 @@ fn size_class_follows_the_interface_size() {
 fn desktop_at(tag: &str, phys: (f32, f32), pct: u16) -> AppHarness {
     let z = f32::from(pct) / 100.0;
     let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
-    h.state_mut().as_mut().unwrap().labels.ui_scale = Some(pct);
+    h.state_mut().as_mut().unwrap().display.ui_scale = Some(pct);
     h.run_steps(3);
     assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
     let points = h.ctx.content_rect().size();
@@ -1873,11 +1872,11 @@ const LARGE_DESKTOPS: [((f32, f32), u16); 8] = [
 
 /// The RuneScape faces for the sweeps: the built ones in `BANKSTANDER_FONTS` when it has
 /// them, else the sample face (every glyph 5 of 16 units wide), at the same crisp sizes.
-fn sweep_rs_fonts() -> theme::RsFonts {
+fn sweep_rs_fonts() -> crate::fonts::RsFonts {
     let built = std::env::var_os("BANKSTANDER_FONTS").map(|d| crate::fonts::load(std::path::Path::new(&d)));
-    built.filter(theme::RsFonts::usable).unwrap_or_else(|| {
+    built.filter(crate::fonts::RsFonts::usable).unwrap_or_else(|| {
         let f = || Some(osrs_fonts::testutil::sample_ttf());
-        theme::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
+        crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f(), quill8: None }
     })
 }
 
@@ -1886,9 +1885,9 @@ fn desktop_in(tag: &str, phys: (f32, f32), pct: u16, choice: theme::FontChoice) 
     let mut h = bank_tests::bank_harness(tag, vec2(phys.0, phys.1));
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.labels.font = choice;
+    a.display.font = choice;
     a.install_fonts(&ctx, sweep_rs_fonts());
-    a.labels.ui_scale = Some(pct);
+    a.display.ui_scale = Some(pct);
     h.run_steps(3);
     let z = f32::from(pct) / 100.0;
     assert_eq!(h.ctx.zoom_factor(), z, "{tag}");
@@ -2010,8 +2009,8 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
         let mut h = shot_at(&format!("followups-{name}{fonts}"), size, if pct.is_none() { 2.625 } else { 1.0 });
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.labels.ui_scale = pct;
-        a.labels.font = choice;
+        a.display.ui_scale = pct;
+        a.display.font = choice;
         let rs = a.fonts.clone();
         a.install_fonts(&ctx, rs);
         h.run_steps(3);
@@ -2049,8 +2048,8 @@ fn fontfix_screenshots() {
         let mut h = shot_at(&format!("fontfix-{name}{font}"), size, ppp);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
-        a.labels.font = choice;
-        a.labels.length = crate::herb_labels::LabelLength::Medium;
+        a.display.font = choice;
+        a.display.length = crate::settings::LabelLength::Medium;
         let rs = a.fonts.clone();
         a.install_fonts(&ctx, rs);
         h.run_steps(3);

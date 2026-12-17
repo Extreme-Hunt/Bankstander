@@ -9,7 +9,8 @@ use eframe::egui::{self, vec2, Color32, FontFamily, Shape};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
-use crate::ui::theme::{self, FontChoice, RsFonts};
+use crate::fonts::RsFonts;
+use crate::ui::theme::{self, FontChoice};
 use crate::ui::widgets::{self, ChipKind, MenuEntry};
 
 /// The RuneScape faces built (if any) and the font chosen.
@@ -256,7 +257,7 @@ fn app_fonts(h: &mut super::AppHarness, rs: &Fonts) {
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
     a.fonts = rs.rs.clone();
-    a.labels.font = rs.choice;
+    a.display.font = rs.choice;
     a.fonts_ppp = ppp;
     h.run_steps(2);
 }

@@ -938,7 +938,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         crate::ui::theme::apply(&ctx);
-        crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        crate::ui::theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let db = osrs_items::ItemDb::default();
         let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bank-unit"), crate::icons::offline);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
@@ -969,7 +969,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         crate::ui::theme::apply(&ctx);
-        crate::ui::theme::install_fonts(&ctx, &crate::ui::theme::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        crate::ui::theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let db = osrs_items::ItemDb::default();
         let mut icons = crate::icons::Icons::new(&std::env::temp_dir().join("bankstander-bench-bank"), crate::icons::offline);
         let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), ..Default::default() };
