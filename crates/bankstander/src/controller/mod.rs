@@ -417,7 +417,9 @@ impl Controller {
             Some(dir) => crate::settings::Target::Sync { fs: fs.clone(), dir },
             None => crate::settings::Target::Local(settings_dir.clone()),
         };
-        let prefs = crate::settings::Prefs::new(settings, &target, crate::settings::WRITE_AFTER);
+        let wait = crate::settings::write_after(&target, crate::settings::phone());
+        let prefs = crate::settings::Prefs::new(settings, &target, wait);
+        prefs.writer().set_repaint(repaint.clone());
         let accepted = crate::versions::Accepted::from_doc(prefs.doc());
         let last_account = crate::settings::last_account(prefs.doc());
         Controller {

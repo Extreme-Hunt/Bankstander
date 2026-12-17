@@ -178,7 +178,9 @@ impl Controller {
     /// "Save and copy": saves the open session, then (only if every write succeeded) runs
     /// the copy `next`, in one job.
     pub(super) fn start_save_then_copy(&mut self, ws: &Option<Workspace>, next: SyncOp) {
-        let (Some(w), Some(l)) = (ws.clone(), self.known_layout()) else { return };
+        // EC-8: the session without its undo steps (each a whole model): the job never
+        // uses them.
+        let (Some(w), Some(l)) = (snapshot(ws), self.known_layout()) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (_, next_title, n) = self.op_titles(&next);
         if let Some(why) = self.read_only_refusal(ws, &next.accounts()) {
@@ -208,7 +210,7 @@ impl Controller {
     /// Saves the open session in a job; with `then`, "Save first": that follows if the
     /// save went through.
     pub(super) fn start_save(&mut self, ws: &Option<Workspace>, then: Option<Then>) {
-        let Some(w) = ws.clone() else { return };
+        let Some(w) = snapshot(ws) else { return };
         let title = format!("Save to {}", self.describe(&w.session.source, &w.layout, true));
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         self.start("Saving…", move |fs| save_job(fs, &w, title, &drafts, clock.now(), then));

@@ -398,11 +398,43 @@ impl Target {
             Target::Local(_) => Box::new(osrs_sync::LocalFs),
         }
     }
+
+    /// The writer's files: they read afresh every time (no cache), so the writer can keep
+    /// them across writes (on the phone, one root shell).
+    fn writer_fs(&self) -> Box<dyn Fs + Send> {
+        match self {
+            Target::Sync { fs, .. } => fs.make_uncached(),
+            Target::Local(_) => Box::new(osrs_sync::LocalFs),
+        }
+    }
 }
 
 /// How long the writer waits after a change before it writes: changes made meanwhile
 /// (a number typed digit by digit) are written together, once.
 pub(crate) const WRITE_AFTER: Duration = Duration::from_secs(1);
+
+/// [`WRITE_AFTER`] for the phone's sync folder (A3): each write there is a root command,
+/// so changes made a few seconds apart are written together. Nothing is lost by the
+/// wait: the pause and the exit write what is pending at once (`kick_installed`).
+pub(crate) const PHONE_WRITE_AFTER: Duration = Duration::from_secs(5);
+
+/// How long the writer waits after a change before it writes to `target` (`phone`: the
+/// app runs as the phone's).
+pub(crate) fn write_after(target: &Target, phone: bool) -> Duration {
+    match target {
+        Target::Sync { .. } if phone => PHONE_WRITE_AFTER,
+        _ => WRITE_AFTER,
+    }
+}
+
+/// Whether the app runs as the phone's: on Android, and in tests that start so.
+pub(crate) fn phone() -> bool {
+    cfg!(target_os = "android") || phone_start()
+}
+
+/// How long the writer keeps its files (on the phone, a root shell) after a write: the
+/// next write within that time needs no new `su` (A3).
+const KEEP_SHELL: Duration = Duration::from_secs(30);
 
 /// Writes settings changes on its own thread, so a change never waits for the disk (or
 /// root) on the UI thread. Each write is `osrs_sync::settings::update_in`: a strict read
@@ -422,6 +454,8 @@ struct Shared {
     /// The phone's start-up copy, kept after each read and write of the sync folder's
     /// file. Only the phone has one, and only its writer never makes the exit wait.
     start: Option<PathBuf>,
+    /// How long the files of the last write are kept for the next ([`KEEP_SHELL`]).
+    keep: Duration,
 }
 
 #[derive(Default)]
@@ -443,6 +477,8 @@ struct Pending {
     tries: u64,
     /// Why the last write failed, until the app takes it.
     failure: Option<String>,
+    /// Asks for a frame after a failed write, so its toast shows (EC-5).
+    repaint: Option<crate::background::Repaint>,
 }
 
 impl Pending {
@@ -456,9 +492,8 @@ impl Pending {
 }
 
 /// One write: `fill` the keys the file lacks, then `set`; the file as written.
-fn write_once(target: &Target, set: &BTreeMap<String, Vec<String>>, fill: &Doc) -> io::Result<Doc> {
-    let fs = target.fs();
-    osrs_sync::settings::update_in(&*fs, target.dir(), |d| {
+fn write_once(fs: &dyn Fs, target: &Target, set: &BTreeMap<String, Vec<String>>, fill: &Doc) -> io::Result<Doc> {
+    osrs_sync::settings::update_in(fs, target.dir(), |d| {
         fill_in(d, fill);
         for (k, v) in set {
             put(d, k, v);
@@ -472,6 +507,9 @@ impl Shared {
     }
 
     fn run(&self) {
+        // The files of the last write (its folder, when last used): kept for the next
+        // write for `keep` (A3: one root shell on the phone), then let go.
+        let mut kept: Option<(PathBuf, Box<dyn Fs + Send>, Instant)> = None;
         let mut p = self.lock();
         loop {
             if let Some(doc) = p.copy.take() {
@@ -491,7 +529,11 @@ impl Shared {
                 p.due = None;
                 p.busy = true;
                 drop(p);
-                let result = write_once(&target, &set, &fill).map(|doc| {
+                let fs = match kept.take() {
+                    Some((dir, fs, _)) if dir == target.dir() => fs,
+                    _ => target.writer_fs(),
+                };
+                let result = write_once(&*fs, &target, &set, &fill).map(|doc| {
                     if let (Some(start), Target::Sync { .. }) = (&self.start, &target) {
                         keep_start_copy(start, &doc);
                     }
@@ -506,6 +548,7 @@ impl Shared {
                         }
                     }
                 }
+                kept = Some((target.dir().to_path_buf(), fs, Instant::now()));
                 p = self.lock();
                 p.busy = false;
                 p.tries += 1;
@@ -520,6 +563,9 @@ impl Shared {
                         }
                         fill_in(&mut p.fill, &fill);
                         p.cleanup.extend(cleanup);
+                        if let Some(r) = &p.repaint {
+                            r.request();
+                        }
                     }
                 }
                 self.cv.notify_all();
@@ -531,11 +577,26 @@ impl Shared {
             if p.stop {
                 break;
             }
-            p = match p.due.filter(|_| p.has_work()) {
-                Some(due) => self.cv.wait_timeout(p, due.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0,
+            let idle_end = kept.as_ref().map(|(_, _, used)| *used + self.keep);
+            if idle_end.is_some_and(|end| end <= Instant::now()) {
+                // Let go outside the lock: ending a root shell may take a moment.
+                drop(p);
+                kept = None;
+                p = self.lock();
+                continue;
+            }
+            let wake = [p.due.filter(|_| p.has_work()), idle_end].into_iter().flatten().min();
+            p = match wake {
+                Some(at) => self.cv.wait_timeout(p, at.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0,
                 None => self.cv.wait(p).unwrap_or_else(|e| e.into_inner()),
             };
         }
+        drop(p);
+    }
+
+    fn writing(&self) -> bool {
+        let p = self.lock();
+        p.busy || p.copy.is_some() || (p.has_work() && p.target.is_some() && p.due.is_some())
     }
 
     /// Makes what is pending due now.
@@ -549,7 +610,12 @@ impl Writer {
     /// A writer that writes `wait` after the last change. On the phone (`start`: its
     /// start-up copy, kept from what is read and written) it never makes the exit wait.
     pub(crate) fn spawn(wait: Duration, start: Option<PathBuf>) -> Writer {
-        let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait, start });
+        Writer::spawn_keeping(wait, start, KEEP_SHELL)
+    }
+
+    /// [`Writer::spawn`], keeping the files of a write for `keep` after it.
+    fn spawn_keeping(wait: Duration, start: Option<PathBuf>, keep: Duration) -> Writer {
+        let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait, start, keep });
         let theirs = shared.clone();
         let thread = std::thread::Builder::new().name("settings-writer".into()).spawn(move || theirs.run()).ok();
         if thread.is_none() {
@@ -610,6 +676,19 @@ impl Writer {
         self.shared.lock().failure.take()
     }
 
+    /// Asks for a frame through `r` after each failed write (EC-5).
+    pub(crate) fn set_repaint(&self, r: crate::background::Repaint) {
+        self.shared.lock().repaint = Some(r);
+    }
+
+    /// Whether a write is due or running (EC-6: the restart waits for it). A failed write
+    /// waits for the next change, so it doesn't count. (The restart asks the installed
+    /// one: [`writing_installed`].)
+    #[cfg(test)]
+    pub(crate) fn writing(&self) -> bool {
+        self.shared.writing()
+    }
+
     /// Makes this the writer the Android lifecycle hook kicks ([`kick_installed`]).
     pub(crate) fn install(&self) {
         *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&self.shared));
@@ -637,10 +716,20 @@ static INSTALLED: Mutex<Option<std::sync::Weak<Shared>>> = Mutex::new(None);
 /// for a root write.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn kick_installed() {
-    let shared = INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
-    if let Some(s) = shared {
+    if let Some(s) = installed() {
         s.kick();
     }
+}
+
+/// Whether the installed writer has a write due or running (see [`Writer::writing`]):
+/// the restart waits for it, as for a job (EC-6).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn writing_installed() -> bool {
+    installed().is_some_and(|s| s.writing())
+}
+
+fn installed() -> Option<Arc<Shared>> {
+    INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade)
 }
 
 /// The settings as the app uses them, and their saving.
@@ -862,6 +951,82 @@ mod tests {
         w.flush();
         let t = text(&fs, &file);
         assert!(t.contains("removed_account=u0-1\n") && t.contains("pc.font=noto_sans\n"), "{t}");
+    }
+
+    /// EC-5: a write that failed asks for a frame, so its toast shows without a touch.
+    #[test]
+    fn a_failed_write_asks_for_a_frame() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        fs.put(&file, b"x=1\n");
+        fs.fail_reads_under(&file);
+        let w = Writer::spawn(Duration::ZERO, None);
+        let frames = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let f = frames.clone();
+        w.set_repaint(crate::background::Repaint::new(move || {
+            f.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), None);
+        w.flush();
+        assert!(frames.load(std::sync::atomic::Ordering::SeqCst) >= 1, "a frame asked for");
+        assert!(w.take_failure().is_some());
+    }
+
+    /// EC-6: the restart waits while the writer has a write due or running: until it was
+    /// tried, never while a failed write waits for the next change.
+    #[test]
+    fn writing_lasts_until_the_write_was_tried() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let w = Writer::spawn(Duration::from_secs(60), None);
+        assert!(!w.writing(), "nothing to write");
+        w.request(target.clone(), vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), None);
+        assert!(w.writing(), "a write is due");
+        w.flush();
+        assert!(!w.writing(), "written");
+        fs.fail_reads_under(&file);
+        w.request(target, vec![("pc.seeds".into(), vec!["true".into()])], &Doc::default(), None);
+        w.flush();
+        assert!(!w.writing(), "a failed write waits for the next change: no wait for it");
+    }
+
+    /// A3: the phone's writes go through one root shell (one `Fs` made) while they come
+    /// within a while of each other; it is dropped once idle, and every write still reads
+    /// the file afresh (a change made by another writer meanwhile is kept).
+    #[test]
+    fn writes_share_one_shell_until_idle() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let made = match &target {
+            Target::Sync { fs, .. } => fs.made_for_test(),
+            Target::Local(_) => unreachable!(),
+        };
+        let w = Writer::spawn_keeping(Duration::ZERO, None, Duration::from_millis(300));
+        w.request(target.clone(), vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), None);
+        w.flush();
+        fs.put(&file, format!("{}other.key=1\n", text(&fs, &file)).as_bytes());
+        w.request(target.clone(), vec![("pc.herbs".into(), vec!["false".into()])], &Doc::default(), None);
+        w.flush();
+        assert_eq!(made(), 1, "one shell for both writes");
+        let t = text(&fs, &file);
+        assert!(t.contains("other.key=1\n") && t.contains("pc.seeds=false\n") && t.contains("pc.herbs=false\n"), "read afresh: {t}");
+        std::thread::sleep(Duration::from_millis(700));
+        w.request(target, vec![("pc.grimy".into(), vec!["false".into()])], &Doc::default(), None);
+        w.flush();
+        assert_eq!(made(), 2, "idle: the shell was let go, a new one made");
+    }
+
+    /// A3: on the phone changes wait longer before they are written (the pause and the
+    /// exit write what is pending at once); the desktop and the app's own folder don't.
+    #[test]
+    fn the_phone_waits_longer_before_a_write() {
+        let fs = Arc::new(MemFs::new());
+        let (sync, _) = sync_target(&fs);
+        let local = Target::Local(PathBuf::from("x"));
+        assert_eq!(write_after(&sync, true), PHONE_WRITE_AFTER);
+        assert!(PHONE_WRITE_AFTER >= Duration::from_secs(5));
+        assert_eq!(write_after(&sync, false), WRITE_AFTER);
+        assert_eq!(write_after(&local, true), WRITE_AFTER);
     }
 
     /// Dropped (the app closing), the writer writes what is pending first.

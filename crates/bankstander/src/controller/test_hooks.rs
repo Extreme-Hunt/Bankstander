@@ -162,6 +162,14 @@ impl Controller {
     }
 
     /// How many jobs have made their files (`Fs`) so far: on the phone, root shells.
+    /// Whether the last save of the open session's source got its undo steps (see
+    /// `jobs::SAVED_WITH_UNDO`); `None` if none was saved.
+    pub(crate) fn last_save_had_undo_for_test(&self, ws: &Option<Workspace>) -> Option<bool> {
+        let source = &ws.as_ref()?.session.source;
+        let rev = self.saved_at.iter().find(|(s, _)| s == source)?.1;
+        super::jobs::SAVED_WITH_UNDO.lock().unwrap().iter().find(|(r, _)| *r == rev).map(|(_, u)| *u)
+    }
+
     pub(crate) fn jobs_made_for_test(&self) -> usize {
         self.fs.made.load(std::sync::atomic::Ordering::SeqCst)
     }

@@ -1099,6 +1099,28 @@ fn keep_mine_asks_again_when_the_clash_changed() {
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
 }
 
+/// EC-8: a save's job gets the session without its undo steps (each a whole model),
+/// however it starts: here after a disk check that read a file the game changed again
+/// (the save then starts on its own, with the session's undo steps kept).
+#[test]
+fn a_save_job_gets_no_undo_history() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-no-undo", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    rename_first_tag(&mut h, "mine");
+    rename_first_tag(&mut h, "mine again");
+    // The game changes the file without edits: read again, the edits and their undo stay.
+    let p = game_file(&l, FileKind::EntrySwaps);
+    let mut f = osrs_formats::SwapFile::parse(&fs.get(&p).unwrap()).unwrap();
+    f.upsert(osrs_formats::SwapLine::from_csv("Zz the game's,Drop"));
+    fs.put(&p, &f.to_bytes().unwrap());
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
+    let a = app(&h);
+    assert_eq!(a.ctl.last_save_had_undo_for_test(&a.ws), Some(false), "a snapshot, not the history");
+}
+
 /// EC-3: the game starts while the conflict dialog is open (and writes the file again):
 /// the answer reads and merges nothing, and the save is refused as a save is.
 #[test]

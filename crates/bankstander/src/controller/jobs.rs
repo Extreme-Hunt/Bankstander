@@ -7,6 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::background::{panic_for_log, PANIC_TEXT_LOGGED};
 
+/// Each save's session revision, and whether its workspace came with undo steps (EC-8:
+/// a save's job gets a snapshot, never the whole history). Revisions are unique in the
+/// process, so tests running side by side each find their own.
+#[cfg(test)]
+pub(crate) static SAVED_WITH_UNDO: std::sync::Mutex<Vec<(u64, bool)>> = std::sync::Mutex::new(Vec::new());
+
 /// File operations running now (each job counts from its start until its thread ends).
 pub(super) static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
@@ -72,6 +78,33 @@ impl FsMaker {
     #[cfg(test)]
     pub(crate) fn use_any_for_test(&mut self, fs: Arc<dyn Fs + Send + Sync>) {
         self.shared = Some(fs);
+    }
+
+    /// Files that remember nothing they read (no `CachedFs`): the settings writer keeps
+    /// one for a while (one root shell for many writes), and must read its file afresh
+    /// each time.
+    pub(crate) fn make_uncached(&self) -> Box<dyn Fs + Send> {
+        #[cfg(test)]
+        self.made.fetch_add(1, Ordering::SeqCst);
+        #[cfg(test)]
+        if let Some(fs) = &self.shared {
+            return Box::new(fs.clone());
+        }
+        #[cfg(target_os = "android")]
+        {
+            Box::new(osrs_sync::RootFs::new(self.tmp_dir.clone()))
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Box::new(osrs_sync::LocalFs)
+        }
+    }
+
+    /// How many `Fs` this maker (and its clones) made so far, as a function.
+    #[cfg(test)]
+    pub(crate) fn made_for_test(&self) -> impl Fn() -> usize {
+        let made = self.made.clone();
+        move || made.load(Ordering::SeqCst)
     }
 
     /// One job's files, remembering what the job read (`CachedFs`: on the phone each
@@ -365,6 +398,8 @@ pub(super) fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
 /// the result). `at` is the instant it runs at (its backups are named by it). A save that
 /// failed on some files gives the bytes of those it did write, by kind.
 pub(super) fn save_run(fs: &dyn Fs, w: &Workspace, title: String, drafts: &Keeper, at: chrono::DateTime<chrono::Utc>) -> SaveRun {
+    #[cfg(test)]
+    SAVED_WITH_UNDO.lock().unwrap_or_else(|e| e.into_inner()).push((w.session.revision(), w.session.can_undo()));
     let result = w.session.save(fs, &w.layout, at).map_err(Refusal::from);
     let (reloaded, written) = match &result {
         Ok(r) if r.op_failures() == 0 => {
