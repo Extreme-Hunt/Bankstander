@@ -45,11 +45,37 @@ fn build_agent(https_only: bool) -> ureq::Agent {
         .build()
 }
 
-fn check_plausible(count: usize) -> Result<(), String> {
+/// Why the item list could not be had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemsError {
+    /// The request or its read failed (offline, a timeout, a server error); worth trying
+    /// again later.
+    Network(String),
+    /// The wiki answered, but not with the list it should (not its JSON, an error page,
+    /// or full pages for ever).
+    Format(String),
+    /// The whole list held only this many items, so the paging was cut short.
+    Truncated(usize),
+}
+
+impl std::fmt::Display for ItemsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ItemsError::Network(e) => write!(f, "offline ({e})"),
+            ItemsError::Format(e) => write!(f, "{e}"),
+            ItemsError::Truncated(n) => write!(
+                f,
+                "wiki returned only {n} items (expected at least {MIN_PLAUSIBLE_ITEMS}); list looks truncated"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ItemsError {}
+
+fn check_plausible(count: usize) -> Result<(), ItemsError> {
     if count < MIN_PLAUSIBLE_ITEMS {
-        Err(format!(
-            "wiki returned only {count} items (expected at least {MIN_PLAUSIBLE_ITEMS}); list looks truncated"
-        ))
+        Err(ItemsError::Truncated(count))
     } else {
         Ok(())
     }
@@ -190,10 +216,10 @@ struct Row {
 /// The `infobox_item` bucket does not expose noted/placeholder ids at all, so those
 /// forms are absent from the data. Non-numeric ids (`N/A`, `histNNN`) are skipped, as
 /// are rows without ids (non-item pages).
-pub fn parse_page(json: &str) -> Result<(Vec<Item>, bool), String> {
-    let page: Page = serde_json::from_str(json).map_err(|e| format!("bad wiki response: {e}"))?;
+pub fn parse_page(json: &str) -> Result<(Vec<Item>, bool), ItemsError> {
+    let page: Page = serde_json::from_str(json).map_err(|e| ItemsError::Format(format!("bad wiki response: {e}")))?;
     if let Some(e) = page.error {
-        return Err(format!("wiki error: {e}"));
+        return Err(ItemsError::Format(format!("wiki error: {e}")));
     }
     let more = page.bucket.len() >= PAGE_SIZE;
     let mut items = Vec::new();
@@ -215,7 +241,7 @@ pub fn parse_page(json: &str) -> Result<(Vec<Item>, bool), String> {
 /// has fewer than 5000 rows. Sends [`USER_AGENT`] and sleeps briefly
 /// between pages. Duplicate ids across pages keep their first occurrence. Returns
 /// `Err` if the total is implausibly small (truncated paging).
-pub fn fetch_all() -> Result<Vec<Item>, String> {
+pub fn fetch_all() -> Result<Vec<Item>, ItemsError> {
     let page = |offset: usize| {
         let query = format!(
             "bucket('infobox_item').select('page_name','item_id','item_name')\
@@ -228,16 +254,16 @@ pub fn fetch_all() -> Result<Vec<Item>, String> {
             .query("format", "json")
             .query("query", &query)
             .call()
-            .map_err(|e| format!("request failed: {e}"))?
+            .map_err(|e| ItemsError::Network(format!("request failed: {e}")))?
             .into_string()
-            .map_err(|e| format!("read failed: {e}"))
+            .map_err(|e| ItemsError::Network(format!("read failed: {e}")))
     };
     fetch_pages(page, Duration::from_millis(500))
 }
 
 /// The paging of [`fetch_all`]: `page(offset)` gets one page's body, and `pause` is
 /// waited between pages. Stops with an error after [`MAX_PAGES`] full pages.
-fn fetch_pages(mut page: impl FnMut(usize) -> Result<String, String>, pause: Duration) -> Result<Vec<Item>, String> {
+fn fetch_pages(mut page: impl FnMut(usize) -> Result<String, ItemsError>, pause: Duration) -> Result<Vec<Item>, ItemsError> {
     let mut all: Vec<Item> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for n in 0..MAX_PAGES {
@@ -251,7 +277,9 @@ fn fetch_pages(mut page: impl FnMut(usize) -> Result<String, String>, pause: Dur
             return Ok(all);
         }
     }
-    Err(format!("the wiki sent more than {MAX_PAGES} full pages, so the download stopped (a whole list is about 4)"))
+    Err(ItemsError::Format(format!(
+        "the wiki sent more than {MAX_PAGES} full pages, so the download stopped (a whole list is about 4)"
+    )))
 }
 
 /// RuneLite's picture of item `id`, drawn as the game draws it (36x32; stackables
@@ -494,7 +522,22 @@ mod tests {
         };
         let e = fetch_pages(same, Duration::ZERO).unwrap_err();
         assert_eq!(pages, MAX_PAGES);
-        assert!(e.contains("more than 20 full pages"), "{e}");
+        assert!(e.to_string().contains("more than 20 full pages"), "{e}");
+    }
+
+    /// A failed request stays a network error (Settings shows it as offline); a body that
+    /// isn't the wiki's JSON is a format error.
+    #[test]
+    fn fetch_pages_tells_network_from_format() {
+        let down = |_| Err(ItemsError::Network("request failed: no route".into()));
+        let e = fetch_pages(down, Duration::ZERO).unwrap_err();
+        assert!(matches!(&e, ItemsError::Network(m) if m.contains("no route")), "{e:?}");
+        assert!(e.to_string().starts_with("offline"), "{e}");
+        let garbled = |_| Ok("not json".to_string());
+        let e = fetch_pages(garbled, Duration::ZERO).unwrap_err();
+        assert!(matches!(e, ItemsError::Format(_)), "{e:?}");
+        let short = |_| Ok(page_of(0..10));
+        assert_eq!(fetch_pages(short, Duration::ZERO).unwrap_err(), ItemsError::Truncated(10));
     }
 
     /// The precomputed search finds what a plain sort of every match finds.
