@@ -127,7 +127,8 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   never backed up, but edits saved into it (that folder opened with Open folder…) are: a
   Save there backs up what it overwrites, and whenever the app brings the snapshot in
   line (a Copy's refresh, a Save or Restore to the game) it first backs up a file that
-  differs from what the last sync left there (`synced.txt`). Such a backup shows in the
+  differs from what the last sync left there (`synced.txt`; one that is damaged is moved
+  aside once as `synced.txt.damaged` and a new record started). Such a backup shows in the
   account's Backups list like any other set, as a set of just those files; restoring it
   puts your saved edits into the game.
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
@@ -168,21 +169,27 @@ A card's menu (the three dots):
   **Shift-click swaps**, and **Bank tags, ground items and client settings**; all three at
   first) over those of the accounts you tick (none at first). It refreshes the source's snapshot from its
   game files first, backs up the game files it replaces, refuses while the game runs, and warns before
-  replacing a game file that changed since the last copy (each Save and Copy records, per
+  replacing a game file that changed since the last copy (each Save, Restore and Copy records, per
   account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
   copies from is open with unsaved edits, it offers "Save and copy" or "Copy without them"
   (the edits stay open, unsaved); if a ticked account is open with unsaved edits, it asks "Save
   first" or "Discard" before copying over them.
 - **Back up now**: backs up the account's game files as they are, straight from the game,
-  even when nothing changed since the last backup; a toast says "Backed up (N files)". It
-  refuses while the game runs. It is also at the top of the Backups list, which stays
-  open: "Backing up…" beside the button while it runs, then the new set at the top and
-  the outcome under the button (no toast).
+  as one set; a toast says "Backed up (N files)". When the newest set already holds the
+  same files with the same bytes it makes none and says "Already backed up (same as
+  21:40)", so tapping it while nothing changed never pushes older backups out under Keep
+  backups; when Keep backups deletes older ones, the toast adds "; N older backups
+  removed". It refuses while the game runs. It is also at the top of the Backups list,
+  which stays open: "Backing up…" beside the button while it runs, then the new set at
+  the top and the outcome under the button (no toast; on the phone with **Force close**
+  under it when the game runs). An account's card says when its newest backup was made
+  ("Last backup 21:40", or the day).
 - **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
   Save, Copy settings or Restore writes to the game, every game file the account has
   (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`; one it lacks is left out) is
   backed up together, unless the newest set already holds exactly those files with the
-  same bytes. Older sets may hold fewer files; they show just those. Tapping a time shows
+  same bytes. Older sets may hold fewer files; they show just those, with their sizes.
+  The list closes with **Close**. Tapping a time shows
   its files, all ticked: **Restore** puts back only the ticked ones (the current game
   files are snapshotted first, so a restore can itself be restored), and refuses while the
   game runs. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
@@ -202,15 +209,17 @@ A card's menu (the three dots):
 
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
   number of backups to keep (5 or more, digits only), kept in the backups folder's
-  `settings.txt` so the phone and the PC share it. The number counts per account
-  and per file. Choosing a smaller number lists what it would delete (per account and
-  file, from which date) and deletes only that after "Delete old backups". After that,
-  Save, Copy settings and Restore delete the oldest backups beyond that number of the
-  accounts they backed up; never a backup the run made, nor any file of the set a restore
-  came from (also the files you left unticked), never a removed
-  account's, and none of a file whose fresh backup is named older than the ones kept (a
-  clock set back). A backup that can't be deleted is a failed line in Results, but the run
-  itself still succeeded.
+  `settings.txt` so the phone and the PC share it. The number counts backups per account,
+  a backup being a set (the files one Save, Copy settings, Restore or Back up now backed
+  up together, of whatever kinds): a set is kept or deleted whole, never split. Choosing a
+  smaller number lists what it would delete (per account how many backups, from which
+  date) and deletes only that after "Delete old backups". After that, Save, Copy
+  settings, Restore and Back up now delete the oldest sets beyond that number of the
+  accounts they backed up; never a set holding a backup the run made, nor the set a
+  restore came from (also the files you left unticked), never a removed account's, and
+  none of an account whose fresh set is named older than the ones kept (a clock set
+  back). A backup that can't be deleted is a failed line in Results, but the run itself
+  still succeeded.
 - **Item list, fonts and menus**: a row each, with its status and its own button:
   **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
   game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
@@ -234,7 +243,9 @@ A card's menu (the three dots):
   **Not now**; either answer is kept.
 - **Backups folder** and **Open folder…** (desktop): where the backups live, and an
   advanced way to edit any folder holding files with the game's names (its backups go to
-  `osrs_backups/<folder name>/` of the backups folder).
+  `osrs_backups/<folder name>/` of the backups folder). A PC client account's own folder
+  (`users/<id>` of the client) opens as that account: its Save takes the account's
+  snapshot and keeps `current/pc-<id>/` in step, as from its card.
 - **Results**: the last runs, with every line of what they did.
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.
