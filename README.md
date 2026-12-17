@@ -117,8 +117,10 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
   with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
   still for a moment to drag it.
-- **Save.** Save writes the changed files into the game's own folder. It makes a backup of
-  each file first, in `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore**.
+- **Save.** Save writes the changed files into the game's own folder. It first backs up
+  all of the account's game files (a snapshot, see Backups… below), in
+  `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back
+  the files the save wrote).
   It refuses while the game runs (on the phone, **Force close game** is offered), because
   the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
   the account's snapshot in `current/<place>-<id>/` in step (the snapshot itself is never
@@ -166,10 +168,17 @@ A card's menu (the three dots):
   copies from is open with unsaved edits, it offers "Save and copy" or "Copy without them"
   (the edits stay open, unsaved); if a ticked account is open with unsaved edits, it asks "Save
   first" or "Discard" before copying over them.
-- **Backups…**: the account's backup sets, newest first. Tapping one restores it into the
-  game (the current game files are backed up first, so a restore can itself be restored),
-  and refuses while the game runs. A backup is skipped when the newest one already holds the
-  same bytes. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
+- **Back up now**: backs up the account's game files as they are, straight from the game,
+  even when nothing changed since the last backup; a toast says "Backed up (N files)". It
+  refuses while the game runs. It is also at the top of the Backups list.
+- **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
+  Save, Copy settings or Restore writes to the game, every game file the account has
+  (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`; one it lacks is left out) is
+  backed up together, unless the newest set already holds exactly those files with the
+  same bytes. Older sets may hold fewer files; they show just those. Tapping a time shows
+  its files, all ticked: **Restore** puts back only the ticked ones (the current game
+  files are snapshotted first, so a restore can itself be restored), and refuses while the
+  game runs. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
   hour that comes twice when clocks go back keeps them in order. Only names in that form are
   listed (and counted by Keep backups): a file named otherwise is not a backup and is left
   alone. Times are shown in local time.
