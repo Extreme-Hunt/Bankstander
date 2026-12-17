@@ -345,9 +345,10 @@ counts:
 Wherever the client is, Settings › Game folder can point at it. Desktop accounts are
 `pc-<id>` on every OS. The app refuses to write while the client runs: on Windows it asks
 `tasklist` for `osclient.exe`; on Linux it reads `/proc` (a process named
-`osclient.exe`, or running it under Wine); on macOS it lists the programs with `ps`
-(`osclient`, `osclient.exe` or `Old School RuneScape`, a guess until checked on a Mac).
-If that check fails it counts as running.
+`osclient.exe`, or running it under Wine); on macOS it lists the programs and their
+arguments with `ps` (`osclient`, `osclient.exe` or `Old School RuneScape`, also under
+Wine, CrossOver or Whisky; a guess until checked on a Mac). If that check fails, or
+`/proc` shows no process but the app's own (a sandbox), it counts as running.
 
 ### Where things are kept
 

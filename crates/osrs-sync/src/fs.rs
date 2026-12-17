@@ -192,37 +192,53 @@ pub fn tasklist_lists(out: &str, process: &str) -> bool {
 }
 
 /// Whether a process in `proc` (Linux's `/proc`) is the PC client: its name or program
-/// is [`PC_CLIENT_PROCESS`]. Errors when `proc` can't be listed.
+/// is [`PC_CLIENT_PROCESS`]. Errors when `proc` can't be listed, or when it shows no
+/// process but this app's own (a sandbox's PID namespace: the game can't be seen there).
 #[cfg(any(target_os = "linux", test))]
 fn proc_running(proc: &Path) -> io::Result<bool> {
     let is_client = |name: &str| {
         let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
         base.trim().eq_ignore_ascii_case(PC_CLIENT_PROCESS)
     };
+    let own = std::process::id().to_string();
+    let mut others = 0usize;
     for e in std::fs::read_dir(proc)? {
         let Ok(e) = e else { continue };
-        if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
             continue;
+        }
+        if name != own {
+            others += 1;
         }
         // A process that ended meanwhile, or one not ours to read, is passed over.
         if std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| is_client(&c)) {
             return Ok(true);
         }
         let cmdline = std::fs::read(e.path().join("cmdline")).unwrap_or_default();
-        // The program, or the one a Wine loader runs (its first argument).
-        let args: Vec<String> = cmdline.split(|b| *b == 0).take(2).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+        // The program, or the one a Wine loader runs (`wine64-preloader [wine64] <exe>`).
+        let args: Vec<String> = cmdline.split(|b| *b == 0).take(3).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         if args.iter().any(|a| is_client(a)) {
             return Ok(true);
         }
     }
+    if others == 0 {
+        return Err(io::Error::other("only this app's own process shows in /proc (a sandbox?), so whether the game runs can't be told"));
+    }
     Ok(false)
 }
 
-/// Whether `ps -axo comm=` output (macOS) lists the PC client.
+/// Whether `ps -axo comm=,args=` output (macOS) lists the PC client.
 #[cfg(any(target_os = "macos", test))]
 fn ps_lists_client(out: &str) -> bool {
     const NAMES: [&str; 3] = [PC_CLIENT_PROCESS, "osclient", "Old School RuneScape"];
-    out.lines().map(|l| l.trim()).map(|l| l.rsplit('/').next().unwrap_or(l)).any(|name| NAMES.iter().any(|n| name.eq_ignore_ascii_case(n)))
+    let named = |s: &str| NAMES.iter().any(|n| s.eq_ignore_ascii_case(n));
+    // Each line is the program, then its arguments (`comm=,args=`), with `/` or `\` paths:
+    // a path part that is a name, or one whose first word is (`osclient.exe --x`).
+    out.lines().flat_map(|l| l.split(['/', '\\'])).any(|part| {
+        let part = part.trim();
+        named(part) || part.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case(PC_CLIENT_PROCESS) || w.eq_ignore_ascii_case("osclient"))
+    })
 }
 
 /// The system's own `tasklist.exe`, `<SystemRoot>\System32\tasklist.exe`. A bare
@@ -436,10 +452,11 @@ impl Fs for LocalFs {
     fn game_running(&self) -> io::Result<bool> {
         proc_running(Path::new("/proc"))
     }
-    /// macOS: `/bin/ps` (by its full path, as `tasklist` is) lists the programs running.
+    /// macOS: `/bin/ps` (by its full path, as `tasklist` is) lists the programs running
+    /// and their arguments (a Windows client under Wine, CrossOver or Whisky shows there).
     #[cfg(target_os = "macos")]
     fn game_running(&self) -> io::Result<bool> {
-        let out = std::process::Command::new("/bin/ps").args(["-axo", "comm="]).output()?;
+        let out = std::process::Command::new("/bin/ps").args(["-axo", "comm=,args="]).output()?;
         if !out.status.success() {
             // Callers treat an error as "running", the safe answer.
             return Err(io::Error::other(format!("ps failed ({})", out.status)));
@@ -930,18 +947,35 @@ mod tests {
         std::fs::remove_dir_all(dir.join("301")).unwrap();
         proc("302", "wine64-preload\n", b"/usr/bin/wine64-preloader\0Z:\\home\\me\\osclient.exe\0");
         assert!(proc_running(&dir).unwrap(), "the program after the Wine loader");
+        // The loader before Wine renames itself: the program is the third argument.
+        proc("303", "wine64-preload\n", b"wine64-preloader\0wine64\0C:\\Jagex\\osclient.exe\0");
+        assert!(proc_running(&dir).unwrap(), "the program after wine64-preloader wine64");
+        std::fs::remove_dir_all(dir.join("303")).unwrap();
         // No /proc: an error, which callers take as "running".
         assert!(proc_running(&dir.join("missing")).is_err());
+        // Only this app's own process to be seen (a sandbox's own PID namespace): the game
+        // can't be checked, so an error too.
+        let alone = dir.join("alone");
+        std::fs::create_dir_all(alone.join(std::process::id().to_string())).unwrap();
+        std::fs::create_dir_all(alone.join("self")).unwrap();
+        assert!(proc_running(&alone).is_err(), "only our own pid");
+        std::fs::remove_dir_all(alone.join(std::process::id().to_string())).unwrap();
+        assert!(proc_running(&alone).is_err(), "no process at all");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// macOS: `ps -axo comm=` lists each process's program; the client's name there is
+    /// macOS: `ps -axo comm=,args=` lists each process's program and arguments; the client's name there is
     /// not confirmed, so the Windows name and the app's name both count.
     #[test]
     fn ps_finds_the_pc_client() {
         assert!(ps_lists_client("/sbin/launchd\n/Applications/Old School RuneScape.app/Contents/MacOS/osclient\n"));
         assert!(ps_lists_client("/Applications/Old School RuneScape.app/Contents/MacOS/Old School RuneScape\n"));
         assert!(ps_lists_client("  /x/OSCLIENT.EXE\n"));
+        // `comm=,args=`: a Windows client under Wine, CrossOver or Whisky is seen by its
+        // arguments.
+        assert!(ps_lists_client("/usr/local/bin/wine64-preloader C:\\Program Files (x86)\\Jagex\\osclient.exe --x\n"));
+        assert!(ps_lists_client("wine64-preloader Z:\\Users\\me\\osclient.exe\n"));
+        assert!(!ps_lists_client("/usr/bin/grep grep osclient.exe\n"), "only a mention");
         assert!(!ps_lists_client("/sbin/launchd\n/usr/bin/osclient-helper\n/bin/zsh\n"));
         assert!(!ps_lists_client(""));
     }

@@ -217,7 +217,7 @@ Not yet run on either (the builds are checked on Windows only). On each:
 21. **Writes refused while the client runs.** Start the client, then Back up now and
     Save on a PC account. *Expected:* "Refused: The game is running; close it first".
     Write down the process name (`ps -eo comm,args | grep -i osclient` on Linux,
-    `ps -axo comm` on macOS) if it is not refused.
+    `ps -axo comm,args` on macOS) if it is not refused.
     - [ ] Linux refused (process name: ________)
     - [ ] macOS refused (process name: ________)
 
