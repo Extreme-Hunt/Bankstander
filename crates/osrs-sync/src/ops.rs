@@ -426,7 +426,9 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
 }
 
 /// Copies `a`'s game files to its working copy (`Layout::current_path`), over the old
-/// copy (the app's own, never backed up). A file the account doesn't have is skipped, and so is one that looks
+/// copy. The copy is the app's own and not backed up, unless it holds what its sync record
+/// says it was not (edits saved into `current/<key>/`, which exist nowhere else): that
+/// one is backed up first into `osrs_backups/<key>/`. A file the account doesn't have is skipped, and so is one that looks
 /// damaged (see `looks_damaged`): the game may run and be writing it, and only then does the
 /// line say to close it; with the game closed, only what [`looks_damaged_at_rest`] calls
 /// damage is. `running` caches the game check, asked only once a game file looks damaged
@@ -439,6 +441,11 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     }
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
+    let record = crate::synced::read(fs, l, a);
+    let backup_dir = l.backup_dir_for(a);
+    let copies: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
+    // The round the edited copies' backups share, found once one is needed.
+    let mut round: Option<Option<BackupTo>> = None;
     for kind in FileKind::ALL {
         let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
         if !game_has(fs, a, kind, &src, rep) {
@@ -470,7 +477,17 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         }
         let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-        if put(fs, ends, &dst, &data, &label, &l.sync_dir, Before::Nothing, now, rep, false) {
+        // A copy that differs from what its record says it was holds edits of its own.
+        let edited = record.get(&kind).and_then(|r| r.copy).is_some_and(|h| matches!(fs.read(&dst), Ok(d) if content_hash(&d) != h));
+        let before = if edited {
+            match *round.get_or_insert_with(|| backup_round(fs, &backup_dir, &copies, now, 1, rep)) {
+                Some(bk) => Before::File(bk),
+                None => continue,
+            }
+        } else {
+            Before::Nothing
+        };
+        if put(fs, ends, &dst, &data, &label, &l.sync_dir, before, now, rep, false) {
             let h = content_hash(&data);
             done.push((kind, h, Some(h)));
         }
@@ -3298,5 +3315,31 @@ pub(crate) mod tests {
         fs.set_root(false);
         assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::NoRoot));
         assert_eq!(snapshot(&fs), all, "nothing written");
+    }
+
+    /// A pull (a Copy's refresh of its source) backs up a working copy before writing over
+    /// it only when the copy holds what its sync record says it was not: edits saved into
+    /// `current/<key>/`, which exist nowhere else. A copy as the last sync left it gets
+    /// no backup.
+    #[test]
+    fn a_pull_backs_up_only_a_copy_edited_since_its_sync() {
+        let (fs, l) = seeded();
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        let k = FileKind::EntrySwaps;
+        // The game changes; the copy is as synced: no backup.
+        fs.put(&game_file(&l, &a(), k), &bytes("played", &a(), k));
+        let rep = pull_account(&fs, &l, &a(), now() + chrono::Duration::seconds(1)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(count_under(&fs, &backups(&a())), 0, "a copy as synced is not backed up");
+        // The user saves into current/<key>/: the next pull backs that up first.
+        fs.put(&cur_file(&l, &a(), k), &bytes("mine", &a(), k));
+        fs.put(&game_file(&l, &a(), k), &bytes("played again", &a(), k));
+        let rep = pull_account(&fs, &l, &a(), now() + chrono::Duration::seconds(2)).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&a()))).collect();
+        assert_eq!(made.len(), 1, "only the edited copy: {made:?}");
+        assert_eq!(fs.get(&made[0]).unwrap(), bytes("mine", &a(), k));
+        assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("played again", &a(), k), "then refreshed");
+        assert!(rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Backup(_)))), "{:#?}", rep.lines);
     }
 }

@@ -123,8 +123,10 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   the files the save wrote).
   It refuses while the game runs (on the phone, **Force close game** is offered), because
   the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
-  the account's snapshot in `current/<place>-<id>/` in step (the snapshot itself is never
-  backed up: backups hold only the game's files).
+  the account's snapshot in `current/<place>-<id>/` in step. The app's own snapshot is
+  never backed up, but edits saved into it (that folder opened with Open folder…) are: a
+  Save there backs up what it overwrites, and a Copy's refresh of the snapshot backs up a
+  file that differs from what the last sync left there (`synced.txt`).
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
   edited are read again quietly. If you edited a file the game also changed, Save asks:
   **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
