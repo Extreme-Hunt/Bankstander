@@ -188,6 +188,41 @@ fn restore_puts_back_only_the_ticked_files() {
     assert!(h.query_by_label_contains(&format!("Restored {MAIN} from ")).is_some(), "the toast");
 }
 
+/// Restoring some files of the oldest set kept leaves the set whole: its unticked files
+/// survive the prune that follows (with Keep backups at 5, the restore's own snapshot
+/// would push that set out).
+#[test]
+fn a_partial_restore_keeps_the_whole_set() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    fs.put(&format!("{}/settings.txt", l.sync_dir.to_string_lossy().replace('\\', "/")), b"keep_backups=last 5\n");
+    let game = game_now(&fs, &l);
+    for d in 1..=5 {
+        for (k, bytes) in &game {
+            let stem = k.file_name().trim_end_matches(".dat");
+            fs.put(&format!("{dir}/{stem}_2026120{d}_120000Z.dat"), bytes);
+        }
+    }
+    let oldest = sets(&fs, &l).pop().unwrap();
+    // The game changed since, so the restore makes a snapshot of its own.
+    fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nChanged,Withdraw-1\n");
+    fs.put(&game_file(&l, FileKind::EntrySwapsAlt), b"1\nChangedAlt,Withdraw-1\n");
+    let mut h = phone_on("bk-restore-keeps-set", fs.clone(), l.clone());
+    open_backups(&mut h);
+    let last = restore_rows(&h).pop().unwrap();
+    press_label(&mut h, &last);
+    h.run_steps(3);
+    let swaps_tick = h.query_all_by_role(Role::CheckBox).filter_map(|n| n.accesskit_node().label()).find(|t| t.starts_with("entryswaps.dat")).unwrap();
+    press_label(&mut h, &swaps_tick);
+    h.run_steps(2);
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(sets(&fs, &l).len(), 6, "the restore's own snapshot, and the set restored from");
+    for (k, p, _) in &oldest.files {
+        assert!(fs.get(&p.to_string_lossy().replace('\\', "/")).is_some(), "{k:?} of the set restored from is kept");
+    }
+}
+
 /// With nothing ticked Restore is off; an older set of fewer files shows just those.
 #[test]
 fn restore_needs_a_tick_and_shows_only_the_sets_files() {

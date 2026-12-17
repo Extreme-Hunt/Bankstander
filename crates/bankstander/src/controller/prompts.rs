@@ -147,11 +147,9 @@ impl RestoreDialog {
         }
     }
 
-    /// `set` with only the ticked files.
-    fn ticked(&self) -> BackupSet {
-        let mut set = self.set.clone();
-        set.files = set.files.into_iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f).collect();
-        set
+    /// The kinds of the ticked files, in the set's order.
+    fn ticked(&self) -> Vec<FileKind> {
+        self.set.files.iter().zip(&self.ticks).filter(|(_, t)| t.1).map(|(f, _)| f.0).collect()
     }
 }
 
@@ -451,11 +449,13 @@ impl Controller {
     pub(crate) fn restore_answered(&mut self, ws: &Option<Workspace>, choice: Option<usize>) {
         let Some(d) = self.prompts.restore.take() else { return };
         let Some(i) = choice else { return };
-        let (account, set) = (d.account.clone(), d.ticked());
-        if set.files.is_empty() {
+        let only = d.ticked();
+        if only.is_empty() {
             return;
         }
-        let action = if d.dirty && i == 0 { Action::SaveThenRestore { account, set } } else { Action::Restore { account, set } };
+        // The whole set goes along: the prune afterwards keeps every file of it.
+        let (account, set) = (d.account, d.set);
+        let action = if d.dirty && i == 0 { Action::SaveThenRestore { account, set, only } } else { Action::Restore { account, set, only } };
         self.run(ws, action);
     }
 }

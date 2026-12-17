@@ -158,7 +158,7 @@ impl Controller {
     /// What "Save first" was for, once the save went through (or there was nothing to save).
     pub(super) fn go_on(&mut self, ws: &Option<Workspace>, then: Then) {
         match then {
-            Then::Restore(a, set) => self.start_restore(ws, a, set),
+            Then::Restore(a, set, only) => self.start_restore(ws, a, set, only),
             Then::CheckCopy(d) => self.check_copy(d),
             Then::Open(target, layout) => self.run(ws, Action::Open(target, layout)),
             Then::Copy(op) => self.run(ws, Action::Sync(op)),

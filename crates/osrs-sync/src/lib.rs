@@ -30,7 +30,7 @@ pub use ops::{
     StatusRow,
 };
 pub use report::{log_safe, rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};
-pub use restore::restore_to_game;
+pub use restore::{restore_kinds_to_game, restore_to_game};
 pub use rootfs::{RootFs, SU_TIMEOUT};
 pub use synced::{Conflict, Found, Side, Unchecked};
 pub use versions::{is_known, reads_cleanly, same_version, version_of, Format, Unusable, VersionRule, Versions};

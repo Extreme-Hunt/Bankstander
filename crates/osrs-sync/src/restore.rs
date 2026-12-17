@@ -1,6 +1,6 @@
 use crate::backup::BackupSet;
 use crate::fs::Fs;
-use crate::layout::{AccountId, Layout};
+use crate::layout::{AccountId, FileKind, Layout};
 use crate::ops::{check_closed, discovered_or_why, looks_damaged_at_rest, unusable_text, write_to_game, GameFile};
 use crate::versions::Versions;
 use crate::report::{shown, why, End, Refused, Report};
@@ -47,6 +47,14 @@ fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> 
 /// file). Backup retention prunes afterwards, keeping the set it restored from however
 /// old.
 pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
+    let all: Vec<FileKind> = set.files.iter().map(|f| f.0).collect();
+    restore_kinds_to_game(fs, l, a, set, &all, now, ok)
+}
+
+/// [`restore_to_game`] of only the files of `set` whose kind is in `only` (refused, as an
+/// empty set is, when none is). Retention still keeps the whole set: a file left out now
+/// can be restored later, however old the set.
+pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, only: &[FileKind], now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
     check_closed(fs)?;
     let mut rep = Report::default();
     if let Err(why) = discovered_or_why(&crate::accounts::discover(fs, l), a, "restored")? {
@@ -54,8 +62,11 @@ pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, 
         return Ok(rep);
     }
     check_set(l, a, set)?;
+    if !set.files.iter().any(|f| only.contains(&f.0)) {
+        return Err(Refused::BadPath(l.backup_dir_for(a)));
+    }
     let mut read = Vec::new();
-    for (kind, src, _) in &set.files {
+    for (kind, src, _) in set.files.iter().filter(|f| only.contains(&f.0)) {
         match fs.read(src) {
             Ok(d) => match looks_damaged_at_rest(*kind, &d) {
                 Some(how) => {

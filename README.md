@@ -125,8 +125,11 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
   the account's snapshot in `current/<place>-<id>/` in step. The app's own snapshot is
   never backed up, but edits saved into it (that folder opened with Open folder…) are: a
-  Save there backs up what it overwrites, and a Copy's refresh of the snapshot backs up a
-  file that differs from what the last sync left there (`synced.txt`).
+  Save there backs up what it overwrites, and whenever the app brings the snapshot in
+  line (a Copy's refresh, a Save or Restore to the game) it first backs up a file that
+  differs from what the last sync left there (`synced.txt`). Such a backup shows in the
+  account's Backups list like any other set, as a set of just those files; restoring it
+  puts your saved edits into the game.
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
   edited are read again quietly. If you edited a file the game also changed, Save asks:
   **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
@@ -203,7 +206,8 @@ A card's menu (the three dots):
   and per file. Choosing a smaller number lists what it would delete (per account and
   file, from which date) and deletes only that after "Delete old backups". After that,
   Save, Copy settings and Restore delete the oldest backups beyond that number of the
-  accounts they backed up; never a backup the run made or restored from, never a removed
+  accounts they backed up; never a backup the run made, nor any file of the set a restore
+  came from (also the files you left unticked), never a removed
   account's, and none of a file whose fresh backup is named older than the ones kept (a
   clock set back). A backup that can't be deleted is a failed line in Results, but the run
   itself still succeeded.

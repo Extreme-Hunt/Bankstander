@@ -141,11 +141,11 @@ enum Action {
     /// A copy target is open with unsaved edits: drop them, then go on to the confirm.
     DiscardThenCheckCopy(CopyDialog),
     Open(SaveTarget, Layout),
-    /// Restore the backups `set` into `account`'s game files (its copy follows for those
-    /// kinds only).
-    Restore { account: AccountId, set: BackupSet },
+    /// Restore the files of the backups `set` of the kinds `only` into `account`'s game
+    /// files (its copy follows for those kinds only); the whole set is kept by the prune.
+    Restore { account: AccountId, set: BackupSet, only: Vec<FileKind> },
     /// Save the open session, then (only if every write succeeded) the same restore.
-    SaveThenRestore { account: AccountId, set: BackupSet },
+    SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<FileKind> },
     /// Save the open session, then (only if every write succeeded) open that.
     SaveThenOpen(SaveTarget, Layout),
     /// The conflict dialog's answer for the first file of `resolve`: keep my edits
@@ -204,7 +204,7 @@ impl Conflict {
 #[derive(Debug, Clone)]
 enum Then {
     /// That restore.
-    Restore(AccountId, BackupSet),
+    Restore(AccountId, BackupSet, Vec<FileKind>),
     /// The copy's change check and confirm.
     CheckCopy(CopyDialog),
     /// Opening that.

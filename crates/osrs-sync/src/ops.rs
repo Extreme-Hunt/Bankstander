@@ -363,6 +363,38 @@ pub(crate) fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], no
     }
 }
 
+/// What comes before overwriting a file of `a`'s copy in `current/<key>/`. The copy is the
+/// app's own and not backed up, unless it holds what its sync record says it was not
+/// (edits saved into `current/<key>/` with Open folder…, which exist nowhere else): that
+/// file is backed up first into `osrs_backups/<key>/`, all such files of one operation in
+/// one round, found once the first is needed. A copy without a record line is taken as
+/// the app's own.
+pub(crate) struct CopyEdits<'a> {
+    record: std::collections::HashMap<FileKind, crate::synced::Synced>,
+    dir: &'a Path,
+    copies: Vec<PathBuf>,
+    round: Option<Option<BackupTo<'a>>>,
+}
+
+impl<'a> CopyEdits<'a> {
+    /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`).
+    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path) -> Self {
+        let copies = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
+        CopyEdits { record: crate::synced::read(fs, l, a), dir, copies, round: None }
+    }
+
+    /// The `Before` for overwriting `copy`, the copy of `kind`; `None` (and reported) when
+    /// it needs a backup and the backups can't be checked, so it is not to be overwritten.
+    pub(crate) fn before<'s>(&mut self, fs: &dyn Fs, kind: FileKind, copy: &Path, now: DateTime<Utc>, rep: &mut Report) -> Option<Before<'s, 'a>> {
+        let edited = self.record.get(&kind).and_then(|r| r.copy).is_some_and(|h| matches!(fs.read(copy), Ok(d) if content_hash(&d) != h));
+        if !edited {
+            return Some(Before::Nothing);
+        }
+        let (dir, copies) = (self.dir, &self.copies);
+        self.round.get_or_insert_with(|| backup_round(fs, dir, copies, now, 1, rep)).map(Before::File)
+    }
+}
+
 /// How report texts name `a`'s working-copy folder: `current/<key>/`.
 pub(crate) fn current_label(a: &AccountId) -> String {
     format!("current/{}/", a.key())
@@ -426,9 +458,7 @@ pub fn status_for(fs: &dyn Fs, l: &Layout, accts: &[AccountId]) -> Vec<StatusRow
 }
 
 /// Copies `a`'s game files to its working copy (`Layout::current_path`), over the old
-/// copy. The copy is the app's own and not backed up, unless it holds what its sync record
-/// says it was not (edits saved into `current/<key>/`, which exist nowhere else): that
-/// one is backed up first into `osrs_backups/<key>/`. A file the account doesn't have is skipped, and so is one that looks
+/// copy, backing up a copy file edited since its sync first (see `CopyEdits`). A file the account doesn't have is skipped, and so is one that looks
 /// damaged (see `looks_damaged`): the game may run and be writing it, and only then does the
 /// line say to close it; with the game closed, only what [`looks_damaged_at_rest`] calls
 /// damage is. `running` caches the game check, asked only once a game file looks damaged
@@ -441,11 +471,8 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     }
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
-    let record = crate::synced::read(fs, l, a);
     let backup_dir = l.backup_dir_for(a);
-    let copies: Vec<PathBuf> = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
-    // The round the edited copies' backups share, found once one is needed.
-    let mut round: Option<Option<BackupTo>> = None;
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir);
     for kind in FileKind::ALL {
         let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
         if !game_has(fs, a, kind, &src, rep) {
@@ -477,16 +504,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         }
         let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-        // A copy that differs from what its record says it was holds edits of its own.
-        let edited = record.get(&kind).and_then(|r| r.copy).is_some_and(|h| matches!(fs.read(&dst), Ok(d) if content_hash(&d) != h));
-        let before = if edited {
-            match *round.get_or_insert_with(|| backup_round(fs, &backup_dir, &copies, now, 1, rep)) {
-                Some(bk) => Before::File(bk),
-                None => continue,
-            }
-        } else {
-            Before::Nothing
-        };
+        let Some(before) = edits.before(fs, kind, &dst, now, rep) else { continue };
         if put(fs, ends, &dst, &data, &label, &l.sync_dir, before, now, rep, false) {
             let h = content_hash(&data);
             done.push((kind, h, Some(h)));
@@ -962,8 +980,8 @@ fn checked_disk(fs: &dyn Fs, dst: &Path, kind: FileKind, data: &[u8], rule: Vers
 pub(crate) type GameFile<'a> = (FileKind, End, &'a [u8]);
 
 /// Writes `files` to `a`'s game folder, backing up each game file it overwrites (one
-/// round), and brings `a`'s copy in `current/<key>/` in line for those kinds only (the
-/// app's own, never backed up): the copy mirrors only the kinds last written through it, so
+/// set), and brings `a`'s copy in `current/<key>/` in line for those kinds only (a copy
+/// file edited since its sync backed up first, see `CopyEdits`): the copy mirrors only the kinds last written through it, so
 /// no other kind of it is read or written. A game file that already holds its bytes is
 /// left alone ("Unchanged"), and only its copy brought in line (an account with copies).
 /// Each file whose game file and copy both end up holding the bytes gets its sync record
@@ -977,8 +995,10 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     ensure_closed(fs)?;
     let label = format!("{} client", a.key());
     // Every game file of the account is backed up, as one set, before the first write;
-    // the copy gets none.
+    // the copy only for edits of its own.
     let mut snap = GameSnapshot::of(l, a).ok_or(Refused::NoPcClient)?;
+    let backup_dir = l.backup_dir_for(a);
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir);
     let mut cur_ready = None;
     let mirror_label = current_label(a);
     // The files whose game file and copy both hold what was written.
@@ -999,9 +1019,9 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
             // account with copies gets this one brought in line.
             match fs.is_dir(&l.current_copies(a)) {
                 Ok(true) => {
-                    if unchanged(fs, &mirror, data)
-                        || write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, Before::Nothing, now, rep)
-                    {
+                    let brought = unchanged(fs, &mirror, data)
+                        || edits.before(fs, *kind, &mirror, now, rep).is_some_and(|before| write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep));
+                    if brought {
                         done.push(both(kind, data));
                     }
                 }
@@ -1017,7 +1037,8 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
         if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, rep)) {
             continue;
         }
-        if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, Before::Nothing, now, rep) {
+        let Some(before) = edits.before(fs, *kind, &mirror, now, rep) else { continue };
+        if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep) {
             done.push(both(kind, data));
         }
     }
@@ -2477,14 +2498,15 @@ pub(crate) mod tests {
         crate::restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         let shape: Vec<(u32, usize)> = crate::backup::list_backups(&fs, &l, &a()).iter().map(|s| (s.round, s.files.len())).collect();
         assert_eq!(shape, [(3, 3), (2, 3), (1, 1)]);
-        // A game save backs up the game files only: one whole round.
+        // A game save: the game files' snapshot is one whole round, and b's copies, edited
+        // since their pull ("next"), share the next one.
         let files: Vec<(FileKind, Vec<u8>)> = FileKind::ALL.iter().map(|k| (*k, bytes("new", &b(), *k))).collect();
-        seed_current(&fs, &l, "cur");
         save_profile(&fs, &l, &SaveTarget::Game(b()), &files, now(), &crate::Versions::default()).unwrap();
         let sets = crate::backup::list_backups(&fs, &l, &b());
         let shape: Vec<(u32, usize)> = sets.iter().map(|s| (s.round, s.files.len())).collect();
-        assert_eq!(shape, [(1, 3)]);
-        assert_eq!(fs.get(&norm(&sets[0].files[0].1)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "the game's");
+        assert_eq!(shape, [(2, 3), (1, 3)]);
+        assert_eq!(fs.get(&norm(&sets[1].files[0].1)).unwrap(), bytes("game", &b(), FileKind::EntrySwaps), "the game's");
+        assert_eq!(fs.get(&norm(&sets[0].files[0].1)).unwrap(), bytes("next", &b(), FileKind::EntrySwaps), "the copy's");
     }
 
     /// `n` old backups of `a`'s entryswaps.dat, one a day from 1 November 2026 (10:00).
@@ -3341,5 +3363,64 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&made[0]).unwrap(), bytes("mine", &a(), k));
         assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("played again", &a(), k), "then refreshed");
         assert!(rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Backup(_)))), "{:#?}", rep.lines);
+    }
+
+    /// Save and Restore also bring the copy in `current/<key>/` in line: a copy file edited
+    /// since its sync (saved there with Open folder…) is backed up first, as a pull does;
+    /// so is one whose game file already held the bytes (the copy's catch-up). A copy as
+    /// synced gets no backup.
+    #[test]
+    fn save_and_restore_back_up_a_copy_edited_since_its_sync() {
+        let k = FileKind::EntrySwaps;
+        let copy_backups = |fs: &MemFs, mine: &[u8]| fs.paths().into_iter().filter(|p| p.starts_with(&backups(&a())) && fs.get(p).as_deref() == Some(mine)).count();
+        for how in ["save", "restore", "catch-up"] {
+            let (fs, l) = seeded();
+            assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+            crate::restore::tests::put_set(&fs, &a(), "20261201_120000Z", "bk");
+            let mine = bytes("mine", &a(), k);
+            fs.put(&cur_file(&l, &a(), k), &mine);
+            let later = now() + chrono::Duration::seconds(5);
+            let rep = match how {
+                "save" => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], later, &Versions::default()).unwrap(),
+                "restore" => {
+                    let set = crate::restore::tests::set_at(&fs, &l, &a(), "20261201_120000Z");
+                    crate::restore::restore_to_game(&fs, &l, &a(), &set, later, &Versions::default()).unwrap()
+                }
+                _ => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("game", &a(), k))], later, &Versions::default()).unwrap(),
+            };
+            assert_eq!(rep.failures, 0, "{how}: {:#?}", rep.lines);
+            assert_eq!(copy_backups(&fs, &mine), 1, "{how}: the edited copy is backed up");
+            assert_ne!(fs.get(&cur_file(&l, &a(), k)).unwrap(), mine, "{how}: then brought in line");
+        }
+        // A copy as synced: nothing of it is backed up.
+        let (fs, l) = seeded();
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(count_under(&fs, &backups(&a())), 3, "the snapshot only");
+    }
+
+    /// A restore of some files of a set keeps the whole set through the prune of the same
+    /// run: the files it left unticked are not deleted, even from the oldest set kept.
+    #[test]
+    fn a_partial_restore_keeps_its_whole_set() {
+        let (fs, l) = seeded();
+        crate::retention::write(&fs, &l, crate::retention::Keep::Last(5)).unwrap();
+        let days = ["20261126_120000Z", "20261127_120000Z", "20261128_120000Z", "20261129_120000Z", "20261130_120000Z"];
+        for d in days {
+            for kind in FileKind::ALL {
+                let stem = kind.file_name().trim_end_matches(".dat");
+                fs.put(&format!("{}{stem}_{d}.dat", backups(&a())), &bytes(d, &a(), kind));
+            }
+        }
+        let set = crate::restore::tests::set_at(&fs, &l, &a(), days[0]);
+        let rep = crate::restore::restore_kinds_to_game(&fs, &l, &a(), &set, &[FileKind::EntrySwaps], now(), &Versions::default()).unwrap();
+        let to_game = rep.lines.iter().filter(|r| matches!(&r.subject, Some(Subject::Copied { to: End::Game { .. }, .. }))).count();
+        assert_eq!(to_game, 1, "only the ticked file: {:#?}", rep.lines);
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        for kind in FileKind::ALL {
+            let stem = kind.file_name().trim_end_matches(".dat");
+            assert!(fs.get(&format!("{}{stem}_{}.dat", backups(&a()), days[0])).is_some(), "{kind:?} of the restored set is kept");
+        }
     }
 }

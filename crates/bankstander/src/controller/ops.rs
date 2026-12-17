@@ -38,9 +38,9 @@ impl Controller {
             }
             // Needs the workspace itself: `confirm_dialog` does it.
             Action::Discard => {}
-            Action::Restore { account, set } => self.start_restore(ws, account, set),
+            Action::Restore { account, set, only } => self.start_restore(ws, account, set, only),
             // "Save first": the save checks the game's files first, as Save does.
-            Action::SaveThenRestore { account, set } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set)))),
+            Action::SaveThenRestore { account, set, only } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only)))),
             Action::SaveThenCheckCopy(d) => self.check_disk_for(ws, Check::Save(Some(Then::CheckCopy(d)))),
             Action::SaveThenOpen(target, layout) => self.check_disk_for(ws, Check::Save(Some(Then::Open(target, layout)))),
             Action::SaveThen(next) => self.check_disk_for(ws, Check::Save(Some(Then::Copy(next)))),
@@ -262,12 +262,12 @@ impl Controller {
         });
     }
 
-    /// Restores `set` into `a`'s game files, in a job (see `osrs_sync::restore_to_game`:
-    /// only the set's kinds are written, the game's files backed up first; refused while
-    /// the game runs). The open session of `a` is read
+    /// Restores the files of `set` of the kinds `only` into `a`'s game files, in a job (see
+    /// `osrs_sync::restore_kinds_to_game`: only those kinds are written, the game's files
+    /// backed up first, the whole set kept by the prune; refused while the game runs). The open session of `a` is read
     /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
     /// any (the confirm asked), are discarded with it.
-    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, only: Vec<FileKind>) {
         let title = format!("Restore {}", self.accounts.label(&a));
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(title, why);
@@ -280,7 +280,7 @@ impl Controller {
         self.names_next = true;
         let (clock, ok) = (self.clock.clone(), self.accepted.versions().clone());
         self.start("Restoring…", move |fs| {
-            let result = osrs_sync::restore_to_game(fs, &l, &a, &set, clock.now(), &ok).map_err(Refusal::from);
+            let result = osrs_sync::restore_kinds_to_game(fs, &l, &a, &set, &only, clock.now(), &ok).map_err(Refusal::from);
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);

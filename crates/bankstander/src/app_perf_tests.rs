@@ -136,9 +136,10 @@ fn copy_cost() {
 // version (one more read than the name check alone). A save checks the game before its
 // disk check too (nothing is merged while it runs): one command more (29 before). Its
 // snapshot backs up every game file of the account: two more reads for a save of one
-// file (30 before).
+// file (30 before). Before it brings the copy in line it reads the sync record, to back
+// up a copy edited since its sync: one read more (32 before).
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 32;
+const SAVE_CMDS: usize = 33;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 81;

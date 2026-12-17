@@ -96,7 +96,8 @@ impl Controller {
 
     /// Starts restoring `set` into `a`'s game files as its confirm does.
     pub(crate) fn restore_for_test(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
-        self.start_restore(ws, a, set);
+        let only = set.files.iter().map(|f| f.0).collect();
+        self.start_restore(ws, a, set, only);
     }
 
     /// Starts opening `target` as an Open button does (with no unsaved changes to ask about).
