@@ -259,9 +259,10 @@ A card's menu (the three dots):
   **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
   game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
   is out, offered on a line under the row). The menus load at start-up and are
-  checked against OpenRS2 at most once a day (asking whether its cache list changed, when
-  the server says how; OpenRS2 does not yet, so the ~1.4 MB list is fetched); a newer cache
-  is never downloaded unasked. The newest complete cache is used.
+  checked against OpenRS2 at most once a week, as the game updates weekly (asking whether
+  its cache list changed, when the server says how; OpenRS2 does not yet, so the ~1.4 MB
+  list is fetched); **Refresh** or **Update** works any time. A newer cache is never
+  downloaded unasked. The newest complete cache is used.
 - **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
   RuneScape fonts are built Noto Sans is used either way), **Interface size** (the steps
   of 100/110/125/150/200 % that leave the screen at least 320 pt wide and 270 pt tall: on

@@ -425,7 +425,7 @@ impl App {
     }
 
     /// Checks whether a newer cache is out (start-up: offered, never built unasked; at
-    /// most one download of the list a day), or with `forced` rebuilds the menus
+    /// most one download of the list a week), or with `forced` rebuilds the menus
     /// ("Refresh menus", "Update menus"). The menus in use stay until a new index is
     /// built and saved. Without menus there is nothing to check.
     fn refresh_menus(&mut self, ctx: &egui::Context, forced: bool) {

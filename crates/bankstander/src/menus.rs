@@ -1,5 +1,5 @@
 //! The game's item and NPC menus on disk: read in the background at start-up, then
-//! checked against OpenRS2's newest cache at most once a day ([`CHECK_EVERY`]). A newer
+//! checked against OpenRS2's newest cache at most once a week ([`CHECK_EVERY`]). A newer
 //! cache is offered, never downloaded unasked ("Update menus"); "Refresh menus" always
 //! rebuilds. The index and the last check live in `<cache dir>/menus`, and never in the
 //! repo or APK.
@@ -41,9 +41,10 @@ pub enum Refreshed {
     Built(MenuIndex),
 }
 
-/// The start-up check asks OpenRS2 at most this often (its cache list is ~1.4 MB), and
-/// then conditionally (see [`Validators`]).
-pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The start-up check asks OpenRS2 at most this often: a week. Its cache list is ~1.4 MB
+/// and OpenRS2 sends no validators, so the conditional ask (see [`Validators`]) saves
+/// nothing there; the game updates weekly. "Refresh menus" / "Update menus" ask any time.
+pub const CHECK_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The file that keeps the last check: `<seconds since 1970> <newest cache id>`, then
 /// the list's validators, if it had any: `etag <value>`, `last-modified <value>`.
@@ -266,6 +267,9 @@ mod tests {
         Validators { etag: Some(v.into()), last_modified: Some("Wed, 16 Dec 2026 11:45:05 GMT".into()) }
     }
 
+    /// A week, in hours.
+    const WEEK: u64 = 7 * 24;
+
     fn hours(n: u64) -> Duration {
         Duration::from_secs(n * 60 * 60)
     }
@@ -282,26 +286,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir2);
     }
 
-    /// The cache list is fetched at most once a day; in between, the last check's
+    /// The cache list is fetched at most once a week (OpenRS2 sends no validators, so a
+    /// check is the whole list; the game updates weekly); in between, the last check's
     /// finding is the answer, offline too.
     #[test]
-    fn check_asks_at_most_once_a_day() {
-        let dir = scratch("daily");
+    fn check_asks_at_most_once_a_week() {
+        let dir = scratch("weekly");
         let t = SystemTime::now();
-        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the day") };
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the week") };
         assert_eq!(check(&dir, &index(2777), t, |_: &Validators| changed(2778)), Ok(Refreshed::Available(2778)));
-        assert_eq!(check(&dir, &index(2777), t + hours(23), never), Ok(Refreshed::Available(2778)), "remembered");
+        assert_eq!(check(&dir, &index(2777), t + hours(25), never), Ok(Refreshed::Available(2778)), "a day later: remembered");
+        assert_eq!(check(&dir, &index(2777), t + hours(WEEK - 1), never), Ok(Refreshed::Available(2778)), "remembered");
         assert_eq!(check(&dir, &index(2778), t + hours(1), never), Ok(Refreshed::UpToDate), "once built");
-        assert_eq!(check(&dir, &index(2778), t + hours(25), |_: &Validators| changed(2779)), Ok(Refreshed::Available(2779)));
-        // A day later than that, and offline: the failure is a check failure.
-        let e = check(&dir, &index(2778), t + hours(50), |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
+        assert_eq!(check(&dir, &index(2778), t + hours(WEEK + 1), |_: &Validators| changed(2779)), Ok(Refreshed::Available(2779)));
+        // A week later than that, and offline: the failure is a check failure.
+        let e = check(&dir, &index(2778), t + hours(2 * WEEK + 2), |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
         assert!(e.at_check && e.message.starts_with("Could not check for a newer cache") && e.message.contains("timed out"), "{e:?}");
         // A check noted in the future (the clock went back) is not trusted.
         assert_eq!(check(&dir, &index(2778), t, |_: &Validators| changed(2780)), Ok(Refreshed::Available(2780)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// After a day the list is asked for with the last list's validators; a 304 counts
+    /// After a week the list is asked for with the last list's validators; a 304 counts
     /// as a check that found nothing newer than the last one (and is noted as a check).
     #[test]
     fn a_not_modified_list_is_a_check_with_the_last_finding() {
@@ -316,23 +322,23 @@ mod tests {
             assert_eq!(since, &etag("\"v1\""), "asked with the last list's validators");
             Ok(CachesJson::NotModified)
         };
-        assert_eq!(check(&dir, &index(2777), t + hours(25), same), Ok(Refreshed::Available(2778)));
-        assert_eq!(check(&dir, &index(2778), t + hours(25), |_: &Validators| Ok(CachesJson::NotModified)), Ok(Refreshed::UpToDate));
-        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the day") };
-        assert_eq!(check(&dir, &index(2777), t + hours(26), never), Ok(Refreshed::Available(2778)), "the 304 was noted");
+        assert_eq!(check(&dir, &index(2777), t + hours(WEEK + 1), same), Ok(Refreshed::Available(2778)));
+        assert_eq!(check(&dir, &index(2778), t + hours(WEEK + 1), |_: &Validators| Ok(CachesJson::NotModified)), Ok(Refreshed::UpToDate));
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the week") };
+        assert_eq!(check(&dir, &index(2777), t + hours(WEEK + 2), never), Ok(Refreshed::Available(2778)), "the 304 was noted");
         // A newer list replaces the validators; one without any leaves none to ask with.
         let newer = |_: &Validators| Ok(CachesJson::Changed { json: caches(2779), validators: etag("\"v2\"") });
-        assert_eq!(check(&dir, &index(2778), t + hours(50), newer), Ok(Refreshed::Available(2779)));
+        assert_eq!(check(&dir, &index(2778), t + hours(2 * WEEK + 2), newer), Ok(Refreshed::Available(2779)));
         let asked = |since: &Validators| {
             assert_eq!(since, &etag("\"v2\""));
             changed(2780)
         };
-        assert_eq!(check(&dir, &index(2778), t + hours(75), asked), Ok(Refreshed::Available(2780)));
+        assert_eq!(check(&dir, &index(2778), t + hours(3 * WEEK + 3), asked), Ok(Refreshed::Available(2780)));
         let bare = |since: &Validators| {
             assert!(since.is_empty(), "{since:?}");
             changed(2780)
         };
-        assert_eq!(check(&dir, &index(2780), t + hours(100), bare), Ok(Refreshed::UpToDate));
+        assert_eq!(check(&dir, &index(2780), t + hours(4 * WEEK + 4), bare), Ok(Refreshed::UpToDate));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
