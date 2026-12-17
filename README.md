@@ -191,9 +191,10 @@ A card's menu (the three dots):
   account's, and none of a file whose fresh backup is named older than the ones kept (a
   clock set back). A backup that can't be deleted is a failed line in Results, but the run
   itself still succeeded.
-- **Item list, fonts and menus**: **Refresh item list** (OSRS Wiki), **Refresh fonts** (the
-  RuneScape fonts) and **Refresh menus** (the game menus, from the newest OpenRS2 cache;
-  **Update menus** appears when a newer cache is out). The menus load at start-up and are
+- **Item list, fonts and menus**: a row each, with its status and its own button:
+  **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
+  game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
+  is out, offered on a line under the row). The menus load at start-up and are
   checked against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
 - **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
   RuneScape fonts are built Noto Sans is used either way), **Interface size** (the steps

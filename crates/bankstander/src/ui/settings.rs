@@ -66,7 +66,8 @@ pub struct MenusInfo {
     pub status: String,
     /// The start-up check couldn't reach the server.
     pub unchecked: bool,
-    /// A newer cache is out (its id): offered beside an "Update menus" button.
+    /// A newer cache is out (its id): offered under the Menus row, whose button then
+    /// reads "Update" ("Update menus").
     pub available: Option<u32>,
 }
 
@@ -333,58 +334,102 @@ fn open_folder_dialog(ctl: &mut Controller, ws: &Option<Workspace>) {
     ctl.open_folder(ws, &dir);
 }
 
-/// "Item list, fonts and menus": what is in use, and a refresh of each.
+/// "Item list, fonts and menus": a row per resource (see [`resource_row`]), an error or
+/// an offer on a line under its row, and where fonts and menus come from.
 fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out: &mut Outcome) {
     let idle = ctl.idle();
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-items", "Item list, fonts and menus", true, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if items.busy {
-                    ui.spinner();
-                    ui.label(RichText::new("Downloading the item list…").color(theme::TEXT));
-                } else {
-                    ui.label(RichText::new(crate::app::count_label(items.count, "item")).color(theme::TEXT));
-                }
-            });
+            let name_w = ["Item list", "Fonts", "Menus"].iter().map(|n| name_text(ui, n).size().x).fold(0.0, f32::max) + theme::SPACE_M;
+            let count = crate::app::count_label(items.count, "item");
+            let busy = items.busy.then_some("Downloading the item list…");
+            if resource_row(ui, name_w, "Item list", busy, &count, ("Refresh", "Refresh item list", !items.busy)) {
+                out.refresh_items = true;
+            }
             if let Some(e) = items.error {
-                ui.label(RichText::new(format!("Item list: {e}")).color(theme::DANGER));
+                under_row(ui, name_w, RichText::new(e).color(theme::DANGER));
             }
             let fonts = fonts_status(items.fonts, items.display.font, items.fonts_rebuilding);
-            ui.label(RichText::new(fonts).color(theme::TEXT));
-            ui.horizontal_wrapped(|ui| match items.menus.busy {
-                Some(label) => {
-                    ui.spinner();
-                    ui.label(RichText::new(label).color(theme::TEXT));
-                }
-                None => {
-                    ui.label(RichText::new(&items.menus.status).color(theme::TEXT));
-                }
-            });
-            if items.menus.unchecked && items.menus.busy.is_none() {
-                widgets::muted(ui, "Couldn't check for newer menus");
+            let busy = items.fonts_rebuilding.then_some(fonts.as_str());
+            if resource_row(ui, name_w, "Fonts", busy, &fonts, ("Refresh", "Refresh fonts", idle && !items.fonts_rebuilding)) {
+                ctl.refresh_fonts();
             }
-            if let Some(id) = items.menus.available.filter(|_| items.menus.busy.is_none()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(crate::menus::offer(id)).color(theme::TEXT));
-                    if button_if(ui, true, "Update menus") {
-                        out.refresh_menus = true;
-                    }
-                });
+            let menus = &items.menus;
+            let offer = menus.available.filter(|_| menus.busy.is_none());
+            let button = if offer.is_some() { ("Update", "Update menus", true) } else { ("Refresh", "Refresh menus", menus.busy.is_none()) };
+            if resource_row(ui, name_w, "Menus", menus.busy, &menus.status, button) {
+                out.refresh_menus = true;
             }
-            ui.horizontal_wrapped(|ui| {
-                if button_if(ui, !items.busy, "Refresh item list") {
-                    out.refresh_items = true;
-                }
-                if button_if(ui, idle && !items.fonts_rebuilding, "Refresh fonts") {
-                    ctl.refresh_fonts();
-                }
-                if button_if(ui, items.menus.busy.is_none(), "Refresh menus") {
-                    out.refresh_menus = true;
-                }
-            });
+            if menus.unchecked && menus.busy.is_none() {
+                under_row(ui, name_w, RichText::new("Couldn't check for newer menus").small().color(theme::MUTED));
+            }
+            if let Some(id) = offer {
+                under_row(ui, name_w, RichText::new(crate::menus::offer(id)).color(theme::GOLD_INK));
+            }
+            ui.add_space(theme::SPACE_XS);
             widgets::muted(ui, "Fonts and menus are built from the game cache on archive.openrs2.org.");
         });
     });
+}
+
+/// The least room a status keeps beside its button in "Item list, fonts and menus": with
+/// less (a narrow phone) the button goes under the status.
+const STATUS_MIN_W: f32 = 160.0;
+
+/// A resource's name in "Item list, fonts and menus", laid out.
+fn name_text(ui: &egui::Ui, name: &str) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(name.to_owned(), egui::TextStyle::Body.resolve(ui.style()), theme::LABEL)
+}
+
+/// One row of "Item list, fonts and menus": `name` in the first `name_w` points, then
+/// `status` (while `busy`, a spinner and what runs instead), and the button `(text,
+/// accessible name, enabled)` ending at the right, so every row's button ends at one x;
+/// the name and the status's first line are level with the button's middle. Where the
+/// status would keep less than [`STATUS_MIN_W`] beside the button (a narrow phone), the
+/// button goes under the status, starting where it starts (never after its text). True
+/// when the button is pressed.
+fn resource_row(ui: &mut egui::Ui, name_w: f32, name: &str, busy: Option<&str>, status: &str, (text, label, enabled): (&str, &str, bool)) -> bool {
+    use egui::{pos2, vec2, Align, Layout, Rect, UiBuilder};
+    let room = ui.available_rect_before_wrap();
+    let gap = theme::SPACE_M;
+    let (bw, bh) = (widgets::button_width(ui, text), widgets::button_height(ui));
+    let beside = room.width() - name_w - gap - bw >= STATUS_MIN_W;
+    let pad = if beside { ((bh - ui.text_style_height(&egui::TextStyle::Body)) / 2.0).max(0.0) } else { 0.0 };
+    let status_right = if beside { room.right() - gap - bw } else { room.right() };
+    let column = |ui: &mut egui::Ui, part: &str, rect: Rect| {
+        ui.new_child(UiBuilder::new().id_salt((name, part)).max_rect(rect).layout(Layout::top_down(Align::Min)))
+    };
+    let top = room.top() + pad;
+    let mut n = column(ui, "name", Rect::from_min_max(pos2(room.left(), top), pos2(room.left() + name_w, room.bottom())));
+    n.add(egui::Label::new(name_text(ui, name)).selectable(false));
+    let mut s = column(ui, "status", Rect::from_min_max(pos2(room.left() + name_w, top), pos2(status_right, room.bottom())));
+    match busy {
+        Some(what) => {
+            s.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(what).color(theme::TEXT));
+            });
+        }
+        None => {
+            s.add(egui::Label::new(RichText::new(status).color(theme::TEXT)).wrap());
+        }
+    }
+    let at = if beside { pos2(room.right() - bw, room.top()) } else { pos2(room.left() + name_w, s.min_rect().bottom() + theme::SPACE_XS) };
+    let mut b = column(ui, "button", Rect::from_min_size(at, vec2(bw, bh)));
+    let pressed = b.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button_named(ui, text, label)).clicked();
+    let bottom = n.min_rect().bottom().max(s.min_rect().bottom()).max(b.min_rect().bottom());
+    ui.advance_cursor_after_rect(Rect::from_min_max(room.min, pos2(room.right(), bottom)));
+    pressed
+}
+
+/// A line under a row of "Item list, fonts and menus" (its error, the menus' offer),
+/// starting where the row's status starts.
+fn under_row(ui: &mut egui::Ui, name_w: f32, text: RichText) {
+    let room = ui.available_rect_before_wrap();
+    let rect = egui::Rect::from_min_max(egui::pos2(room.left() + name_w, room.top()), room.max);
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));
+    c.add(egui::Label::new(text).wrap());
+    ui.advance_cursor_after_rect(c.min_rect());
 }
 
 /// "{which}: hold before dragging (ms)" ("(ms, touch screens)" on the desktop): a number field (digits only, the phone's number

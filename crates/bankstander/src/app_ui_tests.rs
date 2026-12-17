@@ -1068,6 +1068,89 @@ fn start_up_offers_newer_menus_and_builds_them_only_when_asked() {
     assert!(h.query_by_label("Update menus").is_none());
 }
 
+/// A node's rect in points, by its accessible label.
+fn rect_of(h: &AppHarness, label: &str) -> Rect {
+    points(h, h.get_by_label(label).rect())
+}
+
+/// Settings with saved menus (cache 2777) and a newer cache (2778) offered, `w` points
+/// wide (a phone's while the caller holds `phone_touch_for_test`'s guard).
+fn offer_settings(tag: &str, w: f32) -> AppHarness {
+    let mut h = harness(tag, vec2(w, 1600.0));
+    to_settings(&mut h);
+    let ctx = h.ctx.clone();
+    let a = h.state_mut().as_mut().unwrap();
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2777)));
+    a.menus.source = crate::menus::Source { caches_json: caches_2778, build: |_| Ok(sample_menus(2778)) };
+    a.refresh_menus(&ctx, false);
+    wait_menus(&mut h);
+    h
+}
+
+/// "Item list, fonts and menus" is one row per resource: its name in a column, what is in
+/// use beside it, its button at the right. The names and the statuses each start at one
+/// x, the buttons end at one x (read out with their row: "Refresh item list", "Refresh
+/// fonts"). A newer cache turns the Menus row's button into "Update" (read "Update
+/// menus"; there is no "Refresh menus" beside it), in the same place, never after the
+/// status's text, and the offer is a line under the row. While the menus build, a
+/// spinner and what runs take the status's place and the button ("Refresh menus") is
+/// disabled, still at the right.
+#[test]
+fn settings_resource_rows_line_up() {
+    for (w, phone) in [(1000.0, false), (412.0, true)] {
+        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let tag = format!("resource-rows-{w}");
+        let mut h = offer_settings(&tag, w);
+        let offer = crate::menus::offer(2778);
+        assert!(h.query_by_label(&offer).is_some(), "{tag}: offered");
+        assert!(h.query_by_label("Refresh menus").is_none(), "{tag}: one button for the menus");
+        let names = ["Item list", "Fonts", "Menus"].map(|l| rect_of(&h, l));
+        let buttons = ["Refresh item list", "Refresh fonts", "Update menus"].map(|l| rect_of(&h, l));
+        assert_eq!(h.get_by_label("Update menus").accesskit_node().label().as_deref(), Some("Update menus"));
+        let status = rect_of(&h, &crate::menus::status(Some(&sample_menus(2777))));
+        for (n, b) in names.iter().zip(&buttons) {
+            assert!((n.left() - names[0].left()).abs() < 0.5, "{tag}: names start at one x: {names:?}");
+            assert!((b.right() - buttons[0].right()).abs() < 0.5, "{tag}: buttons end at one x: {buttons:?}");
+            assert!(n.top() >= b.top() - 0.5 && n.top() < b.bottom(), "{tag}: name {n:?} beside its button {b:?}");
+        }
+        let update = buttons[2];
+        assert!(status.left() > names[2].right(), "{tag}: the status after the name column");
+        assert!(status.right() <= update.left() + 0.5, "{tag}: the status {status:?} ends before Update {update:?}");
+        assert!(rect_of(&h, &offer).top() >= update.bottom() - 0.5, "{tag}: the offer under the row");
+        assert!((rect_of(&h, &offer).left() - status.left()).abs() < 0.5, "{tag}: under the status");
+
+        let a = h.state_mut().as_mut().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.menus.rx = Some(rx);
+        a.menus.forced = true;
+        h.run_steps(2);
+        assert!(h.query_by_label("Building the game menus…").is_some(), "{tag}: the busy line");
+        assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled(), "{tag}: disabled while busy");
+        assert!((rect_of(&h, "Refresh menus").right() - buttons[0].right()).abs() < 0.5, "{tag}: busy, still at the right");
+        drop(tx);
+        h.state_mut().as_mut().unwrap().menus.rx = None;
+        h.run_steps(1);
+    }
+}
+
+/// On a phone too narrow for a button beside the status, each button goes under its
+/// status, starting where the status starts (never after its text); the rows still read
+/// name, status, button.
+#[test]
+fn settings_resource_rows_stack_on_a_narrow_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = offer_settings("resource-rows-narrow", 320.0);
+    let status = rect_of(&h, &crate::menus::status(Some(&sample_menus(2777))));
+    let update = rect_of(&h, "Update menus");
+    assert!(update.top() >= status.bottom() - 0.5, "Update {update:?} under the status {status:?}");
+    assert!((update.left() - status.left()).abs() < 0.5, "Update {update:?} starts where the status {status:?} does");
+    let offer = rect_of(&h, &crate::menus::offer(2778));
+    assert!(offer.top() >= update.bottom() - 0.5, "the offer under the row");
+    let fonts = rect_of(&h, "Refresh fonts");
+    let menus = rect_of(&h, "Menus");
+    assert!(fonts.bottom() <= menus.top() + 0.5, "the Fonts row's button before the Menus row");
+}
+
 /// The saved menus are read off the UI thread: the app draws without them, and they
 /// are in use (and checked) once read.
 #[test]

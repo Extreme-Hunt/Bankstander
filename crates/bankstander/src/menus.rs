@@ -145,7 +145,8 @@ pub fn status(index: Option<&MenuIndex>) -> String {
     }
 }
 
-/// The line offering a newer cache's menus, beside an "Update menus" button.
+/// The line offering a newer cache's menus, under the Menus row whose button then reads
+/// "Update" ("Update menus").
 pub fn offer(cache_id: u32) -> String {
     format!("Newer game menus are out (cache {cache_id}). Updating downloads a few MB.")
 }

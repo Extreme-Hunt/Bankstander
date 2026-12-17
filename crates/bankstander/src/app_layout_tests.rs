@@ -1710,3 +1710,59 @@ fn review2_task7_screenshots() {
         shot(&mut h, "swaps-option-menu");
     }
 }
+
+/// Review PNGs of Settings' "Item list, fonts and menus" (`.superpowers/shots/settings-rows/`,
+/// git-ignored): the phone (412x915 at x2.625) and a 1920x1080 desktop, each as it is, busy
+/// (the item list and the menus), with newer menus offered, and with errors (the item
+/// list's, the menus' check), in each font ("-rs" needs `BANKSTANDER_FONTS`).
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn settings_rows_screenshots() {
+    let dir = crate::test_support::review_png_dir("settings-rows");
+    let fonts: &[(theme::FontChoice, &str)] = if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+        &[(theme::FontChoice::RuneScape, "-rs"), (theme::FontChoice::NotoSans, "-noto")]
+    } else {
+        &[(theme::FontChoice::NotoSans, "-noto")]
+    };
+    for &(choice, font) in fonts {
+        for (size, ppp, name) in [((412.0, 915.0), 2.625, "412x915"), ((1920.0, 1080.0), 1.0, "1920x1080")] {
+            let _phone = (ppp > 1.0).then(crate::ui::widgets::phone_touch_for_test);
+            for state in ["normal", "busy", "update", "error"] {
+                let tag = format!("settings-rows-{name}-{state}{font}");
+                let mut h = shot_at(&tag, size, ppp);
+                let ctx = h.ctx.clone();
+                let a = h.state_mut().as_mut().unwrap();
+                a.display.settings.font = choice;
+                let rs = a.display.fonts.clone();
+                a.install_fonts(&ctx, rs);
+                a.menus.index = Some(std::sync::Arc::new(super::sample_menus(2777)));
+                let mut held = None;
+                match state {
+                    "busy" => {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        let (mtx, mrx) = std::sync::mpsc::channel();
+                        a.items.rx = Some(rx);
+                        a.menus.rx = Some(mrx);
+                        a.menus.forced = true;
+                        held = Some((tx, mtx));
+                    }
+                    "update" => a.menus.available = Some(2778),
+                    "error" => {
+                        a.items.error = Some("download failed: prices.runescape.wiki: timed out".into());
+                        a.menus.unchecked = true;
+                    }
+                    _ => {}
+                }
+                super::to_settings(&mut h);
+                h.get_by_label("Fonts and menus are built from the game cache on archive.openrs2.org.").scroll_to_me();
+                h.remove_cursor();
+                h.run_steps(4);
+                let img = h.render().expect("wgpu render");
+                let path = dir.join(format!("settings-{name}-{state}{font}.png"));
+                img.save(&path).unwrap();
+                eprintln!("wrote {}", path.display());
+                drop(held);
+            }
+        }
+    }
+}
