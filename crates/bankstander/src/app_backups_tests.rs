@@ -243,3 +243,53 @@ fn restore_dialog_fits_360() {
         assert!(r.height() >= crate::ui::theme::TOUCH - 0.5, "{l} touch height: {r:?}");
     }
 }
+
+/// Review PNGs of the Backups list (with Back up now at its top) and a restore's ticks
+/// (`.superpowers/shots/snapshots/`, git-ignored): the phone (412x915 at x2.625) and a
+/// 1920x1080 desktop.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn snapshots_screenshots() {
+    let dir = crate::test_support::review_png_dir("snapshots");
+    for (name, size, ppp) in [("412x915", (412.0, 915.0), 2.625), ("1920x1080", (1920.0, 1080.0), 1.0)] {
+        let _phone = (size.0 < 600.0).then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = super::layout_tests::shot_at(&format!("snapshots-{name}"), size, ppp);
+        let (fs, l) = accounts_fs();
+        {
+            let a = h.state_mut().as_mut().unwrap();
+            a.ws = None;
+            a.session_changed();
+            a.ctl.use_fs_for_test(fs.clone(), l.clone());
+            a.ctl.refresh_accounts();
+        }
+        wait_idle(&mut h);
+        // An older set of one file, then two snapshots.
+        let dir_b = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+        fs.put(&format!("{dir_b}/entryswaps_20261201_120000Z.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
+        for _ in 0..2 {
+            h.state_mut().as_mut().unwrap().ctl.back_up_now(main_id(), false);
+            wait_idle(&mut h);
+            app(&h).ctl.next_second_for_test();
+            fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nChanged,Withdraw-1\n");
+        }
+        dismiss_toasts(&mut h);
+        h.run_steps(60);
+        open_backups(&mut h);
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(3);
+            let path = dir.join(format!("{what}-{name}.png"));
+            h.render().expect("wgpu render").save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        };
+        shot(&mut h, "backups-list");
+        let first = restore_rows(&h).remove(0);
+        press_label(&mut h, &first);
+        h.run_steps(3);
+        shot(&mut h, "restore-ticks");
+        let tick = h.query_all_by_role(Role::CheckBox).next().and_then(|n| n.accesskit_node().label()).unwrap();
+        press_label(&mut h, &tick);
+        h.run_steps(2);
+        shot(&mut h, "restore-one-unticked");
+    }
+}
