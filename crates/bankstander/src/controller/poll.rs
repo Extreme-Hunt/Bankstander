@@ -414,8 +414,13 @@ impl Controller {
                 // Only the restored files were read again; the others keep their edits.
                 let kept = !w.session.dirty().is_empty();
                 match self.replace_kinds(ws, *w, out) {
-                    // The rest are still unsaved: their draft is written again.
-                    None if kept => self.drafts.refresh(),
+                    // The rest are still unsaved: their draft is written again now,
+                    // without the discarded edits.
+                    None if kept => {
+                        if let Some(w) = ws.as_ref() {
+                            self.drafts.write_now(w, self.draft_title(w));
+                        }
+                    }
                     // Unsaved edits it replaced were discarded (the confirm asked).
                     None => self.drafts.discarded(&source, revision),
                     Some(note) => fail_in(&mut run, note),

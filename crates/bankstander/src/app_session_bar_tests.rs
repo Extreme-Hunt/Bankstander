@@ -589,6 +589,8 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     assert_eq!(app(&h).ws.as_ref().unwrap().session.original(FileKind::EntrySwaps), Some(original.as_slice()), "the restored file read again");
     // Edits in both; only the swaps ticked: asked, and Discard keeps the bank edit.
     edit(&mut h);
+    // Both edits drafted (as the periodic write or a pause does).
+    assert!(app(&h).drafts.flush(), "drafted");
     open_oldest(&mut h);
     untick_prefs(&mut h);
     h.run_steps(2);
@@ -597,6 +599,10 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     wait_idle(&mut h);
     assert!(hides_unsaved_test(&h), "the bank edit stays");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "only the swaps' edit is gone");
+    // The draft follows at once: the discarded swaps edit is not offered after a crash.
+    let file = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&app(&h).ws.as_ref().unwrap().session.source));
+    let d = crate::drafts::Draft::parse(&std::fs::read(&file).expect("a draft")).unwrap();
+    assert_eq!(d.files.iter().map(|f| f.kind).collect::<Vec<_>>(), vec![FileKind::Preferences2], "only the kept edits drafted");
 }
 
 #[test]

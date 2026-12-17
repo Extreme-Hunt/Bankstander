@@ -722,6 +722,18 @@ impl Keeper {
         }
     }
 
+    /// Some of `w`'s edits were dropped without a save (a restore's Discard of the ticked
+    /// files) and others remain: its draft is written now, so the dropped edits are never
+    /// offered back after a crash.
+    pub(crate) fn write_now(&self, w: &Workspace, shown: String) {
+        {
+            let mut st = self.state();
+            st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown });
+            st.stale = true;
+        }
+        self.flush();
+    }
+
     /// The open session's base files changed without an edit (a save's read-back while
     /// it was edited further): its draft is written again with the new hashes.
     pub(crate) fn refresh(&self) {
