@@ -1273,9 +1273,9 @@ fn backups_dialog_lists_and_confirms() {
     // Newest first, one row per time, each with its files and sizes.
     let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}")).rect());
     assert!(row(&h, &crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")).top() < row(&h, &crate::test_support::backup_time("entryswaps_20261206_100000Z.dat")).top());
-    assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS_ALT.len())));
-    assert!(shown(&h, &format!("preferences2.dat ({} B)", prefs_named("Test Main").len())));
-    assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS.len())));
+    assert!(shown(&h, &format!("entryswaps.dat ({})", crate::controller::size_text(SWAPS_ALT.len() as u64))));
+    assert!(shown(&h, &format!("preferences2.dat ({})", crate::controller::size_text(prefs_named("Test Main").len() as u64))));
+    assert!(shown(&h, &format!("entryswaps.dat ({})", crate::controller::size_text(SWAPS.len() as u64))));
     assert!(h.query_all_by_label_contains("notes").next().is_none() && h.query_all_by_label_contains("_u0_").next().is_none());
     // A group opens the confirm; Cancel restores nothing.
     let copy_before: Vec<Option<Vec<u8>>> = FileKind::ALL.iter().map(|k| fs.get(&norm(&l.current_path(&main, *k)))).collect();
@@ -1283,7 +1283,7 @@ fn backups_dialog_lists_and_confirms() {
     h.run_steps(3);
     assert!(shown(&h, &format!("Restore Test Main · Personal's files from {} to the game?", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat"))));
     assert!(shown(&h, "The game's current files are backed up first."));
-    assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS_ALT.len())), "the files in the set");
+    assert!(shown(&h, &format!("entryswaps.dat ({})", crate::controller::size_text(SWAPS_ALT.len() as u64))), "the files in the set");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some());
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);

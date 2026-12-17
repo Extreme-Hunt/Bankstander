@@ -104,7 +104,8 @@ impl AccountsScreen {
                 }
                 if read_only {
                     widgets::muted(ui, NO_GAME_FOLDER);
-                } else {
+                } else if !d.sets.is_empty() {
+                    // Only with a time to tap (R3-UI-9).
                     widgets::muted(ui, "Tap a time to put those files back into the game.");
                 }
             },

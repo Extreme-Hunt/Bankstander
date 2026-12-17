@@ -180,6 +180,22 @@ fn back_up_now_in_the_list_offers_force_close() {
     assert!(!force(&h), "the note and its button are done");
 }
 
+/// R3-UI-9: a list with no backups says so, without the hint to tap a time.
+#[test]
+fn an_empty_backups_list_has_no_tap_hint() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bk-empty", fs.clone(), l.clone());
+    h.state_mut().as_mut().unwrap().ctl.ask_backups(main_id());
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some());
+    assert!(h.query_by_label("No backups found.").is_some());
+    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_none());
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_some(), "with a set");
+}
+
 /// While the list's Back up now runs, the button is off and "Backing up…" shows beside it
 /// (held by a gate on the job).
 #[test]
@@ -231,7 +247,7 @@ fn restore_puts_back_only_the_ticked_files() {
     press_label(&mut h, &rows[0]);
     h.run_steps(3);
     let set = &sets(&fs, &l)[0];
-    let ticks: Vec<String> = set.files.iter().map(|(k, _, n)| format!("{} ({n} B)", k.file_name())).collect();
+    let ticks: Vec<String> = set.files.iter().map(|(k, _, n)| format!("{} ({})", k.file_name(), crate::controller::size_text(*n))).collect();
     for t in &ticks {
         let n = h.get_by_role_and_label(Role::CheckBox, t);
         assert_eq!(n.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "{t}: ticked at first");
@@ -299,7 +315,7 @@ fn restore_needs_a_tick_and_shows_only_the_sets_files() {
     let first = restore_rows(&h).remove(0);
     press_label(&mut h, &first);
     h.run_steps(3);
-    let tick = format!("entryswaps.dat ({} B)", swaps.len());
+    let tick = format!("entryswaps.dat ({})", crate::controller::size_text(swaps.len() as u64));
     assert!(h.query_by_role_and_label(Role::CheckBox, &tick).is_some());
     assert_eq!(h.query_all_by_role(Role::CheckBox).count(), 1, "only the file the set has");
     let restore = || "Restore";

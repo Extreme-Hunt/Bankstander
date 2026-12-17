@@ -319,9 +319,24 @@ pub(crate) fn set_time_calls_reset() {
     SET_TIME_CALLS.with(|c| c.set(0));
 }
 
-/// A backup's file as listed: "entryswaps.dat (1234 B)".
+/// A backup's file as listed: "entryswaps.dat (16.4 KB)" (see [`size_text`]).
 pub(super) fn set_file(kind: FileKind, size: u64) -> String {
-    format!("{} ({size} B)", kind.file_name())
+    format!("{} ({})", kind.file_name(), size_text(size))
+}
+
+/// A file's size as listed (R3-UI-9): "512 B" below 1 KB, else "16.4 KB" or "1.2 MB" (one
+/// decimal; 1 KB = 1024 bytes).
+pub(crate) fn size_text(size: u64) -> String {
+    if size < 1024 {
+        return format!("{size} B");
+    }
+    // KB as shown (to one decimal): one that would show as 1024.0 is 1.0 MB.
+    let kb = (size as f64 / 1024.0 * 10.0).round() / 10.0;
+    if kb < 1024.0 {
+        format!("{kb:.1} KB")
+    } else {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    }
 }
 
 impl Controller {
@@ -659,6 +674,19 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// R3-UI-9: a backup's size reads at a glance: bytes below 1 KB, else KB or MB with
+    /// one decimal (1 KB = 1024 bytes), never a long run of digits.
+    #[test]
+    fn sizes_read_at_a_glance() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1024), "1.0 KB");
+        assert_eq!(size_text(16_767), "16.4 KB");
+        assert_eq!(size_text(1_048_575), "1.0 MB", "never 1024.0 KB");
+        assert_eq!(size_text(1_048_576), "1.0 MB");
+        assert_eq!(set_file(FileKind::EntrySwaps, 16_767), "entryswaps.dat (16.4 KB)");
+    }
 
     /// No names, no line; names none of which is a backup's, only the count; else the
     /// count and the oldest and newest times.
