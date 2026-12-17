@@ -567,7 +567,7 @@ fn a_failed_prune_does_not_fail_save_and_copy() {
     let (mut h, fs, l) = dirty_main_game("acct-unsaved-prune-fails");
     let main = AccountId::fixture(Place::U0);
     let dir = norm(&l.backup_dir_for(&main));
-    let old: Vec<String> = (1..=6).map(|d| format!("{dir}/preferences2_202001{d:02}_100000.dat")).collect();
+    let old: Vec<String> = (1..=6).map(|d| format!("{dir}/preferences2_202001{d:02}_100000Z.dat")).collect();
     for (i, p) in old.iter().enumerate() {
         fs.put(p, format!("old {i}").as_bytes());
     }
@@ -589,7 +589,7 @@ fn a_failed_prune_does_not_fail_save_and_copy() {
     assert_eq!(results(&mut h)[..2], ["Copy Test Main · Personal to 3 accounts", "Save to Test Main · Personal"]);
     let saved = app(&h).ctl.run_lines_for_test(1);
     assert!(
-        saved.iter().any(|x| x.starts_with("Could not delete the old backup ") && x.contains("preferences2_20200101_100000.dat")),
+        saved.iter().any(|x| x.starts_with("Could not delete the old backup ") && x.contains("preferences2_20200101_100000Z.dat")),
         "{saved:#?}"
     );
     assert!(fs.get(&old[0]).is_some(), "the locked one stays");
@@ -1081,7 +1081,7 @@ fn copy_only_account_has_delete() {
     let copy = norm(&l.current_copies(&x));
     fs.put(&format!("{copy}/preferences2.dat"), &prefs_named("Test Alt"));
     fs.put(&format!("{copy}/entryswaps.dat"), SWAPS);
-    let backup = format!("{}/entryswaps_20261207_120000.dat", norm(&l.backup_dir_for(&x)));
+    let backup = format!("{}/entryswaps_20261207_120000Z.dat", norm(&l.backup_dir_for(&x)));
     fs.put(&backup, b"bk");
     let mut h = phone_on("acct-delete-copy-only", fs.clone(), l.clone());
     // Listed, but its card can't be opened: no game folder here.
@@ -1195,11 +1195,11 @@ fn main_with_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     let main = AccountId::fixture(Place::U0);
     make_copies(&mut h, &fs, &l);
     assert!(backup_files(&fs, &l, &main).is_empty(), "the first copies had nothing to back up");
-    fs.put(&backup_file(&l, &main, "entryswaps_20261207_185204.dat"), SWAPS_ALT);
-    fs.put(&backup_file(&l, &main, "preferences2_20261207_185204.dat"), &prefs_named("Test Main"));
-    fs.put(&backup_file(&l, &main, "entryswaps_20261206_100000.dat"), SWAPS);
+    fs.put(&backup_file(&l, &main, "entryswaps_20261207_185204Z.dat"), SWAPS_ALT);
+    fs.put(&backup_file(&l, &main, "preferences2_20261207_185204Z.dat"), &prefs_named("Test Main"));
+    fs.put(&backup_file(&l, &main, "entryswaps_20261206_100000Z.dat"), SWAPS);
     fs.put(&backup_file(&l, &main, "notes.txt"), b"x");
-    fs.put(&backup_file(&l, &main, "entryswaps_u0_20261202_224505.dat"), b"x");
+    fs.put(&backup_file(&l, &main, "entryswaps_u0_20261202_224505Z.dat"), b"x");
     press_label(&mut h, "Refresh");
     wait_idle(&mut h);
     open_game(&mut h, "Test Main · Personal");
@@ -1237,8 +1237,8 @@ fn backups_dialog_words_a_long_list_once() {
     assert!(shown(&h, "Cancel"));
 }
 
-/// A backup named in UTC (`…Z.dat`, since 2026-12-10) is listed in the device's local
-/// time, in order with the old local-time names.
+/// A backup's name is in UTC (`…Z.dat`); it is listed in the device's local time, newest
+/// first.
 #[test]
 fn backups_named_in_utc_show_local_time() {
     let (mut h, fs, l) = main_with_backups("acct-backups-utc");
@@ -1250,7 +1250,7 @@ fn backups_named_in_utc_show_local_time() {
     let utc = chrono::NaiveDate::from_ymd_opt(2026, 12, 8).unwrap().and_hms_opt(12, 0, 0).unwrap().and_utc();
     let local = utc.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M:%S").to_string();
     let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}")).rect());
-    assert!(row(&h, &local).top() < row(&h, "2026-12-07 18:52:04").top(), "newest first");
+    assert!(row(&h, &local).top() < row(&h, &crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")).top(), "newest first");
 }
 
 /// Picks "Backups" in `label`'s ⋯ menu and waits for the list.
@@ -1269,16 +1269,16 @@ fn backups_dialog_lists_and_confirms() {
     assert!(shown(&h, &format!("{}/", norm(&l.backup_dir_for(&main)))), "where they are");
     // Newest first, one row per time, each with its files and sizes.
     let row = |h: &AppHarness, t: &str| points(h, h.get_by_role_and_label(Role::Button, &format!("Restore from {t}")).rect());
-    assert!(row(&h, "2026-12-07 18:52:04").top() < row(&h, "2026-12-06 10:00:00").top());
+    assert!(row(&h, &crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")).top() < row(&h, &crate::test_support::backup_time("entryswaps_20261206_100000Z.dat")).top());
     assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS_ALT.len())));
     assert!(shown(&h, &format!("preferences2.dat ({} B)", prefs_named("Test Main").len())));
     assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS.len())));
     assert!(h.query_all_by_label_contains("notes").next().is_none() && h.query_all_by_label_contains("_u0_").next().is_none());
     // A group opens the confirm; Cancel restores nothing.
     let copy_before: Vec<Option<Vec<u8>>> = FileKind::ALL.iter().map(|k| fs.get(&norm(&l.current_path(&main, *k)))).collect();
-    press_label(&mut h, "Restore from 2026-12-07 18:52:04");
+    press_label(&mut h, &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")));
     h.run_steps(3);
-    assert!(shown(&h, "Restore Test Main · Personal's files from 2026-12-07 18:52:04 to the game?"));
+    assert!(shown(&h, &format!("Restore Test Main · Personal's files from {} to the game?", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat"))));
     assert!(shown(&h, "The game's current files are backed up first."));
     assert!(shown(&h, &format!("entryswaps.dat ({} B)", SWAPS_ALT.len())), "the files in the set");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some());
@@ -1289,7 +1289,7 @@ fn backups_dialog_lists_and_confirms() {
     assert!(!results(&mut h).iter().any(|r| r.starts_with("Restore")));
     // Again, and Restore: the game gets the files, after a backup of what it had.
     show_backups(&mut h, "Test Main · Personal");
-    press_label(&mut h, "Restore from 2026-12-07 18:52:04");
+    press_label(&mut h, &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")));
     h.run_steps(3);
     let game_swaps = game_file(&l, &main, FileKind::EntrySwaps);
     let game_before = fs.get(&game_swaps).unwrap();
@@ -1304,9 +1304,9 @@ fn backups_dialog_lists_and_confirms() {
     assert_eq!(results(&mut h)[0], "Restore Test Main · Personal");
     let lines = newest_run(&h);
     assert!(lines.iter().any(|l| l.starts_with(&format!("Backup: osrs_backups/{MAIN_KEY}/entryswaps_"))), "{lines:#?}");
-    let from_backup = format!("osrs_backups/{MAIN_KEY}/entryswaps_20261207_185204.dat -> Test Main · Personal: entryswaps.dat");
+    let from_backup = format!("osrs_backups/{MAIN_KEY}/entryswaps_20261207_185204Z.dat -> Test Main · Personal: entryswaps.dat");
     assert!(lines.contains(&from_backup), "the backup goes straight to the game: {lines:#?}");
-    assert!(shown(&h, "Restored Test Main · Personal from 2026-12-07 18:52:04"), "the toast");
+    assert!(shown(&h, &format!("Restored Test Main · Personal from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat"))), "the toast");
     // The clean open account was read again.
     let w = app(&h).ws.as_ref().expect("still open");
     assert_eq!(w.session.source, SaveTarget::Game(main.clone()));
@@ -1323,9 +1323,9 @@ fn restore_asks_about_an_open_account_with_unsaved_edits() {
     h.run_steps(2);
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
     show_backups(&mut h, "Test Main · Personal");
-    press_label(&mut h, "Restore from 2026-12-07 18:52:04");
+    press_label(&mut h, &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")));
     h.run_steps(3);
-    assert!(shown(&h, "Restore Test Main · Personal's files from 2026-12-07 18:52:04 to the game?"));
+    assert!(shown(&h, &format!("Restore Test Main · Personal's files from {} to the game?", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat"))));
     assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none());
@@ -1341,11 +1341,11 @@ fn backups_only_account_listed() {
     let (fs, l) = accounts_fs();
     let x = other_u0();
     // Its game folder and copy are gone; its backups are left.
-    fs.put(&backup_file(&l, &x, "preferences2_20261201_100000.dat"), &prefs_named("Old name"));
-    fs.put(&backup_file(&l, &x, "preferences2_20261205_100000.dat"), &prefs_named("Test Alt"));
-    fs.put(&backup_file(&l, &x, "entryswaps_20261205_100000.dat"), SWAPS);
+    fs.put(&backup_file(&l, &x, "preferences2_20261201_100000Z.dat"), &prefs_named("Old name"));
+    fs.put(&backup_file(&l, &x, "preferences2_20261205_100000Z.dat"), &prefs_named("Test Alt"));
+    fs.put(&backup_file(&l, &x, "entryswaps_20261205_100000Z.dat"), SWAPS);
     // A folder opened on the desktop backs up under its own name: no account.
-    fs.put(&format!("{}/osrs_backups/stuff/entryswaps_20261205_100000.dat", norm(&l.sync_dir)), SWAPS);
+    fs.put(&format!("{}/osrs_backups/stuff/entryswaps_20261205_100000Z.dat", norm(&l.sync_dir)), SWAPS);
     let mut h = phone_on("acct-backups-only", fs.clone(), l.clone());
     // Named from its newest preferences2 backup, by the same rules (the u10 account with
     // the same id has the same name).
@@ -1362,7 +1362,8 @@ fn backups_only_account_listed() {
     h.run_steps(2);
     assert!(shown(&h, "This account is not in the game on this device, so these can't be restored."));
     assert!(!shown(&h, "Tap a time to put those files back into the game."));
-    let row = h.get_by_role_and_label(Role::Button, "Restore from 2026-12-05 10:00:00");
+    let label = format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261205_100000Z.dat"));
+    let row = h.get_by_role_and_label(Role::Button, &label);
     assert!(row.accesskit_node().is_disabled(), "the time is not a button to press");
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
     press_last(&mut h, "Cancel");
@@ -1741,7 +1742,7 @@ fn removed_section_absent_when_none() {
 
 /// Puts a backup of the swaps in `a`'s backups folder; its path.
 fn with_backup(fs: &MemFs, l: &Layout, a: &AccountId) -> String {
-    let p = backup_file(l, a, "entryswaps_20261207_120000.dat");
+    let p = backup_file(l, a, "entryswaps_20261207_120000Z.dat");
     fs.put(&p, SWAPS);
     p
 }
@@ -1765,9 +1766,9 @@ fn delete_dialog_lists_all_three() {
         path(&h, norm(&l.backup_dir_for(&main))),
     );
     assert!(game < copy && copy < backups, "game folder, copy, backups");
-    let t = osrs_sync::shown_time(osrs_sync::parse_backup_name("entryswaps_20261207_120000.dat").unwrap().1);
+    let t = osrs_sync::shown_time(osrs_sync::parse_backup_name("entryswaps_20261207_120000Z.dat").unwrap().1);
     assert!(shown(&h, &format!("  osrs_backups/{MAIN_KEY}/: 1 backup file, {t} … {t}")), "the backups, summed up");
-    assert!(!shown(&h, "  entryswaps_20261207_120000.dat"), "not listed by name");
+    assert!(!shown(&h, "  entryswaps_20261207_120000Z.dat"), "not listed by name");
     assert!(shown(&h, WARNING) && shown(&h, BACKUPS_GO));
     // No per-part choice: the dialog's only tick box is "I understand".
     assert_eq!(boxes(&h), before + 1);
@@ -1808,7 +1809,7 @@ fn delete_dialog_summarises_the_backups_folder() {
         assert!(shown(&h, &want), "{want}");
         assert_eq!(h.query_all_by_label_contains(" backup file").count(), 1, "one summary line");
     };
-    let day = |d: u32| format!("entryswaps_202611{d:02}_100000.dat");
+    let day = |d: u32| format!("entryswaps_202611{d:02}_100000Z.dat");
     let mut names: Vec<String> = (1..=30).map(day).collect();
     names.push("notes.txt".into());
     let key = x.key();
@@ -1820,7 +1821,7 @@ fn delete_dialog_summarises_the_backups_folder() {
 fn backups_only_account_can_be_deleted() {
     let (fs, l) = accounts_fs();
     let x = other_u0();
-    fs.put(&backup_file(&l, &x, "preferences2_20261205_100000.dat"), &prefs_named("Test Alt"));
+    fs.put(&backup_file(&l, &x, "preferences2_20261205_100000Z.dat"), &prefs_named("Test Alt"));
     let bk = with_backup(&fs, &l, &x);
     let mut h = phone_on("acct-delete-backups-only", fs.clone(), l.clone());
     assert!(shown(&h, "Backups only"));
@@ -2480,8 +2481,8 @@ fn card_shows_last_saved() {
     // backup holds its bytes is not backed up again).
     // Of last year, so the card says the year (this year's dates: `last_saved`'s tests).
     let year = chrono::Datelike::year(&chrono::Local::now()) - 1;
-    fs.put(&backup_file(&l, &main, &format!("entryswaps_{year}1205_100000.dat")), SWAPS_ALT);
-    fs.put(&backup_file(&l, &main, &format!("preferences2_{year}1207_120000.dat")), &prefs_named("Test Main"));
+    fs.put(&backup_file(&l, &main, &format!("entryswaps_{year}1205_100000Z.dat")), SWAPS_ALT);
+    fs.put(&backup_file(&l, &main, &format!("preferences2_{year}1207_120000Z.dat")), &prefs_named("Test Main"));
     let mut h = phone_on("acct-last-saved", fs.clone(), l.clone());
     let day = format!("Last saved 7 Dec {year} · backed up");
     let day = day.as_str();
@@ -2507,7 +2508,7 @@ fn card_shows_last_saved() {
 #[test]
 fn backups_entry_hidden_without_backups() {
     let (fs, l) = accounts_fs();
-    fs.put(&backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), SWAPS);
+    fs.put(&backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000Z.dat"), SWAPS);
     let mut h = phone_on("acct-backups-entry", fs, l);
     for (label, has) in [("Test Main · Personal", true), ("Test Alt · Work", false)] {
         show(&mut h, Screen::Accounts);

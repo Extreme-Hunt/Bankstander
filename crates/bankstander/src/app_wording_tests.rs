@@ -100,7 +100,7 @@ fn visible_text_has_no_old_words() {
     let mut out = Vec::new();
     let (fs, l) = accounts_fs();
     // A backup, so the card's ⋯ has Backups….
-    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), b"x");
+    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000Z.dat"), b"x");
     let mut h = phone_on("wording-phone", fs.clone(), l.clone());
     old_words(&h, "accounts before opening", &mut out);
     open_game(&mut h, "Test Main · Personal");

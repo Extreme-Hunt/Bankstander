@@ -1643,11 +1643,11 @@ pub(crate) mod tests {
     fn pull_names_a_backup_already_there() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
-        let old = format!("{}entryswaps_20261201_120000.dat", backups(&a()));
+        let old = format!("{}entryswaps_20261201_120000Z.dat", backups(&a()));
         fs.put(&old, &bytes("old", &a(), FileKind::EntrySwaps));
         let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000.dat");
+        let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000Z.dat");
         let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
         assert!(line.text.starts_with("Backup already there: "), "{}", line.text);
         assert!(!fs.paths().iter().any(|p| p.ends_with("entryswaps_20261203_100000Z.dat") && p.contains(&a().key())), "no new backup");
@@ -2410,7 +2410,7 @@ pub(crate) mod tests {
     pub(crate) fn old_backups(fs: &MemFs, acct: &AccountId, n: u32) -> Vec<String> {
         (1..=n)
             .map(|d| {
-                let p = format!("{}entryswaps_202611{d:02}_100000.dat", backups(acct));
+                let p = format!("{}entryswaps_202611{d:02}_100000Z.dat", backups(acct));
                 fs.put(&p, format!("1\nold {d}\n").as_bytes());
                 p
             })
@@ -2513,7 +2513,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         let later: Vec<String> = (1..=6)
             .map(|d| {
-                let p = format!("{}entryswaps_202701{d:02}_100000.dat", backups(&a()));
+                let p = format!("{}entryswaps_202701{d:02}_100000Z.dat", backups(&a()));
                 fs.put(&p, b"later");
                 p
             })
@@ -2544,7 +2544,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
         // entryswaps.dat's newest backup is the copy as it is.
-        fs.put(&format!("{}entryswaps_20261201_120000.dat", backups(&a())), &bytes("old", &a(), FileKind::EntrySwaps));
+        fs.put(&format!("{}entryswaps_20261201_120000Z.dat", backups(&a())), &bytes("old", &a(), FileKind::EntrySwaps));
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let sets = crate::backup::list_backups(&fs, &l, &a());
         let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();

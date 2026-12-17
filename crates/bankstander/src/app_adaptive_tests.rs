@@ -962,7 +962,7 @@ fn expanded_accounts_without_an_open_account() {
 #[test]
 fn expanded_accounts_details_follow_the_open_account() {
     let (fs, l) = super::accounts_tests::accounts_fs();
-    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), b"backup");
+    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000Z.dat"), b"backup");
     let mut h = harness("adaptive-accounts-follow", vec2(DESKTOP.0, DESKTOP.1));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.set_phone_for_test();

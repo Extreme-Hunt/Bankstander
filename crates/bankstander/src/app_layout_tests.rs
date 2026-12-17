@@ -77,12 +77,12 @@ pub(super) fn phone_setup(h: &mut AppHarness) {
     let names = four.iter().map(|(a, n)| (a.clone(), Some(n.to_string()))).collect();
     let l = Layout::android_default();
     // Result lines with long paths (one outside the sync folder, shown in full).
-    let long = "/data/user/10/com.jagex.oldscape.android/files/osrs_backups/u10/preferences2_u10_20261202_224505.dat";
+    let long = "/data/user/10/com.jagex.oldscape.android/files/osrs_backups/u10/preferences2_u10_20261202_224505Z.dat";
     let line = |subject| osrs_sync::ReportLine { ok: true, text: String::new(), subject: Some(subject) };
     let report = osrs_sync::Report {
         lines: vec![
             line(osrs_sync::Subject::Backup(PathBuf::from(long))),
-            line(osrs_sync::Subject::Backup(l.sync_dir.join("osrs_backups/u0-5555555555555555555/entryswapsalt_20261202_224505.dat"))),
+            line(osrs_sync::Subject::Backup(l.sync_dir.join("osrs_backups/u0-5555555555555555555/entryswapsalt_20261202_224505Z.dat"))),
         ],
         ..Default::default()
     };
@@ -384,9 +384,9 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     fs.fail_reads_under(&alt_u0().base(&l).unwrap().join("entryswaps.dat").to_string_lossy());
-    fs.put(&backup_file(&l, &main, "entryswaps_20261207_120000.dat"), b"x");
+    fs.put(&backup_file(&l, &main, "entryswaps_20261207_120000Z.dat"), b"x");
     let only_backups = AccountId::new(Place::U10, "14444444444444444444");
-    fs.put(&backup_file(&l, &only_backups, "preferences2_20261205_100000.dat"), &prefs_named("Wwwwwwwwwwww Backups Only"));
+    fs.put(&backup_file(&l, &only_backups, "preferences2_20261205_100000Z.dat"), &prefs_named("Wwwwwwwwwwww Backups Only"));
     let not_here = AccountId::new(Place::U10, "13333333333333333333");
     fs.put(&l.current_path(&not_here, FileKind::Preferences2).to_string_lossy(), &prefs_named("Wwwwwwwwwwww Not Here"));
     fs.put(&l.current_path(&not_here, FileKind::EntrySwaps).to_string_lossy(), b"1\n");
@@ -503,7 +503,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
         fs.put(&a.base(&l).unwrap().join(k.file_name()).to_string_lossy(), b"x");
         fs.put(&l.current_path(&a, k).to_string_lossy(), b"x");
     }
-    fs.put(&l.backup_dir_for(&a).join("entryswaps_20261207_120000.dat").to_string_lossy(), b"x");
+    fs.put(&l.backup_dir_for(&a).join("entryswaps_20261207_120000Z.dat").to_string_lossy(), b"x");
     h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
     let label = format!("{} 6543 · Work", super::accounts_tests::LONG);
     super::accounts_tests::more(h, &label, "Delete");
@@ -1517,7 +1517,7 @@ fn open_many_backups(h: &mut AppHarness) -> String {
     let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
     for d in 1..=28 {
         for k in ["entryswaps", "entryswapsalt", "preferences2"] {
-            fs.put(&format!("{dir}/{k}_202611{d:02}_235959.dat"), &vec![0; 123_456]);
+            fs.put(&format!("{dir}/{k}_202611{d:02}_235959Z.dat"), &vec![0; 123_456]);
         }
     }
     h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l);
@@ -1544,7 +1544,7 @@ fn backups_list_fits_and_scrolls() {
         out.extend(overflows(&h, &scene));
         out.extend(buttons_on_screen(&h, &scene, &["Cancel"]));
         let screen = h.ctx.content_rect();
-        let oldest = "Restore from 2026-11-01 23:59:59";
+        let oldest = &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261101_235959Z.dat"));
         // Rows out of view aren't laid out (the list shows only what is in view).
         let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(points(&h, n.rect())));
         assert!(hidden, "{scene}: the list is longer than the screen");
@@ -1589,7 +1589,7 @@ fn dialog_stays_above_nav_bar() {
             out.push(format!("{size:?}: the dialog {frame:?} is outside the safe area {safe:?}"));
         }
         assert!(frame.height() > full.height() / 2.0, "{size:?}: a tall list ({frame:?})");
-        for l in ["Cancel", "Restore from 2026-11-28 23:59:59"] {
+        for l in ["Cancel", &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261128_235959Z.dat"))] {
             let r = points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect());
             if r.bottom() > safe.bottom() {
                 out.push(format!("{size:?}: {l:?} at {r:?} is under the navigation bar"));
@@ -1603,7 +1603,7 @@ fn dialog_stays_above_nav_bar() {
 /// The title of the long-named account's restore confirm for the set of `day`
 /// (November) of `open_many_backups`.
 fn restore_title(day: u32) -> String {
-    format!("Restore {} · Work's files from 2026-11-{day:02} 23:59:59 to the game?", super::accounts_tests::LONG)
+    format!("Restore {} · Work's files from {} to the game?", super::accounts_tests::LONG, crate::test_support::backup_time(&format!("entryswaps_202611{day:02}_235959Z.dat")))
 }
 
 /// Back over the Restore confirm (opened from the Backups list, which it replaces)
@@ -1612,7 +1612,7 @@ fn restore_title(day: u32) -> String {
 fn back_cancels_the_restore_confirm() {
     let mut h = phone_harness("back-restore", SIZES[1]);
     open_many_backups(&mut h);
-    let newest = "Restore from 2026-11-28 23:59:59";
+    let newest = &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261128_235959Z.dat"));
     let r = bring_into_view(&mut h, newest);
     click(&h, r.center(), PointerButton::Primary);
     h.run_steps(4);

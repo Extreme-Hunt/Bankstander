@@ -1,15 +1,14 @@
 //! Backups of an account's files, in `osrs_backups/<key>/`.
 //!
-//! A backup's name says when it was made. Since 2026-12-10 that is UTC, marked with a
-//! `Z` (`entryswaps_20261025_013000Z.dat`), so the hour that comes twice when clocks go
-//! back can't make a later backup sort as older. Older names (no `Z`) hold the device's
-//! local time and still read: as local time, converted to UTC ([`local_to_utc`]).
+//! A backup's name says when it was made, in UTC, marked with a `Z`
+//! (`entryswaps_20261025_013000Z.dat`), so the hour that comes twice when clocks go back
+//! can't make a later backup sort as older. A name without the `Z` is not a backup.
 //! Everything that orders or compares backups uses that UTC instant; what the user sees
 //! is local time ([`shown_time`]).
 
 use crate::fs::{EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
-use chrono::{DateTime, Duration, Local, LocalResult, NaiveDateTime, Offset, TimeZone, Timelike, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Timelike, Utc};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -43,9 +42,8 @@ pub struct BackupTo<'a> {
 impl<'a> BackupTo<'a> {
     /// The first round, at least `from`, whose names at `now` are free in `dir` for
     /// every one of `files` (the files an operation may back up there), and that no
-    /// backup of any kind in `dir`, UTC or old local-time (it names the same instant
-    /// under another name), has for the same instant: two operations in one second never
-    /// share a round, so a set always comes from one operation.
+    /// backup of any kind in `dir` has for the same instant: two operations in one second
+    /// never share a round, so a set always comes from one operation.
     pub fn free(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: DateTime<Utc>, from: u32) -> io::Result<BackupTo<'a>> {
         let second = to_the_second(now);
         // One listing: a missing folder has nothing taken, one that can't be read is an error.
@@ -116,23 +114,6 @@ pub fn backup(fs: &dyn Fs, file: &Path, dest_dir: &Path, now: DateTime<Utc>) -> 
     Ok(backup_to(fs, file, to, now)?.map(|b| b.path))
 }
 
-/// The UTC instant that `local`, a time on a clock in zone `tz`, was. A time that came
-/// twice (the hour repeated when clocks go back) is the earlier instant; a time the
-/// clock skipped (when it goes forward) is moved on by the gap, as if read with the
-/// offset from before it (02:30 in a 02:00 to 03:00 gap is 03:30).
-pub fn local_to_utc<Tz: TimeZone>(local: NaiveDateTime, tz: &Tz) -> DateTime<Utc> {
-    match tz.from_local_datetime(&local) {
-        LocalResult::Single(t) => t.with_timezone(&Utc),
-        LocalResult::Ambiguous(x, y) => x.with_timezone(&Utc).min(y.with_timezone(&Utc)),
-        LocalResult::None => {
-            // The offset a day before is the one before the gap (a zone changes offset
-            // far less often than daily).
-            let before = tz.offset_from_utc_datetime(&(local - Duration::days(1))).fix();
-            (local - Duration::seconds(before.local_minus_utc().into())).and_utc()
-        }
-    }
-}
-
 /// How a backup's time is shown: in the device's local time, "2026-12-07 18:52:04".
 pub fn shown_time(at: DateTime<Utc>) -> String {
     #[cfg(test)]
@@ -150,35 +131,22 @@ where
     at.with_timezone(tz).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// A parsed backup name. `utc`: the name is in UTC (`Z`), not an old local-time one.
+/// A parsed backup name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Parsed {
     kind: FileKind,
     at: DateTime<Utc>,
     round: u32,
-    utc: bool,
 }
 
-/// `name` parsed, old names read in the device's zone.
+/// `name` parsed (see [`parse_backup_name`]).
 fn parse(name: &str) -> Option<Parsed> {
-    #[cfg(test)]
-    if test_zone::on() {
-        return parse_in(name, &test_zone::Cet2026);
-    }
-    parse_in(name, &Local)
-}
-
-/// `name` parsed, old names read in zone `tz`.
-fn parse_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<Parsed> {
     fn digits(s: &str, n: usize) -> bool {
         s.len() == n && s.bytes().all(|b| b.is_ascii_digit())
     }
-    /// The time: `HHMMSS` (local) or `HHMMSSZ` (UTC), and whether it is UTC.
-    fn time(s: &str) -> Option<(&str, bool)> {
-        match s.strip_suffix('Z') {
-            Some(t) => digits(t, 6).then_some((t, true)),
-            None => digits(s, 6).then_some((s, false)),
-        }
+    /// The time: `HHMMSSZ` (UTC), without its `Z`.
+    fn time(s: &str) -> Option<&str> {
+        s.strip_suffix('Z').filter(|t| digits(t, 6))
     }
     let rest = name.strip_suffix(".dat")?;
     let mut parts: Vec<&str> = rest.split('_').collect();
@@ -193,30 +161,22 @@ fn parse_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<Parsed> {
         _ => 1,
     };
     let [stem, d, t] = parts.as_slice() else { return None };
-    let (t, utc) = time(t)?;
+    let t = time(t)?;
     // chrono reads second 60 as a leap second; a name never has one.
     if !digits(d, 8) || t[4..] >= *"60" {
         return None;
     }
     let kind = FileKind::ALL.into_iter().find(|k| k.file_name().strip_suffix(".dat") == Some(*stem))?;
     let naive = NaiveDateTime::parse_from_str(&format!("{d}{t}"), "%Y%m%d%H%M%S").ok()?;
-    let at = if utc { naive.and_utc() } else { local_to_utc(naive, tz) };
-    Some(Parsed { kind, at, round, utc })
+    Some(Parsed { kind, at: naive.and_utc(), round })
 }
 
 /// What a backup's file name says: which file, when (a UTC instant), and its `_N`
 /// suffix (1 without one). `None` unless the name is exactly
-/// `<known stem>_<YYYYmmdd>_<HHMMSS>[Z][_N].dat`, the names [`backup_to`] gives the three
-/// game files: with `Z` the time is UTC (names made since 2026-12-10), without it the
-/// device's local time (older names), converted with [`local_to_utc`].
+/// `<known stem>_<YYYYmmdd>_<HHMMSS>Z[_N].dat`, the names [`backup_to`] gives the three
+/// game files, the time in UTC.
 pub fn parse_backup_name(name: &str) -> Option<(FileKind, DateTime<Utc>, u32)> {
     parse(name).map(|p| (p.kind, p.at, p.round))
-}
-
-/// [`parse_backup_name`], old local-time names read in zone `tz`.
-#[cfg(test)]
-pub fn parse_backup_name_in<Tz: TimeZone>(name: &str, tz: &Tz) -> Option<(FileKind, DateTime<Utc>, u32)> {
-    parse_in(name, tz).map(|p| (p.kind, p.at, p.round))
 }
 
 /// Backups of an account's files made in one go: the same second and `_N` suffix
@@ -237,8 +197,7 @@ pub struct BackupSet {
 /// Only plain files whose names [`parse_backup_name`] understands are listed; anything
 /// else there is left out. One listing ([`Fs::list_entries`]), however many backups.
 /// Lenient on purpose: a folder that is missing or can't be listed in full lists none,
-/// and offering fewer backups loses nothing. An old local-time name and a UTC name are
-/// never one set, even for the same instant and round.
+/// and offering fewer backups loses nothing.
 pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
     grouped(&l.backup_dir_for(a), fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default())
 }
@@ -257,20 +216,20 @@ pub fn list_backups_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Vec
 
 /// The backups among `entries`, the listing of `dir`, in sets (see [`list_backups`]).
 fn grouped(dir: &Path, entries: Vec<crate::fs::Entry>) -> Vec<BackupSet> {
-    // Each set's files, keyed by instant, round and whether the name is UTC: newest last.
+    // Each set's files, keyed by instant and round: newest last.
     type Files = Vec<(FileKind, PathBuf, u64)>;
-    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32, bool), Files> = Default::default();
+    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32), Files> = Default::default();
     for e in entries {
         if e.kind != EntryKind::File {
             continue;
         }
-        let Some(Parsed { kind, at, round, utc }) = parse(&e.name) else { continue };
-        sets.entry((at, round, utc)).or_default().push((kind, dir.join(&e.name), e.size));
+        let Some(Parsed { kind, at, round }) = parse(&e.name) else { continue };
+        sets.entry((at, round)).or_default().push((kind, dir.join(&e.name), e.size));
     }
     let order = |k: &FileKind| FileKind::ALL.iter().position(|x| x == k);
     sets.into_iter()
         .rev()
-        .map(|((at, round, _), mut files)| {
+        .map(|((at, round), mut files)| {
             files.sort_by_key(|f| order(&f.0));
             BackupSet { at, round, files }
         })
@@ -364,8 +323,8 @@ pub(crate) mod test_zone {
         static ON: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Runs `f` with old names read, and times shown, in [`Cet2026`] instead of the
-    /// device's zone (on this thread: each test has its own).
+    /// Runs `f` with times shown in [`Cet2026`] instead of the device's zone (on this
+    /// thread: each test has its own).
     pub fn in_cet<R>(f: impl FnOnce() -> R) -> R {
         ON.set(true);
         let r = f();
@@ -434,7 +393,7 @@ mod tests {
         let l = layout();
         let tmp = |p: PathBuf| norm(&crate::fs::tmp_path(&p));
         let bk = l.backup_dir_for(&a());
-        fs.put(&tmp(bk.join("entryswaps_20261202_195432.dat")), b"half");
+        fs.put(&tmp(bk.join("entryswaps_20261202_195432Z.dat")), b"half");
         assert!(list_backups(&fs, &l, &a()).is_empty());
         assert!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).is_empty());
         assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
@@ -477,22 +436,19 @@ mod tests {
         // UTC names.
         assert_eq!(parse_backup_name("entryswaps_20261207_185204Z.dat"), Some((FileKind::EntrySwaps, at("20261207185204"), 1)));
         assert_eq!(parse_backup_name("entryswapsalt_20261207_185204Z_3.dat"), Some((FileKind::EntrySwapsAlt, at("20261207185204"), 3)));
-        // Old names: local time (here +01:00).
-        in_cet(|| {
-            assert_eq!(parse_backup_name("entryswaps_20261207_185204.dat"), Some((FileKind::EntrySwaps, at("20261207175204"), 1)));
-            assert_eq!(parse_backup_name("entryswapsalt_20261207_185204_3.dat"), Some((FileKind::EntrySwapsAlt, at("20261207175204"), 3)));
-            assert_eq!(parse_backup_name("preferences2_20261207_185204.dat"), Some((FileKind::Preferences2, at("20261207175204"), 1)));
-        });
+        // A name without the `Z` is not a backup.
         for bad in [
-            "entryswaps_u10_20261202_224505.dat",
-            "notes_20261207_185204.dat",
-            "entryswaps_20261207_185204.txt",
-            "entryswaps_20261307_185204.dat",
-            "entryswaps_2026120_185204.dat",
-            "entryswaps_20261207_185204_1.dat",
-            "entryswaps_20261207_185204_.dat",
+            "entryswaps_20261207_185204.dat",
+            "entryswapsalt_20261207_185204_3.dat",
+            "entryswaps_u10_20261202_224505Z.dat",
+            "notes_20261207_185204Z.dat",
+            "entryswaps_20261207_185204Z.txt",
+            "entryswaps_20261307_185204Z.dat",
+            "entryswaps_2026120_185204Z.dat",
+            "entryswaps_20261207_185204Z_1.dat",
+            "entryswaps_20261207_185204Z_.dat",
             "entryswaps.dat",
-            "entryswaps_20261207_185204_2_2.dat",
+            "entryswaps_20261207_185204Z_2_2.dat",
         ] {
             assert_eq!(parse_backup_name(bad), None, "{bad}");
         }
@@ -509,20 +465,26 @@ mod tests {
 
     #[test]
     fn list_backups_groups_by_timestamp_newest_first() {
+        in_cet(list_backups_groups_by_timestamp);
+    }
+
+    /// [`list_backups_groups_by_timestamp_newest_first`], in [`Cet2026`] (+01:00).
+    fn list_backups_groups_by_timestamp() {
         let fs = MemFs::new();
         let l = crate::accounts::tests::layout();
         let a = crate::accounts::tests::a();
         let dir = norm(&l.backup_dir_for(&a));
         let put = |n: &str, d: &[u8]| fs.put(&format!("{dir}/{n}"), d);
-        put("entryswaps_20261206_100000.dat", b"1");
-        put("preferences2_20261207_185204.dat", b"22");
-        put("entryswaps_20261207_185204.dat", b"333");
-        put("entryswaps_20261207_185204_2.dat", b"4444");
-        // Not offered: other names, legacy names, another account's folder.
+        put("entryswaps_20261206_090000Z.dat", b"1");
+        put("preferences2_20261207_175204Z.dat", b"22");
+        put("entryswaps_20261207_175204Z.dat", b"333");
+        put("entryswaps_20261207_175204Z_2.dat", b"4444");
+        // Not offered: other names, names without the `Z`, a folder, another account's folder.
         put("notes.txt", b"x");
-        put("entryswaps_u0_20261202_224505.dat", b"x");
-        fs.mkdir(&format!("{dir}/entryswapsalt_20261207_185204.dat"));
-        fs.put(&format!("{}/entryswaps_20261208_000000.dat", norm(&l.backup_dir_for(&crate::accounts::tests::c()))), b"x");
+        put("entryswaps_u0_20261202_224505Z.dat", b"x");
+        put("entryswaps_20261208_000000.dat", b"x");
+        fs.mkdir(&format!("{dir}/entryswapsalt_20261207_175204Z.dat"));
+        fs.put(&format!("{}/entryswaps_20261208_000000Z.dat", norm(&l.backup_dir_for(&crate::accounts::tests::c()))), b"x");
         let sets = list_backups(&fs, &l, &a);
         type Shown = (String, u32, Vec<(FileKind, String, u64)>);
         let shown: Vec<Shown> = sets
@@ -535,25 +497,25 @@ mod tests {
         assert_eq!(
             shown,
             vec![
-                ("2026-12-07 18:52:04".into(), 2, vec![(FileKind::EntrySwaps, "entryswaps_20261207_185204_2.dat".into(), 4)]),
+                ("2026-12-07 18:52:04".into(), 2, vec![(FileKind::EntrySwaps, "entryswaps_20261207_175204Z_2.dat".into(), 4)]),
                 (
                     "2026-12-07 18:52:04".into(),
                     1,
                     vec![
-                        (FileKind::EntrySwaps, "entryswaps_20261207_185204.dat".into(), 3),
-                        (FileKind::Preferences2, "preferences2_20261207_185204.dat".into(), 2),
+                        (FileKind::EntrySwaps, "entryswaps_20261207_175204Z.dat".into(), 3),
+                        (FileKind::Preferences2, "preferences2_20261207_175204Z.dat".into(), 2),
                     ]
                 ),
-                ("2026-12-06 10:00:00".into(), 1, vec![(FileKind::EntrySwaps, "entryswaps_20261206_100000.dat".into(), 1)]),
+                ("2026-12-06 10:00:00".into(), 1, vec![(FileKind::EntrySwaps, "entryswaps_20261206_090000Z.dat".into(), 1)]),
             ]
         );
-        assert_eq!(sets[1].files[0].1, l.backup_dir_for(&a).join("entryswaps_20261207_185204.dat"));
+        assert_eq!(sets[1].files[0].1, l.backup_dir_for(&a).join("entryswaps_20261207_175204Z.dat"));
         assert!(list_backups(&fs, &l, &crate::accounts::tests::b()).is_empty(), "no folder");
         let newest: Vec<String> = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps)
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
-        assert_eq!(newest, ["entryswaps_20261207_185204_2.dat", "entryswaps_20261207_185204.dat", "entryswaps_20261206_100000.dat"]);
+        assert_eq!(newest, ["entryswaps_20261207_175204Z_2.dat", "entryswaps_20261207_175204Z.dat", "entryswaps_20261206_090000Z.dat"]);
         assert!(backups_newest_first(&fs, &l, &a, FileKind::EntrySwapsAlt).is_empty(), "only a folder so named");
     }
 
@@ -620,7 +582,7 @@ mod tests {
         paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
     }
 
-    /// Every name `backup_name` makes parses back to its instant and round, in any zone.
+    /// Every name `backup_name` makes parses back to its instant and round.
     #[test]
     fn utc_names_round_trip() {
         let t = utc(10, 25, 1, 30) + chrono::Duration::seconds(7);
@@ -629,8 +591,6 @@ mod tests {
                 let name = backup_name(k.file_name().as_ref(), t, n);
                 assert!(name.contains("_20261025_013007Z"), "{name}");
                 assert_eq!(parse_backup_name(&name), Some((k, t, n)), "{name}");
-                assert_eq!(in_cet(|| parse_backup_name(&name)), Some((k, t, n)), "{name}");
-                assert_eq!(parse_backup_name_in(&name, &chrono::FixedOffset::east_opt(-7 * 3600).unwrap()), Some((k, t, n)));
             }
         }
         assert_eq!(backup_name("/c/preferences2.dat".as_ref(), utc(10, 25, 1, 30), 1), "preferences2_20261025_013000Z.dat");
@@ -641,28 +601,6 @@ mod tests {
         for bad in ["entryswaps_20261025_013000z.dat", "entryswaps_20261025_013000ZZ.dat", "entryswaps_20261025Z_013000.dat", "entryswaps_20261025_013000Z_1.dat", "entryswaps_20261025_01300Z.dat"] {
             assert_eq!(parse_backup_name(bad), None, "{bad}");
         }
-    }
-
-    /// Old names (no `Z`) are the device's local time: the repeated hour takes its
-    /// earlier instant, a time the clock skipped is moved on by the gap.
-    #[test]
-    fn old_local_names_resolve_to_utc() {
-        let naive = |m: u32, d: u32, h: u32, min: u32| NaiveDate::from_ymd_opt(2026, m, d).unwrap().and_hms_opt(h, min, 0).unwrap();
-        // The resolver itself.
-        assert_eq!(local_to_utc(naive(12, 7, 18, 0), &Cet2026), utc(12, 7, 17, 0), "winter");
-        assert_eq!(local_to_utc(naive(7, 1, 12, 0), &Cet2026), utc(7, 1, 10, 0), "summer");
-        assert_eq!(local_to_utc(naive(10, 25, 2, 30), &Cet2026), utc(10, 25, 0, 30), "repeated hour: the earlier");
-        assert_eq!(local_to_utc(naive(10, 25, 3, 0), &Cet2026), utc(10, 25, 2, 0), "after the repeat");
-        assert_eq!(local_to_utc(naive(3, 29, 2, 30), &Cet2026), utc(3, 29, 1, 30), "skipped: 03:30 summer time");
-        assert_eq!(local_to_utc(naive(3, 29, 1, 59), &Cet2026), utc(3, 29, 0, 59), "just before the gap");
-        let ist = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
-        assert_eq!(local_to_utc(naive(12, 7, 18, 0), &ist), utc(12, 7, 12, 30), "a fixed offset");
-        // Through the names.
-        let at = |n: &str| parse_backup_name_in(n, &Cet2026).map(|p| p.1);
-        assert_eq!(at("entryswaps_20261207_185204.dat"), Some(utc(12, 7, 17, 52) + chrono::Duration::seconds(4)));
-        assert_eq!(at("entryswaps_20261025_023000.dat"), Some(utc(10, 25, 0, 30)));
-        assert_eq!(at("entryswaps_20260329_023000_2.dat"), Some(utc(3, 29, 1, 30)));
-        assert_eq!(in_cet(|| parse_backup_name("preferences2_20261025_023000.dat")), Some((FileKind::Preferences2, utc(10, 25, 0, 30), 1)));
     }
 
     /// Times are shown in the device's local time, as "2026-12-07 18:52:04".
@@ -724,95 +662,21 @@ mod tests {
         });
     }
 
-    /// Old local names and new UTC names in one folder sort by the instant they name.
-    #[test]
-    fn old_and_new_names_sort_by_instant() {
-        in_cet(|| {
-            let fs = MemFs::new();
-            let l = crate::accounts::tests::layout();
-            let a = crate::accounts::tests::a();
-            let dir = norm(&l.backup_dir_for(&a));
-            for n in [
-                "entryswaps_20261025_025000.dat",  // 00:50 UTC (the repeated hour: the earlier)
-                "entryswaps_20261025_013000Z.dat", // 01:30 UTC
-                "entryswaps_20261025_021000.dat",  // 00:10 UTC
-                "entryswaps_20261024_220000Z.dat", // 22:00 UTC
-                "entryswaps_20261024_235000.dat",  // 21:50 UTC (summer time)
-            ] {
-                fs.put(&format!("{dir}/{n}"), n.as_bytes());
-            }
-            let want = [
-                "entryswaps_20261025_013000Z.dat",
-                "entryswaps_20261025_025000.dat",
-                "entryswaps_20261025_021000.dat",
-                "entryswaps_20261024_220000Z.dat",
-                "entryswaps_20261024_235000.dat",
-            ];
-            assert_eq!(names(&backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps)), want);
-            let listed: Vec<String> = list_backups(&fs, &l, &a).iter().map(|s| names(&[s.files[0].1.clone()]).remove(0)).collect();
-            assert_eq!(listed, want);
-            let shown: Vec<String> = list_backups(&fs, &l, &a).iter().map(|s| shown_time(s.at)).collect();
-            assert_eq!(shown, ["2026-10-25 02:30:00", "2026-10-25 02:50:00", "2026-10-25 02:10:00", "2026-10-25 00:00:00", "2026-10-24 23:50:00"]);
-            // Dedupe compares with the newest by instant: the UTC one.
-            fs.put("/c/entryswaps.dat", b"entryswaps_20261025_013000Z.dat");
-            let bk = l.backup_dir_for(&a);
-            let to = BackupTo::free(&fs, &bk, &["/c/entryswaps.dat".into()], utc(10, 26, 9, 0), 1).unwrap();
-            let b = backup_to(&fs, "/c/entryswaps.dat".as_ref(), to, utc(10, 26, 9, 0)).unwrap().unwrap();
-            assert!(!b.made && norm(&b.path).ends_with("/entryswaps_20261025_013000Z.dat"), "{b:?}");
-        });
-    }
-
-    /// An old local name and a new UTC name for the same second are different backups:
-    /// a new backup takes the next round, and the two are never one set.
-    #[test]
-    fn an_old_and_a_new_name_in_the_same_second_stay_apart() {
-        in_cet(|| {
-            let fs = MemFs::new();
-            let l = crate::accounts::tests::layout();
-            let a = crate::accounts::tests::a();
-            let bk = l.backup_dir_for(&a);
-            let dir = norm(&bk);
-            let t = utc(12, 7, 17, 52) + chrono::Duration::seconds(4); // 18:52:04 local
-            fs.put(&format!("{dir}/entryswaps_20261207_185204.dat"), b"old");
-            let files: Vec<PathBuf> = ["/c/entryswaps.dat", "/c/preferences2.dat"].iter().map(PathBuf::from).collect();
-            let to = BackupTo::free(&fs, &bk, &files, t, 1).unwrap();
-            assert_eq!(to.round, 2, "round 1 of that second is taken by the old name");
-            fs.put("/c/preferences2.dat", b"new");
-            let p = backup_to(&fs, "/c/preferences2.dat".as_ref(), to, t).unwrap().unwrap().path;
-            assert!(norm(&p).ends_with("/preferences2_20261207_175204Z_2.dat"), "{p:?}");
-            let sets = list_backups(&fs, &l, &a);
-            let shown: Vec<(u32, Vec<String>)> = sets.iter().map(|s| (s.round, names(&s.files.iter().map(|f| f.1.clone()).collect::<Vec<_>>()))).collect();
-            assert_eq!(shown, [(2, vec!["preferences2_20261207_175204Z_2.dat".to_string()]), (1, vec!["entryswaps_20261207_185204.dat".to_string()])]);
-            // Made in the same second and round by something else (an old app): still two sets.
-            fs.put(&format!("{dir}/preferences2_20261207_175204Z.dat"), b"x");
-            let sets = list_backups(&fs, &l, &a);
-            assert_eq!(sets.len(), 3, "{sets:#?}");
-            assert!(sets.iter().all(|s| s.files.len() == 1), "{sets:#?}");
-            assert_eq!(sets.iter().map(|s| (s.at, s.round)).collect::<Vec<_>>(), [(t, 2), (t, 1), (t, 1)]);
-        });
-    }
-
-    /// The newest backup's instant, without grouping: what the first listed set says,
-    /// old local-time names included. None without backups.
+    /// The newest backup's instant, without grouping: what the first listed set says.
+    /// None without backups; a name without the `Z` doesn't count.
     #[test]
     fn last_backup_at_matches_list_backups_first() {
-        in_cet(|| {
-            let fs = MemFs::new();
-            let l = crate::accounts::tests::layout();
-            let a = crate::accounts::tests::a();
-            let dir = norm(&l.backup_dir_for(&a));
-            assert_eq!(last_backup_at(&fs, &l, &a), None, "no folder");
-            for n in ["entryswaps_20261025_013000Z.dat", "preferences2_20261025_025000.dat", "entryswaps_20261025_025000_2.dat", "notes.txt"] {
-                fs.put(&format!("{dir}/{n}"), b"x");
-            }
-            assert_eq!(list_backups(&fs, &l, &a).len(), 3);
-            assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
-            assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
-            // A newer old-style name wins by its instant.
-            fs.put(&format!("{dir}/entryswaps_20261026_090000.dat"), b"x");
-            assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
-            assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 26, 8, 0)));
-        });
+        let fs = MemFs::new();
+        let l = crate::accounts::tests::layout();
+        let a = crate::accounts::tests::a();
+        let dir = norm(&l.backup_dir_for(&a));
+        assert_eq!(last_backup_at(&fs, &l, &a), None, "no folder");
+        for n in ["entryswaps_20261025_013000Z.dat", "preferences2_20261025_005000Z.dat", "entryswaps_20261025_005000Z_2.dat", "notes.txt", "entryswaps_20261026_090000.dat"] {
+            fs.put(&format!("{dir}/{n}"), b"x");
+        }
+        assert_eq!(list_backups(&fs, &l, &a).len(), 3);
+        assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
+        assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
     }
 
     /// The strict listing: a missing folder has none; one that can't be listed is an

@@ -108,8 +108,7 @@ pub(crate) mod tests {
 
     // ---- Restore an account's game files from its backups ----
 
-    /// The instant a backup name's time `s` says: `YYYYmmdd_HHMMSS` (old: local time) or
-    /// `YYYYmmdd_HHMMSSZ` (UTC).
+    /// The instant a backup name's time `s` says: `YYYYmmdd_HHMMSSZ` (UTC).
     pub(crate) fn at(s: &str) -> DateTime<Utc> {
         crate::backup::parse_backup_name(&format!("entryswaps_{s}.dat")).unwrap().1
     }
@@ -307,17 +306,17 @@ pub(crate) mod tests {
     fn restore_refuses_files_from_elsewhere() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000", "bk");
-        let good = set_at(&fs, &l, &a(), "20261201_120000");
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let good = set_at(&fs, &l, &a(), "20261201_120000Z");
         let before = snapshot(&fs);
         let with = |p: PathBuf| {
             let mut s = good.clone();
             s.files[0].1 = p;
             s
         };
-        let other = l.backup_dir_for(&c()).join("entryswaps_20261201_120000.dat");
+        let other = l.backup_dir_for(&c()).join("entryswaps_20261201_120000Z.dat");
         let renamed = l.backup_dir_for(&a()).join("notes.dat");
-        let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000.dat");
+        let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000Z.dat");
         let game_path = PathBuf::from(game_file(&l, &a(), FileKind::EntrySwaps));
         for bad in [other, renamed, wrong_kind, game_path] {
             assert_eq!(restore_to_game(&fs, &l, &a(), &with(bad.clone()), now(), &crate::Versions::default()), Err(Refused::BadPath(bad.clone())), "{bad:?}");

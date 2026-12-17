@@ -96,10 +96,10 @@ mod tests {
 
     #[test]
     fn a_backup_already_there_says_so() {
-        let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("entryswaps_20261201_120000.dat");
+        let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("entryswaps_20261201_120000Z.dat");
         let text = |subject| line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
-        assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
-        assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/entryswaps_20261201_120000.dat");
+        assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/entryswaps_20261201_120000Z.dat");
+        assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/entryswaps_20261201_120000Z.dat");
     }
 
     #[test]

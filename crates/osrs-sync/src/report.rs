@@ -401,8 +401,8 @@ mod tests {
     fn rel_to_strips_sync_dir() {
         const SYNC: &str = "/storage/emulated/0/Documents/bankstander";
         let b = Path::new(SYNC);
-        let p = Path::new(SYNC).join("osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
-        assert_eq!(rel_to(b, &p), "osrs_backups/u10/entryswaps_u10_20261202_224505.dat");
+        let p = Path::new(SYNC).join("osrs_backups/u10/entryswaps_u10_20261202_224505Z.dat");
+        assert_eq!(rel_to(b, &p), "osrs_backups/u10/entryswaps_u10_20261202_224505Z.dat");
         let outside = Path::new("/data/user/10/com.jagex.oldscape.android/files/entryswaps.dat");
         assert_eq!(rel_to(b, outside), outside.display().to_string());
         assert_eq!(rel_to(b, Path::new("/storage/emulated/0/Documents/bankstander2/x.dat")), "/storage/emulated/0/Documents/bankstander2/x.dat");

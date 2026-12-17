@@ -583,20 +583,20 @@ mod tests {
             }
             p.to_string()
         };
-        let stale = put(&format!("{dir}/entryswaps_20261101_100000.dat.osrs-tmp"), Some(hour_ago));
-        let stale_round = put(&format!("{dir}/preferences2_20261101_100000_2.dat.osrs-tmp"), Some(hour_ago));
+        let stale = put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp"), Some(hour_ago));
+        let stale_round = put(&format!("{dir}/preferences2_20261101_100000Z_2.dat.osrs-tmp"), Some(hour_ago));
         let stale_utc = put(&format!("{dir}/entryswaps_20261101_110000Z_2.dat.osrs-tmp"), Some(hour_ago));
-        let fresh = put(&format!("{dir}/entryswaps_20261102_100000.dat.osrs-tmp"), Some(now - Duration::from_secs(60)));
-        let ageless = put(&format!("{dir}/entryswaps_20261103_100000.dat.osrs-tmp"), None);
+        let fresh = put(&format!("{dir}/entryswaps_20261102_100000Z.dat.osrs-tmp"), Some(now - Duration::from_secs(60)));
+        let ageless = put(&format!("{dir}/entryswaps_20261103_100000Z.dat.osrs-tmp"), None);
         let kept_names = [
             put(&format!("{dir}/notes.txt.osrs-tmp"), Some(hour_ago)),
-            put(&format!("{dir}/entryswaps_20261104_100000.dat.osrs-tmp.bak"), Some(hour_ago)),
-            put(&format!("{dir}/entryswaps_20261104_100000.dat.OSRS-TMP"), Some(hour_ago)),
+            put(&format!("{dir}/entryswaps_20261104_100000Z.dat.osrs-tmp.bak"), Some(hour_ago)),
+            put(&format!("{dir}/entryswaps_20261104_100000Z.dat.OSRS-TMP"), Some(hour_ago)),
             put(&format!("{dir}/entryswaps.dat.osrs-tmp"), Some(hour_ago)),
         ];
-        let folder = format!("{dir}/entryswaps_20261105_100000.dat.osrs-tmp");
+        let folder = format!("{dir}/entryswaps_20261105_100000Z.dat.osrs-tmp");
         fs.mkdir(&folder);
-        let other = put(&format!("{}/entryswaps_20261101_100000.dat.osrs-tmp", norm(&l.backup_dir_for(&b()))), Some(hour_ago));
+        let other = put(&format!("{}/entryswaps_20261101_100000Z.dat.osrs-tmp", norm(&l.backup_dir_for(&b()))), Some(hour_ago));
         let mut rep = Report::default();
         rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(l.backup_dir_for(&a()).join("x"))) });
         after(&fs, &l, &mut rep);
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(list(&fs, &l, &[a()]).len(), 3, "no backup deleted");
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         // One that can't be removed is only logged.
-        let locked = put(&format!("{dir}/entryswaps_20261106_100000.dat.osrs-tmp"), Some(hour_ago));
+        let locked = put(&format!("{dir}/entryswaps_20261106_100000Z.dat.osrs-tmp"), Some(hour_ago));
         fs.fail_writes_under(&locked);
         after(&fs, &l, &mut rep);
         assert!(fs.get(&locked).is_some());
@@ -690,8 +690,9 @@ mod tests {
         assert_eq!(doomed, vec![swaps[1].clone()]);
     }
 
-    /// Only names that parse as backups count, and only they are deleted: other names,
-    /// temporary files, folders named like backups and other folders stay.
+    /// Only names that parse as backups count, and only they are deleted: other names (a
+    /// name without the `Z` too), temporary files, folders named like backups and other
+    /// folders stay.
     #[test]
     fn only_parsed_backup_files_count_or_go() {
         let fs = MemFs::new();
@@ -700,16 +701,17 @@ mod tests {
         let dir = norm(&l.backup_dir_for(&a()));
         let others = [
             format!("{dir}/notes.txt"),
-            format!("{dir}/entryswaps_u0_20261101_100000.dat"),
-            format!("{dir}/entryswaps_20261001_100000.dat.osrs-tmp"),
+            format!("{dir}/entryswaps_u0_20261101_100000Z.dat"),
+            format!("{dir}/entryswaps_20261001_100000Z.dat.osrs-tmp"),
             format!("{dir}/entryswaps.dat"),
-            format!("{}/osrs_backups/stuff/entryswaps_20261001_100000.dat", norm(&l.sync_dir)),
-            format!("{}/entryswaps_20261001_100000.dat", norm(&l.backups_root())),
+            format!("{}/osrs_backups/stuff/entryswaps_20261001_100000Z.dat", norm(&l.sync_dir)),
+            format!("{}/entryswaps_20261001_100000Z.dat", norm(&l.backups_root())),
+            format!("{dir}/entryswaps_20261001_100000.dat"),
         ];
         for o in &others {
             fs.put(o, b"keep me");
         }
-        fs.mkdir(&format!("{dir}/entryswaps_20261002_100000.dat"));
+        fs.mkdir(&format!("{dir}/entryswaps_20261002_100000Z.dat"));
         put_setting(&fs, &l, "last 5");
         let shown: Vec<PathBuf> = preview(&fs, &l, Keep::Last(5)).unwrap().into_iter().map(|b| b.path).collect();
         assert_eq!(shown, vec![swaps[0].path.clone()], "6 parsed files: only the oldest");
@@ -719,13 +721,19 @@ mod tests {
         for o in &others {
             assert_eq!(fs.get(o).unwrap(), b"keep me", "{o}");
         }
-        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000.dat"))).unwrap());
+        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000Z.dat"))).unwrap());
         // A path that isn't in an account's own folder is refused even if asked.
         let stray = Backup { path: PathBuf::from(&others[4]), ..swaps[1].clone() };
         let mut rep = Report::default();
         delete(&fs, &l, &[stray], &mut rep);
         assert_eq!(rep.failures, 1);
         assert_eq!(fs.get(&others[4]).unwrap(), b"keep me");
+        // So is a name without the `Z`, in the account's own folder.
+        let unparsed = Backup { path: PathBuf::from(&others[6]), ..swaps[1].clone() };
+        let mut rep = Report::default();
+        delete(&fs, &l, &[unparsed], &mut rep);
+        assert_eq!(rep.failures, 1);
+        assert_eq!(fs.get(&others[6]).unwrap(), b"keep me");
     }
 
     /// Applying a smaller N saves it first, then deletes only what the confirm listed and

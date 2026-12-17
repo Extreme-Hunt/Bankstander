@@ -482,16 +482,16 @@ pub(crate) mod tests {
             p.set(NAME_KEY, osrs_formats::Value::Str(n.into()));
             p.to_bytes().unwrap()
         };
-        fs.put(&format!("{}/preferences2_20261201_100000.dat", bdir(&gone)), &named("Old Name"));
-        fs.put(&format!("{}/preferences2_20261205_100000.dat", bdir(&gone)), &named("New Name"));
-        fs.put(&format!("{}/entryswaps_20261206_100000.dat", bdir(&gone)), b"x");
+        fs.put(&format!("{}/preferences2_20261201_100000Z.dat", bdir(&gone)), &named("Old Name"));
+        fs.put(&format!("{}/preferences2_20261205_100000Z.dat", bdir(&gone)), &named("New Name"));
+        fs.put(&format!("{}/entryswaps_20261206_100000Z.dat", bdir(&gone)), b"x");
         // The newest one has no name (and one is unreadable): the newest named one counts.
-        fs.put(&format!("{}/preferences2_20261206_100000.dat", bdir(&gone)), &named(""));
-        fs.put(&format!("{}/preferences2_20261207_100000.dat", bdir(&gone)), b"junk");
-        fs.put(&format!("{}/entryswaps_20261203_100000.dat", bdir(&c())), b"x");
+        fs.put(&format!("{}/preferences2_20261206_100000Z.dat", bdir(&gone)), &named(""));
+        fs.put(&format!("{}/preferences2_20261207_100000Z.dat", bdir(&gone)), b"junk");
+        fs.put(&format!("{}/entryswaps_20261203_100000Z.dat", bdir(&c())), b"x");
         // Not listed: a folder of no account, a key folder without restorable backups.
-        fs.put(&format!("{SYNC}/osrs_backups/stuff/entryswaps_20261203_100000.dat"), b"x");
-        fs.put(&format!("{}/entryswaps_u0_20261203_100000.dat", bdir(&b())), b"x");
+        fs.put(&format!("{SYNC}/osrs_backups/stuff/entryswaps_20261203_100000Z.dat"), b"x");
+        fs.put(&format!("{}/entryswaps_u0_20261203_100000Z.dat", bdir(&b())), b"x");
         fs.mkdir(&bdir(&pc_a()));
         assert_eq!(accounts_with_backups(&fs, &l), vec![gone.clone(), c()]);
         // Its name comes from the newest preferences2 backup; the others' as before.

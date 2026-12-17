@@ -97,7 +97,7 @@ fn open_card_tap_keeps_edits() {
 fn more_menu_has_the_four_actions() {
     let (fs, l) = accounts_fs();
     // With a backup: Backups… is offered only then.
-    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000.dat"), b"x");
+    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "entryswaps_20261205_100000Z.dat"), b"x");
     let mut h = phone_on("home-more", fs, l);
     open_more(&mut h, "Test Main · Personal");
     for entry in MORE {
