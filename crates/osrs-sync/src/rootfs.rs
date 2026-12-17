@@ -393,19 +393,45 @@ fn remove_file_script(p: &Path) -> String {
     format!("{}{{ [ -f {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a plain file' >&2; exit 1; }}; rm -f -- {f}", guard(p))
 }
 
-/// Removes each of `paths` as [`remove_file_script`] removes one, in one script: each in
-/// a subshell of its own (its refusal or failure is its alone), printing `<i> O` when it
-/// went or `<i> E <its error words>` when not (see [`parse_remove_files`]). Globbing is
-/// off, so the error's words are printed as they are.
-fn remove_files_script(paths: &[PathBuf]) -> String {
-    let mut s = String::from("set -f; ");
-    for (i, p) in paths.iter().enumerate() {
-        s += &format!("if e=$( {{ {}; }} 2>&1 >/dev/null ); then echo '{i} O'; else echo '{i} E' $e; fi; ", remove_file_script(p));
-    }
-    s
+/// The most paths one `remove_files` command removes: each command has its own timeout.
+const REMOVE_CHUNK_PATHS: usize = 64;
+/// The most bytes of one `remove_files` script: per-call `su` takes it as one argument,
+/// which Linux caps at 128 KiB (about 0.8 KB a path).
+const REMOVE_CHUNK_BYTES: usize = 32 * 1024;
+
+/// The prefix of every `remove_files` script.
+const REMOVE_PREFIX: &str = "set -f; ";
+
+/// Removes one path as [`remove_file_script`] does, the `i`th of its script: in a
+/// subshell of its own (its refusal or failure is its alone), printing `<i> O` when it
+/// went or `<i> E <its error words>` when not (see [`parse_remove_files`]).
+fn remove_one_piece(i: usize, p: &Path) -> String {
+    format!("if e=$( {{ {}; }} 2>&1 >/dev/null ); then echo '{i} O'; else echo '{i} E' $e; fi; ", remove_file_script(p))
 }
 
-/// What `remove_files_script` printed, for each of `paths` in order: `Ok` only for a path
+/// Removes each of `paths`, in scripts of at most [`REMOVE_CHUNK_PATHS`] paths and
+/// [`REMOVE_CHUNK_BYTES`] bytes (a path too long for that goes alone), in order: each
+/// chunk's paths counted and its script, numbering them from 0 (see [`remove_one_piece`]).
+/// Globbing is off, so an error's words are printed as they are.
+fn remove_files_scripts(paths: &[PathBuf]) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut cur = (0, String::from(REMOVE_PREFIX));
+    for p in paths {
+        let mut piece = remove_one_piece(cur.0, p);
+        if cur.0 > 0 && (cur.0 == REMOVE_CHUNK_PATHS || cur.1.len() + piece.len() > REMOVE_CHUNK_BYTES) {
+            out.push(std::mem::replace(&mut cur, (0, String::from(REMOVE_PREFIX))));
+            piece = remove_one_piece(0, p);
+        }
+        cur.1 += &piece;
+        cur.0 += 1;
+    }
+    if cur.0 > 0 {
+        out.push(cur);
+    }
+    out
+}
+
+/// What a `remove_files_scripts` script printed, for each of its `paths` in order: `Ok` only for a path
 /// it said went; a refusal (a link: the symlink error), a failure, or no answer is an
 /// error. `success`: the command itself ran (not refused by `su`).
 fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<()>> {
@@ -1174,8 +1200,8 @@ impl Fs for RootFs {
         self.run_ok(&remove_file_script(p)).map(|_| ())
     }
 
-    /// One root command for all of them (see `remove_files_script`). A path `remove_file`
-    /// would refuse fails alone.
+    /// One root command per chunk of them (see `remove_files_scripts`). A path
+    /// `remove_file` would refuse fails alone.
     fn remove_files(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
         let bad = |p: &Path| {
             (shell_path(p).is_err() || !plain_abs_path(p)).then(|| {
@@ -1183,15 +1209,18 @@ impl Fs for RootFs {
             })
         };
         let ask: Vec<PathBuf> = paths.iter().filter(|p| bad(p).is_none()).cloned().collect();
-        let mut asked = if ask.is_empty() {
-            Vec::new()
-        } else {
-            match self.run(&remove_files_script(&ask)) {
-                Ok(out) => parse_remove_files(&ask, out.success(), &out.stdout, &out.stderr_text()),
-                Err(e) => ask.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
-            }
+        // A command per chunk (see `remove_files_scripts`): bounded in size and time.
+        let mut answers = Vec::with_capacity(ask.len());
+        let mut from = 0;
+        for (n, script) in remove_files_scripts(&ask) {
+            let chunk = &ask[from..from + n];
+            from += n;
+            answers.extend(match self.run(&script) {
+                Ok(out) => parse_remove_files(chunk, out.success(), &out.stdout, &out.stderr_text()),
+                Err(e) => chunk.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
+            });
         }
-        .into_iter();
+        let mut asked = answers.into_iter();
         paths.iter().map(|p| bad(p).map_or_else(|| asked.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))), Err)).collect()
     }
 
@@ -1513,6 +1542,81 @@ mod tests {
         let asked: Vec<&String> = scripts.iter().filter(|s| s.contains("stat -c '%s %Y %n'")).collect();
         assert_eq!(asked.len(), 1, "{scripts:?}");
         assert!(!asked[0].contains("rel.dat") && !asked[0].contains("/data/x"), "{}", asked[0]);
+    }
+
+    /// 500 long paths of backups: deleted in chunks of at most `REMOVE_CHUNK_PATHS` paths
+    /// and `REMOVE_CHUNK_BYTES` of script each (review 3 task 1, I1: per-call `su` takes the
+    /// script as one argument, capped at 128 KiB, and each command has its own timeout),
+    /// every path in exactly one chunk, in order.
+    #[test]
+    fn remove_files_scripts_are_bounded() {
+        let dir = "/storage/emulated/0/Documents/bankstander/osrs_backups/u0-1234567890123456789";
+        let paths: Vec<PathBuf> = (0..500).map(|i| PathBuf::from(format!("{dir}/entryswapsalt_20261101_{:06}Z_{}.dat", i, i + 2))).collect();
+        let chunks = remove_files_scripts(&paths);
+        assert!(chunks.len() >= 500 / REMOVE_CHUNK_PATHS, "{}", chunks.len());
+        let mut next = 0;
+        for (n, script) in &chunks {
+            assert!(*n >= 1 && *n <= REMOVE_CHUNK_PATHS, "{n}");
+            assert!(script.len() <= REMOVE_CHUNK_BYTES, "{}", script.len());
+            for (i, p) in paths[next..next + n].iter().enumerate() {
+                assert!(script.contains(&format!("{}; }} 2>&1 >/dev/null ); then echo '{i} O'", remove_file_script(p))), "path {} in its chunk", next + i);
+            }
+            assert!(!script.contains(&format!("echo '{n} O'")), "local numbering, {n} paths");
+            next += n;
+        }
+        assert_eq!(next, paths.len(), "every path once");
+        // A path too long for a chunk of its own budget still goes, alone.
+        let long = PathBuf::from(format!("/data/{}/x.dat", "d".repeat(REMOVE_CHUNK_BYTES)));
+        let chunks = remove_files_scripts(&[paths[0].clone(), long, paths[1].clone()]);
+        assert_eq!(chunks.iter().map(|c| c.0).collect::<Vec<_>>(), [1, 1, 1]);
+    }
+
+    /// `remove_files` runs one command per chunk and maps each chunk's answers back to its
+    /// paths: a failed path, a chunk that failed whole, and the paths of the other chunks
+    /// are each told apart.
+    #[test]
+    fn remove_files_maps_chunk_answers_to_paths() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let dir = "/storage/emulated/0/Documents/bankstander/osrs_backups/u0-1";
+        let paths: Vec<PathBuf> = (0..150).map(|i| PathBuf::from(format!("{dir}/entryswaps_20261101_{i:06}Z.dat"))).collect();
+        let (bad, refused) = (paths[70].clone(), paths[140].clone());
+        // Where each chunk starts: index 70's place in its chunk, and 140's chunk.
+        let mut starts = vec![0];
+        for (n, _) in remove_files_scripts(&paths) {
+            starts.push(starts.last().unwrap() + n);
+        }
+        let chunks = starts.len() - 1;
+        let start_of = |i: usize| *starts.iter().rev().find(|s| **s <= i).unwrap();
+        let end_of = |i: usize| *starts.iter().find(|s| **s > i).unwrap();
+        let local = 70 - start_of(70);
+        let commands = Arc::new(AtomicUsize::new(0));
+        let counted = commands.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if !s.contains("set -f; ") {
+                return ok("");
+            }
+            counted.fetch_add(1, Ordering::Relaxed);
+            if s.contains(&path_str(&refused)) {
+                return Answer::Out(1, Vec::new(), b"su: denied".to_vec());
+            }
+            let n = s.matches("then echo '").count();
+            let out: String = (0..n).map(|i| if i == local && s.contains(&path_str(&bad)) { format!("{i} E not a plain file\n") } else { format!("{i} O\n") }).collect();
+            ok(&out)
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        let got = fs.remove_files(&paths);
+        assert!(chunks >= 3, "150 paths: at least 3 chunks of at most 64");
+        assert_eq!(commands.load(Ordering::Relaxed), chunks, "one command per chunk");
+        let denied = start_of(140)..end_of(140);
+        for (i, r) in got.iter().enumerate() {
+            if i == 70 {
+                assert!(r.as_ref().unwrap_err().to_string().contains("not a plain file"), "{i}: {r:?}");
+            } else if denied.contains(&i) {
+                assert!(r.as_ref().is_err_and(|e| e.to_string().contains("su: denied")), "{i}: {r:?}");
+            } else {
+                assert!(r.is_ok(), "{i}: {r:?}");
+            }
+        }
     }
 
     /// The first write of a job's shell probes the flush; the next writes use what it found.
@@ -1838,11 +1942,20 @@ mod tests {
         }
         assert!(fs.info(&p("d/it's here.dat")).unwrap().is_none() && fs.info(&p("d/two.dat")).unwrap().is_none());
         assert!(fs.is_dir(&p("d/sub")).unwrap(), "a folder is never removed");
+        // 500 at once (several chunks, I1): every one goes, each said.
+        fs.create_dir_all(&p("many")).unwrap();
+        let made = std::process::Command::new(shell).arg("-c").arg(format!("cd {} && i=0; while [ $i -lt 500 ]; do : > \"entryswaps_20261101_$i.dat\"; i=$((i+1)); done", sh_quote(&format!("{root}/many")))).status();
+        assert!(made.is_ok_and(|s| s.success()), "{shell}");
+        let many: Vec<PathBuf> = (0..500).map(|i| p(&format!("many/entryswaps_20261101_{i}.dat"))).collect();
+        assert!(remove_files_scripts(&many).len() > 1, "several commands");
+        let got = fs.remove_files(&many);
+        assert!(got.iter().all(|r| r.is_ok()), "{:?}", got.iter().find(|r| r.is_err()));
+        assert!(fs.list_dir(&p("many")).unwrap().is_empty(), "all gone");
         assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
-    /// What `remove_files_script` prints is read per path: an answer missing or out of
+    /// What a `remove_files_scripts` script prints is read per path: an answer missing or out of
     /// range is an error, never "removed".
     #[test]
     fn parse_remove_files_reads_each_answer() {
@@ -2901,7 +3014,7 @@ mod tests {
             ("list-dir".into(), list_dir_script(users)),
             ("list-entries".into(), list_entries_script(sync)),
             ("remove-file".into(), remove_file_script(&sync.join("entryswaps.dat"))),
-            ("remove-files".into(), remove_files_script(&[sync.join("entryswaps.dat"), sync.join("it's.dat")])),
+            ("remove-files".into(), remove_files_scripts(&[sync.join("entryswaps.dat"), sync.join("it's.dat")]).remove(0).1),
             ("remove-dir".into(), remove_dir_script(sync)),
             ("pidof".into(), GAME_RUNNING_SCRIPT.into()),
             ("force-stop".into(), stop_game_script()),
