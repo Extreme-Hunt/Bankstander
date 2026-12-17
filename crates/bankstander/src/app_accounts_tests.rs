@@ -2471,30 +2471,30 @@ fn reread(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// The "Last saved …" lines shown.
-fn last_saved_lines(h: &AppHarness) -> Vec<String> {
-    h.query_all_by_label_contains("Last saved ").map(|n| n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default().to_string()).collect()
+/// The "Last backup …" lines shown.
+fn last_backup_lines(h: &AppHarness) -> Vec<String> {
+    h.query_all_by_label_contains("Last backup ").map(|n| n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default().to_string()).collect()
 }
 
-/// A card says when its account was last saved: the newest backup set's time (a save
-/// always backs up), as a day when it isn't today; none without backups. After a save the
-/// time is today's.
+/// A card says when its account was last backed up (R3-UI-2: "Last backup", as Back up
+/// now moves it too, not only a save): the newest backup set's time, as a day when it
+/// isn't today; none without backups. After a save the time is today's.
 #[test]
-fn card_shows_last_saved() {
+fn card_shows_last_backup() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     // Not the game file's bytes, so the save below backs it up (a file whose newest
     // backup holds its bytes is not backed up again).
-    // Of last year, so the card says the year (this year's dates: `last_saved`'s tests).
+    // Of last year, so the card says the year (this year's dates: `last_backup`'s tests).
     let year = chrono::Datelike::year(&chrono::Local::now()) - 1;
     fs.put(&backup_file(&l, &main, &format!("entryswaps_{year}1205_100000Z.dat")), SWAPS_ALT);
     fs.put(&backup_file(&l, &main, &format!("preferences2_{year}1207_120000Z.dat")), &prefs_named("Test Main"));
     let mut h = phone_on("acct-last-saved", fs.clone(), l.clone());
-    let day = format!("Last saved 7 Dec {year} · backed up");
+    let day = format!("Last backup 7 Dec {year}");
     let day = day.as_str();
-    assert_eq!(last_saved_lines(&h), [day], "only the account with backups");
+    assert_eq!(last_backup_lines(&h), [day], "only the account with backups");
     open_game(&mut h, "Test Main · Personal");
-    assert_eq!(last_saved_lines(&h), [day], "the open card too");
+    assert_eq!(last_backup_lines(&h), [day], "the open card too");
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     crate::test_support::edit_swaps(s, false, |f| {
         f.lines.remove(0);
@@ -2504,9 +2504,9 @@ fn card_shows_last_saved() {
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
     show(&mut h, Screen::Accounts);
-    let lines = last_saved_lines(&h);
+    let lines = last_backup_lines(&h);
     assert_eq!(lines.len(), 1, "{lines:?}");
-    let hhmm = lines[0].strip_prefix("Last saved ").and_then(|t| t.strip_suffix(" · backed up")).unwrap();
+    let hhmm = lines[0].strip_prefix("Last backup ").unwrap();
     assert!(hhmm.len() == 5 && hhmm.as_bytes()[2] == b':', "today's: a time, {lines:?}");
 }
 
