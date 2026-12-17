@@ -193,6 +193,9 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   Restore merges the draft's edits with the game's newer version as Keep my edits does,
   and asks only where both changed the same tag or menu (drafts from before this
   version go back whole, and the question says so). Save and Discard remove the draft.
+  A drafted file that can't go back yet (read only, or in a version not accepted) stays
+  in the draft until it goes in; your own edits of that file meanwhile are not drafted
+  (a message says so once): Save keeps them.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
   a tablet: the lists and their editors sit side by side). Settings is the gear.

@@ -446,6 +446,10 @@ struct State {
     /// back (`remove_own`), until it is applied into a session (`release`) or the user
     /// discards the draft at a start.
     held: Vec<Draft>,
+    /// The held files of which this run's own edits were left out of a draft, told.
+    held_told: Vec<(SaveTarget, FileKind)>,
+    /// What [`Keeper::take_notice`] says next.
+    notice: Option<String>,
 }
 
 /// Keeps the drafts, one per source: written by [`Keeper::flush`], removed after a save or
@@ -561,9 +565,16 @@ impl Keeper {
         // After a running write (the order `flush` takes the locks in), checked again.
         let _w = self.writing();
         let mut st = self.state();
-        if let Some(source) = gone(&st) {
+        self.drop_edited_back(&mut st, open);
+    }
+
+    /// [`Self::drop_replaced`] with the locks held: the kept session, if it is edited back
+    /// and not of `open`, goes with this run's draft of it.
+    fn drop_edited_back(&self, st: &mut State, open: Option<&SaveTarget>) {
+        let gone = st.pending.as_ref().filter(|p| Some(&p.ws.session.source) != open && p.ws.session.dirty().is_empty()).map(|p| p.ws.session.source.clone());
+        if let Some(source) = gone {
             st.pending = None;
-            self.remove_own(&mut st, &source);
+            self.remove_own(st, &source);
         }
     }
 
@@ -606,13 +617,26 @@ impl Keeper {
         // The invariant of `State::held`: each held file goes in, in place of the session's
         // own edits of that file, if any (that file is editable again, but the held edits
         // never went in: they can't be redone, the session's can be saved).
-        if let Some(held) = self.state().held.iter().find(|d| d.source == draft.source) {
-            for h in &held.files {
-                if draft.files.iter().any(|f| f.kind == h.kind) {
-                    log::warn!("draft: {} keeps its held edits, not this run's", h.kind.file_name());
+        {
+            let mut st = self.state();
+            let st = &mut *st;
+            if let Some(held) = st.held.iter().find(|d| d.source == draft.source) {
+                for h in &held.files {
+                    if draft.files.iter().any(|f| f.kind == h.kind) {
+                        log::warn!("draft: {} keeps its held edits, not this run's", h.kind.file_name());
+                        // Told once per file: a crash would lose this run's edits of it.
+                        let told = (draft.source.clone(), h.kind);
+                        if !st.held_told.contains(&told) {
+                            st.held_told.push(told);
+                            st.notice = Some(format!(
+                                "Your edits to {} aren't kept as a draft: it keeps the edits drafted before, which couldn't be put back then. Save to keep yours.",
+                                h.kind.file_name()
+                            ));
+                        }
+                    }
+                    draft.files.retain(|f| f.kind != h.kind);
+                    draft.files.push(h.clone());
                 }
-                draft.files.retain(|f| f.kind != h.kind);
-                draft.files.push(h.clone());
             }
         }
         let bytes = match draft.to_bytes() {
@@ -672,19 +696,27 @@ impl Keeper {
         }
     }
 
+    /// A note for the user, once: this session's edits of a held file were left out of
+    /// its draft (see `flush`).
+    pub(crate) fn take_notice(&self) -> Option<String> {
+        self.state().notice.take()
+    }
+
     /// The files held for `source` (see `State::held`), as a draft, if any.
     pub(crate) fn held_of(&self, source: &SaveTarget) -> Option<Draft> {
         self.state().held.iter().find(|d| d.source == *source).cloned()
     }
 
     /// The held files `kinds` are in `w`, the open session of their source, now (applied):
-    /// no longer held. `w` is kept as the session to draft at once (`shown`: its name), so
-    /// no write meanwhile has neither them nor the session's copy of them; a write already
-    /// running ends first (the `write` lock).
+    /// no longer held. `w` is kept as the session to draft at the next write (`shown`: its
+    /// name), so no write meanwhile has neither them nor the session's copy of them; a
+    /// write already running ends first (the `write` lock). A kept session of another
+    /// source edited back goes first, with its draft (as `drop_replaced`).
     pub(crate) fn release(&self, w: &Workspace, shown: String, kinds: &[FileKind]) {
         let _w = self.writing();
         let mut st = self.state();
         let source = &w.session.source;
+        self.drop_edited_back(&mut st, Some(source));
         for d in st.held.iter_mut().filter(|d| d.source == *source) {
             d.files.retain(|f| !kinds.contains(&f.kind));
         }
@@ -977,8 +1009,6 @@ pub(crate) mod tests {
         assert_eq!(d.files[0].base, Some(hash(SWAPS)));
     }
 
-    /// The kept snapshot is the session without its undo steps (each a whole model): it
-    /// is cloned on every edit while unsaved. What it writes is the same.
     /// I2 invariant: a held file stays in every draft of its source until it is applied
     /// (released) or discarded, whatever the session does with that file meanwhile: an
     /// edit of it (it became editable, was reopened or read again, now in another version)
@@ -990,7 +1020,7 @@ pub(crate) mod tests {
         let held = Draft { files: vec![DraftFile { kind: FileKind::EntrySwaps, bytes: b"held bytes".to_vec(), base: Some(1), opened: None }], ..sample() };
         let held = Draft { source: w.session.source.clone(), ..held };
         k.hold(&held, &w.session.source, &[FileKind::EntrySwaps]);
-        // The session edits that very file (editable now) and another.
+        // The session edits that very file (editable now).
         edit(&mut w, "Zz mine");
         k.offer(Some(&w), shown, 0.0);
         assert!(k.flush());
@@ -1003,12 +1033,57 @@ pub(crate) mod tests {
         let mut w2 = open();
         edit(&mut w2, "Zz applied");
         k.release(&w2, "Shown".into(), &[FileKind::EntrySwaps]);
-        assert!(k.flush(), "the session that holds them is drafted at once");
+        assert!(k.flush(), "the session that holds them is drafted at the next write");
         assert!(swaps(&only(&k)).is_some_and(|b| b != b"held bytes"), "the session's own bytes now");
         k.saved(&w2.session.source, w2.session.revision());
         assert!(k.load().is_empty(), "nothing held: the draft goes");
     }
 
+    /// Task 3 Minor 2: the session's own edits of a held file are left out of the draft
+    /// (the held ones win): the user is told once per file, not on every write.
+    #[test]
+    fn own_edits_of_a_held_file_left_out_are_told_once() {
+        let k = Keeper::new(scratch("held-told"));
+        let mut w = open();
+        let held = Draft { files: vec![DraftFile { kind: FileKind::EntrySwaps, bytes: b"held bytes".to_vec(), base: Some(1), opened: None }], ..sample() };
+        let held = Draft { source: w.session.source.clone(), ..held };
+        k.hold(&held, &w.session.source, &[FileKind::EntrySwaps]);
+        assert_eq!(k.take_notice(), None);
+        edit(&mut w, "Zz mine");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        let note = k.take_notice().expect("told");
+        assert!(note.contains("entryswaps.dat") && note.contains("Save"), "{note}");
+        assert_eq!(k.take_notice(), None, "once");
+        edit(&mut w, "Zz more");
+        k.offer(Some(&w), shown, 100.0);
+        assert!(k.flush());
+        assert_eq!(k.take_notice(), None, "not again for the same file");
+    }
+
+    /// Task 3 Minor 1: an account edited back (its draft still on disk until the next
+    /// write), then another opened whose held files apply (`release`): the first one's
+    /// draft goes, never offered back at the next start.
+    #[test]
+    fn a_release_drops_an_edited_back_draft_of_another_source() {
+        let k = Keeper::new(scratch("release-drops-replaced"));
+        let mut x = open();
+        x.session.source = other_source();
+        edit(&mut x, "Zz one");
+        k.offer(Some(&x), shown, 0.0);
+        assert!(k.flush());
+        x.session.undo();
+        k.offer(Some(&x), shown, 1.0);
+        let mut y = open();
+        edit(&mut y, "Zz applied");
+        k.release(&y, "Shown".into(), &[FileKind::EntrySwaps]);
+        k.offer(Some(&y), shown, 2.0);
+        assert!(k.flush());
+        assert_eq!(only(&k).source, y.session.source, "only the open account's draft");
+    }
+
+    /// The kept snapshot is the session without its undo steps (each a whole model): it
+    /// is cloned on every edit while unsaved. What it writes is the same.
     #[test]
     fn draft_snapshot_excludes_undo_stack() {
         let k = Keeper::new(scratch("no-undo-stack"));

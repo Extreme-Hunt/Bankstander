@@ -605,6 +605,11 @@ impl App {
             }
             None => {}
         }
+        // This session's edits of a file still held from an earlier draft aren't drafted
+        // (Task 3 Minor 2): said once per file, so a crash doesn't lose them unsaid.
+        if let Some(note) = self.drafts.take_notice() {
+            self.toasts.push(Toast::new(note, ToastKind::Failed, Vec::new()));
+        }
     }
 
     /// Re-reads the tags after a session was opened, saved or reloaded.

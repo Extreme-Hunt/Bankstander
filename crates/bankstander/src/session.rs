@@ -644,6 +644,7 @@ impl Session {
         self.unread.remove(&kind);
         self.undo.retain(|s| s.model.kind() != kind);
         self.redo.retain(|s| s.model.kind() != kind);
+        self.carry_counts(&[kind]);
         self.snack = None;
         self.bump();
         Some(Merge { clashes })
@@ -700,6 +701,7 @@ impl Session {
     /// (`drafts::check`).
     pub fn apply_edits<'a>(&mut self, files: impl IntoIterator<Item = (FileKind, &'a [u8])>) -> Vec<FileKind> {
         let files: Vec<(FileKind, &[u8])> = files.into_iter().collect();
+        let kinds: Vec<FileKind> = files.iter().map(|(k, _)| *k).collect();
         // A draft put back is not a step to undo: those files' steps go; the other files'
         // stay (a held file put in mid-session, I2).
         self.undo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != *k));
@@ -734,7 +736,20 @@ impl Session {
                 bad.push(kind);
             }
         }
+        let applied: Vec<FileKind> = kinds.into_iter().filter(|k| !bad.contains(k)).collect();
+        self.carry_counts(&applied);
         bad
+    }
+
+    /// The undo and redo steps kept when `kinds` were read anew or put in (their own steps
+    /// gone) take this session's counts of `kinds`: undoing another file's step then
+    /// leaves theirs as they are now (as `keep_history_from` does).
+    fn carry_counts(&mut self, kinds: &[FileKind]) {
+        let now: Vec<(Area, usize)> = self.counts.iter().filter(|(a, _)| kinds.contains(&a.file())).map(|(a, n)| (*a, *n)).collect();
+        for s in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            s.counts.retain(|a, _| !kinds.contains(&a.file()));
+            s.counts.extend(now.iter().copied());
+        }
     }
 
     /// The one way to edit a model. `edit` gets `area`'s file's model as it is and a copy
@@ -1463,6 +1478,27 @@ mod tests {
         assert_eq!(bad, vec![FileKind::Preferences2]);
         assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
         assert_eq!(s.encode().unwrap(), files, "saved as the draft holds them");
+    }
+
+    /// Task 3 Minor 3: held edits put in mid-session keep their count when another file's
+    /// edit is undone: the undo steps kept carry this session's counts of the applied file.
+    #[test]
+    fn undo_after_apply_edits_keeps_the_applied_files_count() {
+        let (fs, l) = seeded(PREFS);
+        let src = SaveTarget::Game(AccountId::fixture(Place::U0));
+        let mut held = Session::load(&fs, &l, src.clone());
+        held.swaps_mut().unwrap().upsert(new_line());
+        let files = held.encode().unwrap();
+        let mut s = Session::load(&fs, &l, src);
+        crate::test_support::edit_swaps(&mut s, true, |f| {
+            f.lines.remove(0);
+        });
+        assert!(s.apply_edits(files.iter().map(|(k, b)| (*k, b.as_slice()))).is_empty());
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::ShiftSwaps, 1)]);
+        assert_eq!(s.undo(), Some(FileKind::EntrySwapsAlt));
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1)], "the held edit still counts");
+        assert_eq!(s.redo(), Some(FileKind::EntrySwapsAlt));
+        assert_eq!(s.changes_by_area(), vec![(Area::Swaps, 1), (Area::ShiftSwaps, 1)]);
     }
 
     #[test]
