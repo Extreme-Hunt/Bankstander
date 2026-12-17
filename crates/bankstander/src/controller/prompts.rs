@@ -134,17 +134,30 @@ pub(crate) struct RestoreDialog {
     pub(crate) title: String,
     /// Each file of `set` as shown (`set_file`), and whether it is ticked.
     pub(crate) ticks: Vec<(String, bool)>,
-    /// The lines under the ticks: the backup first, and unsaved edits of the open account.
+    /// The lines under the ticks: what a restore does.
     pub(crate) lines: Vec<String>,
-    /// The open account has unsaved edits: "Save first" and "Discard and restore"
-    /// instead of "Restore".
-    pub(crate) dirty: bool,
+    /// The files of the open account with unsaved edits, and the line that says so.
+    pub(crate) unsaved: Vec<FileKind>,
+    pub(crate) unsaved_line: String,
 }
 
 impl RestoreDialog {
+    /// Whether a ticked file has unsaved edits in the open account (R3-UI-6): then
+    /// "Save first" and "Discard and restore" instead of "Restore", and it is said.
+    pub(crate) fn dirty(&self) -> bool {
+        self.ticked().iter().any(|k| self.unsaved.contains(k))
+    }
+
+    /// The lines under the ticks as they read now: the unsaved edits only while a ticked
+    /// file has them.
+    pub(crate) fn shown_lines(&self) -> Vec<&str> {
+        let unsaved = self.dirty().then_some(self.unsaved_line.as_str());
+        self.lines.iter().map(String::as_str).chain(unsaved).collect()
+    }
+
     /// The buttons, the main one first.
     pub(crate) fn actions(&self) -> &'static [&'static str] {
-        if self.dirty {
+        if self.dirty() {
             &["Save first", "Discard and restore"]
         } else {
             &["Restore"]
@@ -459,14 +472,13 @@ impl Controller {
             return self.refuse(format!("Restore {name}"), why);
         }
         let ticks = set.files.iter().map(|(k, _, size)| (set_file(*k, *size), true)).collect();
-        let mut lines = vec![BACKS_UP.to_string()];
+        let lines = vec![BACKS_UP.to_string()];
         let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
-        let dirty = Self::open_for(ws, &a).filter(|w| !w.session.dirty().is_empty());
-        if let Some(w) = dirty {
-            lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
-        }
-        let dirty = dirty.is_some();
-        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, title, ticks, lines, dirty });
+        let (unsaved, unsaved_line) = match Self::open_for(ws, &a) {
+            Some(w) => (w.session.dirty(), format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true))),
+            None => (Vec::new(), String::new()),
+        };
+        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, title, ticks, lines, unsaved, unsaved_line });
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see
@@ -480,8 +492,9 @@ impl Controller {
             return;
         }
         // The whole set goes along: the prune afterwards keeps every file of it.
+        let dirty = d.dirty();
         let (account, set) = (d.account, d.whole);
-        let action = if d.dirty && i == 0 { Action::SaveThenRestore { account, set, only } } else { Action::Restore { account, set, only } };
+        let action = if dirty && i == 0 { Action::SaveThenRestore { account, set, only } } else { Action::Restore { account, set, only } };
         self.run(ws, action);
     }
 }

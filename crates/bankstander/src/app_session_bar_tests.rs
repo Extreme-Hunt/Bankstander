@@ -540,6 +540,65 @@ fn restore_asks_when_open_account_has_edits() {
     assert!(h.query_by_label_contains("Restored Test Main · Personal from ").is_some());
 }
 
+/// Hides a ground item in the open session (an unsaved preferences2.dat edit).
+fn edit_prefs_unsaved(h: &mut AppHarness) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
+    h.run_steps(2);
+}
+
+/// Unticks preferences2.dat in the restore dialog, as a tap does.
+fn untick_prefs(h: &mut AppHarness) {
+    let n = h.query_all_by_role(Role::CheckBox).find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("preferences2.dat ("))).expect("its tick");
+    let at = points(h, n.rect()).center();
+    click(h, at, egui::PointerButton::Primary);
+    h.run_steps(2);
+}
+
+fn hides_unsaved_test(h: &AppHarness) -> bool {
+    app(h).ws.as_ref().unwrap().session.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test")
+}
+
+/// R3-UI-6 / EC-2: the restore asks about unsaved edits only when a ticked file has
+/// them, and "Discard and restore" drops only the ticked files' edits: unsaved edits
+/// of a file the restore doesn't touch stay.
+#[test]
+fn restore_asks_and_discards_by_the_ticked_files_only() {
+    let (mut h, fs, l, original) = two_saves_then_backups("bar-restore-ticks");
+    press_last(&mut h, "Close");
+    h.run_steps(2);
+    edit_prefs_unsaved(&mut h);
+    let open_oldest = |h: &mut AppHarness| {
+        more(h, "Test Main · Personal", "Backups");
+        wait_idle(h);
+        let oldest = restore_rows(h).pop().unwrap();
+        press_label(h, &oldest);
+        h.run_steps(3);
+    };
+    open_oldest(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_some(), "all ticked: preferences2.dat has edits");
+    untick_prefs(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_none(), "unticked: nothing to ask");
+    assert!(h.query_by_label_contains("has unsaved edits").is_none(), "nor said");
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "restored");
+    assert!(hides_unsaved_test(&h), "the untouched file's edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2]);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.original(FileKind::EntrySwaps), Some(original.as_slice()), "the restored file read again");
+    // Edits in both; only the swaps ticked: asked, and Discard keeps the bank edit.
+    edit(&mut h);
+    open_oldest(&mut h);
+    untick_prefs(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("has unsaved edits").is_some(), "the swaps have edits");
+    press_last(&mut h, "Discard and restore");
+    wait_idle(&mut h);
+    assert!(hides_unsaved_test(&h), "the bank edit stays");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "only the swaps' edit is gone");
+}
+
 #[test]
 fn save_first_saves_then_restores() {
     let (mut h, fs, l, original) = two_saves_then_backups("bar-restore-save-first");

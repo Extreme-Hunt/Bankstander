@@ -411,7 +411,11 @@ impl Controller {
         match reloaded {
             Some(w) if open.is_some_and(|o| o.session.revision() == revision && o.session.source == w.session.source) => {
                 let source = w.session.source.clone();
-                match self.replace(ws, *w, out) {
+                // Only the restored files were read again; the others keep their edits.
+                let kept = !w.session.dirty().is_empty();
+                match self.replace_kinds(ws, *w, out) {
+                    // The rest are still unsaved: their draft is written again.
+                    None if kept => self.drafts.refresh(),
                     // Unsaved edits it replaced were discarded (the confirm asked).
                     None => self.drafts.discarded(&source, revision),
                     Some(note) => fail_in(&mut run, note),

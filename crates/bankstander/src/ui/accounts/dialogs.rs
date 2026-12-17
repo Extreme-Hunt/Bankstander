@@ -151,14 +151,14 @@ impl AccountsScreen {
         let idle = !ctl.busy();
         let Some(d) = &mut ctl.prompts.restore else { return };
         let can = idle && d.ticks.iter().any(|t| t.1);
-        let red = d.dirty.then_some(1);
+        let red = d.dirty().then_some(1);
         let actions = d.actions();
         let choice = widgets::choice_dialog(ctx, "sync-restore", &d.title.clone(), actions, can, red, widgets::Backdrop::Keeps, |ui| {
             for (file, on) in &mut d.ticks {
                 widgets::checkbox(ui, on, file);
             }
             ui.add_space(theme::SPACE_XS);
-            for l in &d.lines {
+            for l in d.shown_lines() {
                 ui.label(RichText::new(l).color(theme::TEXT));
             }
         });

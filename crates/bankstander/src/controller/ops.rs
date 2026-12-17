@@ -275,7 +275,9 @@ impl Controller {
         }
         let (at, open) = (set_time(&set), Self::open_for(ws, &a));
         let revision = open.map(|w| w.session.revision()).unwrap_or_default();
-        let reload = open.map(|w| (w.session.source.clone(), w.layout.clone()));
+        // R3-UI-6: only the restored files are read again (their edits, if any, were
+        // asked about); the others keep theirs.
+        let reload = open.map(|w| Workspace { session: w.session.snapshot(), layout: w.layout.clone() });
         let Some(l) = self.known_layout() else { return };
         // The name may come from the restored preferences2.dat.
         self.names_next = true;
@@ -285,7 +287,10 @@ impl Controller {
             // Read again only once the restore went through: one that failed keeps the
             // edits the user expected it to replace.
             let went_through = result.as_ref().is_ok_and(|r| r.op_failures() == 0);
-            let reloaded = reload.filter(|_| went_through).map(|(t, wl)| Box::new(Workspace { session: Session::load(fs, &wl, t), layout: wl }));
+            let reloaded = reload.filter(|_| went_through).map(|mut w| {
+                w.session.reload_kinds(fs, &w.layout, &only);
+                Box::new(w)
+            });
             let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
             let changed = [a.clone()];
             // The name may come from the restored preferences2.dat.
