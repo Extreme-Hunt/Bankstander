@@ -1,9 +1,10 @@
 # Live sync data: account copies and backups hold real ids and names; never commit them
 current/
 osrs_backups/
-# Per-device settings and the account lists hold real account ids. Earlier builds'
-# removed-accounts.txt and backup-retention.txt are no longer read or deleted, so they may
-# stay on a device: keep them ignored.
+# The sync folder's settings.txt holds real account ids (removed accounts, last account).
+/settings.txt
+# Earlier builds' removed-accounts.txt and backup-retention.txt are no longer read or
+# deleted, so they may stay on a device: keep them ignored.
 removed-accounts.txt
 backup-retention.txt
 # Leftovers from an interrupted sort/install
