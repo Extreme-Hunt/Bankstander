@@ -175,8 +175,8 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
 
 /// The official PC client's process. Verified on the user's PC (2026-12-03): the Jagex
 /// Launcher runs `C:\Program Files (x86)\Jagex Launcher\Games\Old School
-/// RuneScape\Client\osclient.exe`.
-#[cfg(any(windows, test))]
+/// RuneScape\Client\osclient.exe`. Under Wine (Linux) it keeps that name.
+#[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
 pub const PC_CLIENT_PROCESS: &str = "osclient.exe";
 
 /// `CREATE_NO_WINDOW`: the release app has no console, so without this flag Windows
