@@ -92,17 +92,29 @@ it doesn't, write what you saw under the item.
     last lines, newest last.
     - [ ] Pasted; note said: ________
 
-11. **The phone's log file.** After a run, `adb shell su -c 'ls -l /data/user/0/dev.bankstander.app/cache/log.txt'`
-    and `adb logcat | grep -i osrs`.
-    *Expected:* `log.txt` exists and grows; logcat still shows the app's lines.
-    - [ ] log.txt there
+11. **The phone's log file.** After a run, `adb shell su -c 'ls -l /data/user/0/dev.bankstander.app/no_backup/log.txt'`
+    and `adb logcat | grep -i osrs`; then Clear cache (as in 12) and list it again.
+    *Expected:* `log.txt` exists and grows, and is still there after Clear cache; logcat
+    still shows the app's lines.
+    - [ ] log.txt there, and kept by Clear cache
     - [ ] logcat still works
 
-12. **Settings survive "Clear cache".** Set Interface size and the font in Settings,
-    then Android Settings › Apps › Bankstander › Storage › Clear cache, and reopen.
-    *Expected:* both settings are as you set them (they live in `no_backup/settings`,
-    not the cache).
-    - [ ] Kept
+12. **Settings survive "Clear cache" and a reinstall; the old files are gone.** On a
+    phone that ran an earlier build (with a removed account, Keep backups set, a font and
+    an Interface size picked), install this APK over it and start it once. Then
+    `adb shell su -c 'cat /storage/emulated/0/Documents/bankstander/settings.txt; ls /storage/emulated/0/Documents/bankstander /data/user/0/dev.bankstander.app/no_backup /data/user/0/dev.bankstander.app/no_backup/settings'`.
+    Change the font, wait two seconds, then Android Settings › Apps › Bankstander ›
+    Storage › Clear cache, and reopen. Then uninstall the app, install the APK again and
+    open it (grant root).
+    *Expected:* `settings.txt` holds `keep_backups`, the `removed_account` lines and the
+    `phone.` Display keys; `removed-accounts.txt`, `backup-retention.txt`,
+    `no_backup/last_account.txt`, `no_backup/settings/display.txt` and `versions.txt` are
+    gone. After Clear cache and after the reinstall the font, the Interface size, Keep
+    backups and the removed accounts are as you set them (once the accounts are read:
+    the first frame may show the default font for a moment), and the last account opens.
+    - [ ] Moved into settings.txt, old files gone
+    - [ ] Kept by Clear cache
+    - [ ] Kept by a reinstall
 
 13. **Interface size 125 % on the phone.** Settings › Display › Interface size 125 %,
     then visit Accounts, Swaps (a line open), Bank, Ground items and Settings.

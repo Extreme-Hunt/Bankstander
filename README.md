@@ -131,7 +131,7 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   doesn't know. Such a file opens read only, and the app asks ("Unknown file version",
   naming the file and both versions) once per run, each run until you choose Continue:
   **Continue** makes every account's file of that kind in that version editable, now and
-  in later runs (kept in the `settings/` folder, see below); **Not now** leaves it read
+  in later runs (kept in `settings.txt`, see below); **Not now** leaves it read
   only until you choose **Edit anyway…** (on the screen's read-only strip, or on the toast
   an edit shows), which asks again.
   While the open account has a read-only file, Save never writes it, and Copy settings
@@ -173,7 +173,7 @@ A card's menu (the three dots):
   are read as the device's local time. Times are shown in local time. Update the app on both
   the phone and the PC: an older build doesn't list `Z` backups (it leaves them alone).
 - **Remove from list**: hides the account (listed in the backups folder's
-  `removed-accounts.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
+  `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that
   number first asks before its oldest backups are deleted.
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
@@ -183,7 +183,7 @@ A card's menu (the three dots):
 
 - **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
   number of backups to keep (5 or more, digits only), kept in the backups folder's
-  `backup-retention.txt` so the phone and the PC share it. The number counts per account
+  `settings.txt` so the phone and the PC share it. The number counts per account
   and per file. Choosing a smaller number lists what it would delete (per account and
   file, from which date) and deletes only that after "Delete old backups". After that,
   Save, Copy settings and Restore delete the oldest backups beyond that number of the
@@ -227,25 +227,58 @@ write `*.png` into `.superpowers/shots/<group>/` (made if missing; two of them n
 cached item list). The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
 so they are never committed.
 
-The app's folder is `%LOCALAPPDATA%\bankstander\` on Windows,
+### Where things are kept
+
+**Every setting is in one file, `settings.txt` in the backups folder** (the sync folder:
+`/storage/emulated/0/Documents/bankstander/` on the phone, the folder you chose on the
+desktop). So the settings survive a cleared cache and a reinstall, and the phone and the
+PC share the backups folder's. It is plain text, one `key=value` per line:
+
+```
+# bankstander settings: one key=value per line. A line this build doesn't read is kept as it is.
+keep_backups=last 20
+removed_account=u0-5555555555555555555
+edit_version.entryswaps=2
+phone.font=noto_sans
+phone.ui_scale=150
+phone.last_account=u0-5555555555555555555
+pc.ui_scale=125
+```
+
+- Shared by the phone and the PC: `keep_backups` (Keep backups), `removed_account` (one
+  line per removed account) and `edit_version.<file>` (the file versions you chose to
+  edit with Continue).
+- Each device kind's own, under `phone.` or `pc.`: the Display settings and
+  `last_account` (the account the next start opens).
+- A line the app doesn't read (a newer build's, a comment) is kept when it writes the
+  file; a value it can't read counts as that setting's default and changes nothing else.
+  The app writes the whole file at once (never half of it), a second after your last
+  change, and never over a file it couldn't read.
+- On the phone the file is read with the first account read (through root), so the very
+  first frame may show the default font and size for a moment. On the desktop, until you
+  choose a backups folder, the settings are kept in the app's `settings\settings.txt` and
+  move into the backups folder's file once you choose one.
+- Earlier builds kept these in other files: `removed-accounts.txt` and
+  `backup-retention.txt` in the backups folder, and `display.txt`, `versions.txt` and
+  `last_account.txt` in the app's private storage (or older, in `cache/fonts/`). The first
+  start of this build puts them in `settings.txt` (a setting `settings.txt` already has
+  wins) and deletes them once that is written.
+
+The app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 `$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) on Linux and
 `~/Library/Application Support/bankstander` on macOS. In it:
 
 - `cache\`: the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and
-  `<id>.none` for an item RuneLite has no icon for, kept a week), and in `fonts/` the
-  built RuneScape fonts and the game menus index. Deleting it is safe: each is fetched or
-  built again.
-- `settings\`: the app's settings, `display.txt` (Settings › Display) and `versions.txt`
-  (the file versions you chose to edit with Continue). Not in the cache, so they survive
-  deleting it (and Android's "Clear cache"). Builds before these moved kept both files in
-  `cache\fonts\`; the first start of a newer build copies them over once.
+  `<id>.none` for an item RuneLite has no icon for, kept a week), the built RuneScape
+  fonts (`fonts/`) and the game menus (`menus/`: the index and when it was last
+  checked). Deleting it is safe: each is fetched or built again.
+- `settings\`: the settings while no backups folder is chosen (see above).
 - `drafts\`: the drafts of unsaved edits.
 - `log.txt` (see "Install" below).
 
-On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`),
-which also holds `log.txt`; the settings and drafts are in `no_backup/settings` and
-`no_backup/drafts` of the app's data folder: never cleared with the cache, and left out of
-Auto Backup and device transfer.
+On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`);
+the drafts and `log.txt` are in `no_backup/` of the app's data folder: never cleared with
+the cache, and left out of Auto Backup and device transfer.
 
 The bundled fonts (Noto Sans, Noto Emoji, emoji-icon-font) are subsets, to keep the APK
 small: each keeps the symbols the app's sources use, and Noto Sans also Latin-1, Latin
@@ -266,8 +299,8 @@ global mount namespace (`su --mount-master` where the root manager has it). Test
 KernelSU Next. A root command that never answers ends the job after the su timeout, even
 when the root manager refuses the app's kill; the stuck shell is left to exit by itself. Saving
 into a game folder also updates that account's snapshot in `current/`. The item list and icons are cached in the app's
-cache dir (`/data/user/0/dev.bankstander.app/cache`); the settings and drafts are kept
-apart from it (see "Settings" above).
+cache dir (`/data/user/0/dev.bankstander.app/cache`); the settings (in the backups
+folder) and the drafts are kept apart from it (see "Where things are kept" above).
 
 ### One-time toolchain setup (user-level, no admin)
 
@@ -360,8 +393,8 @@ told apart and `adb install -r` takes it as an update. Then:
 ```
 
 The app writes its log (Info and above, never text you typed) to `log.txt`: on Windows
-`%LOCALAPPDATA%\bankstander\log.txt`, on the phone in the app's cache dir
-(`/data/user/0/dev.bankstander.app/cache/log.txt`). At 1 MB it becomes `log.old.txt` and
+`%LOCALAPPDATA%\bankstander\log.txt`, on the phone beside the drafts
+(`/data/user/0/dev.bankstander.app/no_backup/log.txt`, which Clear cache keeps). At 1 MB it becomes `log.old.txt` and
 a new file starts. **Copy log** (Settings › Results) puts the log's last 200 lines on the
 clipboard, so a log reaches any messenger without adb. On the phone logcat still has the
 lines: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`.
