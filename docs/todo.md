@@ -16,6 +16,13 @@ reviews) are in `.superpowers/sdd/`, which git ignores.
 - [x] T7 UI and accessibility (Copy ticks, the build offer, Android 125 %)
 - [x] T8 Docs, todo, specs, and structure-only refactors
 
+## Cleanup (2026-12-17)
+
+- [x] No migrations or old paths left: settings files before `settings.txt`, the menus'
+  move out of `cache/fonts`, the old drafts folder, `draft.bin` and draft format 1, the
+  old icon cache, backup names without the `Z` (no longer backups); dead code removed
+- [ ] Writes to the game back up only the game's files, never the snapshot in `current/`
+
 ## Open
 
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone

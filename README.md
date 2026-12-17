@@ -169,9 +169,9 @@ A card's menu (the three dots):
   game (the current game files are backed up first, so a restore can itself be restored),
   and refuses while the game runs. A backup is skipped when the newest one already holds the
   same bytes. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
-  hour that comes twice when clocks go back keeps them in order; older names without the `Z`
-  are read as the device's local time. Times are shown in local time. Update the app on both
-  the phone and the PC: an older build doesn't list `Z` backups (it leaves them alone).
+  hour that comes twice when clocks go back keeps them in order. Only names in that form are
+  listed (and counted by Keep backups): a file named otherwise is not a backup and is left
+  alone. Times are shown in local time.
 - **Remove from list**: hides the account (listed in the backups folder's
   `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that
@@ -267,11 +267,6 @@ pc.ui_scale=125
   `edit_version` answers: they go into the new folder's file where it lacks them.
 - The `edit_version` lines are one list both devices add to: a save adds this device's
   answers to the file's and never drops the other device's.
-- Earlier builds kept these in other files: `removed-accounts.txt` and
-  `backup-retention.txt` in the backups folder, and `display.txt`, `versions.txt` and
-  `last_account.txt` in the app's private storage (or older, in `cache/fonts/`). The first
-  start of this build puts them in `settings.txt` (a setting `settings.txt` already has
-  wins) and deletes them once that is written.
 
 The app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 `$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) on Linux and

@@ -99,23 +99,21 @@ it doesn't, write what you saw under the item.
     - [ ] log.txt there, and kept by Clear cache
     - [ ] logcat still works
 
-12. **Settings survive "Clear cache" and a reinstall; the old files are gone.** On a
-    phone that ran an earlier build (with a removed account, Keep backups set, a font and
-    an Interface size picked), install this APK over it and start it once. Then
-    `adb shell su -c 'cat /storage/emulated/0/Documents/bankstander/settings.txt; ls /storage/emulated/0/Documents/bankstander /data/user/0/dev.bankstander.app/no_backup /data/user/0/dev.bankstander.app/no_backup/settings'`.
+12. **Settings survive "Clear cache" and a reinstall.** With a removed account, Keep
+    backups set, a font and an Interface size picked, install this APK over the last one
+    and start it once. Then
+    `adb shell su -c 'cat /storage/emulated/0/Documents/bankstander/settings.txt; ls /data/user/0/dev.bankstander.app/no_backup'`.
     Change the font, wait two seconds, then Android Settings › Apps › Bankstander ›
     Storage › Clear cache, and reopen. Then uninstall the app, install the APK again and
     open it (grant root).
     *Expected:* `settings.txt` holds `keep_backups`, the `removed_account` lines and the
-    `phone.` Display keys; `removed-accounts.txt`, `backup-retention.txt`,
-    `no_backup/last_account.txt`, `no_backup/settings/display.txt` and
-    `no_backup/settings/versions.txt` are gone; `no_backup/settings-start.txt` (the
-    start-up copy) holds only the `phone.` Display keys. After Clear cache the very first
+    `phone.` Display keys; `no_backup/settings-start.txt` (the start-up copy) holds only
+    the `phone.` Display keys. After Clear cache the very first
     frame already has your font and Interface size (Clear cache keeps the start-up copy);
     only after the reinstall may the first frame show the default font for a moment,
     until the accounts are read. Afterwards the font, the Interface size, Keep backups
     and the removed accounts are as you set them, and the last account opens.
-    - [ ] Moved into settings.txt, old files gone
+    - [ ] In settings.txt
     - [ ] Start-up copy present, `phone.` Display keys only
     - [ ] Kept by Clear cache, no flash of the default font
     - [ ] Kept by a reinstall
@@ -144,8 +142,8 @@ it doesn't, write what you saw under the item.
 ## Desktop (Windows)
 
 15. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
-    and `Display::ui_scale` in `app.rs`). With Interface size never picked (no `ui_scale=` line in
-    `%LOCALAPPDATA%\bankstander\settings\display.txt`):
+    and `Display::ui_scale` in `app.rs`). With Interface size never picked (no
+    `pc.ui_scale=` line in the backups folder's `settings.txt`):
     - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
     - [ ] The same monitor at 125 %: the default is 100 %.
     - [ ] Start maximized: the default is the same as above (not decided from the
