@@ -58,6 +58,8 @@ impl SaveTarget {
 
     /// How a folder opened on the desktop is saved, always with the game's file names,
     /// and the layout it belongs to:
+    /// - a PC client account folder (`users/<id>` in the client's own folder, see
+    ///   `Layout::is_pc_account_dir`) is that account: `SaveTarget::Game` (needs `sync_dir`);
     /// - `current/<key>/` backs up into `osrs_backups/<key>/` beside it;
     /// - any other folder into the sync folder `sync_dir`'s `osrs_backups/pc-<id>/`
     ///   when it is named like an account (`users/<id>`); a folder named like an account key
@@ -71,8 +73,18 @@ impl SaveTarget {
             let target = SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir: l.backup_dir_for(a) };
             return Some((target, l));
         }
-        let l = Layout::windows_default(sync_dir?.to_path_buf());
-        let backup_dir = match name(dir) {
+        Some(SaveTarget::folder_in(dir, Layout::windows_default(sync_dir?.to_path_buf())))
+    }
+
+    /// [`SaveTarget::for_folder`] of a folder outside `current/`, in layout `l`.
+    pub(crate) fn folder_in(dir: &Path, l: Layout) -> (SaveTarget, Layout) {
+        let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // The PC client's own account folder is that account (SC-4): saved as from its
+        // card, with the account's snapshot and its copy in `current/` brought in line.
+        if is_account_id(&name) && l.is_pc_account_dir(dir) {
+            return (SaveTarget::Game(AccountId::new(Place::Pc, &name)), l);
+        }
+        let backup_dir = match name {
             id if is_account_id(&id) => l.backup_dir_for(&AccountId::new(Place::Pc, &id)),
             // Named like an account but not one of ours: apart, so it is never taken for
             // that account's backups (`folder-…` is not an account key).
@@ -80,7 +92,7 @@ impl SaveTarget {
             n if n.is_empty() => l.backups_root().join("folder"),
             n => l.backups_root().join(n),
         };
-        Some((SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir }, l))
+        (SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir }, l)
     }
 }
 
@@ -1165,6 +1177,31 @@ pub(crate) mod tests {
         let (t, _) = SaveTarget::for_folder(Path::new("/game/users/1"), Some(Path::new("/s"))).unwrap();
         let SaveTarget::Folder { backup_dir, .. } = t else { panic!() };
         assert_eq!(backup_dir, Path::new("/s").join("osrs_backups").join("pc-1"));
+    }
+
+    /// SC-4: a folder opened on a PC client account folder is that account: its Save
+    /// takes the account's snapshot (every game file, one set) and brings its copy in
+    /// `current/pc-<id>/` and the sync record in line, as a save from its card does. A
+    /// folder of that name elsewhere stays a folder.
+    #[test]
+    fn a_pc_client_account_folder_saves_as_that_account() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let dir = pc_a().base(&l).unwrap();
+        let (t, tl) = SaveTarget::folder_in(&dir, l.clone());
+        assert_eq!(t, SaveTarget::Game(pc_a()));
+        assert_eq!(tl.sync_dir, l.sync_dir);
+        let elsewhere = Path::new("/home/me/Desktop").join(&pc_a().id);
+        assert!(matches!(SaveTarget::folder_in(&elsewhere, l.clone()).0, SaveTarget::Folder { .. }), "not the client's");
+        let k = FileKind::EntrySwaps;
+        let saved = b"1\nsaved\n".to_vec();
+        let rep = save_profile(&fs, &tl, &t, &[(k, saved.clone())], now(), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let sets = crate::backup::list_backups(&fs, &l, &pc_a());
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].files.len(), FileKind::ALL.len(), "the whole snapshot: {:?}", sets[0].files);
+        assert_eq!(fs.get(&cur_file(&l, &pc_a(), k)).unwrap(), saved, "its copy brought in line");
+        assert_eq!(recorded(&fs, &l, &pc_a(), k), Some((hex(&saved), hex(&saved))));
     }
 
     /// The `src_tag` copy of `from`'s preferences2.dat as pushed over `to`'s `target_tag` one.
