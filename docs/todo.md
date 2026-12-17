@@ -23,7 +23,21 @@ reviews) are in `.superpowers/sdd/`, which git ignores.
   old icon cache, backup names without the `Z` (no longer backups); dead code removed
 - [x] Writes to the game (Save, Copy settings, Restore) back up only the game's files, never the snapshot in `current/`; a Copy's refresh of its source's snapshot backs up nothing
 
+## Snapshots (2026-12-17)
+
+- [x] Backups are snapshots: before Save, Copy settings or Restore writes to the game,
+  every game file of the account is backed up as one set (none when the newest set holds
+  the same files); "Back up now" in ⋯ and the Backups list always makes one; a restore
+  puts back only the ticked files of a set
+- [x] Cleanup review: a Copy's refresh backs up a copy file edited since its last sync;
+  the open helpers flush the settings writer; the small findings fixed
+
 ## Open
+
+- [ ] Copy settings from an account whose `current/` folder is open with unsaved edits
+  (Open folder…): the source-side unsaved-edits question looks only at the game folder.
+- [ ] Drafts in an earlier format (format 1, `draft.bin`) are logged as ignored at every
+  start and never deleted.
 
 - [ ] Device checks: run [`device-checklist.md`](device-checklist.md) on the phone
   (KernelSU Next) and the Windows desktop, and record the outcome in README › Known
