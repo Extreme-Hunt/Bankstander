@@ -26,7 +26,7 @@ const GAP: f32 = theme::SPACE_S;
 const FORCE_BUTTON: &str = "Force close game";
 
 /// Under "Keep backups": what the Custom number counts.
-const KEEP_NOTE: &str = "Counted per account: a backup is the files one Save, Copy settings, Restore or Back up now backed up together, kept or deleted whole. With Custom, each of them keeps this many and deletes older ones.";
+const KEEP_NOTE: &str = "Counted per account: a backup is the files one Save, Copy settings, Restore or Back up now backed up together, kept or deleted whole. With Custom, each of them keeps this many and deletes older ones; the newest backup of each file is always kept.";
 
 /// The most digits the Custom number takes: up to 9999 backups, well within what
 /// `retention` parses (a `u32`).

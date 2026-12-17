@@ -267,7 +267,9 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   number of backups to keep (5 or more, digits only), kept in the backups folder's
   `settings.txt` so the phone and the PC share it. The number counts backups per account,
   a backup being a set (the files one Save, Copy settings, Restore or Back up now backed
-  up together, of whatever kinds): a set is kept or deleted whole, never split. Choosing a
+  up together, of whatever kinds): a set is kept or deleted whole, never split. The newest
+  backup of each file (preferences2, entryswaps, entryswapsalt) is always kept too, so a
+  run of saves of one file never deletes the last backup of another. Choosing a
   smaller number lists what it would delete (per account how many backups, from which
   date) and deletes only that after "Delete old backups". After that, Save, Copy
   settings, Restore and Back up now delete the oldest sets beyond that number of the

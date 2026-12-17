@@ -1,7 +1,8 @@
 //! Backup retention: keep every backup ("Forever", the default) or only the last N
 //! backups of each account. A backup is a snapshot set: the files of one instant and
 //! round (`backup::BackupSet`), of whatever kinds; a set is kept or deleted whole, never
-//! split. The choice is the `keep_backups` line of the settings file in the sync folder
+//! split. Besides the last N, the newest set holding each file kind is always kept, so
+//! one-file backups never push out the last backup of another file. The choice is the `keep_backups` line of the settings file in the sync folder
 //! (`settings`), so the phone and the PC share it.
 //!
 //! Pruning deletes only files whose names parse as backups (`backup::parse_backup_name`),
@@ -164,7 +165,9 @@ fn sets_by_account(backups: &[Backup]) -> BTreeMap<String, Sets<'_>> {
 /// What keeping `keep` deletes of `backups` (pure: nothing is read or written). For each
 /// account, the newest N sets stay (by time, then round) and each older set goes whole,
 /// unless a file of it is in `protected` (the backups the running operation made or
-/// named): that set stays whole. Forever deletes none. The result is by account key, then
+/// named), or it is the newest set holding a file kind (preferences2, entryswaps, …): that
+/// set stays whole. So a run of one-file backups (a copy edit's) never removes the last
+/// backup of another file (I-1). Forever deletes none. The result is by account key, then
 /// set, newest first, each set's files in `FileKind::ALL` order.
 pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
     let Keep::Last(n) = keep else { return Vec::new() };
@@ -172,8 +175,13 @@ pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>
     let n = n.max(MIN_KEEP) as usize;
     let mut doomed = Vec::new();
     for sets in sets_by_account(backups).into_values() {
-        for files in sets.into_values().rev().skip(n) {
-            if !files.iter().any(|b| protected.contains(&b.path)) {
+        // The kinds a newer set holds (newest first, so the first set to hold a kind is
+        // its newest backup).
+        let mut held: BTreeSet<usize> = BTreeSet::new();
+        for (i, files) in sets.into_values().rev().enumerate() {
+            let last_of_a_kind = files.iter().any(|b| !held.contains(&kind_order(b.kind)));
+            held.extend(files.iter().map(|b| kind_order(b.kind)));
+            if i >= n && !last_of_a_kind && !files.iter().any(|b| protected.contains(&b.path)) {
                 doomed.extend(files.into_iter().cloned());
             }
         }
@@ -733,6 +741,48 @@ mod tests {
         let protected = BTreeSet::from([sets[0][2].path.clone()]);
         let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &protected);
         assert_eq!(doomed, sets[1]);
+    }
+
+    /// I-1: a run of one-file saves never removes the last backup of another file. A
+    /// full snapshot, then ten one-file backups (a copy edit's, entryswaps only), keeping
+    /// 5: the newest 5 sets stay, and so does the snapshot, the newest backup that holds
+    /// preferences2 and entryswapsalt; the 5 one-file sets in between go. The Settings
+    /// preview and the prune after a run plan the same.
+    #[test]
+    fn the_newest_backup_of_each_file_kind_is_always_kept() {
+        let fs = MemFs::new();
+        let l = layout();
+        let snapshot: Vec<Backup> = FileKind::ALL.iter().map(|k| backup(&l, &a(), *k, at(1, 10), 1)).collect();
+        let saves: Vec<Backup> = (2..=11).map(|d| backup(&l, &a(), FileKind::EntrySwaps, at(d, 10), 1)).collect();
+        for b in snapshot.iter().chain(&saves) {
+            fs.put(&norm(&b.path), b"x");
+        }
+        let want: Vec<Backup> = saves[..5].iter().rev().cloned().collect();
+        let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &BTreeSet::new());
+        assert_eq!(doomed, want, "the 5 one-file sets older than the newest 5, not the snapshot");
+        put_setting(&fs, &l, "last 5");
+        assert_eq!(preview(&fs, &l, Keep::Last(5)).unwrap(), want, "the Settings preview says the same");
+        // A newer snapshot holding every kind lets the old one go.
+        let newer: Vec<Backup> = FileKind::ALL.iter().map(|k| backup(&l, &a(), *k, at(12, 10), 1)).collect();
+        for b in &newer {
+            fs.put(&norm(&b.path), b"x");
+        }
+        let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &BTreeSet::new());
+        let mut want: Vec<Backup> = saves[..6].iter().rev().cloned().collect();
+        want.extend(snapshot.iter().cloned());
+        assert_eq!(doomed, want);
+        // The prune after a run keeps it too: another one-file save, pruned.
+        for b in &newer {
+            fs.remove_file(&b.path).unwrap();
+        }
+        let made = backup(&l, &a(), FileKind::EntrySwaps, at(13, 10), 1);
+        fs.put(&norm(&made.path), b"x");
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(made.path.clone())) });
+        after(&fs, &l, &mut rep);
+        let left = list(&fs, &l, &[a()]);
+        assert!(snapshot.iter().all(|b| left.contains(b)), "the snapshot is still there: {left:?}");
+        assert_eq!(left.len(), FileKind::ALL.len() + 5, "{left:?}");
     }
 
     /// Two backups in the same second: the round decides (round 2 is newer).
