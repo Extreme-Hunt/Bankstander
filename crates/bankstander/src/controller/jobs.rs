@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::background::{panic_for_log, PANIC_TEXT_LOGGED};
 
 /// File operations running now (each job counts from its start until its thread ends).
 pub(super) static RUNNING: AtomicUsize = AtomicUsize::new(0);
@@ -314,6 +315,17 @@ pub(super) fn fail_in(run: &mut Run, text: String) {
 pub(super) fn failed_run(label: &str, text: String) -> Run {
     let mut report = Report::default();
     report.fail(text);
+    run_of(label, report)
+}
+
+/// [`failed_run`] whose `text` may hold what the user typed: `logged` is logged instead.
+fn failed_run_private(label: &str, text: String, logged: &str) -> Run {
+    let mut report = Report::default();
+    report.fail_private(text, logged);
+    run_of(label, report)
+}
+
+fn run_of(label: &str, report: Report) -> Run {
     let title = label.trim_end_matches('…').to_string();
     Run { title, at: stamp(), base: PathBuf::new(), result: Ok(report) }
 }
@@ -482,7 +494,10 @@ impl Controller {
     pub(super) fn spawn_job(&self, label: &str, f: impl FnOnce(&dyn Fs) -> Job + Send + 'static) -> Receiver<Job> {
         let maker = self.fs.clone();
         let title = label.to_string();
-        let on_panic = move |m: String| Job::Ran(failed_run(&title, format!("Stopped with an error: {m}")), None);
+        // Results shows the message; the log doesn't (it may quote the user's text).
+        let on_panic = move |m: String| {
+            Job::Ran(failed_run_private(&title, format!("Stopped with an error: {m}"), &panic_for_log(&m, PANIC_TEXT_LOGGED)), None)
+        };
         let running = Running::start();
         let job = move || {
             let _running = running;

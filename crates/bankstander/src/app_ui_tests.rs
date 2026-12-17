@@ -504,6 +504,21 @@ fn panicking_job_leaves_screen_idle_and_shows_failure() {
     assert!(h.query_by_label("Stopped with an error: boom in a job").is_some(), "failure in Results");
 }
 
+/// A job's panic message is in Results, but no log line holds it (it may quote what the
+/// user typed); the panic hook's own line, debug builds only, is not this code's.
+#[test]
+fn a_job_panic_shows_its_message_but_logs_none() {
+    crate::test_log::init();
+    let mut h = harness("job-panic-log", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().ctl.start_panicking_job_for_test("secret tag 5521");
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Stopped with an error: secret tag 5521").is_some(), "failure in Results");
+    let lines = crate::test_log::lines();
+    assert!(lines.iter().any(|l| l == "stopped with an error (panic)"), "logged that it stopped");
+    assert!(!lines.iter().any(|l| l.contains("secret tag 5521") && !l.starts_with("panic at ")), "{lines:?}");
+}
+
 #[test]
 fn vanished_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-vanished", vec2(1000.0, 720.0));

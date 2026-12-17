@@ -39,6 +39,20 @@ pub(crate) fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "unknown panic".into())
 }
 
+/// Whether a caught panic's message goes into the log: in debug runs of the app only.
+/// Tests pin the release behaviour.
+pub(crate) const PANIC_TEXT_LOGGED: bool = cfg!(all(debug_assertions, not(test)));
+
+/// What the log says of a caught panic with `message`: the message itself only when
+/// `debug` (it may hold text the user typed). Results may still show it.
+pub(crate) fn panic_for_log(message: &str, debug: bool) -> String {
+    if debug {
+        format!("stopped with an error: {message}")
+    } else {
+        "stopped with an error (panic)".into()
+    }
+}
+
 /// Runs `f` on a new thread; its result arrives on the returned channel and
 /// triggers a repaint. If `f` panics, `on_panic(message)` is sent instead, so the
 /// caller always gets an answer.
@@ -56,4 +70,17 @@ pub(crate) fn spawn<T: Send + 'static>(
         repaint.request();
     });
     rx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A caught panic's message may hold what the user typed: a release log gets only
+    /// that it happened.
+    #[test]
+    fn panics_are_logged_without_their_message_in_release() {
+        assert_eq!(panic_for_log("tag 'Zé'", false), "stopped with an error (panic)");
+        assert_eq!(panic_for_log("tag 'Zé'", true), "stopped with an error: tag 'Zé'");
+    }
 }

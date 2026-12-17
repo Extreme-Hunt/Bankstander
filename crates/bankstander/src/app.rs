@@ -10,7 +10,7 @@ use osrs_items::ItemDb;
 use osrs_sync::FileKind;
 use osrs_menus::MenuIndex;
 
-use crate::background::{spawn, Repaint};
+use crate::background::{panic_for_log, spawn, Repaint, PANIC_TEXT_LOGGED};
 use crate::drafts::{self, Keeper, Offer};
 use crate::herb_labels;
 use crate::icons::Icons;
@@ -325,7 +325,7 @@ impl App {
     fn load_menus(&mut self, ctx: &egui::Context) {
         let dir = menus::menus_dir(&self.cache_dir);
         self.menus_load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&dir), |m| {
-            log::warn!("reading the game menus stopped with an error: {m}");
+            log::warn!("reading the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
             None
         }));
     }
@@ -352,7 +352,10 @@ impl App {
                 };
                 MenusJob { forced, result }
             },
-            move |m| MenusJob { forced, result: Err(menus::Failed::other(format!("Stopped with an error: {m}"))) },
+            move |m| {
+                log::warn!("refreshing the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
+                MenusJob { forced, result: Err(menus::Failed::other(format!("Stopped with an error: {m}"))) }
+            },
         ));
     }
 
@@ -367,7 +370,8 @@ impl App {
         let dir = crate::fonts::fonts_dir(&self.cache_dir);
         let fetch = self.fonts_fetch;
         self.fonts_rx = Some(spawn(&Repaint::of(ctx), move || crate::fonts::refresh(&dir, fetch), |m| {
-            Err(crate::fonts::RefreshError { message: format!("Stopped with an error: {m}"), kept: true })
+            // Only logged (`poll_fonts`): the log's wording.
+            Err(crate::fonts::RefreshError { message: panic_for_log(&m, PANIC_TEXT_LOGGED), kept: true })
         }));
     }
 
@@ -459,7 +463,10 @@ impl App {
         self.db_rx = Some(spawn(
             &Repaint::of(ctx),
             move || if force { download_item_db(&dir) } else { load_item_db(&dir) },
-            |m| Err(format!("loading stopped with an error: {m}")),
+            |m| {
+                log::warn!("loading the item list {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
+                Err(format!("loading stopped with an error: {m}"))
+            },
         ));
     }
 

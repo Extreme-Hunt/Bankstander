@@ -179,7 +179,9 @@ impl Icons {
                     Err(e) => Loaded::Failed(e),
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or_else(|p| {
-                    Loaded::Failed(IconError::Failed(format!("stopped with an error: {}", crate::background::panic_message(p.as_ref()))))
+                    // Only logged: the log's wording.
+                    let m = crate::background::panic_message(p.as_ref());
+                    Loaded::Failed(IconError::Failed(crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED)))
                 });
                 if done_tx.send((id, result)).is_err() {
                     return;
