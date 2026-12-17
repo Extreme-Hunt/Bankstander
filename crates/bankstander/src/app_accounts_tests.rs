@@ -1706,7 +1706,8 @@ fn remove_refused_with_unsaved_edits() {
     assert!(shown(&h, "Save or discard Test Main · Personal's changes first."));
     assert!(!shown(&h, "Removed Test Main · Personal from the list"), "not removed");
     assert_eq!(results(&mut h)[0], "Remove Test Main · Personal");
-    assert!(removed_file(&fs, &l).is_none(), "nothing written");
+    // (The account opened last may be in the settings file by now: its own write.)
+    assert_eq!(removed_file(&fs, &l).unwrap_or_default(), "", "none removed");
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "still open, edits kept");
     // Another account's unsaved edits don't stop it; that session stays open.
     remove(&mut h, "Test Alt · Work");
