@@ -1776,6 +1776,29 @@ fn a_size_too_big_for_the_monitor_settles() {
     assert_eq!(app(&h).display.settings.ui_scale, Some(200), "the pick is kept");
 }
 
+/// The step a pick falls back to can be picked itself: 150 % shown at 125 % on a 412 pt
+/// phone (tall enough to show Display unscrolled), a tap on the selected 125 % makes
+/// 125 % the pick (landscape then stays 125 %).
+#[test]
+fn the_fallback_step_can_be_picked() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("zoom-pick-fallback", vec2(412.0, 1600.0));
+    bank_tests::wait_sync_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.display.settings.ui_scale = Some(150);
+    a.screen = Screen::Settings;
+    h.run_steps(3);
+    assert!(toggled(&h.get_by_label("Interface size 125%")));
+    let at = points(&h, h.get_by_label("Interface size 125%").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(&h).display.settings.ui_scale, Some(125), "picked");
+    assert!(display_file(&h).contains("ui_scale=125\n"), "saved: {}", display_file(&h));
+    h.set_size(vec2(915.0 / 1.25, 412.0 / 1.25));
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "landscape keeps the pick");
+}
+
 /// Ctrl+= and Ctrl+- step through the steps offered only: on a 600 pt monitor 150 % is
 /// the top. A narrow window on a wide monitor keeps its size (the monitor counts).
 #[test]

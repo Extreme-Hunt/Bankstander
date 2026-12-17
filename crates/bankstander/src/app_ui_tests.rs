@@ -1133,6 +1133,30 @@ fn settings_resource_rows_line_up() {
     }
 }
 
+/// While a resource is busy its spinner stands beside the whole of what runs: wrapped,
+/// the text's lines start after the spinner (a hanging indent), not under it. A running
+/// "Refresh fonts" shows its spinner and line in the Fonts row, its button disabled.
+#[test]
+fn settings_resource_rows_show_what_runs_beside_the_spinner() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = offer_settings("resource-rows-busy", 412.0);
+    let column = rect_of(&h, &crate::menus::status(Some(&sample_menus(2777)))).left();
+    let a = h.state_mut().as_mut().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    a.menus.rx = Some(rx);
+    a.menus.forced = true;
+    let fonts = a.ctl.hold_fonts_job_for_test();
+    h.run_steps(2);
+    let busy = rect_of(&h, "Building the game menus…");
+    assert!(busy.left() >= column + 10.0, "the text {busy:?} after the spinner, not under it (column {column})");
+    assert!(h.get_by_label("Refresh fonts").accesskit_node().is_disabled());
+    let row = rect_of(&h, "Fonts");
+    let line = h.query_all_by_label("Downloading the RuneScape fonts…").map(|n| points(&h, n.rect())).find(|r| r.top() < row.bottom() + 0.5 && r.bottom() > row.top() - 0.5);
+    let line = line.unwrap_or_else(|| panic!("the fonts' run in the Fonts row {row:?}"));
+    assert!(line.left() >= column + 10.0, "beside its spinner: {line:?}");
+    drop((tx, fonts));
+}
+
 /// On a phone too narrow for a button beside the status, each button goes under its
 /// status, starting where the status starts (never after its text); the rows still read
 /// name, status, button.

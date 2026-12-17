@@ -94,6 +94,13 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
 
 /// [`segmented`] whose segments are read out as `name(label)`.
 pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> bool {
+    let before = *value;
+    segmented_tapped(ui, value, options, name).is_some_and(|v| v != before)
+}
+
+/// [`segmented_named`], returning the segment tapped, the selected one too (a choice
+/// shown in place of another can then be picked as it is).
+pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> Option<T> {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -121,14 +128,14 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
             x += widths[i] + extra;
         }
     }
-    let mut changed = false;
+    let mut tapped = None;
     let mut rings = Vec::with_capacity(cells.len());
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
-        if resp.clicked() && *value != *v {
+        if resp.clicked() {
             *value = *v;
-            changed = true;
+            tapped = Some(*v);
         }
         let (fill, border, ink) = if *value == *v {
             (theme::SELECTED_FILL, Some(theme::GOLD), theme::GOLD_INK)
@@ -149,7 +156,7 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
     for resp in &rings {
         focus_ring(ui, resp, resp.rect);
     }
-    changed
+    tapped
 }
 
 /// Tabs with the active one in gold ink over a 2px gold underline (sub-tabs).

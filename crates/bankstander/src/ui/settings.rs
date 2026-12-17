@@ -350,7 +350,8 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
                 under_row(ui, name_w, RichText::new(e).color(theme::DANGER));
             }
             let fonts = fonts_status(items.fonts, items.display.font, items.fonts_rebuilding);
-            let busy = items.fonts_rebuilding.then_some(fonts.as_str());
+            let running = ctl.job_label_any() == Some(crate::controller::FONTS_JOB);
+            let busy = if items.fonts_rebuilding { Some(fonts.as_str()) } else { running.then_some(crate::controller::FONTS_JOB) };
             if resource_row(ui, name_w, "Fonts", busy, &fonts, ("Refresh", "Refresh fonts", idle && !items.fonts_rebuilding)) {
                 ctl.refresh_fonts();
             }
@@ -404,10 +405,11 @@ fn resource_row(ui: &mut egui::Ui, name_w: f32, name: &str, busy: Option<&str>, 
     n.add(egui::Label::new(name_text(ui, name)).selectable(false));
     let mut s = column(ui, "status", Rect::from_min_max(pos2(room.left() + name_w, top), pos2(status_right, room.bottom())));
     match busy {
+        // The spinner beside the whole text: wrapped lines start after it.
         Some(what) => {
-            s.horizontal_wrapped(|ui| {
+            s.horizontal_top(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(what).color(theme::TEXT));
+                ui.add(egui::Label::new(RichText::new(what).color(theme::TEXT)).wrap());
             });
         }
         None => {
@@ -476,8 +478,9 @@ fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
     let steps: Vec<(u16, String)> = layout::offered_scales(ui.ctx()).into_iter().map(|p| (p, format!("{p}%"))).collect();
     let options: Vec<(u16, &str)> = steps.iter().map(|(p, l)| (*p, l.as_str())).collect();
-    if widgets::segmented_named(ui, &mut pct, &options, |l| format!("Interface size {l}")) {
-        s.ui_scale = Some(pct);
+    // The selected step may stand in for a pick with no room now: a tap on it picks it.
+    if let Some(p) = widgets::segmented_tapped(ui, &mut pct, &options, |l| format!("Interface size {l}")).filter(|&p| s.ui_scale != Some(p)) {
+        s.ui_scale = Some(p);
     }
     if !widgets::android_like() {
         widgets::muted(ui, "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).");

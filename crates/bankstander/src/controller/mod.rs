@@ -80,6 +80,9 @@ const CHECKING: &str = "Checking for changes since the last copy…";
 /// The Results title of a change to "Keep backups".
 const KEEP_TITLE: &str = "Keep backups";
 
+/// What a running "Refresh fonts" says it is doing (the job strip, and Settings' Fonts row).
+pub(crate) const FONTS_JOB: &str = "Downloading the RuneScape fonts…";
+
 /// Where an operation gets its instant: backups are named in UTC, to the second, so the
 /// instant is too (a save's `at` finds its own backups again, see `restore_save`). Tests
 /// move it on instead of waiting for the next second.
@@ -712,7 +715,7 @@ impl Controller {
     /// Results and leaves the saved and installed fonts as they were.
     pub(crate) fn refresh_fonts(&mut self) {
         let (dir, fetch) = (self.fonts_dir.clone(), self.fonts_fetch);
-        self.start("Downloading the RuneScape fonts…", move |_fs| {
+        self.start(FONTS_JOB, move |_fs| {
             fonts_job(dir.clone(), fonts::refresh(&dir, fetch))
         });
     }

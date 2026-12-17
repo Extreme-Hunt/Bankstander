@@ -22,7 +22,15 @@ impl Controller {
     pub(crate) fn finish_fonts_for_test(&mut self, result: Result<Vec<(Face, Vec<u8>)>, fonts::RefreshError>) {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(fonts_job(self.fonts_dir.clone(), result)).unwrap();
-        self.set_job("Downloading the RuneScape fonts…", rx);
+        self.set_job(super::FONTS_JOB, rx);
+    }
+
+    /// A "Refresh fonts" run that stays running until the returned guard (its sender) is
+    /// dropped.
+    pub(crate) fn hold_fonts_job_for_test(&mut self) -> Box<dyn std::any::Any> {
+        let (tx, rx) = std::sync::mpsc::channel::<Job>();
+        self.set_job(super::FONTS_JOB, rx);
+        Box::new(tx)
     }
 
     /// Starts a job that panics with `message`.

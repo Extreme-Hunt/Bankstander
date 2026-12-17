@@ -159,7 +159,9 @@ pub const MIN_SCALED_WIDTH: f32 = 320.0;
 /// The "Interface size" steps for a screen `width` points wide at 100 %: those that
 /// leave it at least [`MIN_SCALED_WIDTH`] wide, and 100 % always.
 pub fn ui_scales_for(width: f32) -> Vec<u16> {
-    UI_SCALES.into_iter().filter(|&p| p == 100 || width * 100.0 / f32::from(p) >= MIN_SCALED_WIDTH).collect()
+    // Half a point of slack: a width read back through a zoom and egui's rounding (640
+    // dp at 150 % is 639.98) still counts.
+    UI_SCALES.into_iter().filter(|&p| p == 100 || width * 100.0 / f32::from(p) >= MIN_SCALED_WIDTH - 0.5).collect()
 }
 
 /// The "Interface size" steps offered now (see [`ui_scales_for`]): on the phone of the
@@ -367,6 +369,8 @@ mod tests {
         assert_eq!(ui_scales_for(800.0), UI_SCALES);
         assert_eq!(ui_scales_for(1280.0), UI_SCALES);
         assert_eq!(ui_scales_for(640.0), UI_SCALES, "exactly 320 at 200 %");
+        assert_eq!(ui_scales_for(639.98), UI_SCALES, "320 to rounding (a 640 dp screen read back at 150 %)");
+        assert_eq!(ui_scales_for(638.0), [100, 125, 150], "under 320");
         assert_eq!(ui_scales_for(200.0), [100], "100 % always");
         assert_eq!(fit_scale(150, &[100, 125]), 125, "the largest offered step under the pick");
         assert_eq!(fit_scale(125, &[100, 125]), 125);
