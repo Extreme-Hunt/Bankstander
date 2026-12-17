@@ -10,7 +10,7 @@ const NOTO_EMOJI: &[u8] = include_bytes!("../assets/fonts/NotoEmoji-Regular.ttf"
 const EMOJI_ICONS: &[u8] = include_bytes!("../assets/fonts/emoji-icon-font.ttf");
 
 /// Characters in the sources that are never drawn as text, which no bundled font had
-/// before the subset either: the icons widgets.rs paints (back, undo, more, pencil, and
+/// before the subset either: the icons ui/widgets/ paints (back, undo, more, pencil, and
 /// the arrows, tick, cross and menu bars named in comments and test messages), and test
 /// input (an Arabic-Indic digit the digit filter must refuse). scripts/subset-fonts.sh
 /// asks for them too; the fonts just have none.
