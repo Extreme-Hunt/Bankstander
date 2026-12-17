@@ -76,16 +76,27 @@ cargo run -p bankstander   # starts on the Accounts screen
 cargo run -p bankstander -- <folder>   # or open a folder of game files
 ```
 
-There is no CI (the repo has no remote): `scripts/check.sh` runs clippy (warnings are
-errors), the tests, `cargo deny check` and, when `ANDROID_NDK_ROOT` is set (see
-"Build (per shell)"), `cargo apk check`. `scripts/install-hooks.sh` makes it the
-pre-commit hook (opt-in). Each ignored test says in its `#[ignore = "…"]` why it is left
+There is no CI (the repo has no remote): `scripts/check.sh` is the gate. It runs clippy
+(warnings are errors), the tests, the root-script tests when the staged change touches
+`rootfs.rs` or `rootshell.rs`, `cargo deny check` and `cargo apk check` (the Android env
+comes from `scripts/android-env.sh`, see "Build"). A check it can't run (cargo-deny not
+installed, no NDK) is skipped and named in the summary at the end ("Checks passed
+(skipped: …)"); only "All checks passed." means every check ran.
+
+- `--quick`: clippy and the tests only (the pre-commit hook).
+- `--strict`: a skipped check fails the run. **Run `scripts/check.sh --strict` before each
+  fast-forward of `main` and each APK build.**
+- `--full`: the root-script tests always run (about 3 minutes; needs a POSIX sh).
+
+`scripts/install-hooks.sh` turns on the pre-commit hook: it sets `core.hooksPath` to the
+tracked `scripts/hooks`, for the main checkout and every worktree, and the hook runs
+`scripts/check.sh --quick`. Each ignored test says in its `#[ignore = "…"]` why it is left
 out of the usual run: the root-script tests under bash (the phone's own shell is not), the
 benchmarks, a check against a real file, the screenshot tests (see "Settings" below), and
 two that download from archive.openrs2.org:
 
 ```sh
-scripts/check.sh
+scripts/check.sh --strict
 cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash) and /tmp
 cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
@@ -101,8 +112,9 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   account's game files. The app opens the account you edited last, and the bar at the top
   of every screen says which account is open and how many changes it has.
 - **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account. **Undo** (the
-  bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit; scrolling never moves
-  anything (hold an item for a moment to drag it).
+  bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
+  with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
+  still for a moment to drag it.
 - **Save.** Save writes the changed files into the game's own folder. It makes a backup of
   each file first, in `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore**.
   It refuses while the game runs (on the phone, **Force close game** is offered), because
@@ -113,6 +125,14 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
   line only when both sides changed that very one), **Use the game's** drops your edits to
   that file. A backup is made first.
+- **Files in a newer version.** A game update can write a file in a version this build
+  doesn't know. Such a file opens read only, and the app asks once ("Unknown file
+  version", naming the file and both versions): **Continue** makes every account's file of
+  that kind in that version editable, now and in later runs (kept in the `settings/`
+  folder, see below); **Not now** leaves it read only until you choose **Edit anyway…**
+  (on the screen's read-only strip, or on the toast an edit shows), which asks again.
+  While the open account has a read-only file, Save never writes it, and Copy settings
+  and Restore on that account are refused.
 - **Discard** (in the changes sheet, tap "N changes") drops every unsaved edit.
 - **Drafts.** Unsaved edits are kept as a draft in the app's private storage (every 30 s
   while there are some, and when the app closes or goes to the background). At the next
@@ -124,14 +144,18 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
   a tablet: the lists and their editors sit side by side). Settings is the gear.
 - **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+F searches,
-  Ctrl+Z undoes, Escape closes the innermost open thing.
+  Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- / Ctrl+0 make the interface
+  bigger, smaller or 100 %, Escape closes the innermost open thing, and Shift+F10 opens
+  the focused thing's menu. In **Swaps** at Expanded, ↓ and ↑ move through the lines,
+  Enter opens the selected line and Delete deletes it (with Undo).
 
 ### Accounts
 
 A card's menu (the three dots):
 
-- **Copy settings to other accounts…**: copies the account's three files over those of the
-  accounts you tick (none are ticked at first). It refreshes the source's snapshot from its
+- **Copy settings to other accounts…**: copies the files you tick (**Swaps**,
+  **Shift-click swaps**, and **Bank tags, ground items and client settings**; all three at
+  first) over those of the accounts you tick (none at first). It refreshes the source's snapshot from its
   game files first, backs up what it replaces, refuses while the game runs, and warns before
   replacing a game file that changed since the last copy (each Save and Copy records, per
   account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
@@ -170,8 +194,17 @@ A card's menu (the three dots):
   checked against OpenRS2 at most once a day; a newer cache is never downloaded unasked.
 - **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
   RuneScape fonts are built Noto Sans is used either way), **Interface size** (desktop:
-  100/125/150/200 %, also Ctrl+= / Ctrl+- / Ctrl+0; until one is picked a window at
-  least 2200 pt wide starts at 125 %), and herb labels on item slots.
+  100/125/150/200 %, also Ctrl+= / Ctrl+- / Ctrl+0; on the phone 100/125 %, default
+  100 %), herb labels on item slots, and **Bank: / Swaps: hold before dragging (ms)**
+  (touch screens): how long a touch is held still before it drags instead of scrolling,
+  0 to 1000 ms (default 250; 0 drags at once). On the desktop, until a size is picked,
+  the default comes from the monitor's width in points at the system's scale (its pixels
+  over Windows' scale, never over the app's own size): 2200 pt or more starts at 125 %,
+  else 100 %. Without a monitor size the window's width is used. The default is decided
+  once at start; resizing never changes it.
+- At start, while the RuneScape fonts aren't built and the offer was never answered, a
+  toast offers to build the fonts and game menus (about 3 MB download): **Build** or
+  **Not now**; either answer is kept.
 - **Backups folder** and **Open folder…** (desktop): where the backups live, and an
   advanced way to edit any folder holding files with the game's names (its backups go to
   `osrs_backups/<folder name>/` of the backups folder).
@@ -181,19 +214,40 @@ A card's menu (the three dots):
 
 UI tests drive the real screens headless with `egui_kittest` (synthetic input in the
 app's own event queue, on the `osrs-formats` test fixtures; no test reads the repo's
-`current/`). Review screenshots are
-rendered with wgpu by an ignored test:
-`cargo test -p bankstander screenshots -- --ignored` (writes `*.png` into the
-git-ignored `.superpowers/sdd/2026-12-02-bankstander/`, which must exist; they show game
-art, so they are never committed).
+`current/`). Review screenshots are rendered with wgpu by the ignored `*screenshots`
+tests, all run by one filter: `cargo test -p bankstander screenshots -- --ignored`. They
+write `*.png` into `.superpowers/shots/<group>/` (made if missing; two of them need the
+cached item list). The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
+so they are never committed.
 
-It caches in `%LOCALAPPDATA%\bankstander\cache\` (on the phone, the app's cache dir):
-the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and `<id>.none`
-for an item RuneLite has no icon for, kept a week), and in `fonts/` the built
-RuneScape fonts and the game menus index. Deleting the folder is safe: each is
-fetched or built again. On Linux and macOS the app's folder (cache, drafts, log) is
-`$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) and
-`~/Library/Application Support/bankstander`; Windows is as above.
+The app's folder is `%LOCALAPPDATA%\bankstander\` on Windows,
+`$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) on Linux and
+`~/Library/Application Support/bankstander` on macOS. In it:
+
+- `cache\`: the Wiki item list (`items.json`), item icons (`item-icons/<id>.png`, and
+  `<id>.none` for an item RuneLite has no icon for, kept a week), and in `fonts/` the
+  built RuneScape fonts and the game menus index. Deleting it is safe: each is fetched or
+  built again.
+- `settings\`: the app's settings, `display.txt` (Settings › Display) and `versions.txt`
+  (the file versions you chose to edit with Continue). Not in the cache, so they survive
+  deleting it (and Android's "Clear cache"). Builds before these moved kept both files in
+  `cache\fonts\`; the first start of a newer build copies them over once.
+- `drafts\`: the drafts of unsaved edits.
+- `log.txt` (see "Install" below).
+
+On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`),
+which also holds `log.txt`; the settings and drafts are in `no_backup/settings` and
+`no_backup/drafts` of the app's data folder: never cleared with the cache, and left out of
+Auto Backup and device transfer.
+
+The bundled fonts (Noto Sans, Noto Emoji, emoji-icon-font) are subsets, to keep the APK
+small: each keeps the symbols the app's sources use, and Noto Sans also Latin-1, Latin
+Extended, the game's Windows-1252, punctuation and arrows. Any other character (a Greek
+or Cyrillic folder name, say) shows as "◻". When the sources start using a new symbol,
+`crates/bankstander/tests/glyph_coverage.rs` fails until the subsets are written again
+from the full files in `crates/bankstander/assets/fonts/full/` with
+`scripts/subset-fonts.sh`, which needs Python with fontTools (once:
+`py -m pip install --user fonttools`).
 
 ## Android
 
@@ -205,7 +259,8 @@ global mount namespace (`su --mount-master` where the root manager has it). Test
 KernelSU Next. A root command that never answers ends the job after the su timeout, even
 when the root manager refuses the app's kill; the stuck shell is left to exit by itself. Saving
 into a game folder also updates that account's snapshot in `current/`. The item list and icons are cached in the app's
-cache dir (`/data/user/0/dev.bankstander.app/cache`).
+cache dir (`/data/user/0/dev.bankstander.app/cache`); the settings and drafts are kept
+apart from it (see "Settings" above).
 
 ### One-time toolchain setup (user-level, no admin)
 
@@ -243,7 +298,8 @@ rustup target add aarch64-linux-android
 cargo install cargo-apk --locked          # v0.10.0
 
 # 5. A local signing key for release APKs (kept outside the repo; reuse it so
-#    `adb install -r` can upgrade the app)
+#    `adb install -r` can upgrade the app). Back up this signing folder: a phone only
+#    takes an update signed with the same key.
 D="$LOCALAPPDATA/bankstander/signing"; mkdir -p "$D"
 PW=$(head -c 18 /dev/urandom | base64 | tr -d '/+=')
 printf '%s' "$PW" > "$D/release.password"
@@ -257,26 +313,27 @@ that folder). sdkmanager and cargo-apk would write caches/keys to
 `C:\Android\.android`, so the build shell unsets it and uses `ANDROID_USER_HOME`
 instead (below).
 
-### Build (per shell)
+### Build
 
 Git Bash, from the repo root:
 
 ```sh
-export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop")
-unset ANDROID_SDK_HOME
-export ANDROID_USER_HOME="$LOCALAPPDATA\\Android\\user-home"
-export ANDROID_HOME="$LOCALAPPDATA\\Android\\Sdk"
-export ANDROID_NDK_ROOT="$LOCALAPPDATA\\Android\\Sdk\\ndk\\26.3.11579264"
-export JAVA_HOME="$LOCALAPPDATA\\Programs\\jdk-17.0.21.1+2"   # a JDK: build.rs runs javac
-export CARGO_APK_RELEASE_KEYSTORE="$LOCALAPPDATA\\bankstander\\signing\\release.keystore"
-export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(cat "$LOCALAPPDATA/bankstander/signing/release.password")"
-
-cargo apk check -p bankstander-android            # after touching Android-only code
-cargo apk build -p bankstander-android --release  # the signed APK
+export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop"); once per shell
+source scripts/android-env.sh               # the Android env; once per shell
+cargo apk check -p bankstander-android      # after touching Android-only code
+scripts/check.sh --strict                   # required before each APK build
+scripts/build-apk.sh                        # the signed release APK
 ```
 
-Build the `bankstander-android` crate, not `bankstander`: it holds the APK's settings
-(`[package.metadata.android]`) and is the library cargo-apk packages.
+`scripts/android-env.sh` sets `ANDROID_HOME`, `ANDROID_NDK_ROOT`, `JAVA_HOME` (a JDK:
+build.rs runs javac; a JRE there is replaced), `ANDROID_USER_HOME` and the release
+keystore and its password from `%LOCALAPPDATA%\bankstander\signing\`, each unless already
+set, and unsets `ANDROID_SDK_HOME`. With no NDK it sets nothing and says so.
+`scripts/build-apk.sh` sources it, builds the `bankstander-android` crate (not
+`bankstander`: it holds the APK's settings, `[package.metadata.android]`, and is the
+library cargo-apk packages) and checks that every native library in the APK loads on
+16 KB-page devices (each LOAD segment aligned to 0x4000). It ends with the version and
+size.
 
 Output: `target/release/apk/bankstander.apk`.
 
@@ -286,16 +343,24 @@ command again; the crates build fine on retry.
 
 ### Install
 
+Bump the patch version (`version` in the root `Cargo.toml`) for each APK you put on the
+phone: it is the build label and the APK's versionName and versionCode, so each APK is
+told apart and `adb install -r` takes it as an update. Then:
+
 ```sh
 /c/Android/platform-tools/adb.exe install -r target/release/apk/bankstander.apk
+/c/Android/platform-tools/adb.exe install -r -d target/release/apk/bankstander.apk   # back to an older version
 ```
 
-Logs: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`
+The app writes its log (Info and above, never text you typed) to `log.txt`: on Windows
+`%LOCALAPPDATA%\bankstander\log.txt`, on the phone in the app's cache dir
+(`/data/user/0/dev.bankstander.app/cache/log.txt`). At 1 MB it becomes `log.old.txt` and
+a new file starts. **Copy log** (Settings › Results) puts the log's last 200 lines on the
+clipboard, so a log reaches any messenger without adb. On the phone logcat still has the
+lines: `/c/Android/platform-tools/adb.exe logcat -s bankstander:*`.
 
-On Windows the app writes its log (Info and above, never text you typed) to
-`%LOCALAPPDATA%\bankstander\log.txt`; at 1 MB it becomes `log.old.txt` and a new file
-starts. Closing the window while a job runs waits for the job: the top bar says
-"Will close when this finishes: <job>" and the window closes when it is done.
+Closing the window while a job runs waits for the job: the top bar says "Will close when
+this finishes: <job>" and the window closes when it is done.
 
 ### Known limits
 
@@ -307,6 +372,10 @@ starts. Closing the window while a job runs waits for the job: the top bar says
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
 - No cloud backup: the backups folder is plain files, so for an off-device copy point a
   folder-sync app at `Documents/bankstander/` on the phone.
+- The backups folder holds account names and bank tags, and any app with storage access
+  can read and change it. A changed copy is still format- and version-checked before
+  the app writes it into the game.
+- Device checks: not yet recorded (see `docs/device-checklist.md`).
 
 ## Third-party notes
 

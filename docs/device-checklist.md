@@ -6,10 +6,10 @@ release candidate, fill in the boxes, and record the outcome (see the end).
 
 Before you start:
 
-- Build the APK with `scripts/build-apk.sh` (it runs `scripts/check.sh --strict` first).
+- Run `scripts/check.sh --strict`, then build the APK with `scripts/build-apk.sh`.
 - Write the root scripts with `cargo test -p osrs-sync -- --ignored dump_root_scripts`
   (they land in `target/root-scripts/`).
-- Write the review PNGs with `cargo test -p bankstander -- --ignored screenshots shots`
+- Write the review PNGs with `cargo test -p bankstander screenshots -- --ignored`
   (they land in `.superpowers/shots/`, git-ignored).
 
 | | |
@@ -76,7 +76,7 @@ it doesn't, write what you saw under the item.
    - [ ] Merged toast; file correct
 
 9. **Save, Copy settings and Restore on the root listing.** Save one account. Copy its
-   settings to another (untick one of the files under Files). Restore a backup.
+   settings to another (untick one of the files under "Copy:"). Restore a backup.
    *Expected:* Settings › Results shows each run with the files it wrote; a backup was
    taken before each write (Backups list); the unticked file was not copied.
    - [ ] Save
@@ -106,10 +106,19 @@ it doesn't, write what you saw under the item.
     *Expected:* no clipped or overlapping controls; every button reachable.
     - [ ] No clipping
 
+14. **A drag on the ≡ handle.** Open a swap line's editor, hold an option's ≡ still for
+    a moment (the default hold, 250 ms; the handles have no setting of their own), then
+    move it.
+    *Expected:* the row lifts once the hold is reached and follows the finger at once,
+    with no further delay; moving before the hold scrolls instead; held and let go
+    without moving, it opens the option's menu; a quick tap only closes a menu that is
+    open.
+    - [ ] Drag starts once held: ________
+
 ## Desktop (Windows)
 
-14. **Default interface size and resizing** (egui-winit's monitor size; see
-    `App::ui_scale`). With Interface size never picked (no `ui_scale=` line in
+15. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
+    and `Display::ui_scale` in `app.rs`). With Interface size never picked (no `ui_scale=` line in
     `%LOCALAPPDATA%\bankstander\settings\display.txt`):
     - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
     - [ ] The same monitor at 125 %: the default is 100 %.
@@ -121,7 +130,7 @@ it doesn't, write what you saw under the item.
     - [ ] Move the window to a second monitor (another scale if you have one): it redraws
       cleanly; the size doesn't change.
 
-15. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
+16. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
     start"). No test compares them: colours, fonts and icons are checked here only.
     *Expected:* nothing clipped, text in the chosen font, icons in place, colours as in
     the app.

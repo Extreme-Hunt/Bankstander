@@ -42,3 +42,4 @@ bankstander/
 - Close the game before saving, or it will overwrite the files on exit (the app refuses to save, copy or restore while it runs)
 - A snapshot is never deleted by a save: if a file is missing from an account's game folder, its old copy in `current/` stays
 - Bank tags are local-only (stored in `preferences2.dat`); the app does not sync them between devices, only copies them between accounts on the same device when you ask
+- This folder holds account names and bank tags, and any app with storage access can read and change it; a changed copy is still format- and version-checked before the app writes it into the game

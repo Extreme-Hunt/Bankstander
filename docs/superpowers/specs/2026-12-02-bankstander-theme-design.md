@@ -13,8 +13,10 @@ controls and the bottom action bar. The phone is the main target.
 
 - One shared theme and one set of styled components, used by every screen
   (Sync, Swaps, Bank, Ground items).
-- The real RuneScape fonts (Plain 11, Plain 12, Bold 12, Quill 8), built on the
-  user's device at run time. They are never bundled in the APK or the repo.
+- The real RuneScape fonts (Plain 11, Plain 12, Bold 12), built on the user's device
+  at run time. They are never bundled in the APK or the repo. *Superseded
+  (2026-12-17):* Quill 8 was built too at first; no text used it, so it is no longer
+  built.
 - A good-looking fallback when the fonts can't be built.
 
 ## Non-goals
@@ -73,7 +75,12 @@ the fallback.
   height at the screen's own `pixels_per_point` (before Interface size), the
   nearest to the role's Noto Sans size. *Amended 2026-12-16:* Interface size scales these
   by exactly its factor ("scale it anyway"), so text is crisp at 100 % and 200 %
-  and slightly soft at 125 % and 150 %; we accept that.
+  and slightly soft at 125 % and 150 %; we accept that. *Superseded (2026-12-17):* a
+  face is sized by its capitals, not its em: each role's capitals stay within 15 % of
+  its Noto Sans capitals (`theme::RS_CAP_TOLERANCE`), at the whole pixel scale nearest
+  them within that band (crisp); when no whole scale is within it (a coarse pixel at
+  some screen scales, like 1.25 px per point), exactly Noto's capitals, not crisp (see
+  `theme::rs_sizes`).
 - **Character set:** cp1252 only. Missing characters fall through to the
   fallback fonts.
 

@@ -37,6 +37,7 @@ The editor makes these changes easy and visual, on the phone and on the PC, and 
 - **Moving files never depends on understanding them.**
   - **Byte-for-byte:** pull, push, backups and status copy files as-is, without parsing. They keep working for any file version a future game update writes.
   - **Editing is gated:** it requires the file to parse as a known version. An unknown version, unknown record type, or any parse failure turns editing off for that file only, with a message naming the file and what was not understood. Moving it keeps working.
+    *Superseded (2026-12-17):* a file in an unknown version that reads cleanly opens read only, and the app asks once: "Continue" makes that file kind in that version editable for every account, now and later (kept in the settings folder's `versions.txt`); "Not now" keeps it read only until "Edit anyway…". A save, copy or push never changes a file in an unknown or unaccepted version (checked at the write); a restore may. A file that doesn't parse stays locked as above.
 
 ## Non-goals
 
