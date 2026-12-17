@@ -1,8 +1,8 @@
 //! The game's item and NPC menus on disk: read in the background at start-up, then
 //! checked against OpenRS2's newest cache at most once a day ([`CHECK_EVERY`]). A newer
 //! cache is offered, never downloaded unasked ("Update menus"); "Refresh menus" always
-//! rebuilds. The index lives in `<cache dir>/fonts`, beside the fonts, and never in the
-//! repo or APK.
+//! rebuilds. The index and the last check live in `<cache dir>/menus` (earlier versions
+//! kept them with the fonts, see [`moved_dir`]), and never in the repo or APK.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,8 +12,27 @@ use osrs_sync::{Report, ReportLine};
 
 use crate::app::count_label;
 
+/// The menus' folder in the cache folder `cache_dir`.
 pub fn menus_dir(cache_dir: &Path) -> PathBuf {
-    crate::fonts::fonts_dir(cache_dir)
+    cache_dir.join("menus")
+}
+
+/// [`menus_dir`], after moving into it the menus earlier versions kept in the fonts
+/// folder (once: a file the menus folder already has stays, so nothing is downloaded
+/// again). A move that fails is logged; the menus are then built afresh when asked.
+pub fn moved_dir(cache_dir: &Path) -> PathBuf {
+    let (dir, old) = (menus_dir(cache_dir), crate::fonts::fonts_dir(cache_dir));
+    for (new, was) in [(osrs_menus::index_path(&dir), osrs_menus::index_path(&old)), (dir.join(CHECKED_FILE), old.join(CHECKED_FILE))] {
+        if new.exists() || !was.is_file() {
+            continue;
+        }
+        let name = new.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match std::fs::create_dir_all(&dir).and_then(|()| std::fs::rename(&was, &new)) {
+            Ok(()) => log::info!("{name} moved to the menus folder"),
+            Err(e) => log::warn!("moving {name} to the menus folder failed: {e}"),
+        }
+    }
+    dir
 }
 
 /// Where the background jobs get `caches.json` and the index: OpenRS2 (tests swap in
@@ -55,8 +74,7 @@ fn last_check(dir: &Path) -> Option<(SystemTime, u32)> {
 /// Keeps a check's time and finding (best effort: without it the next start checks again).
 fn note_check(dir: &Path, now: SystemTime, newest: u32) {
     let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join(CHECKED_FILE), format!("{secs} {newest}\n")));
-    if let Err(e) = written {
+    if let Err(e) = osrs_sync::write_atomic(&dir.join(CHECKED_FILE), format!("{secs} {newest}\n").as_bytes()) {
         log::warn!("noting the menus check: {e}");
     }
 }
@@ -207,6 +225,27 @@ mod tests {
 
     fn caches(id: u32) -> String {
         format!(r#"[{{"id": {id}, "game": "oldschool", "environment": "live", "builds": [{{"major": 243}}], "timestamp": "2026-12-01T10:15:04Z"}}]"#)
+    }
+
+    /// The menus are kept in the cache's own `menus` folder. An upgrade finds them in
+    /// `fonts`: they are moved, once (nothing is downloaded again), and a menus folder
+    /// that already has them wins.
+    #[test]
+    fn menus_move_out_of_the_fonts_folder_once() {
+        let root = scratch("move");
+        let cache = root.join("cache");
+        assert_eq!(menus_dir(&cache), cache.join("menus"));
+        let old = crate::fonts::fonts_dir(&cache);
+        save_index(&old, &index(2778)).unwrap();
+        std::fs::write(old.join(CHECKED_FILE), "100 2778\n").unwrap();
+        let dir = moved_dir(&cache);
+        assert_eq!(dir, menus_dir(&cache));
+        assert_eq!(osrs_menus::load_index(&dir).map(|ix| ix.cache_id), Some(2778), "moved, not downloaded again");
+        assert_eq!(std::fs::read_to_string(dir.join(CHECKED_FILE)).unwrap(), "100 2778\n");
+        assert!(!osrs_menus::index_path(&old).exists() && !old.join(CHECKED_FILE).exists(), "gone from fonts");
+        save_index(&old, &index(1)).unwrap();
+        assert_eq!(osrs_menus::load_index(&moved_dir(&cache)).map(|ix| ix.cache_id), Some(2778), "the menus folder's wins");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn hours(n: u64) -> Duration {

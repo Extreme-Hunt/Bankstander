@@ -425,8 +425,8 @@ impl App {
     /// Reads the saved menus in the background; once read, they are checked
     /// ([`App::refresh_menus`]).
     fn load_menus(&mut self, ctx: &egui::Context) {
-        let dir = menus::menus_dir(&self.cache_dir);
-        self.menus.load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&dir), |m| {
+        let cache = self.cache_dir.clone();
+        self.menus.load = Some(spawn(&Repaint::of(ctx), move || osrs_menus::load_index(&menus::moved_dir(&cache)), |m| {
             log::warn!("reading the game menus {}", panic_for_log(&m, PANIC_TEXT_LOGGED));
             None
         }));
