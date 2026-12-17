@@ -5,11 +5,13 @@ members = ["crates/*"]
 # One version for every crate: it is the app's version (the build label, and the APK's
 # versionName and versionCode, which cargo-apk takes from bankstander-android).
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 
 # Smaller, faster release builds (the APK). `panic` stays "unwind": the app catches
 # panics on its worker threads.
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = "debuginfo"
+# Symbols too (the .so's exports stay): a tombstone is unsymbolized, but the panic hook
+# logs file and line, which need none.
+strip = "symbols"

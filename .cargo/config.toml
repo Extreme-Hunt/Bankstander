@@ -1,0 +1,6 @@
+# Android 15+ devices may use 16 KB pages: every LOAD segment of the .so must be aligned
+# to 16 KB, which NDK r26's linker doesn't do by default. This covers plain cargo builds
+# for the phone; cargo-apk ignores config rustflags, so scripts/build-apk.sh passes the
+# same flag in RUSTFLAGS (and checks the result).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
