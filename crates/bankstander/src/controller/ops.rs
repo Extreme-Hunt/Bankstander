@@ -111,9 +111,11 @@ impl Controller {
     }
 
     /// The open session, if it is the game folder of a target ticked in `d` and has
-    /// unsaved edits.
+    /// unsaved edits in the files copied. Edits only in other files stay: the copy leaves
+    /// those files alone, and a dirty session is not read again after it.
     fn unsaved_target<'w>(ws: &'w Option<Workspace>, d: &CopyDialog) -> Option<&'w Workspace> {
-        ws.as_ref().filter(|w| !w.session.dirty().is_empty() && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
+        let kinds = d.kinds();
+        ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && d.ticked().iter().any(|t| Self::is_game_of(w, t)))
     }
 
     /// The game is closed and the change check made (`found`): its confirm, unless a target

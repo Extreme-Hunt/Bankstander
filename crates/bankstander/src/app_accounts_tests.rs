@@ -2380,6 +2380,31 @@ fn copy_into_open_account_with_edits_asks_first() {
     assert!(!w.session.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"), "the copy replaced it");
 }
 
+/// Unsaved edits in the open target only in files left out of the copy (its edit is in
+/// preferences2.dat): no Save first or Discard, straight to the confirm; the copy leaves
+/// the edits unsaved in the editor.
+#[test]
+fn copy_into_open_account_skips_edits_in_files_not_copied() {
+    let (fs, l) = accounts_fs();
+    let (main, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+    let mut h = phone_on("copy-into-open-not-copied", fs.clone(), l.clone());
+    open_game(&mut h, "Test Alt · Work");
+    edit_open(&mut h);
+    open_copy(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, TAGS_TICK);
+    copy_next(&mut h, &["Test Alt · Work"]);
+    assert!(h.query_by_role_and_label(Role::Button, "Save first").is_none(), "not asked");
+    assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    let main_swaps = fs.get(&game_file(&l, &main, FileKind::EntrySwapsAlt)).unwrap();
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwapsAlt)).unwrap(), main_swaps, "copied");
+    let w = app(&h).ws.as_ref().unwrap();
+    assert!(matches!(&w.session.source, SaveTarget::Game(a) if *a == alt));
+    assert_eq!(w.session.changes(), 1, "the edit is kept");
+    assert!(w.session.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test"));
+}
+
 #[test]
 fn copy_source_with_edits_offers_save_and_copy() {
     let (fs, l) = accounts_fs();
