@@ -165,10 +165,11 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
 ///
 /// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
 /// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
-/// read before the pass applies a new zoom, so points at the previous pass's zoom; times
-/// that zoom gives points at the system's scale (`layout::note_monitor` keeps it).
-/// Re-check this on an egui upgrade: no test here runs egui-winit (the tests model it,
-/// see `lagging_monitor_step`; docs/device-checklist.md, the desktop checks).
+/// read once per frame before its first pass applies a new zoom, so points at the zoom of
+/// the frame before's last pass; times that zoom gives points at the system's scale
+/// (`layout::note_monitor` keeps it). Re-check this on an egui upgrade: no test here runs
+/// egui-winit (the tests model it, see `lagging_monitor_step` and `two_pass_frame`;
+/// docs/device-checklist.md, the desktop checks).
 struct Display {
     /// The installed RuneScape fonts (any may be missing).
     fonts: crate::fonts::RsFonts,
