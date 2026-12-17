@@ -227,8 +227,9 @@ impl Controller {
     }
 
     /// "Back up now": every game file of `a` backed up as it is, as one set, in a job (see
-    /// `osrs_sync::back_up_now`: read straight from the game, refused while it runs; a new
-    /// set even when nothing changed). A toast says how it went. `relist`: started from
+    /// `osrs_sync::back_up_now`: read straight from the game, refused while it runs; no
+    /// new set when the newest holds the same files). A toast says how it went, and how
+    /// many older backups Keep backups deleted. `relist`: started from
     /// the open Backups list, which stays open (its button off while it runs), is listed
     /// afresh in the same job and says how it went itself (no toast).
     pub(crate) fn back_up_now(&mut self, a: AccountId, relist: bool) {

@@ -67,16 +67,7 @@ fn last_saved<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chro
 where
     Tz::Offset: std::fmt::Display,
 {
-    let at = at.with_timezone(tz);
-    let today = now.with_timezone(tz).date_naive();
-    let when = if at.date_naive() == today {
-        at.format("%H:%M")
-    } else if chrono::Datelike::year(&at.date_naive()) == chrono::Datelike::year(&today) {
-        at.format("%-d %b")
-    } else {
-        at.format("%-d %b %Y")
-    };
-    format!("Last saved {when} · backed up")
+    format!("Last saved {} · backed up", crate::controller::short_when(at, now, tz))
 }
 
 /// What a tap on an account card asks for.

@@ -149,7 +149,7 @@ impl GameSnapshot {
     /// folder); whether the game files may now be written.
     fn ready(&mut self, fs: &dyn Fs, now: DateTime<Utc>, base: &Path, rep: &mut Report) -> bool {
         let (game, dir, key) = (&self.base, &self.dir, &self.key);
-        *self.taken.get_or_insert_with(|| match crate::backup::take_snapshot(fs, game, dir, now, false) {
+        *self.taken.get_or_insert_with(|| match crate::backup::take_snapshot(fs, game, dir, now) {
             Ok(backs) => {
                 backs.into_iter().for_each(|b| rep.backup(b, base));
                 true
@@ -1057,8 +1057,10 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     Ok(())
 }
 
-/// "Back up now": backs up every game file of `a` as it is, as one set, even when the
-/// newest set already holds the same (see `backup::take_snapshot`). Refused without root,
+/// "Back up now": backs up every game file of `a` as it is, as one set, unless the newest
+/// set already holds the same kinds with the same bytes: then none is made, and the
+/// report names that set's files (`Subject::BackupThere`; see `backup::take_snapshot`), so
+/// tapping it while nothing changes never pushes older backups out. Refused without root,
 /// while the game runs and for an account with no game folder here (`UnknownAccount`; a
 /// failed line when its place couldn't be listed). An account without any of the files
 /// is a failed line. Backup retention prunes afterwards.
@@ -1070,7 +1072,7 @@ pub fn back_up_now(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -
         return Ok(rep);
     }
     let base = a.base(l).ok_or(Refused::NoPcClient)?;
-    match crate::backup::take_snapshot(fs, &base, &l.backup_dir_for(a), now, true) {
+    match crate::backup::take_snapshot(fs, &base, &l.backup_dir_for(a), now) {
         Ok(backs) if backs.is_empty() => rep.fail(format!("{}: none of its game files is there to back up", a.key())),
         Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
         Err(e) => rep.fail(format!("Could not back up the game files of {}: {}", a.key(), why(&e))),
@@ -3327,20 +3329,27 @@ pub(crate) mod tests {
         assert_eq!(sets_of(&fs, &l, &b())[0].len(), 3);
     }
 
-    /// Back up now always makes a set of every game file, even one like the newest; it is
-    /// refused while the game runs and without root.
+    /// Back up now makes a set of every game file, unless the newest set holds the same
+    /// kinds with the same bytes: then none, and the report names that set's files
+    /// (`BackupThere`). Refused while the game runs and without root.
     #[test]
-    fn back_up_now_always_makes_a_snapshot() {
+    fn back_up_now_makes_a_snapshot_unless_the_newest_is_the_same() {
         let (fs, l) = seeded();
         fs.remove(&game_file(&l, &b(), FileKind::Preferences2));
         let before = game_now(&fs, &l, &b());
         let rep = back_up_now(&fs, &l, &b(), now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::Backup(_)))).count();
-        assert_eq!(made, 2, "{:#?}", rep.lines);
-        let rep = back_up_now(&fs, &l, &b(), now()).unwrap();
+        let made = |rep: &Report| rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::Backup(_)))).count();
+        let there = |rep: &Report| rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::BackupThere(_)))).count();
+        assert_eq!((made(&rep), there(&rep)), (2, 0), "{:#?}", rep.lines);
+        let rep = back_up_now(&fs, &l, &b(), now() + chrono::Duration::minutes(1)).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        assert_eq!(sets_of(&fs, &l, &b()), vec![before.clone(), before], "the same second: a round of its own");
+        assert_eq!((made(&rep), there(&rep)), (0, 2), "the same: none made: {:#?}", rep.lines);
+        assert_eq!(sets_of(&fs, &l, &b()), vec![before.clone()], "one set");
+        // A changed file: a new set.
+        fs.put(&game_file(&l, &b(), FileKind::EntrySwaps), &bytes("played", &b(), FileKind::EntrySwaps));
+        let rep = back_up_now(&fs, &l, &b(), now() + chrono::Duration::minutes(2)).unwrap();
+        assert_eq!((made(&rep), there(&rep)), (2, 0), "{:#?}", rep.lines);
         let all = snapshot(&fs);
         fs.set_running(true);
         assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::GameRunning));
@@ -3348,6 +3357,23 @@ pub(crate) mod tests {
         fs.set_root(false);
         assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::NoRoot));
         assert_eq!(snapshot(&fs), all, "nothing written");
+    }
+
+    /// I1: tapping Back up now again and again while nothing changes never pushes older,
+    /// different backups out under "The last N": no set is made, so nothing is pruned.
+    #[test]
+    fn repeated_back_up_now_never_prunes_distinct_backups() {
+        let (fs, l) = seeded();
+        let old = old_backups(&fs, &b(), 5);
+        keep_last(&fs, &l, 5);
+        let first = back_up_now(&fs, &l, &b(), now()).unwrap();
+        assert_eq!(pruned(&first).len(), 1, "the new set pushes the oldest out: {:#?}", first.lines);
+        for i in 1..=5 {
+            let rep = back_up_now(&fs, &l, &b(), now() + chrono::Duration::minutes(i)).unwrap();
+            assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            assert!(pruned(&rep).is_empty(), "{:#?}", rep.lines);
+        }
+        assert!(old[1..].iter().all(|p| fs.get(p).is_some()), "the 4 other old backups stay");
     }
 
     /// A pull (a Copy's refresh of its source) backs up a working copy before writing over

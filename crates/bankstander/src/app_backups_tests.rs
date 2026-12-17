@@ -50,11 +50,18 @@ fn open_backups(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
+/// "Already backed up (same as <when>)": the time of the set the report names, as the
+/// card shows times (today's as HH:MM).
+fn already(fs: &MemFs, l: &Layout) -> String {
+    let at = sets(fs, l)[0].at;
+    format!("Already backed up (same as {})", crate::controller::short_when(at, chrono::Utc::now(), &chrono::Local))
+}
+
 /// ⋯ "Back up now" backs up every game file the account has, straight from the game, as
-/// one set; a second one is made even though nothing changed. Each says so in a toast,
-/// and the log line names the backups.
+/// one set; a second tap while nothing changed makes none and says which set already
+/// holds them. Each says so in a toast, and the log line names the backups.
 #[test]
-fn back_up_now_in_the_more_menu_always_makes_a_snapshot() {
+fn back_up_now_in_the_more_menu_makes_a_snapshot_once() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bk-now-more", fs.clone(), l.clone());
     let game = game_now(&fs, &l);
@@ -69,9 +76,8 @@ fn back_up_now_in_the_more_menu_always_makes_a_snapshot() {
     app(&h).ctl.next_second_for_test();
     more(&mut h, MAIN, "Back up now");
     wait_idle(&mut h);
-    let s = sets(&fs, &l);
-    assert_eq!(s.len(), 2, "always a new set, even of the same files");
-    assert_eq!(set_files(&fs, &s[0]), game);
+    assert_eq!(sets(&fs, &l).len(), 1, "nothing changed: no new set");
+    assert!(h.query_by_label(&already(&fs, &l)).is_some(), "the toast says so");
     // An account without one of the files: only those it has.
     let alt = AccountId::fixture(Place::U10);
     let label = app(&h).ctl.accounts.label(&alt);
@@ -114,6 +120,37 @@ fn back_up_now_at_the_top_of_the_backups_list() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Not backed up: the game is running").is_some(), "said in the list");
     assert_eq!(sets(&fs, &l).len(), 2);
+    // Nothing changed since: no set, and the list says which one holds the files.
+    fs.set_running(false);
+    app(&h).ctl.next_second_for_test();
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    assert_eq!(sets(&fs, &l).len(), 2);
+    assert!(h.query_by_label(&already(&fs, &l)).is_some(), "said in the list");
+}
+
+/// I1: under "The last N", a Back up now that deletes older backups says how many, in
+/// its toast and in the list's note.
+#[test]
+fn back_up_now_says_how_many_old_backups_it_deleted() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    for d in 1..=6 {
+        fs.put(&format!("{dir}/entryswaps_202611{d:02}_120000Z.dat"), format!("1\nold {d}\n").as_bytes());
+    }
+    osrs_sync::settings::update(&*fs, &l, |d| d.set(osrs_sync::retention::KEY, &["last 5".to_string()])).unwrap();
+    let mut h = phone_on("bk-now-pruned", fs.clone(), l.clone());
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Backed up (3 files); 2 older backups removed").is_some(), "the toast");
+    assert_eq!(sets(&fs, &l).len(), 5);
+    dismiss_toasts(&mut h);
+    fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nplayed\n");
+    app(&h).ctl.next_second_for_test();
+    open_backups(&mut h);
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Backed up (3 files); 1 older backup removed").is_some(), "the note");
 }
 
 /// While the list's Back up now runs, the button is off and "Backing up…" shows beside it

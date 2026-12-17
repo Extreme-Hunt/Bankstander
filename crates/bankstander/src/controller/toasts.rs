@@ -4,6 +4,52 @@
 
 use super::*;
 
+/// `at` as the cards and toasts show a backup's time, in zone `tz`: the time when it was
+/// today (as of `now`), else the day ("12 Dec"), with the year when it isn't this year's
+/// ("12 Dec 2025").
+pub(crate) fn short_when<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let at = at.with_timezone(tz);
+    let today = now.with_timezone(tz).date_naive();
+    let when = if at.date_naive() == today {
+        at.format("%H:%M")
+    } else if chrono::Datelike::year(&at.date_naive()) == chrono::Datelike::year(&today) {
+        at.format("%-d %b")
+    } else {
+        at.format("%-d %b %Y")
+    };
+    when.to_string()
+}
+
+/// What a finished "Back up now" says when it went through: "Backed up (3 files)", or
+/// "Already backed up (same as 21:40)" when the newest set already held the same files
+/// (none made); then "; 2 older backups removed" when Keep backups deleted some.
+pub(super) fn backed_up_text(rep: &Report) -> String {
+    let made = rep.lines.iter().filter(|l| matches!(l.subject, Some(Subject::Backup(_)))).count();
+    let there = rep.lines.iter().find_map(|l| match &l.subject {
+        Some(Subject::BackupThere(p)) => p.file_name().and_then(|n| osrs_sync::parse_backup_name(&n.to_string_lossy())).map(|b| b.1),
+        _ => None,
+    });
+    let mut text = match there {
+        Some(at) if made == 0 => format!("Already backed up (same as {})", short_when(at, chrono::Utc::now(), &chrono::Local)),
+        _ => {
+            let s = if made == 1 { "" } else { "s" };
+            format!("Backed up ({made} file{s})")
+        }
+    };
+    let removed: usize = rep.lines.iter().filter_map(|l| match l.subject {
+        Some(Subject::Pruned { count, .. }) => Some(count),
+        _ => None,
+    }).sum();
+    if removed > 0 {
+        let s = if removed == 1 { "" } else { "s" };
+        text += &format!("; {removed} older backup{s} removed");
+    }
+    text
+}
+
 /// What a toast's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToastAction {
@@ -173,7 +219,7 @@ impl Controller {
         }
     }
 
-    /// The toast for a finished "Back up now": "Backed up (3 files)", or why not.
+    /// The toast for a finished "Back up now": what it did (see `backed_up_text`), or why not.
     pub(super) fn backup_toast(&self, run: &Run) -> Toast {
         let label = |a: &AccountId| self.accounts.label(a);
         let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
@@ -184,11 +230,7 @@ impl Controller {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(rep) => {
-                let n = rep.lines.iter().filter(|l| matches!(l.subject, Some(Subject::Backup(_)))).count();
-                let s = if n == 1 { "" } else { "s" };
-                Toast::new(format!("Backed up ({n} file{s})"), ToastKind::Ok, Vec::new())
-            }
+            Ok(rep) => Toast::new(backed_up_text(rep), ToastKind::Ok, Vec::new()),
         }
     }
 
