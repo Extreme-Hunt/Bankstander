@@ -326,16 +326,34 @@ fn copy_dialog_scenes(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, 
     out.extend(buttons_on_screen(h, "copy dialog", &["Next", "Cancel"]));
     let targets = copy_targets();
     for t in &targets {
-        let tick = h.query_all_by_role_and_label(Role::CheckBox, t).next().unwrap_or_else(|| panic!("no tick for {t}"));
-        press_at(h, tick.rect(), PointerButton::Primary);
+        let tick = |h: &AppHarness| points(h, h.query_all_by_role_and_label(Role::CheckBox, t).next().unwrap_or_else(|| panic!("no tick for {t}")).rect());
+        let at = reveal_in_dialog(h, tick, "Next");
+        click(h, at.center(), PointerButton::Primary);
         h.run_steps(2);
     }
     press_at(h, h.get_by_label("Next").rect(), PointerButton::Primary);
     wait_idle(h);
     assert!(h.query_by_label(&format!("Copy Test Main · Personal to {}?", targets.join(", "))).is_some(), "on to the confirm");
-    let files = h.query_all_by_label("Files").next().expect("the folded files");
-    press_at(h, files.rect(), PointerButton::Primary);
+    let files = |h: &AppHarness| points(h, h.query_all_by_label("Files").next().expect("the folded files").rect());
+    let at = reveal_in_dialog(h, files, "Cancel");
+    click(h, at.center(), PointerButton::Primary);
     h.run_steps(3);
+}
+
+/// Where `find` is in an open dialog, scrolled above its button `button` first when it is
+/// below the fold (a short dialog, a phone in landscape: the body scrolls, the buttons
+/// stay under it).
+fn reveal_in_dialog(h: &mut AppHarness, find: impl Fn(&AppHarness) -> Rect, button: &str) -> Rect {
+    for _ in 0..10 {
+        let under = points(h, h.query_all_by_role_and_label(Role::Button, button).last().expect("the dialog's button").rect()).top();
+        let r = find(h);
+        if r.bottom() <= under {
+            return r;
+        }
+        // Over the body's visible end.
+        wheel(h, egui::pos2(r.center().x, under - 2.0 * theme::SPACE_M), under - r.bottom() - theme::SPACE_S);
+    }
+    find(h)
 }
 
 /// The change sheet (the session bar's count), checked and cancelled.
@@ -420,8 +438,9 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete");
     wait_idle(h);
     h.run_steps(3);
-    let tick = h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm");
-    press_at(h, tick.rect(), PointerButton::Primary);
+    let tick = |h: &AppHarness| points(h, h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm").rect());
+    let at = reveal_in_dialog(h, tick, "Cancel");
+    click(h, at.center(), PointerButton::Primary);
     h.run_steps(2);
     out.extend(overflows(h, "delete confirm (backups only)"));
     out.extend(buttons_on_screen(h, "delete confirm (backups only)", &["Delete for good", "Cancel"]));
@@ -1644,6 +1663,31 @@ fn android_interface_size_at_125_fits_a_phone() {
     assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
 }
 
+/// Interface size 110 % on a 360 dp phone (R3-UI-4): 360 dp at 1.1 leaves 327 pt, and
+/// every screen and dialog still fits it. Turned to landscape (800x360 dp: 727x327 pt,
+/// Medium and short) Accounts and Settings too; the Swaps, Bank and Ground items scenes
+/// tap and measure rows that are below the fold there (the review PNGs show those
+/// screens, `compact_288_screenshots`).
+#[test]
+fn android_interface_size_at_110_fits_a_360_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut out = Vec::new();
+    for (w, tall) in [(360.0, 800.0), (800.0, 360.0)] {
+        let mut h = phone_harness(&format!("fit-110-{w}x{tall}"), (w, tall));
+        h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(110);
+        h.run_steps(3);
+        assert_eq!(h.ctx.zoom_factor(), 1.1, "the size in use at {w}x{tall}");
+        accounts_scenes(&mut h, &mut out);
+        menus_scenes(&mut h, &mut out);
+        if w < tall {
+            swaps_scenes(&mut h, &mut out);
+            bank_scenes(&mut h, &mut out);
+            ground_scenes(&mut h, &mut out);
+        }
+    }
+    assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}
+
 /// Review PNGs for the review-2 UI fixes (`.superpowers/shots/review2-task7/`,
 /// git-ignored), on the phone (412x915 at x2.625, also at Interface size 125 %) and a
 /// 1920x1080 desktop (at 1.0 and 1.25 px per point): Settings' Display section, the Copy
@@ -1764,5 +1808,78 @@ fn settings_rows_screenshots() {
                 drop(held);
             }
         }
+    }
+}
+
+/// Review PNGs of the Compact layouts on a 360 dp phone (`.superpowers/shots/r3-288/`,
+/// git-ignored; R3-UI-4's evidence): at Interface size 125 % (360x800 dp at x2.625 is
+/// 288x640 pt at x3.28), at 110 % (327x727 pt) and at 100 %: Accounts, the change sheet,
+/// the Copy dialog and its confirm, Swaps and its edit mode, Bank and its add dialog,
+/// Ground items and its add dialog, Settings. At 288 pt the open account's card cuts its
+/// name to a letter and the session bar's account chip to one.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn compact_288_screenshots() {
+    let dir = crate::test_support::review_png_dir("r3-288");
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    // 360 dp at 100 % beside it, for comparison.
+    for (size, ppp, name) in [((288.0, 640.0), 2.625 * 1.25, "288"), ((360.0 / 1.1, 800.0 / 1.1), 2.625 * 1.1, "327"), ((360.0, 800.0), 2.625, "360"), ((727.0, 327.0), 2.625 * 1.1, "727x327")] {
+    let mut h = shot_at(&format!("r3-{name}"), size, ppp);
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
+    let shot = |h: &mut AppHarness, what: &str| {
+        h.remove_cursor();
+        super::bank_tests::settle_icons(h);
+        let path = dir.join(format!("{what}-{name}.png"));
+        h.render().expect("wgpu render").save(&path).unwrap();
+        eprintln!("wrote {}", path.display());
+    };
+    shot(&mut h, "accounts");
+    super::open_changes(&mut h);
+    h.run_steps(2);
+    shot(&mut h, "change-sheet");
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    let kept = h.state_mut().as_mut().unwrap().ws.take();
+    let (fs, l) = super::accounts_tests::accounts_fs();
+    copy_fs(&mut h, fs.clone(), l.clone(), true);
+    open_copy_dialog(&mut h);
+    shot(&mut h, "copy-dialog");
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    copy_dialog_scenes(&mut h, fs, l, true, &mut Vec::new());
+    shot(&mut h, "copy-confirm");
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+    h.run_steps(3);
+    shot(&mut h, "accounts-cards");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = kept;
+    a.session_changed();
+    h.run_steps(2);
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    shot(&mut h, "swaps");
+    super::swaps_tests::show_filters(&mut h);
+    shot(&mut h, "swaps-filters");
+    battlestaff_in_edit_mode(&mut h);
+    shot(&mut h, "swaps-edit-mode");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    super::swaps_tests::search(&mut h, "");
+    screen_tab(&mut h, "Bank", Screen::Bank);
+    shot(&mut h, "bank");
+    super::bank_tests::open_bank_add(&mut h, "ranarr");
+    shot(&mut h, "bank-add");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    screen_tab(&mut h, "Ground items", Screen::Ground);
+    shot(&mut h, "ground");
+    super::ground_tests::open_ground_add(&mut h, "ranarr");
+    shot(&mut h, "ground-add");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    super::to_settings(&mut h);
+    shot(&mut h, "settings");
+    h.get_by_label("Interface size").scroll_to_me();
+    h.run_steps(3);
+    shot(&mut h, "settings-display");
     }
 }

@@ -153,39 +153,70 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 /// "Interface size" steps (see `settings::UI_SCALES`).
 pub use crate::settings::UI_SCALES;
 /// The narrowest a step may leave the screen, in points: a 412 dp phone keeps 125 %
-/// (330 pt), not 150 % (275 pt).
+/// (330 pt), not 150 % (275 pt); a 360 or 384 dp phone 110 % (327, 349 pt), not 125 %
+/// (288 pt: the open account's card and the session bar's account chip are cut to a
+/// letter or two there).
 pub const MIN_SCALED_WIDTH: f32 = 320.0;
+/// The least height a step may leave the screen, in points: a phone in landscape keeps
+/// its two-row top bar (~120 pt; Medium, short: the action is in it) and three touch rows
+/// under it, not the ~190 pt in all 200 % left a 412 dp phone. A step that leaves a
+/// phone 320 pt wide in portrait leaves it at least this tall in landscape with up to
+/// ~56 pt of system bars, so turning the phone keeps the steps offered.
+pub const MIN_SCALED_HEIGHT: f32 = 270.0;
 
-/// The "Interface size" steps for a screen `width` points wide at 100 %: those that
-/// leave it at least [`MIN_SCALED_WIDTH`] wide, and 100 % always.
-pub fn ui_scales_for(width: f32) -> Vec<u16> {
-    // Half a point of slack: a width read back through a zoom and egui's rounding (640
-    // dp at 150 % is 639.98) still counts.
-    UI_SCALES.into_iter().filter(|&p| p == 100 || width * 100.0 / f32::from(p) >= MIN_SCALED_WIDTH - 0.5).collect()
+/// The "Interface size" steps for a screen `size` points at 100 %: those that leave it at
+/// least [`MIN_SCALED_WIDTH`] wide and [`MIN_SCALED_HEIGHT`] tall, and 100 % always.
+pub fn ui_scales_for(size: Vec2) -> Vec<u16> {
+    // Half a point of slack: a size read back through a zoom and egui's rounding (640 dp
+    // at 150 % is 639.98) still counts.
+    let fits = |side: f32, p: u16, least: f32| side * 100.0 / f32::from(p) >= least - 0.5;
+    UI_SCALES.into_iter().filter(|&p| p == 100 || (fits(size.x, p, MIN_SCALED_WIDTH) && fits(size.y, p, MIN_SCALED_HEIGHT))).collect()
 }
 
 /// The "Interface size" steps offered now (see [`ui_scales_for`]): on the phone of the
-/// screen's width (turned to landscape, more), on the desktop of the monitor's (see
-/// [`monitor_width`]; a narrow window keeps its size), all of them while no monitor
-/// size is known. The screen's width is in points at the zoom in use (egui rescales it
-/// on the pass that changes the zoom).
+/// safe rect (see [`note_safe`]; its height the shorter side, so landscape offers no step
+/// that leaves a sliver), on the desktop of the monitor (see [`monitor_size`]; a narrow
+/// window keeps its size), all of them while no monitor size is known.
 pub fn offered_scales(ctx: &egui::Context) -> Vec<u16> {
-    let width = if crate::ui::widgets::android_like() { Some(ctx.viewport_rect().width() * ctx.zoom_factor()) } else { monitor_width(ctx) };
-    match width {
-        Some(w) => ui_scales_for(w),
+    let size = if crate::ui::widgets::android_like() { Some(phone_safe_size(ctx)) } else { monitor_size(ctx) };
+    match size {
+        Some(s) => ui_scales_for(s),
         None => UI_SCALES.to_vec(),
     }
 }
 
+fn safe_seen_id() -> egui::Id {
+    egui::Id::new("layout-safe-size")
+}
+
+/// Notes the safe rect (the screen less the system bars and cutout, see `insets`) in
+/// points at 100 %, for [`offered_scales`] on the phone; call once a frame with the rect
+/// it lays out in (the zoom is picked before it, so by the frame before's: a rotation is
+/// followed a frame late). Its points are at the zoom in use (egui rescales the screen on
+/// the pass that changes the zoom, and `zoom_factor` changes only after that pass), so
+/// the note doesn't move with the zoom.
+pub fn note_safe(ctx: &egui::Context, safe: Rect) {
+    let size = safe.size() * ctx.zoom_factor();
+    ctx.data_mut(|d| d.insert_temp(safe_seen_id(), size));
+}
+
+/// The phone's room for [`ui_scales_for`] in points at 100 %: the safe rect's width, and
+/// its shorter side as the height. The screen's size (also at the zoom in use) before the
+/// first [`note_safe`].
+fn phone_safe_size(ctx: &egui::Context) -> Vec2 {
+    let s = ctx.data(|d| d.get_temp::<Vec2>(safe_seen_id())).unwrap_or_else(|| ctx.viewport_rect().size() * ctx.zoom_factor());
+    vec2(s.x, s.x.min(s.y))
+}
+
 /// What [`note_monitor`] saw: the frame it last ran in, the zoom egui-winit gave that
-/// frame's monitor size at, the zoom of its last pass, and the monitor's width in points
+/// frame's monitor size at, the zoom of its last pass, and the monitor's size in points
 /// at 100 %.
 #[derive(Clone, Copy)]
 struct MonitorSeen {
     frame: u64,
     input_zoom: f32,
     last_zoom: f32,
-    width: Option<f32>,
+    size: Option<Vec2>,
 }
 
 fn monitor_seen_id() -> egui::Id {
@@ -211,15 +242,20 @@ pub fn note_monitor(ctx: &egui::Context) {
         Some(s) => s.last_zoom,
         None => zoom,
     };
-    let given = ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0);
-    let width = given.map(|w| w * input_zoom).or(seen.and_then(|s| s.width));
-    ctx.data_mut(|d| d.insert_temp(monitor_seen_id(), MonitorSeen { frame, input_zoom, last_zoom: zoom, width }));
+    let given = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0 && m.y > 0.0);
+    let size = given.map(|m| m * input_zoom).or(seen.and_then(|s| s.size));
+    ctx.data_mut(|d| d.insert_temp(monitor_seen_id(), MonitorSeen { frame, input_zoom, last_zoom: zoom, size }));
 }
 
-/// The monitor's width in points at 100 % (the system's scale only), as [`note_monitor`]
+/// The monitor's size in points at 100 % (the system's scale only), as [`note_monitor`]
 /// last noted it; `None` while no monitor size is known.
+pub fn monitor_size(ctx: &egui::Context) -> Option<Vec2> {
+    ctx.data(|d| d.get_temp::<MonitorSeen>(monitor_seen_id())).and_then(|s| s.size)
+}
+
+/// The width of [`monitor_size`].
 pub fn monitor_width(ctx: &egui::Context) -> Option<f32> {
-    ctx.data(|d| d.get_temp::<MonitorSeen>(monitor_seen_id())).and_then(|s| s.width)
+    monitor_size(ctx).map(|s| s.x)
 }
 
 /// The step used for the pick `pct` where `offered` are offered: the largest offered
@@ -355,33 +391,86 @@ mod tests {
         assert_eq!(auto_scale(2200.0), 125);
         assert_eq!(auto_scale(3440.0), 125);
         let all = UI_SCALES;
-        assert_eq!(step_scale(100, true, &all), 125);
+        assert_eq!(all[..], [100, 110, 125, 150, 200]);
+        assert_eq!(step_scale(100, true, &all), 110);
+        assert_eq!(step_scale(110, true, &all), 125);
         assert_eq!(step_scale(150, true, &all), 200);
         assert_eq!(step_scale(200, true, &all), 200, "stays at the top");
         assert_eq!(step_scale(100, false, &all), 100, "stays at the bottom");
+        assert_eq!(step_scale(125, false, &all), 110);
         assert_eq!(step_scale(150, false, &all), 125);
-        assert_eq!(step_scale(110, true, &all), 125, "between steps: the next one");
-        assert_eq!(step_scale(110, false, &all), 100);
+        assert_eq!(step_scale(115, true, &all), 125, "between steps: the next one");
+        assert_eq!(step_scale(115, false, &all), 110);
         assert_eq!(step_scale(125, true, &[100, 125]), 125, "stays at the top offered");
         assert_eq!(step_scale(150, false, &[100, 125]), 125);
     }
 
-    /// The steps that leave at least 320 pt: a 412 dp phone 100/125, a 600 pt tablet
-    /// 100/125/150, 800 pt and wider all four; 100 % always.
+    /// `w` points wide and tall enough for every step.
+    fn wide(w: f32) -> Vec<u16> {
+        ui_scales_for(vec2(w, 2000.0))
+    }
+
+    /// The steps that leave at least 320 pt wide: a 360 or 384 dp phone 100/110, a 412 dp
+    /// phone 100/110/125, a 600 pt tablet up to 150, 800 pt and wider all five; 100 %
+    /// always.
     #[test]
     fn interface_size_steps_fit_the_width() {
-        assert_eq!(ui_scales_for(412.0), [100, 125]);
-        assert_eq!(ui_scales_for(600.0), [100, 125, 150]);
-        assert_eq!(ui_scales_for(800.0), UI_SCALES);
-        assert_eq!(ui_scales_for(1280.0), UI_SCALES);
-        assert_eq!(ui_scales_for(640.0), UI_SCALES, "exactly 320 at 200 %");
-        assert_eq!(ui_scales_for(639.98), UI_SCALES, "320 to rounding (a 640 dp screen read back at 150 %)");
-        assert_eq!(ui_scales_for(638.0), [100, 125, 150], "under 320");
-        assert_eq!(ui_scales_for(200.0), [100], "100 % always");
+        assert_eq!(wide(360.0), [100, 110]);
+        assert_eq!(wide(384.0), [100, 110]);
+        assert_eq!(wide(412.0), [100, 110, 125]);
+        assert_eq!(wide(600.0), [100, 110, 125, 150]);
+        assert_eq!(wide(800.0), UI_SCALES);
+        assert_eq!(wide(1280.0), UI_SCALES);
+        assert_eq!(wide(640.0), UI_SCALES, "exactly 320 at 200 %");
+        assert_eq!(wide(639.98), UI_SCALES, "320 to rounding (a 640 dp screen read back at 150 %)");
+        assert_eq!(wide(638.0), [100, 110, 125, 150], "under 320");
+        assert_eq!(wide(351.0), [100], "under 320 at 110 %");
+        assert_eq!(wide(200.0), [100], "100 % always");
         assert_eq!(fit_scale(150, &[100, 125]), 125, "the largest offered step under the pick");
         assert_eq!(fit_scale(125, &[100, 125]), 125);
         assert_eq!(fit_scale(200, &UI_SCALES), 200);
         assert_eq!(fit_scale(200, &[100]), 100);
+    }
+
+    /// The steps that also leave at least 270 pt tall: a 412 dp phone in landscape (its
+    /// insets off, 364 pt) up to 125 %, not the 150 % or 200 % its width allows; with no
+    /// insets (412 pt) 150 %. 100 % always.
+    #[test]
+    fn interface_size_steps_fit_the_height() {
+        assert_eq!(ui_scales_for(vec2(867.0, 364.0)), [100, 110, 125]);
+        assert_eq!(ui_scales_for(vec2(915.0, 412.0)), [100, 110, 125, 150]);
+        assert_eq!(ui_scales_for(vec2(1920.0, 540.0)), UI_SCALES, "exactly 270 at 200 %");
+        assert_eq!(ui_scales_for(vec2(1920.0, 500.0)), [100, 110, 125, 150]);
+        assert_eq!(ui_scales_for(vec2(1920.0, 200.0)), [100], "100 % always");
+    }
+
+    /// On the phone the steps follow the safe rect noted last (points at 100 %, whatever
+    /// the zoom), its shorter side as the height: turned to landscape the height rules.
+    /// The screen before any note.
+    #[test]
+    fn phone_steps_follow_the_noted_safe_rect() {
+        let _phone = crate::ui::widgets::phone_touch_for_test();
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(412.0, 915.0))), ..Default::default() };
+        let mut seen = Vec::new();
+        let _ = ctx.run_ui(input(), |ui| seen.push(offered_scales(ui.ctx())));
+        assert_eq!(seen.pop().unwrap(), [100, 110, 125], "the screen, before a note");
+        let _ = ctx.run_ui(input(), |ui| {
+            note_safe(ui.ctx(), Rect::from_min_size(pos2(24.0, 24.0), vec2(867.0, 364.0)));
+            seen.push(offered_scales(ui.ctx()));
+        });
+        assert_eq!(seen.pop().unwrap(), [100, 110, 125], "landscape: the safe height");
+        let _ = ctx.run_ui(input(), |ui| {
+            note_safe(ui.ctx(), Rect::from_min_size(pos2(0.0, 0.0), vec2(915.0, 412.0)));
+            seen.push(offered_scales(ui.ctx()));
+        });
+        assert_eq!(seen.pop().unwrap(), [100, 110, 125, 150]);
+        ctx.set_zoom_factor(1.25);
+        let _ = ctx.run_ui(input(), |ui| {
+            note_safe(ui.ctx(), Rect::from_min_size(pos2(0.0, 0.0), vec2(915.0, 412.0) / 1.25));
+            seen.push(offered_scales(ui.ctx()));
+        });
+        assert_eq!(seen.pop().unwrap(), [100, 110, 125, 150], "noted at 100 %");
     }
 
     /// Runs one frame of a minimal app that wants `pick` % and gets the steps the noted

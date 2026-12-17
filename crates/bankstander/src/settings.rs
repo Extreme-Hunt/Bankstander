@@ -54,8 +54,9 @@ fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
     }
 }
 
-/// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
-pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
+/// "Interface size" steps, in percent. 110 % is the step a 360 or 384 dp phone has room
+/// for (see `layout::MIN_SCALED_WIDTH`).
+pub const UI_SCALES: [u16; 5] = [100, 110, 125, 150, 200];
 
 /// Settings > Display > "Font": the RuneScape faces (the default) or Noto Sans for every
 /// text. Android's native text fields keep the system font either way.
@@ -901,7 +902,7 @@ mod tests {
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (i, (bank_drag_hold, swaps_drag_hold)) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))).enumerate() {
             let font = if i % 2 == 0 { FontChoice::NotoSans } else { FontChoice::RuneScape };
-            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % 5).copied(), font, build_offered: bank_drag_hold.ms() == 0 };
+            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % (UI_SCALES.len() + 1)).copied(), font, build_offered: bank_drag_hold.ms() == 0 };
             let mut d = Doc::default();
             for (k, v) in s.edits() {
                 d.set(&k, &v);

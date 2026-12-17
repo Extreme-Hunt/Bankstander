@@ -469,10 +469,13 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     });
 }
 
+/// Under "Interface size" when only 100 % fits the screen.
+pub(crate) const LONE_SIZE_NOTE: &str = "Larger sizes need a bigger screen.";
+
 /// "Interface size": the zoom steps that fit the screen (`layout::offered_scales`), the
 /// one in use selected (on the desktop the default until one is picked, see
 /// `layout::auto_scale`; on the phone 100 %; a pick with no room now, the step it falls
-/// back to), zooming over the system's density.
+/// back to), zooming over the system's density. A lone 100 % says why.
 fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     ui.label(RichText::new("Interface size").color(theme::TEXT));
     let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
@@ -481,6 +484,9 @@ fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     // The selected step may stand in for a pick with no room now: a tap on it picks it.
     if let Some(p) = widgets::segmented_tapped(ui, &mut pct, &options, |l| format!("Interface size {l}")).filter(|&p| s.ui_scale != Some(p)) {
         s.ui_scale = Some(p);
+    }
+    if steps.len() == 1 {
+        widgets::muted(ui, LONE_SIZE_NOTE);
     }
     if !widgets::android_like() {
         widgets::muted(ui, "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).");
