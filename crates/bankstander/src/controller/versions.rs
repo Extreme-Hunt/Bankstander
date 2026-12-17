@@ -81,13 +81,17 @@ impl Controller {
     /// open session once their file can be edited (I2): as a draft restore puts them,
     /// merged with the file as read now where the draft holds its opened-from bytes. Until
     /// then (and if they still can't be applied) they stay held, in every draft written.
-    pub(super) fn apply_held(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+    pub(super) fn apply_held(&self, ws: &mut Option<Workspace>, out: &mut Outcome) {
         let Some(w) = ws.as_mut() else { return };
         let Some(held) = self.drafts.held_of(&w.session.source) else { return };
         let drafts::Found::Ready { apply, .. } = drafts::check(&held, &w.session) else { return };
         let bad = drafts::restore(&held, &mut w.session, &apply);
         let applied: Vec<FileKind> = apply.into_iter().filter(|k| !bad.contains(k)).collect();
-        self.drafts.release(&w.session.source, &applied);
+        if applied.is_empty() {
+            return;
+        }
+        let w = ws.as_ref().expect("open");
+        self.drafts.release(w, self.draft_title(w), &applied);
         out.reloaded.extend(applied);
     }
 

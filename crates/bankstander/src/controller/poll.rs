@@ -600,6 +600,9 @@ impl Controller {
         }
         *ws = Some(new);
         out.opened |= !same;
+        // Held drafted edits whose file can be edited now go in as it is put in place (I2:
+        // opened again after its version was accepted elsewhere, or read again).
+        self.apply_held(ws, out);
         None
     }
 
@@ -611,9 +614,12 @@ impl Controller {
             Some(w) if w.session.source == new.session.source => w.session.kinds_differing(&new.session),
             _ => return self.replace(ws, new, out),
         };
-        let note = self.replace(ws, new, &mut Outcome::default());
+        let mut inner = Outcome::default();
+        let note = self.replace(ws, new, &mut inner);
         if note.is_none() {
             out.reloaded.extend(changed);
+            // Held edits put in as it was put in place.
+            out.reloaded.extend(inner.reloaded);
         }
         note
     }

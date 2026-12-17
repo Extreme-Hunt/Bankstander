@@ -440,8 +440,11 @@ struct State {
     /// What [`Keeper::take_failure`] says next.
     told: Option<Option<String>>,
     /// Drafted files a restore left out as read only (their version's "Continue" not
-    /// known now), per source: written into every draft of that source, and left drafted
-    /// when its other edits are saved, discarded or edited back (I2: never deleted).
+    /// known now), per source. The invariant (I2: never deleted): each is in every draft
+    /// of that source written (`flush`, in place of the session's own bytes of that file)
+    /// and is what is left of it when the session's edits are saved, discarded or edited
+    /// back (`remove_own`), until it is applied into a session (`release`) or the user
+    /// discards the draft at a start.
     held: Vec<Draft>,
 }
 
@@ -600,10 +603,17 @@ impl Keeper {
             layout: snap.ws.layout.clone(),
             files: files.into_iter().map(|(kind, bytes)| DraftFile { kind, bytes, base: s.original(kind).map(hash), opened: s.original(kind).map(<[u8]>::to_vec) }).collect(),
         };
-        // The held files of this source go along, unless this run edits that file itself.
+        // The invariant of `State::held`: each held file goes in, in place of the session's
+        // own edits of that file, if any (that file is editable again, but the held edits
+        // never went in: they can't be redone, the session's can be saved).
         if let Some(held) = self.state().held.iter().find(|d| d.source == draft.source) {
-            let more: Vec<DraftFile> = held.files.iter().filter(|h| draft.files.iter().all(|f| f.kind != h.kind)).cloned().collect();
-            draft.files.extend(more);
+            for h in &held.files {
+                if draft.files.iter().any(|f| f.kind == h.kind) {
+                    log::warn!("draft: {} keeps its held edits, not this run's", h.kind.file_name());
+                }
+                draft.files.retain(|f| f.kind != h.kind);
+                draft.files.push(h.clone());
+            }
         }
         let bytes = match draft.to_bytes() {
             Ok(b) => b,
@@ -667,14 +677,20 @@ impl Keeper {
         self.state().held.iter().find(|d| d.source == *source).cloned()
     }
 
-    /// The held files `kinds` of `source` are in its open session now (their version was
-    /// accepted): no longer held; the session's draft carries them.
-    pub(crate) fn release(&self, source: &SaveTarget, kinds: &[FileKind]) {
+    /// The held files `kinds` are in `w`, the open session of their source, now (applied):
+    /// no longer held. `w` is kept as the session to draft at once (`shown`: its name), so
+    /// no write meanwhile has neither them nor the session's copy of them; a write already
+    /// running ends first (the `write` lock).
+    pub(crate) fn release(&self, w: &Workspace, shown: String, kinds: &[FileKind]) {
+        let _w = self.writing();
         let mut st = self.state();
+        let source = &w.session.source;
         for d in st.held.iter_mut().filter(|d| d.source == *source) {
             d.files.retain(|f| !kinds.contains(&f.kind));
         }
         st.held.retain(|d| !d.files.is_empty());
+        st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown });
+        st.stale = true;
     }
 
     /// A restore into `source` left out `draft`'s files `kinds` as read only: they stay
@@ -963,6 +979,36 @@ pub(crate) mod tests {
 
     /// The kept snapshot is the session without its undo steps (each a whole model): it
     /// is cloned on every edit while unsaved. What it writes is the same.
+    /// I2 invariant: a held file stays in every draft of its source until it is applied
+    /// (released) or discarded, whatever the session does with that file meanwhile: an
+    /// edit of it (it became editable, was reopened or read again, now in another version)
+    /// never takes its place in the draft; saved or discarded, the held file is what is left.
+    #[test]
+    fn held_files_stay_in_every_draft_until_released() {
+        let k = Keeper::new(scratch("held-invariant"));
+        let mut w = open();
+        let held = Draft { files: vec![DraftFile { kind: FileKind::EntrySwaps, bytes: b"held bytes".to_vec(), base: Some(1), opened: None }], ..sample() };
+        let held = Draft { source: w.session.source.clone(), ..held };
+        k.hold(&held, &w.session.source, &[FileKind::EntrySwaps]);
+        // The session edits that very file (editable now) and another.
+        edit(&mut w, "Zz mine");
+        k.offer(Some(&w), shown, 0.0);
+        assert!(k.flush());
+        let swaps = |d: &Draft| d.files.iter().find(|f| f.kind == FileKind::EntrySwaps).map(|f| f.bytes.clone());
+        assert_eq!(swaps(&only(&k)).as_deref(), Some(&b"held bytes"[..]), "the held file, not the session's");
+        // Saved: what is left is the held file.
+        k.saved(&w.session.source, w.session.revision());
+        assert_eq!(swaps(&only(&k)).as_deref(), Some(&b"held bytes"[..]));
+        // Released (applied into a session): no longer held, so a save removes the draft.
+        let mut w2 = open();
+        edit(&mut w2, "Zz applied");
+        k.release(&w2, "Shown".into(), &[FileKind::EntrySwaps]);
+        assert!(k.flush(), "the session that holds them is drafted at once");
+        assert!(swaps(&only(&k)).is_some_and(|b| b != b"held bytes"), "the session's own bytes now");
+        k.saved(&w2.session.source, w2.session.revision());
+        assert!(k.load().is_empty(), "nothing held: the draft goes");
+    }
+
     #[test]
     fn draft_snapshot_excludes_undo_stack() {
         let k = Keeper::new(scratch("no-undo-stack"));

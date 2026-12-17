@@ -95,13 +95,21 @@ fn a_draft_that_cannot_be_written_shows_one_toast() {
     // A file where the drafts folder goes: no draft can be written in it.
     std::fs::write(&dir, b"not a folder").unwrap();
     let told = |h: &AppHarness| app(h).toasts.texts_for_test().iter().filter(|t| t.contains("can't be kept as a draft")).count();
+    // The write is started within 30 s of the frame clock (counted in the frame that
+    // starts it, as in `unsaved_edits_are_drafted_at_most_every_30_s`); how soon the
+    // writer thread then fails is the machine's speed, not the app's: waited for
+    // without a step budget.
+    let keeper = app(&h).drafts.clone();
     let mut steps = 0;
-    crate::test_support::wait_until("the failure is shown", || {
+    while keeper.writes_started_for_test() == 0 && steps < 301 {
         h.run_steps(1);
         steps += 1;
+    }
+    assert_eq!(keeper.writes_started_for_test(), 1, "within 30 s ({steps} steps)");
+    crate::test_support::wait_until("the failure is shown", || {
+        h.run_steps(1);
         told(&h) > 0
     });
-    assert!(steps <= 310, "within 30 s ({steps} steps)");
     assert_eq!(told(&h), 1);
     assert!(app(&h).toasts.texts_for_test().iter().any(|t| t.starts_with("Unsaved edits can't be kept as a draft: ")), "{:?}", app(&h).toasts.texts_for_test());
     h.run_steps(600);
@@ -778,10 +786,15 @@ fn held_edits_are_applied_once_their_version_is_accepted() {
     press_label(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "held back");
+    // An edit of another file meanwhile: its undo step outlives the held file going in.
+    let a = h.state_mut().as_mut().unwrap();
+    crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Undo me".into()));
+    h.run_steps(1);
     press_button(&mut h, "Continue");
     h.run_steps(2);
     let s = &app(&h).ws.as_ref().unwrap().session;
     assert!(has_swap(s, "Zz drafted"), "the held edits are in the session");
+    assert!(s.can_undo(), "the other file's undo step stays");
     assert_eq!(s.dirty(), vec![FileKind::EntrySwaps, FileKind::Preferences2]);
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz after,Drop")));
@@ -790,4 +803,38 @@ fn held_edits_are_applied_once_their_version_is_accepted() {
     let text = String::from_utf8(drafted_swaps(&h).expect("drafted")).unwrap();
     assert!(text.starts_with("2\n"), "its own version: {text}");
     assert!(text.contains("\nZz drafted,Drop\n") && text.contains("\nZz after,Drop\n"), "both kept: {text}");
+}
+
+/// I2 (round 2): the held file's version is accepted while another account is open; the
+/// held account opened again gets the held edits as it opens, and they stay drafted.
+#[test]
+fn held_edits_go_in_when_their_account_is_opened_again() {
+    let alt = AccountId::fixture(Place::U10);
+    let alt_swaps = |l: &Layout| format!("{}/{}", alt.base(l).unwrap().to_string_lossy().replace('\\', "/"), FileKind::EntrySwaps.file_name());
+    let (mut h, fs, l, _d) = restart_with("draft-held-reopen", dirty_main_v2, |_| {}, |fs, l| fs.put(&alt_swaps(l), b"2\nAltar,Pray-at\n"), None, |_| {});
+    press_label(&mut h, "Restore");
+    wait_idle(&mut h);
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    discard_changes(&mut h);
+    wait_idle(&mut h);
+    assert!(drafted_swaps(&h).is_some(), "held: still drafted");
+    open_game(&mut h, "Test Alt · Work");
+    // "Not now" holds for this run: Edit anyway… asks again, here on the other account.
+    let ask = crate::controller::VersionAsk { kind: FileKind::EntrySwaps, format: crate::versions::Format::Swaps, version: "2".into(), account: "Test Alt · Work".into() };
+    h.state_mut().as_mut().unwrap().ctl.ask_version_again(&ask);
+    h.run_steps(2);
+    press_button(&mut h, "Continue");
+    h.run_steps(2);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(alt));
+    open_game(&mut h, "Test Main · Personal");
+    let s = &app(&h).ws.as_ref().unwrap().session;
+    assert!(has_swap(s, "Zz drafted"), "applied as it opened");
+    let a = h.state_mut().as_mut().unwrap();
+    crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz after,Drop")));
+    h.run_steps(1);
+    close(&mut h);
+    let text = String::from_utf8(drafted_swaps(&h).expect("drafted")).unwrap();
+    assert!(text.contains("\nZz drafted,Drop\n") && text.contains("\nZz after,Drop\n"), "both kept: {text}");
+    let _ = (fs, l);
 }

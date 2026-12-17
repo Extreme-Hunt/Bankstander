@@ -699,8 +699,12 @@ impl Session {
     /// accepted). The caller decides whether a missing file may take a draft
     /// (`drafts::check`).
     pub fn apply_edits<'a>(&mut self, files: impl IntoIterator<Item = (FileKind, &'a [u8])>) -> Vec<FileKind> {
-        // A draft put back is not a step to undo.
-        self.clear_undo();
+        let files: Vec<(FileKind, &[u8])> = files.into_iter().collect();
+        // A draft put back is not a step to undo: those files' steps go; the other files'
+        // stay (a held file put in mid-session, I2).
+        self.undo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != *k));
+        self.redo.retain(|s| files.iter().all(|(k, _)| s.model.kind() != *k));
+        self.snack = None;
         let mut bad = Vec::new();
         for (kind, b) in files {
             // Only in the version of the file read now (any, if it is missing), and one
