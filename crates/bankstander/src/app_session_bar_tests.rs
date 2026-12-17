@@ -594,6 +594,11 @@ fn toast_restore_writes_only_the_saved_kinds() {
     press_button(&mut h, "Restore");
     wait_idle(&mut h);
     h.run_steps(2);
+    // It offers the file the save wrote, and sends its whole snapshot along, so the prune
+    // after the restore keeps every file of it.
+    let d = app(&h).ctl.prompts.restore.as_ref().unwrap();
+    assert_eq!(d.set.files.iter().map(|f| f.0).collect::<Vec<_>>(), [FileKind::EntrySwaps]);
+    assert_eq!(d.whole.files.len(), 3, "the save's whole snapshot");
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the save's backup is back");

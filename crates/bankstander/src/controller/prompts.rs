@@ -126,7 +126,11 @@ pub(crate) struct BackupRow {
 /// at first); only the ticked ones are restored.
 pub(crate) struct RestoreDialog {
     pub(crate) account: AccountId,
+    /// The files offered.
     pub(crate) set: BackupSet,
+    /// The whole set they come from (holding each of them): the restore sends it, so the
+    /// prune afterwards keeps every file of it.
+    pub(crate) whole: BackupSet,
     pub(crate) title: String,
     /// Each file of `set` as shown (`set_file`), and whether it is ticked.
     pub(crate) ticks: Vec<(String, bool)>,
@@ -427,7 +431,7 @@ impl Controller {
     /// the files it holds, and that the game's current files are backed up first. If `a`
     /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
     /// restore" or Cancel.
-    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet) {
+    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, whole: BackupSet) {
         let name = self.accounts.label(&a);
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(format!("Restore {name}"), why);
@@ -440,7 +444,7 @@ impl Controller {
             lines.push(format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true)));
         }
         let dirty = dirty.is_some();
-        self.prompts.restore = Some(RestoreDialog { account: a, set, title, ticks, lines, dirty });
+        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, title, ticks, lines, dirty });
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see
@@ -454,7 +458,7 @@ impl Controller {
             return;
         }
         // The whole set goes along: the prune afterwards keeps every file of it.
-        let (account, set) = (d.account, d.set);
+        let (account, set) = (d.account, d.whole);
         let action = if d.dirty && i == 0 { Action::SaveThenRestore { account, set, only } } else { Action::Restore { account, set, only } };
         self.run(ws, action);
     }
@@ -496,7 +500,7 @@ impl Controller {
     pub(crate) fn backup_chosen(&mut self, ws: &Option<Workspace>, i: usize) {
         let Some(d) = self.prompts.backups.take() else { return };
         let set = d.sets[i].clone();
-        self.ask_restore_to_game(ws, d.account, set);
+        self.ask_restore_to_game(ws, d.account, set.clone(), set);
     }
 
     /// The retention confirm's answer. "Delete old backups" (`go`) saves the setting and

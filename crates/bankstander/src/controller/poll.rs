@@ -431,13 +431,18 @@ impl Controller {
         // those the save made), as one set named by the newest of them.
         let files: Vec<_> = backups.iter().filter_map(|p| sets.iter().flat_map(|s| &s.files).find(|f| f.1 == *p).cloned()).collect();
         let newest = sets.into_iter().filter(|s| s.files.iter().any(|f| backups.contains(&f.1))).max_by_key(|s| (s.at, s.round));
-        let set = newest.filter(|_| files.len() == backups.len()).map(|mut s| {
-            s.files = files;
-            s.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
-            s
+        let set = newest.filter(|_| files.len() == backups.len()).map(|whole| {
+            let mut set = whole.clone();
+            set.files = files;
+            set.files.sort_by_key(|f| FileKind::ALL.iter().position(|k| *k == f.0));
+            // A snapshot holds them all: it goes along whole, so the prune keeps all of it.
+            // Backups from several sets go as they are.
+            let all_in = set.files.iter().all(|f| whole.files.contains(f));
+            let whole = if all_in { whole } else { set.clone() };
+            (set, whole)
         });
         match set {
-            Some(set) => self.ask_restore_to_game(ws, account, set),
+            Some((set, whole)) => self.ask_restore_to_game(ws, account, set, whole),
             // Pruned by "Keep backups" since.
             None => out.toasts.push(Toast::new("That backup is no longer kept".into(), ToastKind::Failed, Vec::new())),
         }
