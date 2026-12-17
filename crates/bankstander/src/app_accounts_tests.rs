@@ -2058,6 +2058,22 @@ fn discard_keeps_the_session_when_nothing_can_be_read_again() {
     assert!(newest_run(&h)[0].starts_with(note), "{:?}", newest_run(&h));
 }
 
+/// The note of a re-read that read nothing names the account in Results only: the log
+/// line says "the open account".
+#[test]
+fn a_failed_reread_logs_no_account_name() {
+    crate::test_log::init();
+    let (mut h, fs, l) = dirty_main_copy("acct-reread-log");
+    fs.fail_reads_under(&norm(&l.current_copies(&AccountId::fixture(Place::U0))));
+    discard_changes(&mut h);
+    wait_idle(&mut h);
+    assert!(newest_run(&h)[0].starts_with("Test Main · Personal: its files could not be read again"), "{:?}", newest_run(&h));
+    let lines = crate::test_log::lines();
+    let notes: Vec<&String> = lines.iter().filter(|l| l.contains("could not be read again")).collect();
+    assert!(notes.iter().any(|l| l.starts_with("the open account: its files could not be read again")), "{notes:?}");
+    assert!(!notes.iter().any(|l| l.contains("Test Main")), "{notes:?}");
+}
+
 #[test]
 fn choosing_current_as_the_sync_folder_uses_its_parent() {
     let mut h = harness("acct-sync-guard", vec2(1000.0, 720.0));

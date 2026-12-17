@@ -543,7 +543,7 @@ impl Controller {
                 }
                 self.drafts.adopt(&ask.stored, &new.session.source, new.session.revision());
                 match self.replace(ws, new, out) {
-                    Some(note) => self.error = Some(note),
+                    Some(note) => self.error = Some(note.shown),
                     // Open now as an Open makes it: the next start opens it.
                     None => {
                         if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {

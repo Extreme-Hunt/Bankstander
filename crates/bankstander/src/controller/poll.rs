@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// What [`Controller::replace`] says when it kept the open session: `shown`, for
+/// Results, names the account by its label; `logged` doesn't (the label holds the
+/// in-game name).
+pub(super) struct Kept {
+    pub(super) shown: String,
+    pub(super) logged: String,
+}
+
 impl Controller {
     /// Applies a finished job, if there is one. The app calls this every frame on every
     /// screen, so a job never stays "busy" while another screen is shown.
@@ -334,7 +342,7 @@ impl Controller {
                 }
                 if let Some(note) = note {
                     let mut report = Report::default();
-                    report.fail(note);
+                    report.fail_private(note.shown, &note.logged);
                     let base = self.delete_layout().sync_dir;
                     self.finish_run(Run { title, at: stamp(), base, result: Ok(report) });
                 }
@@ -491,7 +499,7 @@ impl Controller {
         match (ws.as_ref(), check) {
             (Some(w), check) if w.session.revision() == revision => {
                 if let Some(note) = self.replace_kinds(ws, *new, out) {
-                    log::warn!("{note}");
+                    log::warn!("{}", osrs_sync::log_safe(&note.logged));
                 } else {
                     if !reloaded.is_empty() {
                         out.toasts.push(Self::reloaded_toast(&reloaded));
@@ -520,13 +528,14 @@ impl Controller {
     /// which every read failed is not used: the open session stays, and the returned
     /// line says so. `new`, the open session read again in a job (a disk check), takes its
     /// undo history (see `Session::keep_history_from`).
-    pub(super) fn replace(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome) -> Option<String> {
+    pub(super) fn replace(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome) -> Option<Kept> {
         // The versions the user said to edit anyway hold for every session put in place.
         new.session.set_versions(self.accepted.versions());
         if let Some(w) = ws.as_ref().filter(|w| w.session.source == new.session.source && new.session.nothing_read()) {
             let why = FileKind::ALL.into_iter().find_map(|k| new.session.locked_reason(k)).unwrap_or_default();
             let name = self.describe(&w.session.source, &w.layout, true);
-            return Some(format!("{name}: its files could not be read again, so what is open is kept ({why})"));
+            let says = |name: &str| format!("{name}: its files could not be read again, so what is open is kept ({why})");
+            return Some(Kept { shown: says(&name), logged: says("the open account") });
         }
         let same = ws.as_ref().is_some_and(|w| w.session.same_as(&new.session));
         if let Some(w) = ws.as_ref() {
@@ -540,7 +549,7 @@ impl Controller {
     /// [`Self::replace`] for `new`, the open session with some of its files read again (a
     /// disk check): only the views of the files that read differently start afresh
     /// (`out.reloaded`), so work in progress on the other screens stays.
-    pub(super) fn replace_kinds(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<String> {
+    pub(super) fn replace_kinds(&self, ws: &mut Option<Workspace>, new: Workspace, out: &mut Outcome) -> Option<Kept> {
         let changed = match ws.as_ref() {
             Some(w) if w.session.source == new.session.source => w.session.kinds_differing(&new.session),
             _ => return self.replace(ws, new, out),

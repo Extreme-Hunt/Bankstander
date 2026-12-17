@@ -303,10 +303,10 @@ pub(super) fn wrote_line_to(x: &osrs_sync::ReportLine, source: &SaveTarget, l: &
     }
 }
 
-/// Adds the failed line `text` to `run`'s report.
-pub(super) fn fail_in(run: &mut Run, text: String) {
+/// Adds the failed line of `kept` to `run`'s report (logged without the account's name).
+pub(super) fn fail_in(run: &mut Run, kept: super::poll::Kept) {
     if let Ok(rep) = &mut run.result {
-        rep.fail(text);
+        rep.fail_private(kept.shown, &kept.logged);
     }
 }
 
