@@ -48,11 +48,10 @@ fn build_agent(https_only: bool) -> ureq::Agent {
 /// Why the item list could not be had.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemsError {
-    /// The request or its read failed (offline, a timeout, a server error); worth trying
-    /// again later.
+    /// The request or its read failed (offline, a timeout); worth trying again later.
     Network(String),
-    /// The wiki answered, but not with the list it should (not its JSON, an error page,
-    /// or full pages for ever).
+    /// The wiki answered, but not with the list it should (an HTTP error status, not its
+    /// JSON, an error page, or full pages for ever).
     Format(String),
     /// The whole list held only this many items, so the paging was cut short.
     Truncated(usize),
@@ -254,11 +253,20 @@ pub fn fetch_all() -> Result<Vec<Item>, ItemsError> {
             .query("format", "json")
             .query("query", &query)
             .call()
-            .map_err(|e| ItemsError::Network(format!("request failed: {e}")))?
+            .map_err(request_error)?
             .into_string()
             .map_err(|e| ItemsError::Network(format!("read failed: {e}")))
     };
     fetch_pages(page, Duration::from_millis(500))
+}
+
+/// A failed request of [`fetch_all`] as an [`ItemsError`]: an HTTP error status (a 503,
+/// say) is the wiki answering, so a format error; any other failure is the network's.
+fn request_error(e: ureq::Error) -> ItemsError {
+    match e {
+        ureq::Error::Status(code, resp) => ItemsError::Format(format!("the wiki answered HTTP {code} {}", resp.status_text())),
+        e => ItemsError::Network(format!("request failed: {e}")),
+    }
 }
 
 /// The paging of [`fetch_all`]: `page(offset)` gets one page's body, and `pause` is
@@ -538,6 +546,16 @@ mod tests {
         assert!(matches!(e, ItemsError::Format(_)), "{e:?}");
         let short = |_| Ok(page_of(0..10));
         assert_eq!(fetch_pages(short, Duration::ZERO).unwrap_err(), ItemsError::Truncated(10));
+    }
+
+    /// An HTTP error status is the wiki answering, not being offline: a format error
+    /// that names the status.
+    #[test]
+    fn an_http_error_status_is_not_offline() {
+        let resp = ureq::Response::new(503, "Service Unavailable", "").unwrap();
+        let e = request_error(ureq::Error::Status(503, resp));
+        assert!(matches!(&e, ItemsError::Format(_)), "{e:?}");
+        assert!(!e.to_string().contains("offline") && e.to_string().contains("503"), "{e}");
     }
 
     /// The precomputed search finds what a plain sort of every match finds.
