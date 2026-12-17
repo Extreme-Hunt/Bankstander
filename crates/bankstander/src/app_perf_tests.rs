@@ -60,6 +60,9 @@ impl std::fmt::Display for Cost {
 
 fn cost(h: &mut AppHarness, c: &Counting<MemFs>, f: impl FnOnce(&mut AppHarness)) -> Cost {
     wait_idle(h);
+    // A settings change made before (the account opened last) is written by its own
+    // thread a moment later: written now, so it is not counted as `f`'s.
+    app(h).ctl.flush_settings();
     let jobs = app(h).ctl.jobs_made_for_test();
     c.reset();
     f(h);
