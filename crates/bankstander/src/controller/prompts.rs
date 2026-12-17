@@ -169,6 +169,8 @@ pub(crate) struct BackupsDialog {
     pub(crate) running: bool,
     /// How its last "Back up now" went, under the button, and whether it failed.
     pub(crate) note: Option<(String, bool)>,
+    /// That note offers Force close (refused because the game runs, on the phone).
+    pub(crate) force_close: bool,
 }
 
 impl BackupsDialog {
@@ -177,7 +179,7 @@ impl BackupsDialog {
             .iter()
             .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
             .collect();
-        Self { account, folder, sets, rows, running: false, note: None }
+        Self { account, folder, sets, rows, running: false, note: None, force_close: false }
     }
 }
 
@@ -506,6 +508,16 @@ impl Controller {
         let Some(d) = self.prompts.backups.take() else { return };
         let set = d.sets[i].clone();
         self.ask_restore_to_game(ws, d.account, set.clone(), set);
+    }
+
+    /// The Backups list's Force close (under a note that Back up now was refused while the
+    /// game runs): the note goes, and the Force close confirm asks.
+    pub(crate) fn backups_force_close(&mut self) {
+        if let Some(d) = self.prompts.backups.as_mut() {
+            d.note = None;
+            d.force_close = false;
+        }
+        self.prompts.force_close = true;
     }
 
     /// The retention confirm's answer. "Delete old backups" (`go`) saves the setting and

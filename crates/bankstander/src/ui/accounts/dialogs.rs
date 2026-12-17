@@ -65,7 +65,7 @@ impl AccountsScreen {
         let Some(d) = &ctl.prompts.backups else { return };
         let label = ctl.accounts.label(&d.account);
         let title = format!("Backups of {label}");
-        let (mut chosen, mut back_up) = (None, false);
+        let (mut chosen, mut back_up, mut force_close) = (None, false, false);
         // An account with no game folder can't be restored into: its list is only shown.
         let read_only = ctl.accounts.read && !ctl.accounts.found.contains(&d.account);
         let gap = theme::SPACE_XS;
@@ -91,6 +91,10 @@ impl AccountsScreen {
                     });
                     if let Some((note, failed)) = &d.note {
                         ui.label(RichText::new(note).color(if *failed { FAIL } else { theme::TEXT }));
+                        // Refused while the game runs: Force close, as the toast offers it.
+                        if d.force_close {
+                            force_close = button_if(ui, idle, "Force close");
+                        }
                     }
                     ui.add_space(theme::SPACE_XS);
                 }
@@ -126,6 +130,8 @@ impl AccountsScreen {
         );
         if let Some(i) = chosen {
             ctl.backup_chosen(ws, i);
+        } else if force_close {
+            ctl.backups_force_close();
         } else if back_up {
             // The list stays open: it shows the new set and says how it went.
             let a = d.account.clone();

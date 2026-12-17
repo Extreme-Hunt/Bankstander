@@ -90,6 +90,8 @@ impl Controller {
                     // From the open list: it says how it went, and shows the sets afresh.
                     (Some((folder, sets)), Some(d)) => {
                         let failed = toast.kind != ToastKind::Ok;
+                        // The toast's Force close (game running, phone), under the note.
+                        let force_close = toast.actions.iter().any(|(_, a)| *a == ToastAction::ForceClose);
                         let note = match sets {
                             Ok(sets) => {
                                 *d = BackupsDialog::new(account, folder, sets);
@@ -98,6 +100,7 @@ impl Controller {
                             Err(why) => (why, true),
                         };
                         d.note = Some(note);
+                        d.force_close = force_close;
                         self.results.push(run, false);
                     }
                     // From ⋯, or the list was closed meanwhile: a toast.

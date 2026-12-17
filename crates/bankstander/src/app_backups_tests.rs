@@ -153,6 +153,33 @@ fn back_up_now_says_how_many_old_backups_it_deleted() {
     assert!(h.query_by_label("Backed up (3 files); 1 older backup removed").is_some(), "the note");
 }
 
+/// R3-UI-7: Back up now from the list, refused because the game runs, offers Force close
+/// under its note (as the toast does): it asks first, then stops the game.
+#[test]
+fn back_up_now_in_the_list_offers_force_close() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), b"1\nx\n");
+    let mut h = phone_on("bk-now-list-force", fs.clone(), l.clone());
+    open_backups(&mut h);
+    let force = |h: &AppHarness| h.query_by_role_and_label(Role::Button, "Force close").is_some();
+    assert!(!force(&h), "nothing refused yet");
+    fs.set_running(true);
+    press_label(&mut h, &back_up_in_list());
+    wait_idle(&mut h);
+    assert!(h.query_by_label("Not backed up: the game is running").is_some());
+    assert!(force(&h), "under the note");
+    press_label(&mut h, "Force close");
+    h.run_steps(2);
+    assert!(h.query_by_label("Force close Old School RuneScape?").is_some(), "asks first");
+    assert_eq!(fs.stops(), 0);
+    press_last(&mut h, "Force close");
+    wait_idle(&mut h);
+    assert_eq!(fs.stops(), 1);
+    assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some(), "the list stays open");
+    assert!(!force(&h), "the note and its button are done");
+}
+
 /// While the list's Back up now runs, the button is off and "Backing up…" shows beside it
 /// (held by a gate on the job).
 #[test]
