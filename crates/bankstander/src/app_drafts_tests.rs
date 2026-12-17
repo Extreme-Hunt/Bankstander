@@ -536,8 +536,8 @@ fn discard_and_open_removes_the_draft_only_once_replaced() {
     }
 }
 
-/// A draft of the main account's game files from an earlier day, as an older version
-/// named it, written to the app's drafts folder under its own file name.
+/// A draft of the main account's game files from an earlier day, its source named
+/// without its place, written to the app's drafts folder under its own file name.
 fn put_game_draft(h: &AppHarness) -> Draft {
     let l = Layout::android_default();
     let source = SaveTarget::Game(AccountId::fixture(Place::U0));

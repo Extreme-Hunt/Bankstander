@@ -8,10 +8,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 git config core.hooksPath scripts/hooks
-old="$(git rev-parse --git-common-dir)/hooks/pre-commit"
-if [ -e "$old" ]; then
-    echo "Note: $old is no longer run (core.hooksPath wins); delete it if it was ours."
-fi
 echo "git hooks: scripts/hooks, for the main checkout and every worktree (a branch without"
 echo "scripts/hooks runs none). pre-commit runs scripts/check.sh --quick; run"
 echo "scripts/check.sh --strict before each fast-forward of main and each APK build."

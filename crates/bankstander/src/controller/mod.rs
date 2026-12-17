@@ -701,9 +701,8 @@ impl Controller {
     }
 
     /// How the start-up question names a draft's source: its account, as the accounts
-    /// read name it, or (before they are read) by the name the draft was written with;
-    /// else the folder's path. An older version's "… game folder" or "… copy" is not
-    /// repeated.
+    /// read name it, or (before they are read) by the account name the draft was written
+    /// with and its place; else the folder's path.
     pub(crate) fn draft_name(&self, d: &drafts::Draft) -> String {
         let Some(a) = d.account() else { return d.shown.clone() };
         if self.accounts.labels.contains_key(&a) {
