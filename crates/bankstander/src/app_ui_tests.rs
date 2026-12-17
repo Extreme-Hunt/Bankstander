@@ -1372,6 +1372,18 @@ fn settings_licences_shows_the_notices() {
     let shown = |h: &AppHarness| h.query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| set.contains(l.as_str()))).count();
     let last = |h: &AppHarness| h.query_all_by_label(paras.last().unwrap()).next().is_some();
     assert!((1..=40).contains(&shown(&h)), "{} of {} paragraphs laid out", shown(&h), paras.len());
+    // Where they were measured to be: one under the other, the item gap apart.
+    let gap = h.ctx.global_style().spacing.item_spacing.y;
+    let stacked = |h: &AppHarness| {
+        let mut rects: Vec<egui::Rect> = h.query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| set.contains(l.as_str()))).map(|n| points(h, n.rect())).collect();
+        rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        // A paragraph may be read out by more than one node: one rect each.
+        rects.dedup();
+        for w in rects.windows(2) {
+            assert!((w[1].top() - w[0].bottom() - gap).abs() < 0.5, "{:?} then {:?}: not {gap} apart", w[0], w[1]);
+        }
+    };
+    stacked(&h);
     // Scrolled to the end: the last paragraph, the crates' lists on the way.
     let at = points(&h, h.get_by_label(notice).rect()).center();
     let mut crates = false;
@@ -1387,6 +1399,7 @@ fn settings_licences_shows_the_notices() {
     assert!(crates, "and the crates");
     assert!(last(&h), "the end is reached");
     assert!(shown(&h) <= 40, "still a screenful: {}", shown(&h));
+    stacked(&h);
     bank_tests::tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(notice).is_none(), "closed");

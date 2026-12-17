@@ -309,26 +309,52 @@ impl AccountsScreen {
                     ui.set_width(ui.available_width());
                     // Text never takes a tap: the card under it does.
                     let text = |ui: &mut egui::Ui, t: RichText| ui.add(egui::Label::new(t).selectable(false).truncate());
+                    let changes = if open { ws.as_ref().map_or(0, |w| w.session.changes()) } else { 0 };
+                    // "editing" and the change pill (the open card's): after the name and place
+                    // when they all fit, else on a row of their own under them, so the name is
+                    // never cut for them (a phone).
+                    // Shown as "• n changes  editing", in a row's own direction.
+                    let marks = |ui: &mut egui::Ui, rtl: bool| {
+                        let editing = |ui: &mut egui::Ui| text(ui, RichText::new("editing").color(theme::GOLD_INK));
+                        if rtl {
+                            editing(ui);
+                        }
+                        // The same pill as the session bar's, as a marker: the tap is the card's.
+                        if changes > 0 {
+                            let pill = ui.add(crate::ui::session_bar::unsaved_pill(true, changes, widgets::min_touch()).sense(egui::Sense::hover()));
+                            // Not a second "• n changes" button: the bar's is the one to tap.
+                            pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
+                        }
+                        if !rtl {
+                            editing(ui);
+                        }
+                    };
+                    let name = ctl.accounts.short(a);
+                    let place = place_label(a.place);
+                    let marks_inline = open && {
+                        let font = egui::TextStyle::Body.resolve(ui.style());
+                        let w = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT).size().x;
+                        let gap = ui.spacing().item_spacing.x;
+                        let pill = if changes > 0 { w(&crate::ui::session_bar::change_count(changes)) + 2.0 * ui.spacing().button_padding.x + gap } else { 0.0 };
+                        let need = w(&name) + w(place) + w("editing") + pill + widgets::min_touch() + 3.0 * gap;
+                        need <= ui.available_width()
+                    };
                     let row = egui::vec2(ui.available_width(), widgets::min_touch());
                     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::more_button(ui, &format!("More for {label}")));
                         let entries = || more.iter().map(|(_, e)| e.clone()).collect();
                         picked = widgets::more_menu(&b, entries).map(|i| more[i].0);
-                        if open {
-                            text(ui, RichText::new("editing").color(theme::GOLD_INK));
-                            // The same pill as the session bar's, as a marker: the tap is the card's.
-                            let changes = ws.as_ref().map_or(0, |w| w.session.changes());
-                            if changes > 0 {
-                                let pill = ui.add(crate::ui::session_bar::unsaved_pill(true, changes, widgets::min_touch()).sense(egui::Sense::hover()));
-                                // Not a second "• n changes" button: the bar's is the one to tap.
-                                pill.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Unsaved: {}", crate::ui::session_bar::change_words(changes))));
-                            }
+                        if marks_inline {
+                            marks(ui, true);
                         }
-                        text(ui, RichText::new(place_label(a.place)).color(theme::MUTED));
+                        text(ui, RichText::new(place).color(theme::MUTED));
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            text(ui, RichText::new(ctl.accounts.short(a)).color(theme::HEADING));
+                            text(ui, RichText::new(name).color(theme::HEADING));
                         });
                     });
+                    if open && !marks_inline {
+                        ui.horizontal(|ui| marks(ui, false));
+                    }
                     if let Some((line, color)) = status {
                         ui.add(egui::Label::new(RichText::new(line).color(color)).selectable(false).wrap());
                     }

@@ -348,7 +348,7 @@ fn copy_dialog_scenes(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, 
 /// stay under it).
 fn reveal_in_dialog(h: &mut AppHarness, find: impl Fn(&AppHarness) -> Rect, button: &str) -> Rect {
     for _ in 0..10 {
-        let under = points(h, h.query_all_by_role_and_label(Role::Button, button).last().expect("the dialog's button").rect()).top();
+        let under = under_button(h, button);
         let r = find(h);
         if r.bottom() <= under {
             return r;
@@ -356,7 +356,14 @@ fn reveal_in_dialog(h: &mut AppHarness, find: impl Fn(&AppHarness) -> Rect, butt
         // Over the body's visible end.
         wheel(h, egui::pos2(r.center().x, under - 2.0 * theme::SPACE_M), under - r.bottom() - theme::SPACE_S);
     }
-    find(h)
+    let r = find(h);
+    assert!(r.bottom() <= under_button(h, button), "couldn't scroll {r:?} above {button}");
+    r
+}
+
+/// The top of the open dialog's button `button`.
+fn under_button(h: &AppHarness, button: &str) -> f32 {
+    points(h, h.query_all_by_role_and_label(Role::Button, button).last().expect("the dialog's button").rect()).top()
 }
 
 /// The change sheet (the session bar's count), checked and cancelled.
@@ -1666,6 +1673,26 @@ fn android_interface_size_at_125_fits_a_phone() {
     assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
 }
 
+/// The open account's card shows its whole name on the phone (task 4 review I2): "editing"
+/// and the change pill go under the name when the head row has no room for them, at 327
+/// (360 dp at 110 %), 360 and 412 pt.
+#[test]
+fn the_open_cards_name_is_whole_on_the_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    for w in [327.0, 360.0, 412.0] {
+        let mut h = phone_harness(&format!("open-card-name-{w}"), (w, 800.0));
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        copy_fs(&mut h, fs, l, true);
+        h.run_steps(3);
+        assert!(h.query_by_label("Unsaved: 1 change").is_some(), "{w}: the open card's pill");
+        assert!(h.query_by_label("editing").is_some(), "{w}: marked as open");
+        let name = points(&h, h.get_by_label("Test Main").rect());
+        let font = eframe::egui::TextStyle::Body.resolve(&h.ctx.global_style());
+        let whole = h.ctx.fonts_mut(|f| f.layout_no_wrap("Test Main".into(), font, eframe::egui::Color32::WHITE)).size().x;
+        assert!(name.width() >= whole - 0.5, "{w}: the name is {:.1} of its {whole:.1} pt", name.width());
+    }
+}
+
 /// Interface size 110 % on a 360 dp phone (R3-UI-4): 360 dp at 1.1 leaves 327 pt, and
 /// every screen and dialog still fits it. Turned to landscape (800x360 dp: 727x327 pt,
 /// Medium and short) Accounts and Settings too; the Swaps, Bank and Ground items scenes
@@ -1818,8 +1845,10 @@ fn settings_rows_screenshots() {
 /// git-ignored; R3-UI-4's evidence): at Interface size 125 % (360x800 dp at x2.625 is
 /// 288x640 pt at x3.28), at 110 % (327x727 pt) and at 100 %: Accounts, the change sheet,
 /// the Copy dialog and its confirm, Swaps and its edit mode, Bank and its add dialog,
-/// Ground items and its add dialog, Settings and Licences. At 288 pt the open account's card cuts its
-/// name to a letter and the session bar's account chip to one.
+/// Ground items and its add dialog, Settings and Licences. At 288 pt the session bar's
+/// account chip is cut to a letter (the open account's card was too, before its marks
+/// moved under the name when there is no room). The 110 % and landscape runs scale by
+/// pixels per point, not the zoom, so Settings shows 100 % selected there.
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
 fn compact_288_screenshots() {
@@ -1827,70 +1856,70 @@ fn compact_288_screenshots() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     // 360 dp at 100 % beside it, for comparison.
     for (size, ppp, name) in [((288.0, 640.0), 2.625 * 1.25, "288"), ((360.0 / 1.1, 800.0 / 1.1), 2.625 * 1.1, "327"), ((360.0, 800.0), 2.625, "360"), ((727.0, 327.0), 2.625 * 1.1, "727x327")] {
-    let mut h = shot_at(&format!("r3-{name}"), size, ppp);
-    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
-    let shot = |h: &mut AppHarness, what: &str| {
-        h.remove_cursor();
-        super::bank_tests::settle_icons(h);
-        let path = dir.join(format!("{what}-{name}.png"));
-        h.render().expect("wgpu render").save(&path).unwrap();
-        eprintln!("wrote {}", path.display());
-    };
-    shot(&mut h, "accounts");
-    super::open_changes(&mut h);
-    h.run_steps(2);
-    shot(&mut h, "change-sheet");
-    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
-    h.run_steps(3);
-    let kept = h.state_mut().as_mut().unwrap().ws.take();
-    let (fs, l) = super::accounts_tests::accounts_fs();
-    copy_fs(&mut h, fs.clone(), l.clone(), true);
-    open_copy_dialog(&mut h);
-    shot(&mut h, "copy-dialog");
-    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
-    h.run_steps(3);
-    copy_dialog_scenes(&mut h, fs, l, true, &mut Vec::new());
-    shot(&mut h, "copy-confirm");
-    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
-    h.run_steps(3);
-    shot(&mut h, "accounts-cards");
-    let a = h.state_mut().as_mut().unwrap();
-    a.ws = kept;
-    a.session_changed();
-    h.run_steps(2);
-    screen_tab(&mut h, "Swaps", Screen::Swaps);
-    shot(&mut h, "swaps");
-    super::swaps_tests::show_filters(&mut h);
-    shot(&mut h, "swaps-filters");
-    battlestaff_in_edit_mode(&mut h);
-    shot(&mut h, "swaps-edit-mode");
-    tap_on(&mut h, "Done", PointerButton::Primary);
-    h.run_steps(2);
-    super::swaps_tests::search(&mut h, "");
-    screen_tab(&mut h, "Bank", Screen::Bank);
-    shot(&mut h, "bank");
-    super::bank_tests::open_bank_add(&mut h, "ranarr");
-    shot(&mut h, "bank-add");
-    tap_on(&mut h, "Done", PointerButton::Primary);
-    h.run_steps(2);
-    screen_tab(&mut h, "Ground items", Screen::Ground);
-    shot(&mut h, "ground");
-    super::ground_tests::open_ground_add(&mut h, "ranarr");
-    shot(&mut h, "ground-add");
-    tap_on(&mut h, "Done", PointerButton::Primary);
-    h.run_steps(2);
-    super::to_settings(&mut h);
-    shot(&mut h, "settings");
-    h.get_by_label("Interface size").scroll_to_me();
-    h.run_steps(3);
-    shot(&mut h, "settings-display");
-    h.get_by_label("Licences").scroll_to_me();
-    h.run_steps(3);
-    tap_on(&mut h, "Licences", PointerButton::Primary);
-    h.run_steps(3);
-    shot(&mut h, "licences");
-    let mid = h.ctx.content_rect().center();
-    wheel(&mut h, mid, -30000.0);
-    shot(&mut h, "licences-scrolled");
+        let mut h = shot_at(&format!("r3-{name}"), size, ppp);
+        h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            super::bank_tests::settle_icons(h);
+            let path = dir.join(format!("{what}-{name}.png"));
+            h.render().expect("wgpu render").save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        };
+        shot(&mut h, "accounts");
+        super::open_changes(&mut h);
+        h.run_steps(2);
+        shot(&mut h, "change-sheet");
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        let kept = h.state_mut().as_mut().unwrap().ws.take();
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        copy_fs(&mut h, fs.clone(), l.clone(), true);
+        open_copy_dialog(&mut h);
+        shot(&mut h, "copy-dialog");
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        copy_dialog_scenes(&mut h, fs, l, true, &mut Vec::new());
+        shot(&mut h, "copy-confirm");
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        shot(&mut h, "accounts-cards");
+        let a = h.state_mut().as_mut().unwrap();
+        a.ws = kept;
+        a.session_changed();
+        h.run_steps(2);
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        shot(&mut h, "swaps");
+        super::swaps_tests::show_filters(&mut h);
+        shot(&mut h, "swaps-filters");
+        battlestaff_in_edit_mode(&mut h);
+        shot(&mut h, "swaps-edit-mode");
+        tap_on(&mut h, "Done", PointerButton::Primary);
+        h.run_steps(2);
+        super::swaps_tests::search(&mut h, "");
+        screen_tab(&mut h, "Bank", Screen::Bank);
+        shot(&mut h, "bank");
+        super::bank_tests::open_bank_add(&mut h, "ranarr");
+        shot(&mut h, "bank-add");
+        tap_on(&mut h, "Done", PointerButton::Primary);
+        h.run_steps(2);
+        screen_tab(&mut h, "Ground items", Screen::Ground);
+        shot(&mut h, "ground");
+        super::ground_tests::open_ground_add(&mut h, "ranarr");
+        shot(&mut h, "ground-add");
+        tap_on(&mut h, "Done", PointerButton::Primary);
+        h.run_steps(2);
+        super::to_settings(&mut h);
+        shot(&mut h, "settings");
+        h.get_by_label("Interface size").scroll_to_me();
+        h.run_steps(3);
+        shot(&mut h, "settings-display");
+        h.get_by_label("Licences").scroll_to_me();
+        h.run_steps(3);
+        tap_on(&mut h, "Licences", PointerButton::Primary);
+        h.run_steps(3);
+        shot(&mut h, "licences");
+        let mid = h.ctx.content_rect().center();
+        wheel(&mut h, mid, -30000.0);
+        shot(&mut h, "licences-scrolled");
     }
 }

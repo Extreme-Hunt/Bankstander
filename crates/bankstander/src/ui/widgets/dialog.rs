@@ -137,11 +137,12 @@ pub fn rows_dialog(
     dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, body).is_some()
 }
 
-/// A modal that only shows a long text, its one button Close (like [`rows_dialog`]): `header` above, then `paras` (paragraphs of small
-/// wrapped text, in `ink`) scrolled, of which only those in view are laid out: each one's
-/// height at the width is measured once (again when the width or the text size changes)
-/// and kept, so a text of thousands of paragraphs costs no more per frame than a
-/// screenful. `true` once closed or dismissed.
+/// A modal that only shows a long text, its one button Close (like [`rows_dialog`]):
+/// `header` above, then `paras` (paragraphs of small wrapped text, in `ink`) scrolled, of
+/// which only those in view are laid out: each one's height at the width is measured once
+/// (again when the width, the text size or the faces change) and kept, so a text of
+/// thousands of paragraphs costs no more per frame than a screenful. `true` once closed
+/// or dismissed.
 pub fn paragraphs_dialog(ctx: &egui::Context, id: &str, title: &str, header: impl FnOnce(&mut Ui), paras: &[String], ink: Color32) -> bool {
     let tops_id = Id::new(id).with("paragraph-tops");
     let body = move |ui: &mut Ui, width: f32, max_h: f32| {
@@ -176,12 +177,20 @@ pub fn paragraphs_dialog(ctx: &egui::Context, id: &str, title: &str, header: imp
 }
 
 /// The tops of `paras` (and, last, the end of the last) laid out `w` wide in `font`, `gap`
-/// apart, kept under `id` for that width, font and count.
+/// apart, kept under `id` for that width, font, faces and count.
 fn paragraph_tops(ui: &Ui, id: Id, paras: &[String], font: &egui::FontId, w: f32, gap: f32) -> std::sync::Arc<Vec<f32>> {
-    type Kept = (f32, egui::FontId, usize, std::sync::Arc<Vec<f32>>);
+    /// The faces `font`'s family is drawn in: their names and data (a font built or
+    /// installed while the dialog is open is new data under the same name).
+    type Faces = Vec<(String, usize)>;
+    type Kept = (f32, egui::FontId, Faces, usize, std::sync::Arc<Vec<f32>>);
+    let faces: Faces = ui.ctx().fonts(|f| {
+        let d = f.definitions();
+        let data = |n: &String| d.font_data.get(n).map_or(0, |a| std::sync::Arc::as_ptr(a) as usize);
+        d.families.get(&font.family).map(|names| names.iter().map(|n| (n.clone(), data(n))).collect()).unwrap_or_default()
+    });
     let kept: Option<Kept> = ui.data(|d| d.get_temp(id));
-    if let Some((kw, kf, n, tops)) = kept {
-        if kw == w && kf == *font && n == paras.len() {
+    if let Some((kw, kf, kfaces, n, tops)) = kept {
+        if kw == w && kf == *font && kfaces == faces && n == paras.len() {
             return tops;
         }
     }
@@ -195,7 +204,7 @@ fn paragraph_tops(ui: &Ui, id: Id, paras: &[String], font: &egui::FontId, w: f32
     });
     tops.push(y);
     let tops = std::sync::Arc::new(tops);
-    ui.data_mut(|d| d.insert_temp::<Kept>(id, (w, font.clone(), paras.len(), tops.clone())));
+    ui.data_mut(|d| d.insert_temp::<Kept>(id, (w, font.clone(), faces, paras.len(), tops.clone())));
     tops
 }
 
