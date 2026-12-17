@@ -185,6 +185,8 @@ pub(crate) struct StatusData {
     pub(crate) pc_client: bool,
     /// The sync folder's settings file as read (`None`: not read, or no sync folder).
     pub(crate) settings: Option<osrs_sync::settings::Doc>,
+    /// The PC client's folder as this read looked for it (desktop; `None`: not looked for).
+    pub(crate) game: Option<crate::game_folder::GameFolder>,
 }
 
 /// A save, the session read back from disk if every write succeeded, the copy run

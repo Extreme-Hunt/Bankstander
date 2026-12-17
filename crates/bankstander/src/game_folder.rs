@@ -8,6 +8,9 @@
 //! or Auto is.
 //!
 //! Plain data and the checks; the controller holds it, Settings draws it.
+// Built on Android too, where only the type is used (an account read's `game`, always
+// `None` there: the phone has no PC client).
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
@@ -65,12 +68,26 @@ pub(crate) struct GameFolder {
     pub found: Vec<ClientFolder>,
     /// Why the last folder chosen was refused (nothing was changed).
     pub refused: Option<String>,
+    /// Whether it was looked for (checked or searched) yet: the account read does it, off
+    /// the UI thread.
+    pub looked: bool,
 }
 
 impl GameFolder {
+    /// The game folder for the choice in `d`, not looked for yet.
+    pub(crate) fn unlooked(d: &Doc) -> GameFolder {
+        GameFolder { chosen: chosen_in(d), ..GameFolder::default() }
+    }
+
     /// The game folder for the choice in `d`: the chosen folder checked, or Auto's search.
+    #[cfg(test)]
     pub(crate) fn of(d: &Doc, find: &Find) -> GameFolder {
-        let mut g = GameFolder { chosen: chosen_in(d), ..GameFolder::default() };
+        GameFolder::looked_for(chosen_in(d), find)
+    }
+
+    /// The game folder for `chosen` (`None`: Auto), checked or searched: in a job.
+    pub(crate) fn looked_for(chosen: Option<PathBuf>, find: &Find) -> GameFolder {
+        let mut g = GameFolder { chosen, ..GameFolder::default() };
         g.look(find);
         g
     }
@@ -88,6 +105,7 @@ impl GameFolder {
                 self.found = find();
             }
         }
+        self.looked = true;
     }
 
     /// The folder in use, if any: the chosen one when it checked out, else (Auto) the
@@ -153,7 +171,14 @@ mod tests {
 
     #[test]
     fn the_key_is_this_oss_own() {
-        assert_eq!(key(), format!("{}game_folder.{}", crate::settings::DEVICE, std::env::consts::OS));
+        let want = if cfg!(windows) {
+            "pc.game_folder.windows"
+        } else if cfg!(target_os = "macos") {
+            "pc.game_folder.macos"
+        } else {
+            "pc.game_folder.linux"
+        };
+        assert_eq!(key(), want);
         assert_eq!(edit(None), Some(vec![(key(), Vec::new())]), "Auto takes the key out");
         assert_eq!(edit(Some(Path::new("/x\ny"))), None, "not one line");
         assert_eq!(edit(Some(Path::new(" /x"))), None, "the file trims values");

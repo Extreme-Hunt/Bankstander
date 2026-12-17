@@ -298,7 +298,11 @@ A card's menu (the three dots):
   `macos`), so PCs of different kinds sharing a backups folder each keep their own. A
   chosen folder that is gone or no longer holds an account is said in red and is not
   replaced by Auto's: the PC accounts are not listed until you choose again or **Use
-  Auto**. Refresh on Accounts looks for the folder again.
+  Auto**. Each account read with names (start, Refresh) looks for the folder again, in
+  its job, off the UI thread. When the settings file says another folder than the one
+  in use (another run on the same OS chose one, or the line is gone: Auto), Results
+  says so and the accounts are read again with it. Choosing a Wine prefix, its
+  `drive_c` or a Windows user's folder in it finds the client inside.
 - **Backups folder** and **Open folder…** (desktop): where the backups live, and an
   advanced way to edit any folder holding files with the game's names (its backups go to
   `osrs_backups/<folder name>/` of the backups folder). A PC client account's own folder
@@ -337,8 +341,12 @@ counts:
   and Snap Steam, and every Steam library their `libraryfolders.vdf` names; `~/.wine`
   and the prefixes in it; Lutris's `~/Games` (two folders deep); Bolt's
   `~/.var/app/com.adamcake.Bolt` and `~/.local/share/bolt-launcher`. Each search looks
-  at no more than 300 folders. The Steam and Wine paths follow the usual prefix layout;
-  Lutris and Bolt are guesses, not checked on a real install.
+  into no more than 300 folders and checks no more than 300 names; a
+  `libraryfolders.vdf` over 64 KB is not read; nothing on a network mount (NFS, SMB,
+  sshfs and the like, from `/proc/self/mounts`) is looked into, since a gone server can
+  block for minutes (choose such a folder under Game folder instead). The Steam and Wine
+  paths follow the usual prefix layout; Lutris and Bolt are guesses, not checked on a
+  real install.
 - **macOS**: not confirmed. `~/Library/Application Support/Jagex/Old School Runescape`,
   then the same under `~`, `~/Library/Caches` and `~/Library/Preferences`.
 

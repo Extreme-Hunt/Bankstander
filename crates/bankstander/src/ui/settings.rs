@@ -344,6 +344,9 @@ fn game_folder_panel(ui: &mut egui::Ui, ctl: &mut Controller, idle: bool) {
                         widgets::muted(ui, format!("Also found: {}. Choose one to use it instead.", list.join(", ")));
                     }
                 }
+                None if !g.looked => {
+                    widgets::muted(ui, "Auto: looking for it (Refresh on Accounts)…");
+                }
                 None => {
                     ui.label(RichText::new("Auto: no game folder found").color(FAIL));
                     widgets::muted(ui, "If the game is installed, choose its folder (under Wine or Steam on Linux: inside the prefix's drive_c/users/<name>/AppData/Local/Jagex).");

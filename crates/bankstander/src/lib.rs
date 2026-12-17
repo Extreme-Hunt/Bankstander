@@ -10,7 +10,6 @@ pub(crate) mod controller;
 pub(crate) mod drafts;
 pub(crate) mod file_log;
 pub(crate) mod fonts;
-#[cfg(not(target_os = "android"))]
 pub(crate) mod game_folder;
 pub(crate) mod ground_state;
 pub(crate) mod herb_labels;

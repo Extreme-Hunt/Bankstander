@@ -322,6 +322,8 @@ struct Deferred {
     /// The first start's Build pressed meanwhile: the fonts' refresh, kept apart from
     /// `toast` so a later button can't drop it (the offer isn't made again).
     fonts: bool,
+    /// The game folder changed in the settings file: the accounts are read again.
+    accounts: bool,
 }
 
 /// The app's controller (see the module doc). The app owns it and hands it the open
@@ -433,8 +435,9 @@ impl Controller {
         let last_account = crate::settings::last_account(prefs.doc());
         #[cfg(not(target_os = "android"))]
         let find_clients = crate::game_folder::find_here();
+        // Looked for by the first account read, off the UI thread.
         #[cfg(not(target_os = "android"))]
-        let game = crate::game_folder::GameFolder::of(prefs.doc(), &find_clients);
+        let game = crate::game_folder::GameFolder::unlooked(prefs.doc());
         Controller {
             fs,
             repaint,
@@ -559,11 +562,6 @@ impl Controller {
     fn settings_read(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, doc: osrs_sync::settings::Doc) {
         let target = self.settings_target();
         self.prefs.read(&target, doc);
-        // The game folder chosen elsewhere (another run on this OS): used from now on.
-        #[cfg(not(target_os = "android"))]
-        if crate::game_folder::chosen_in(self.prefs.doc()) != self.game.chosen {
-            self.game = crate::game_folder::GameFolder::of(self.prefs.doc(), &self.find_clients);
-        }
         let accepted = crate::versions::Accepted::from_doc(self.prefs.doc());
         if accepted != self.accepted {
             self.accepted = accepted;
@@ -776,11 +774,6 @@ impl Controller {
     /// Finds the accounts again, reads their files and their names (start-up, the
     /// Refresh button).
     pub(crate) fn refresh_accounts(&mut self) {
-        // The client may have been installed or moved meanwhile.
-        #[cfg(not(target_os = "android"))]
-        if !self.phone {
-            self.game.look(&self.find_clients);
-        }
         self.read_accounts(true, false);
     }
 
@@ -793,7 +786,16 @@ impl Controller {
         // The game folders don't need the sync folder, so desktop works before it is set;
         // only the copies in it do.
         let has_sync_dir = self.layout().is_some();
-        let l = self.game_layout();
+        let mut l = self.game_layout();
+        // Desktop: the PC client's folder is looked for again with the names (the client
+        // may have been installed or moved meanwhile), in the job: a search can be slow.
+        #[cfg(not(target_os = "android"))]
+        let look = (names && !self.phone).then(|| (self.game.chosen.clone(), self.find_clients.clone()));
+        #[cfg(target_os = "android")]
+        let look: Option<(Option<PathBuf>, crate::game_folder::Find)> = None;
+        // A test's own layout names its PC folder itself.
+        #[cfg(test)]
+        let look = look.filter(|_| self.layout_override.is_none());
         self.names_next &= !names;
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
@@ -817,7 +819,12 @@ impl Controller {
                     running: false,
                     pc_client: true,
                     settings: None,
+                    game: None,
                 });
+            }
+            let game = look.map(|(chosen, find)| crate::game_folder::GameFolder::looked_for(chosen, &find));
+            if let Some(g) = &game {
+                l.pc_users = g.users();
             }
             // Removed accounts are left out of every list, and read again with them.
             let mut problems = Vec::new();
@@ -856,7 +863,7 @@ impl Controller {
             let settings = has_sync_dir.then(|| osrs_sync::settings::read(fs, &l)).and_then(|r| r.map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
             let running = matches!(fs.game_running(), Ok(true));
             let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
-            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client, settings })
+            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client, settings, game })
         });
     }
 
@@ -978,7 +985,7 @@ impl Controller {
             return;
         };
         self.save_settings(edit);
-        self.game = crate::game_folder::GameFolder { chosen: Some(client.dir.clone()), checked: Some(Ok(client)), ..Default::default() };
+        self.game = crate::game_folder::GameFolder { chosen: Some(client.dir.clone()), checked: Some(Ok(client)), looked: true, ..Default::default() };
         self.refresh_accounts();
     }
 

@@ -399,6 +399,8 @@ fn game_folder_settings(tag: &str, found: Vec<osrs_sync::pc_client::ClientFolder
     let mut h = harness(tag, vec2(1000.0, 900.0));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.find_clients_for_test(Arc::new(move || found.clone()));
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
     show(&mut h, Screen::Settings);
     bring_into_view(&mut h, "Choose game folder…");
     h
@@ -484,11 +486,72 @@ fn a_chosen_game_folder_gone_is_said_and_not_replaced() {
     let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), crate::icons::offline);
     let mut h = with_app_made(Harness::builder().with_size(vec2(1000.0, 900.0)), make);
     let f = found.clone();
-    h.state_mut().as_mut().unwrap().ctl.find_clients_for_test(Arc::new(move || vec![f.clone()]));
+    let ctl = &mut h.state_mut().as_mut().unwrap().ctl;
+    ctl.find_clients_for_test(Arc::new(move || vec![f.clone()]));
+    ctl.refresh_accounts();
+    wait_idle(&mut h);
     show(&mut h, Screen::Settings);
     bring_into_view(&mut h, "Choose game folder…");
     assert!(shown(&h, &gone.display().to_string()), "the chosen folder");
     assert!(h.query_by_label_contains("is not the game's folder").is_some(), "and why it isn't used");
     assert_eq!(app(&h).ctl.layout_pc_users_for_test(), None, "not Auto's instead");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The search runs in the account read's job, never on the UI thread (a slow disk or a
+/// large ~/Games must not freeze the window).
+#[test]
+fn the_game_folder_is_looked_for_off_the_ui_thread() {
+    let threads = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = threads.clone();
+    let mut h = harness("game-thread", vec2(1000.0, 900.0));
+    let ctl = &mut h.state_mut().as_mut().unwrap().ctl;
+    ctl.find_clients_for_test(Arc::new(move || {
+        seen.lock().unwrap().push(std::thread::current().id());
+        Vec::new()
+    }));
+    ctl.refresh_accounts();
+    wait_idle(&mut h);
+    let ids = threads.lock().unwrap().clone();
+    assert!(!ids.is_empty(), "looked for");
+    assert!(ids.iter().all(|t| *t != std::thread::current().id()), "never on the UI thread");
+}
+
+/// The settings file's game folder changed by another run (or its line gone: Auto):
+/// Results says so and the accounts are read again with it.
+#[test]
+fn a_game_folder_changed_in_the_settings_file_is_followed() {
+    let root = game_root("game-follow");
+    let (a, b, auto) = (temp_client(&root.join("a")), temp_client(&root.join("b")), temp_client(&root.join("auto")));
+    let sync = root.join("sync");
+    std::fs::create_dir_all(&sync).unwrap();
+    let key = crate::game_folder::key();
+    let file = sync.join(osrs_sync::settings::FILE);
+    std::fs::write(&file, format!("{key}={}\n", a.dir.display())).unwrap();
+    let cache = root.join("cache");
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), crate::icons::offline);
+    let mut h = with_app_made(Harness::builder().with_size(vec2(1000.0, 900.0)), make);
+    let found = auto.clone();
+    let ctl = &mut h.state_mut().as_mut().unwrap().ctl;
+    ctl.find_clients_for_test(Arc::new(move || vec![found.clone()]));
+    ctl.refresh_accounts();
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(a.users.clone()), "the chosen one");
+    // Another run chose B.
+    std::fs::write(&file, format!("{key}={}\n", b.dir.display())).unwrap();
+    h.state_mut().as_mut().unwrap().ctl.refresh_accounts();
+    wait_idle(&mut h);
+    wait_idle(&mut h);
+    let note = app(&h).ctl.run_lines_for_test(0);
+    assert!(note.iter().any(|l| l.contains(&format!("Game folder is now {}", b.dir.display()))), "{note:?}");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(b.users.clone()), "read again with B");
+    // The line gone: Auto, said too.
+    std::fs::write(&file, "").unwrap();
+    h.state_mut().as_mut().unwrap().ctl.refresh_accounts();
+    wait_idle(&mut h);
+    wait_idle(&mut h);
+    let note = app(&h).ctl.run_lines_for_test(0);
+    assert!(note.iter().any(|l| l.contains("Game folder is now Auto")), "{note:?}");
+    assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(auto.users.clone()), "read again with Auto's");
     let _ = std::fs::remove_dir_all(&root);
 }

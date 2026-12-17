@@ -25,6 +25,9 @@ impl Controller {
                 self.toast_action(ws, action);
             }
         }
+        if self.idle() && std::mem::take(&mut self.due.accounts) {
+            self.refresh_accounts();
+        }
         if self.due.disk_check && self.idle() {
             self.due.disk_check = false;
             self.check_disk(ws, false);
@@ -177,6 +180,8 @@ impl Controller {
             self.settings_read(ws, out, doc);
         }
         self.apply_status(data);
+        #[cfg(not(target_os = "android"))]
+        self.follow_game_setting();
         if std::mem::take(&mut self.reopen.due) {
             self.reopen_last(ws, root);
         }
@@ -188,10 +193,39 @@ impl Controller {
         false
     }
 
+    /// Settings › Game folder as the settings file now says (another run on this OS changed
+    /// it, or its line went, which is Auto): when it differs from the one in use, it is
+    /// said in Results and the accounts are read again with it, so no card stays listed
+    /// from the folder no longer used.
+    #[cfg(not(target_os = "android"))]
+    fn follow_game_setting(&mut self) {
+        let want = crate::game_folder::chosen_in(self.prefs.doc());
+        if self.phone || want == self.game.chosen {
+            return;
+        }
+        let file = osrs_sync::settings::FILE;
+        let text = match &want {
+            Some(d) => format!("Game folder is now {} (changed in {file}); the accounts are read again.", d.display()),
+            None => format!("Game folder is now Auto (its line is gone from {file}); the accounts are read again."),
+        };
+        let mut report = Report::default();
+        report.ok(text);
+        self.add_result("Game folder", report, false);
+        self.game = crate::game_folder::GameFolder { chosen: want, ..Default::default() };
+        self.due.accounts = true;
+    }
+
     /// Takes in what an account read found. Every field is named, so a new one can't be
     /// left out.
     pub(super) fn apply_status(&mut self, data: StatusData) {
-        let StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client, settings: _ } = data;
+        let StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client, settings: _, game } = data;
+        #[cfg(not(target_os = "android"))]
+        if let Some(g) = game {
+            let refused = self.game.refused.take();
+            self.game = crate::game_folder::GameFolder { refused, ..g };
+        }
+        #[cfg(target_os = "android")]
+        let _ = game;
         self.accounts.no_root = !root;
         self.accounts.game_running = running;
         self.accounts.pc_client = pc_client;

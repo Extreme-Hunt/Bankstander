@@ -105,10 +105,10 @@ impl Controller {
         self.run(ws, Action::Open(target, layout));
     }
 
-    /// Auto's search finds what `find` says; it looks again at once.
+    /// Auto's search finds what `find` says, from the next account read on (which looks
+    /// in its job).
     pub(crate) fn find_clients_for_test(&mut self, find: crate::game_folder::Find) {
         self.find_clients = find;
-        self.game.look(&self.find_clients);
     }
 
     /// The next game folder pick answers `dir` instead of opening the dialog.
