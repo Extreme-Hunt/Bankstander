@@ -1281,9 +1281,9 @@ mod tests {
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), SWAPS_ALT);
         assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), PREFS);
         assert_eq!(fs.get(&cur_file(FileKind::Preferences2)).unwrap(), PREFS);
-        // One backup: of the game file (the current/ copy is never backed up).
+        // One set: the game's three files (the current/ copy is never backed up).
         let backups = fs.paths().iter().filter(|p| p.starts_with(&format!("{SYNC}/osrs_backups/u0-5555555555555555555/"))).count();
-        assert_eq!(backups, 1);
+        assert_eq!(backups, 3);
     }
 
     #[test]

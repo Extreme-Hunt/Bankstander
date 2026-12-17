@@ -105,6 +105,51 @@ pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: DateTime<Utc>) -> 
     Ok(Some(Backed { path: dest, made: true }))
 }
 
+/// Backs up every game file the folder `base` holds (each of `FileKind::ALL` that is
+/// there; a missing one is left out) into `dir` as one set: one instant and round (see
+/// [`BackupTo::free`]). Unless `always`, no set is made when the newest set in `dir` holds
+/// the same files (the same kinds, the same bytes): that set's files are returned, not
+/// `made`. Never overwrites a backup. Empty when `base` holds none of the files. A game
+/// file that can't be read (other than missing), or a backup that can't be written, is an
+/// error: the caller then writes nothing to the game.
+pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<Utc>, always: bool) -> io::Result<Vec<Backed>> {
+    let mut files: Vec<(FileKind, PathBuf, Vec<u8>)> = Vec::new();
+    for kind in FileKind::ALL {
+        let path = base.join(kind.file_name());
+        match fs.read(&path) {
+            Ok(d) => files.push((kind, path, d)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !always {
+        // The newest set, if it holds exactly these files: one that can't be read is no copy.
+        let newest = grouped(dir, fs.list_entries(dir).unwrap_or_default()).into_iter().next();
+        if let Some(set) = newest.filter(|s| s.files.len() == files.len()) {
+            let same = set.files.iter().zip(&files).all(|((k, p, _), (kind, _, data))| k == kind && fs.read(p).is_ok_and(|d| d == *data));
+            if same {
+                return Ok(set.files.into_iter().map(|(_, path, _)| Backed { path, made: false }).collect());
+            }
+        }
+    }
+    let paths: Vec<PathBuf> = files.iter().map(|f| f.1.clone()).collect();
+    let to = BackupTo::free(fs, dir, &paths, now, 1)?;
+    fs.create_dir_all(dir)?;
+    let mut made = Vec::new();
+    for (_, path, data) in files {
+        let dest = dir.join(backup_name(&path, now, to.round));
+        if fs.info(&dest)?.is_some() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("backup {} already exists", dest.display())));
+        }
+        fs.write(&dest, &data)?;
+        made.push(Backed { path: dest, made: true });
+    }
+    Ok(made)
+}
+
 /// Copies `file` into `dest_dir` as `<stem>_<YYYYmmdd_HHMMSS>Z[_N].<ext>`, with the first
 /// free `N`, and returns where. Never overwrites an existing backup. Returns `None` if
 /// `file` is missing.

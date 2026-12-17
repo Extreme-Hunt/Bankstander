@@ -118,8 +118,52 @@ pub fn check_closed(fs: &dyn Fs) -> Result<(), Refused> {
     }
 }
 
-/// Backs up `dst` (into `bk`'s folder, in the operation's round; `None` for the app's own
-/// copy in `current/`, which is never backed up) and writes `data` over it (owner, mode and context set by the write itself). Problems are recorded in `rep` rather than aborting. Returns
+/// What is backed up before a write (see `write_target`).
+pub(crate) enum Before<'s, 'a> {
+    /// Nothing: the app's own copy in `current/`, which is never backed up.
+    Nothing,
+    /// The file itself, into the folder of the operation's round (a save into a folder).
+    File(BackupTo<'a>),
+    /// Every game file of the account, as one set, before the first write to any of them.
+    Snapshot(&'s mut GameSnapshot),
+}
+
+/// The snapshot of one account's game files (see `backup::take_snapshot`), taken just
+/// before an operation's first write to them, so nothing is backed up when nothing is
+/// written. Once it failed, no game file of the account is written.
+pub(crate) struct GameSnapshot {
+    base: PathBuf,
+    dir: PathBuf,
+    key: String,
+    /// Whether it was taken (`Some(true)`), or failed.
+    taken: Option<bool>,
+}
+
+impl GameSnapshot {
+    /// `a`'s, into `osrs_backups/<key>/`; `None` without a game folder.
+    pub(crate) fn of(l: &Layout, a: &AccountId) -> Option<GameSnapshot> {
+        Some(GameSnapshot { base: a.base(l)?, dir: l.backup_dir_for(a), key: a.key(), taken: None })
+    }
+
+    /// Takes the snapshot if not taken yet (its lines go into `rep`; `base` is the sync
+    /// folder); whether the game files may now be written.
+    fn ready(&mut self, fs: &dyn Fs, now: DateTime<Utc>, base: &Path, rep: &mut Report) -> bool {
+        let (game, dir, key) = (&self.base, &self.dir, &self.key);
+        *self.taken.get_or_insert_with(|| match crate::backup::take_snapshot(fs, game, dir, now, false) {
+            Ok(backs) => {
+                backs.into_iter().for_each(|b| rep.backup(b, base));
+                true
+            }
+            Err(e) => {
+                rep.fail(format!("Could not back up the game files of {key}, so none was written: {}", why(&e)));
+                false
+            }
+        })
+    }
+}
+
+/// Backs up as `before` says (the file into its folder's round, or the account's game
+/// snapshot), and writes `data` over `dst` (owner, mode and context set by the write itself). Problems are recorded in `rep` rather than aborting. Returns
 /// whether the write happened. `from` names the source and `to` names `dst`; `label` is
 /// `dst` for people; `base` is the sync folder (see `Subject::text`).
 #[allow(clippy::too_many_arguments)]
@@ -131,7 +175,7 @@ fn write_target(
     data: &[u8],
     label: &str,
     base: &Path,
-    bk: Option<BackupTo>,
+    before: Before,
     now: DateTime<Utc>,
     rep: &mut Report,
 ) -> bool {
@@ -154,12 +198,18 @@ fn write_target(
             }
         }
     }
-    if let Some(bk) = bk {
-        match crate::backup::backup_to(fs, dst, bk, now) {
+    match before {
+        Before::Nothing => {}
+        Before::File(bk) => match crate::backup::backup_to(fs, dst, bk, now) {
             Ok(Some(b)) => rep.backup(b, base),
             Ok(None) => {}
             Err(e) => {
                 rep.fail(format!("Could not back up {}, not overwriting it: {}", shown(dst), why(&e)));
+                return false;
+            }
+        },
+        Before::Snapshot(snap) => {
+            if !snap.ready(fs, now, base, rep) {
                 return false;
             }
         }
@@ -245,13 +295,13 @@ fn damage(kind: FileKind, data: &[u8], at_rest: bool) -> Option<String> {
 /// was missing, and the line says it was created. `from` names the source, `to` names
 /// `dst`. Returns whether `dst` now holds `data` (written, or unchanged).
 #[allow(clippy::too_many_arguments)]
-fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, base: &Path, bk: Option<BackupTo>, now: DateTime<Utc>, rep: &mut Report, created: bool) -> bool {
+fn put(fs: &dyn Fs, (from, to): (End, End), dst: &Path, data: &[u8], label: &str, base: &Path, before: Before, now: DateTime<Utc>, rep: &mut Report, created: bool) -> bool {
     let name = to.name();
     if !created && unchanged(fs, dst, data) {
         rep.ok(format!("Unchanged: {name} in {label}"));
         return true;
     }
-    if !write_target(fs, from, to, dst, data, label, base, bk, now, rep) {
+    if !write_target(fs, from, to, dst, data, label, base, before, now, rep) {
         return false;
     }
     if created {
@@ -420,7 +470,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         }
         let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-        if put(fs, ends, &dst, &data, &label, &l.sync_dir, None, now, rep, false) {
+        if put(fs, ends, &dst, &data, &label, &l.sync_dir, Before::Nothing, now, rep, false) {
             let h = content_hash(&data);
             done.push((kind, h, Some(h)));
         }
@@ -548,7 +598,6 @@ fn push_to(
         };
         let base = t.base(l).expect("discovered accounts have a base");
         let label = format!("{} client", t.key());
-        let backup_dir = l.backup_dir_for(t);
         let own;
         let srcs: &Copies = match src {
             PushSource::From(_) => shared.get_or_insert_with(|| read_copies(fs, l, from, kinds)),
@@ -567,8 +616,7 @@ fn push_to(
                 continue;
             }
         };
-        let dsts: Vec<PathBuf> = kinds.iter().map(|k| base.join(k.file_name())).collect();
-        let Some(bk) = backup_round(fs, &backup_dir, &dsts, now, 1, &mut rep) else { continue };
+        let mut snap = GameSnapshot::of(l, t).expect("discovered accounts have a base");
         let mut done: Vec<SyncedNow> = Vec::new();
         for (kind, src, data) in srcs {
             let dst = base.join(kind.file_name());
@@ -592,7 +640,7 @@ fn push_to(
                 }
             };
             let ends = (End::Copy { account: from.clone(), path: src.clone() }, End::Game { account: t.clone(), name: kind.file_name().into() });
-            if put(fs, ends, &dst, &data, &label, &l.sync_dir, Some(bk), now, &mut rep, missing) {
+            if put(fs, ends, &dst, &data, &label, &l.sync_dir, Before::Snapshot(&mut snap), now, &mut rep, missing) {
                 // Another account's copy leaves this account's own copy as it was.
                 let h = content_hash(&data);
                 done.push((kind, h, (from == t).then_some(h)));
@@ -858,7 +906,7 @@ fn save_files(
                     rep.ok(format!("Unchanged: {name}"));
                     continue;
                 }
-                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, Some(bk), now, &mut rep);
+                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, Before::File(bk), now, &mut rep);
             }
         }
         SaveTarget::Game(a) => {
@@ -911,10 +959,9 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     let base = a.base(l).ok_or(Refused::NoPcClient)?;
     ensure_closed(fs)?;
     let label = format!("{} client", a.key());
-    let backup_dir = l.backup_dir_for(a);
-    // The game files' backups are one set; the copy gets none.
-    let games: Vec<PathBuf> = files.iter().map(|(k, _, _)| base.join(k.file_name())).collect();
-    let Some(bk) = backup_round(fs, &backup_dir, &games, now, 1, rep) else { return Ok(()) };
+    // Every game file of the account is backed up, as one set, before the first write;
+    // the copy gets none.
+    let mut snap = GameSnapshot::of(l, a).ok_or(Refused::NoPcClient)?;
     let mut cur_ready = None;
     let mirror_label = current_label(a);
     // The files whose game file and copy both hold what was written.
@@ -936,7 +983,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
             match fs.is_dir(&l.current_copies(a)) {
                 Ok(true) => {
                     if unchanged(fs, &mirror, data)
-                        || write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, None, now, rep)
+                        || write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, Before::Nothing, now, rep)
                     {
                         done.push(both(kind, data));
                     }
@@ -947,18 +994,40 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
             continue;
         }
         let to = End::Game { account: a.clone(), name: kind.file_name().into() };
-        if !write_target(fs, from.clone(), to, &dst, data, &label, &l.sync_dir, Some(bk), now, rep) {
+        if !write_target(fs, from.clone(), to, &dst, data, &label, &l.sync_dir, Before::Snapshot(&mut snap), now, rep) {
             continue;
         }
         if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, rep)) {
             continue;
         }
-        if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, None, now, rep) {
+        if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, Before::Nothing, now, rep) {
             done.push(both(kind, data));
         }
     }
     record_synced(fs, l, a, &done, rep);
     Ok(())
+}
+
+/// "Back up now": backs up every game file of `a` as it is, as one set, even when the
+/// newest set already holds the same (see `backup::take_snapshot`). Refused without root,
+/// while the game runs and for an account with no game folder here (`UnknownAccount`; a
+/// failed line when its place couldn't be listed). An account without any of the files
+/// is a failed line. Backup retention prunes afterwards.
+pub fn back_up_now(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -> Result<Report, Refused> {
+    ensure_closed(fs)?;
+    let mut rep = Report::default();
+    if let Err(why) = discovered_or_why(&discover(fs, l), a, "backed up")? {
+        rep.fail(why);
+        return Ok(rep);
+    }
+    let base = a.base(l).ok_or(Refused::NoPcClient)?;
+    match crate::backup::take_snapshot(fs, &base, &l.backup_dir_for(a), now, true) {
+        Ok(backs) if backs.is_empty() => rep.fail(format!("{}: none of its game files is there to back up", a.key())),
+        Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
+        Err(e) => rep.fail(format!("Could not back up the game files of {}: {}", a.key(), why(&e))),
+    }
+    crate::retention::after(fs, l, &mut rep);
+    Ok(rep)
 }
 
 #[cfg(test)]
@@ -1063,8 +1132,8 @@ pub(crate) mod tests {
         y.remove(crate::accounts::NAME_KEY);
         assert_eq!(x, y);
         // The test preferences2.dat files differ only by the name, which is kept: that
-        // file is unchanged, so it is neither written nor backed up.
-        assert_eq!(count_under(&fs, &backups(&a())), 2);
+        // file is unchanged and not written, but the snapshot holds all three.
+        assert_eq!(count_under(&fs, &backups(&a())), 3);
         // The PC keeps its own name too.
         let rep = push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -1072,7 +1141,8 @@ pub(crate) mod tests {
     }
 
     /// A game file whose `stat` fails (su refused for that one call) is not missing: Push
-    /// neither creates it fresh nor writes over it without a backup.
+    /// neither creates it fresh nor writes over it without a backup. The account's
+    /// snapshot can't be whole, so none of its files is written.
     #[test]
     fn push_never_treats_a_failed_stat_as_missing() {
         let (fs, l) = seeded();
@@ -1083,8 +1153,11 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert_eq!(fs.get(&dst).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "not overwritten");
         assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Created { .. }))), "{:#?}", rep.lines);
-        // The other files go as usual.
-        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("cur", &a(), FileKind::Preferences2));
+        assert!(fail_texts(&rep)[0].starts_with("Could not back up the game files of"), "{:#?}", rep.lines);
+        for k in FileKind::ALL {
+            assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k), "{k:?} not written either");
+        }
+        assert_eq!(count_under(&fs, &backups(&a())), 0, "no partial snapshot");
     }
 
     /// A source whose `stat` fails is a failed read, not a missing or skipped file.
@@ -1633,23 +1706,23 @@ pub(crate) mod tests {
         assert_eq!(before, snapshot(&fs));
     }
 
-    /// A game file whose newest backup already holds its bytes gets no new backup, and its
-    /// line says that one was already there rather than naming it as just made.
+    /// Game files whose newest set already holds all of them get no new set, and the
+    /// lines say those backups were already there rather than naming them as just made.
     #[test]
     fn push_names_a_backup_already_there() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
-        let old = format!("{}entryswaps_20261201_120000Z.dat", backups(&a()));
-        fs.put(&old, &bytes("game", &a(), FileKind::EntrySwaps));
+        for k in FileKind::ALL {
+            let stem = k.file_name().trim_end_matches(".dat");
+            fs.put(&format!("{}{stem}_20261201_120000Z.dat", backups(&a())), &bytes("game", &a(), k));
+        }
         let rep = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000Z.dat");
         let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
         assert!(line.text.starts_with("Backup already there: "), "{}", line.text);
-        assert!(!fs.paths().iter().any(|p| p.ends_with("entryswaps_20261203_100000Z.dat") && p.contains(&a().key())), "no new backup");
-        // The other files had none: they are backed up now.
-        let made = l.backup_dir_for(&a()).join("entryswapsalt_20261203_100000Z.dat");
-        assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Backup(made.clone()))));
+        assert!(!fs.paths().iter().any(|p| p.contains("_20261203_100000Z") && p.contains(&a().key())), "no new backup");
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Backup(_)))), "{:#?}", rep.lines);
     }
 
     /// C9: a Pull or Push that would write a file's own bytes over it writes nothing and
@@ -1906,10 +1979,10 @@ pub(crate) mod tests {
             assert_eq!(fs.get(&game_file(&l, &pc_a(), k)).unwrap(), bytes("game", &pc_a(), k));
         }
         // Backups per target.
-        // The test preferences2.dat files differ only by the name, which is kept: that
-        // file is unchanged, so it is neither written nor backed up.
-        assert_eq!(count_under(&fs, &backups(&a())), 2);
-        assert_eq!(count_under(&fs, &backups(&c())), 2);
+        // A snapshot of the three files each (preferences2.dat, which keeps its name and
+        // so is unchanged, included).
+        assert_eq!(count_under(&fs, &backups(&a())), 3);
+        assert_eq!(count_under(&fs, &backups(&c())), 3);
         assert_eq!(count_under(&fs, &backups(&b())), 0);
         assert!(rep.lines.iter().any(|x| x.text == format!("{}'s settings -> u10-12222222222222222222: entryswaps.dat", b().key())));
     }
@@ -2020,7 +2093,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "cur");
         fs.fail_writes_under(&backups(&a()));
         let rep = push(&fs, &l, &PushSource::Each, &[a(), c()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
-        assert_eq!(rep.failures, 3, "{:?}", rep.lines);
+        assert_eq!(rep.failures, 1, "one line for the account's snapshot: {:?}", rep.lines);
         for k in FileKind::ALL {
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("game", &a(), k));
             assert_eq!(fs.get(&game_file(&l, &c(), k)).unwrap(), bytes("cur", &c(), k));
@@ -2078,8 +2151,8 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&game_file(&l, &b(), alt)).unwrap(), bytes("game", &b(), alt));
         assert_eq!(fs.get(&cur_file(&l, &b(), alt)).unwrap(), bytes("game", &b(), alt));
         assert!(rep.lines.iter().any(|x| x.text == "Unchanged: entryswapsalt.dat"));
-        // Two game backups; the copy gets none.
-        assert_eq!(count_under(&fs, &backups(&b())), 2);
+        // A snapshot of the three game files; the copy gets none.
+        assert_eq!(count_under(&fs, &backups(&b())), 3);
     }
 
     /// C2: a game save whose write to the copy failed left the copy stale. The next save
@@ -2281,10 +2354,9 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("game", &a(), FileKind::Preferences2));
         // Backups: osrs_backups/<key> for each.
-        // The test preferences2.dat files differ only by the name, which is kept: that
-        // file is unchanged, so it is neither written nor backed up.
-        assert_eq!(count_under(&fs, &format!("{SYNC}/osrs_backups/{}/", a().key())), 2);
-        assert_eq!(count_under(&fs, &format!("{SYNC}/osrs_backups/u0-{}/", b().id)), 2);
+        // A snapshot of the three files each.
+        assert_eq!(count_under(&fs, &format!("{SYNC}/osrs_backups/{}/", a().key())), 3);
+        assert_eq!(count_under(&fs, &format!("{SYNC}/osrs_backups/u0-{}/", b().id)), 3);
         assert!(!fs.paths().iter().any(|p| p.starts_with(&format!("{SYNC}/osrs_backups/u0/"))));
     }
 
@@ -2350,10 +2422,8 @@ pub(crate) mod tests {
         let from = End::Copy { account: a(), path: l.current_path(&a(), FileKind::EntrySwaps) };
         let to = End::Game { account: b(), name: "entryswaps.dat".into() };
         assert_eq!(created.subject, Some(Subject::Created { from, to }));
-        // Nothing to back up for the new file; entryswapsalt.dat is backed up as usual.
-        // The test preferences2.dat files differ only by the name, which is kept: that
-        // file is unchanged, so it is neither written nor backed up.
-        assert_eq!(count_under(&fs, &backups(&b())), 1);
+        // Nothing to back up for the new file; the snapshot holds the two it had.
+        assert_eq!(count_under(&fs, &backups(&b())), 2);
         // The same on the PC, and the account folder itself is never made.
         let fs = without(&fs, &game_file(&l, &pc_a(), FileKind::Preferences2));
         let rep = push_pc(&fs, &l, &PushSource::From(a()), &[pc_a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
@@ -2530,11 +2600,10 @@ pub(crate) mod tests {
         assert!(!swaps_backups(&fs, &a()).contains(&later[0]));
     }
 
-    /// C9 makes partial sets: a file whose newest backup already holds its bytes isn't
-    /// backed up again, so that run's set lists only the files that changed, and
-    /// restoring it restores only those.
+    /// A set is whole: a file whose newest backup already holds its bytes is in the
+    /// run's snapshot all the same, and restoring that set puts back every file.
     #[test]
-    fn a_set_lists_only_the_files_that_changed() {
+    fn a_set_holds_every_file_even_one_backed_up_before() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
         // entryswaps.dat's newest backup is the game file as it is.
@@ -2542,12 +2611,12 @@ pub(crate) mod tests {
         assert_eq!(push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap().failures, 0);
         let sets = crate::backup::list_backups(&fs, &l, &a());
         let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();
-        assert_eq!(kinds, [FileKind::EntrySwapsAlt, FileKind::Preferences2], "the push's set");
+        assert_eq!(kinds, FileKind::ALL, "the push's set");
         let rep = crate::restore_to_game(&fs, &l, &a(), &sets[0], now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("game", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("game", &a(), FileKind::Preferences2));
-        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("old", &a(), FileKind::EntrySwaps), "not in the set");
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("game", &a(), FileKind::EntrySwaps), "in the set too");
     }
 
     /// A restore keeps the set it restored from, however old, through the prune of the
@@ -2826,7 +2895,7 @@ pub(crate) mod tests {
         assert_eq!(recorded(&fs, &l, &a(), k), Some((hex(&saved), hex(&saved))));
     }
 
-    /// A Save to the game backs up only the game's file: the copy in `current/` is brought
+    /// A Save to the game backs up only the game's files (its snapshot): the copy in `current/` is brought
     /// in line without a backup of its own, and the sync record follows.
     #[test]
     fn a_save_backs_up_only_the_game_files() {
@@ -2837,13 +2906,15 @@ pub(crate) mod tests {
         let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&b()))).collect();
-        assert_eq!(made.len(), 1, "{made:?}");
-        assert_eq!(fs.get(&made[0]).unwrap(), bytes("game", &b(), k), "the game's file");
+        assert_eq!(made.len(), 3, "the game's three files, nothing of the copy: {made:?}");
+        for p in &made {
+            assert!(FileKind::ALL.iter().any(|k| fs.get(p).unwrap() == bytes("game", &b(), *k)), "{p}: a game file");
+        }
         assert_eq!(fs.get(&game_file(&l, &b(), k)).unwrap(), new);
         assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), new, "the copy in line");
         assert_eq!(recorded(&fs, &l, &b(), k), Some((hex(&new), hex(&new))));
         let lines = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::Backup(_)))).count();
-        assert_eq!(lines, 1, "one backup line: {:#?}", rep.lines);
+        assert_eq!(lines, 3, "one backup line per game file: {:#?}", rep.lines);
     }
 
     /// A Save whose game file or copy couldn't be written keeps that file's old line, and a
@@ -3105,5 +3176,127 @@ pub(crate) mod tests {
         assert_eq!(crate::retention::apply(&fs, &l, crate::retention::Keep::Forever, &[]), Err(Refused::NoRoot));
         assert_eq!(crate::removed::remove(&fs, &l, &a()), Err(Refused::NoRoot));
         assert!(matches!(crate::removed::bring_back(&fs, &l, &a(), None), Err(Refused::NoRoot)));
+    }
+
+    // ---- Snapshots: every game file of the account, one set, before each write ----
+
+    /// The sets in `a`'s backups, newest first: each as its files' kinds and bytes.
+    fn sets_of(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<Vec<(FileKind, Vec<u8>)>> {
+        crate::backup::list_backups(fs, l, a)
+            .into_iter()
+            .map(|s| s.files.iter().map(|(k, p, _)| (*k, fs.get(&norm(p)).unwrap())).collect())
+            .collect()
+    }
+
+    /// `a`'s game files as they are: each kind it has, with its bytes.
+    fn game_now(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<(FileKind, Vec<u8>)> {
+        FileKind::ALL.into_iter().filter_map(|k| fs.get(&game_file(l, a, k)).map(|d| (k, d))).collect()
+    }
+
+    /// A save of one file backs up all of the account's game files, as one set.
+    #[test]
+    fn a_save_snapshots_every_game_file() {
+        let (fs, l) = seeded();
+        let before = game_now(&fs, &l, &b());
+        let k = FileKind::EntrySwaps;
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], now(), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(sets_of(&fs, &l, &b()), vec![before], "one set of the three files as they were");
+    }
+
+    /// A push of one kind backs up every game file of each target it writes.
+    #[test]
+    fn a_push_snapshots_every_game_file_of_each_target() {
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let before = game_now(&fs, &l, &b());
+        let rep = push(&fs, &l, &PushSource::From(a()), &[b()], &[FileKind::EntrySwapsAlt], now(), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(sets_of(&fs, &l, &b()), vec![before]);
+        assert!(sets_of(&fs, &l, &a()).is_empty(), "the source is not written");
+    }
+
+    /// A restore of one file backs up every game file first.
+    #[test]
+    fn a_restore_snapshots_every_game_file() {
+        let (fs, l) = seeded();
+        let before = game_now(&fs, &l, &a());
+        crate::restore::tests::put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let mut set = crate::restore::tests::set_at(&fs, &l, &a(), "20261201_120000Z");
+        set.files.retain(|f| f.0 == FileKind::EntrySwaps);
+        let rep = crate::restore::restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("bk", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("game", &a(), FileKind::Preferences2), "only the ticked file");
+        assert_eq!(sets_of(&fs, &l, &a())[0], before, "the newest set: the game's three files");
+    }
+
+    /// A file the account lacks is left out of its snapshot.
+    #[test]
+    fn a_snapshot_leaves_out_missing_files() {
+        let (fs, l) = seeded();
+        fs.remove(&game_file(&l, &b(), FileKind::EntrySwapsAlt));
+        let before = game_now(&fs, &l, &b());
+        assert_eq!(before.len(), 2);
+        let k = FileKind::EntrySwaps;
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], now(), &Versions::default()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(sets_of(&fs, &l, &b()), vec![before]);
+    }
+
+    /// Dedupe is per snapshot: no new set when every file equals the newest set (the same
+    /// files); one changed file, or a newest set of other files, makes a whole new set.
+    #[test]
+    fn a_snapshot_like_the_newest_set_makes_none() {
+        let k = FileKind::EntrySwaps;
+        let save = |fs: &MemFs, l: &Layout, tag: &str, secs: i64| {
+            let rep = save_profile(fs, l, &SaveTarget::Game(b()), &[(k, bytes(tag, &b(), k))], now() + chrono::Duration::seconds(secs), &Versions::default()).unwrap();
+            assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+            rep
+        };
+        let (fs, l) = seeded();
+        save(&fs, &l, "one", 0);
+        // The game file goes back as it was (the game wrote it): the same three files.
+        fs.put(&game_file(&l, &b(), k), &bytes("game", &b(), k));
+        let rep = save(&fs, &l, "two", 1);
+        assert_eq!(sets_of(&fs, &l, &b()).len(), 1, "no new set");
+        let there = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::BackupThere(_)))).count();
+        assert_eq!(there, 3, "the newest set named: {:#?}", rep.lines);
+        // Now the game holds "two": one file differs, so all three are backed up anew.
+        let now_game = game_now(&fs, &l, &b());
+        save(&fs, &l, "three", 2);
+        let sets = sets_of(&fs, &l, &b());
+        assert_eq!(sets.len(), 2);
+        assert_eq!(sets[0], now_game);
+        // A newest set of fewer files is not the same snapshot.
+        let (fs, l) = seeded();
+        let dir = backups(&b());
+        fs.put(&format!("{dir}entryswaps_20261201_120000Z.dat"), &bytes("game", &b(), k));
+        save(&fs, &l, "one", 0);
+        assert_eq!(sets_of(&fs, &l, &b()).len(), 2, "a full set beside the one-file set");
+        assert_eq!(sets_of(&fs, &l, &b())[0].len(), 3);
+    }
+
+    /// Back up now always makes a set of every game file, even one like the newest; it is
+    /// refused while the game runs and without root.
+    #[test]
+    fn back_up_now_always_makes_a_snapshot() {
+        let (fs, l) = seeded();
+        fs.remove(&game_file(&l, &b(), FileKind::Preferences2));
+        let before = game_now(&fs, &l, &b());
+        let rep = back_up_now(&fs, &l, &b(), now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let made = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::Backup(_)))).count();
+        assert_eq!(made, 2, "{:#?}", rep.lines);
+        let rep = back_up_now(&fs, &l, &b(), now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(sets_of(&fs, &l, &b()), vec![before.clone(), before], "the same second: a round of its own");
+        let all = snapshot(&fs);
+        fs.set_running(true);
+        assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::GameRunning));
+        fs.set_running(false);
+        fs.set_root(false);
+        assert_eq!(back_up_now(&fs, &l, &b(), now()), Err(Refused::NoRoot));
+        assert_eq!(snapshot(&fs), all, "nothing written");
     }
 }

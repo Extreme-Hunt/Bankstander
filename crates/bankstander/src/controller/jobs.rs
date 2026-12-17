@@ -396,13 +396,23 @@ pub(super) fn written_kinds(rep: &Report, source: &SaveTarget, l: &Layout) -> Ve
         .collect()
 }
 
-/// The backups a save made of the game files it wrote over (its restore point): each
-/// backup line just before a write to the game.
+/// The backups a save made of the game files it wrote over (its restore point): of its
+/// snapshot (every game file of the account), the backups of the kinds it wrote to the
+/// game. The others stay as the game has them.
 pub(super) fn game_backups(rep: &Report) -> Vec<PathBuf> {
+    let written: Vec<String> = rep
+        .lines
+        .iter()
+        .filter_map(|x| match &x.subject {
+            Some(Subject::Copied { to: to @ End::Game { .. }, .. }) => Some(to.name()),
+            _ => None,
+        })
+        .collect();
+    let kind_of = |p: &PathBuf| p.file_name().and_then(|n| osrs_sync::parse_backup_name(&n.to_string_lossy())).map(|b| b.0);
     rep.lines
-        .windows(2)
-        .filter_map(|w| match (&w[0].subject, &w[1].subject) {
-            (Some(Subject::Backup(p) | Subject::BackupThere(p)), Some(Subject::Copied { to: End::Game { .. }, .. })) => Some(p.clone()),
+        .iter()
+        .filter_map(|x| match &x.subject {
+            Some(Subject::Backup(p) | Subject::BackupThere(p)) if kind_of(p).is_some_and(|k| written.iter().any(|w| w == k.file_name())) => Some(p.clone()),
             _ => None,
         })
         .collect()
