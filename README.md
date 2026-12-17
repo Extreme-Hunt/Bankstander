@@ -83,7 +83,9 @@ comes from `scripts/android-env.sh`, see "Build"). A check it can't run (cargo-d
 installed, no NDK) is skipped and named in the summary at the end ("Checks passed
 (skipped: …)"); only "All checks passed." means every check ran.
 
-- `--quick`: clippy and the tests only (the pre-commit hook).
+- `--quick`: clippy and the tests, plus the root-script tests when the staged change
+  touches `rootfs.rs` or `rootshell.rs` (the pre-commit hook); no cargo deny or cargo apk
+  check.
 - `--strict`: a skipped check fails the run. **Run `scripts/check.sh --strict` before each
   fast-forward of `main` and each APK build.**
 - `--full`: the root-script tests always run (about 3 minutes; needs a POSIX sh).
@@ -126,11 +128,12 @@ cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from arc
   line only when both sides changed that very one), **Use the game's** drops your edits to
   that file. A backup is made first.
 - **Files in a newer version.** A game update can write a file in a version this build
-  doesn't know. Such a file opens read only, and the app asks once ("Unknown file
-  version", naming the file and both versions): **Continue** makes every account's file of
-  that kind in that version editable, now and in later runs (kept in the `settings/`
-  folder, see below); **Not now** leaves it read only until you choose **Edit anyway…**
-  (on the screen's read-only strip, or on the toast an edit shows), which asks again.
+  doesn't know. Such a file opens read only, and the app asks ("Unknown file version",
+  naming the file and both versions) once per run, each run until you choose Continue:
+  **Continue** makes every account's file of that kind in that version editable, now and
+  in later runs (kept in the `settings/` folder, see below); **Not now** leaves it read
+  only until you choose **Edit anyway…** (on the screen's read-only strip, or on the toast
+  an edit shows), which asks again.
   While the open account has a read-only file, Save never writes it, and Copy settings
   and Restore on that account are refused.
 - **Discard** (in the changes sheet, tap "N changes") drops every unsaved edit.
@@ -320,7 +323,6 @@ Git Bash, from the repo root:
 ```sh
 export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop"); once per shell
 source scripts/android-env.sh               # the Android env; once per shell
-cargo apk check -p bankstander-android      # after touching Android-only code
 scripts/check.sh --strict                   # required before each APK build
 scripts/build-apk.sh                        # the signed release APK
 ```

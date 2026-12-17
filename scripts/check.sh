@@ -7,7 +7,7 @@
 #
 #   --strict   a skipped check (cargo-deny not installed, no Android NDK) fails the run.
 #              Required before each fast-forward of main and each APK build.
-#   --quick    clippy and the tests only (the pre-commit hook); never says all passed
+#   --quick    no cargo deny or cargo apk check (the pre-commit hook); never says all passed
 #   --full     the root-script tests always run (about 3 minutes; needs a POSIX sh)
 #
 # CARGO_DENY=false skips cargo deny. The Android env comes from scripts/android-env.sh when
