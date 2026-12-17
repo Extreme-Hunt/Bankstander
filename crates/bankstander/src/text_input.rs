@@ -686,6 +686,27 @@ pub(crate) mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every Android text field (the native field over an egui one, a dialog's field) is
+    /// private (R3-UI-8): built through `AndroidUi.privateInput`, which asks the keyboard
+    /// for no suggestions (text: no autocorrect) and no learning of what is typed, and
+    /// keeps a number field numeric. Read from the Java source: no test here runs Android.
+    #[test]
+    fn android_text_fields_ask_for_no_suggestions_or_learning() {
+        let java = include_str!("../java/dev/bankstander/app/AndroidUi.java");
+        let fields: Vec<&str> = java.split("new EditText(act)").skip(1).collect();
+        assert_eq!(fields.len(), 2, "the native field and the dialog field");
+        for (i, after) in fields.iter().enumerate() {
+            // The field's own setup: up to the next method or field.
+            let setup = after.split("\n    }\n").next().unwrap();
+            assert!(setup.contains("privateInput(edit, "), "field {i}: set up by privateInput");
+            assert!(!setup.contains("setInputType(") && !setup.contains("setImeOptions("), "field {i}: its input type and IME flags only there");
+        }
+        let helper = java.split("static void privateInput(").nth(1).expect("privateInput").split("\n    }\n").next().unwrap();
+        for want in ["InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS", "InputType.TYPE_CLASS_NUMBER", "EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING", "EditorInfo.IME_ACTION_DONE"] {
+            assert!(helper.contains(want), "privateInput sets {want}");
+        }
+    }
     use crate::native_bus::{look, look_of};
     use eframe::egui::{pos2, vec2, Pos2, Rect};
 

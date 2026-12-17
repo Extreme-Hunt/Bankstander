@@ -153,9 +153,16 @@ it doesn't, write what you saw under the item.
     open.
     - [ ] Drag starts once held: ________
 
+15. **The keyboard suggests and learns nothing.** Type a misspelt word in Swaps' search,
+    a tag name and a dialog's field (with Gboard's suggestions and personalisation on).
+    *Expected:* no suggestion strip words and no autocorrect; the hold-before-dragging
+    field keeps the number keyboard; the word is not offered later in other apps.
+    - [ ] No suggestions or autocorrect
+    - [ ] Number field numeric
+
 ## Desktop (Windows)
 
-15. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
+16. **Default interface size and resizing** (egui-winit's monitor size; see `Display`
     and `Display::ui_scale` in `app.rs`). With Interface size never picked (no
     `pc.ui_scale=` line in the backups folder's `settings.txt`):
     - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
@@ -168,7 +175,7 @@ it doesn't, write what you saw under the item.
     - [ ] Move the window to a second monitor (another scale if you have one): it redraws
       cleanly; the size doesn't change.
 
-16. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
+17. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
     start"). No test compares them: colours, fonts and icons are checked here only.
     *Expected:* nothing clipped, text in the chosen font, icons in place, colours as in
     the app.

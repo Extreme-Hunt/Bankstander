@@ -123,6 +123,22 @@ public final class AndroidUi {
         }
     };
 
+    /**
+     * Makes {@code edit} a private field: the keyboard suggests nothing (no autocorrect of
+     * account names, tags and searches) and learns nothing of what is typed; a number
+     * field stays numeric. Done closes the keyboard; {@code inPlace}: no full-screen
+     * editor in landscape either, the field stays where it is.
+     */
+    static void privateInput(EditText edit, boolean numeric, boolean inPlace) {
+        edit.setInputType(numeric ? InputType.TYPE_CLASS_NUMBER
+                : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        int ime = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+        if (inPlace) {
+            ime |= EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        }
+        edit.setImeOptions(ime);
+    }
+
     /** The native field being typed in, or null; touched on the UI thread only. */
     private static Inline INLINE;
 
@@ -246,12 +262,7 @@ public final class AndroidUi {
                 };
                 st.edit = edit;
                 edit.setSingleLine(true);
-                if (numeric) {
-                    edit.setInputType(InputType.TYPE_CLASS_NUMBER);
-                }
-                // No full-screen editor in landscape: the field stays in place.
-                edit.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN
-                        | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                privateInput(edit, numeric, true);
                 edit.setText(text);
                 edit.setSelection(edit.getText().length());
                 if (numeric) {
@@ -1120,7 +1131,7 @@ public final class AndroidUi {
         EditText field(Activity act, String initial, String hint) {
             EditText edit = new EditText(act);
             edit.setSingleLine(true);
-            edit.setImeOptions(EditorInfo.IME_ACTION_DONE);
+            privateInput(edit, false, false);
             edit.setText(initial);
             edit.setSelection(edit.getText().length());
             edit.setHint(hint);
