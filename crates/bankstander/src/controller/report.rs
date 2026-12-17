@@ -112,19 +112,19 @@ mod tests {
     }
 
     #[test]
-    fn prune_skipped_line_names_the_account_and_file() {
-        let subject = Subject::PruneSkipped { account: AccountId::new(Place::U0, "42"), kind: FileKind::EntrySwaps };
+    fn prune_skipped_line_names_the_account() {
+        let subject = Subject::PruneSkipped { account: AccountId::new(Place::U0, "42") };
         let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
-        assert_eq!(text, "N: no old backups of entryswaps.dat deleted: the backup just made is older than the ones kept (is the clock right?)");
+        assert_eq!(text, "N: no old backups deleted: the backup just made is older than the ones kept (is the clock right?)");
     }
 
     #[test]
     fn pruned_line_counts_the_backups_and_gives_their_dates() {
         let at = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
-        let subject = Subject::Pruned { account: AccountId::new(Place::U0, "42"), kind: FileKind::EntrySwaps, count: 2, oldest: at(1), newest: at(2) };
+        let subject = Subject::Pruned { account: AccountId::new(Place::U0, "42"), count: 2, oldest: at(1), newest: at(2) };
         let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
         let shown = |d| osrs_sync::shown_time(at(d));
-        assert_eq!(text, format!("N: deleted 2 old backups of entryswaps.dat, {} … {}", shown(1), shown(2)));
+        assert_eq!(text, format!("N: deleted 2 old backups, {} … {}", shown(1), shown(2)));
         assert!(!text.contains("entryswaps_2026"), "the names are logged, not shown");
     }
 

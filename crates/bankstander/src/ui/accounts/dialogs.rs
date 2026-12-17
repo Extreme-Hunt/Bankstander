@@ -160,8 +160,8 @@ impl AccountsScreen {
         }
     }
 
-    /// The confirm before a smaller N deletes backups: per account and file kind how many
-    /// files, and from when. "Delete old backups" saves the setting and deletes them;
+    /// The confirm before a smaller N deletes backups: per account how many backups
+    /// (snapshot sets, each deleted whole), and from when. "Delete old backups" saves the setting and deletes them;
     /// Cancel keeps the old setting and every backup.
     pub(super) fn retention_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller) {
         let Some(ask) = &ctl.prompts.retention else { return };

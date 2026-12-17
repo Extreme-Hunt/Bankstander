@@ -1,13 +1,15 @@
-//! Backup retention: keep every backup ("Forever", the default) or only the last N of
-//! each account's file kind. The choice is the `keep_backups` line of the settings file in
-//! the sync folder (`settings`), so the phone and the PC share it.
+//! Backup retention: keep every backup ("Forever", the default) or only the last N
+//! backups of each account. A backup is a snapshot set: the files of one instant and
+//! round (`backup::BackupSet`), of whatever kinds; a set is kept or deleted whole, never
+//! split. The choice is the `keep_backups` line of the settings file in the sync folder
+//! (`settings`), so the phone and the PC share it.
 //!
 //! Pruning deletes only files whose names parse as backups (`backup::parse_backup_name`),
 //! directly in an account's `osrs_backups/<key>/` folder: never a folder, a temporary
-//! file, another name, or anything elsewhere. A backup made by the running operation is
-//! never deleted, and when its name is not among the newest N (a clock set back) none of
-//! its account's backups of that kind are. Removed accounts (`removed`) are left alone: their backups
-//! are neither counted nor deleted while they are removed.
+//! file, another name, or anything elsewhere. A set holding a backup the running
+//! operation made or named is never deleted, and when such a set is not among the newest
+//! N (a clock set back) none of its account's backups are. Removed accounts (`removed`)
+//! are left alone: their backups are neither counted nor deleted while they are removed.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
@@ -29,7 +31,7 @@ pub const DEFAULT_LAST: u32 = 20;
 /// The setting's key in the settings file.
 pub const KEY: &str = "keep_backups";
 
-/// How many backups of each account's file kind are kept.
+/// How many backups (snapshot sets) of each account are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Keep {
     /// Every backup (the default).
@@ -140,24 +142,41 @@ fn kind_order(k: FileKind) -> usize {
     FileKind::ALL.iter().position(|x| *x == k).unwrap_or(usize::MAX)
 }
 
+/// One account's backups in sets: by instant and round, oldest first, each set's files
+/// in `FileKind::ALL` order (then path), without repeats.
+type Sets<'a> = BTreeMap<(DateTime<Utc>, u32), Vec<&'a Backup>>;
+
+/// `backups` by account key, each account's in sets (see [`Sets`]).
+fn sets_by_account(backups: &[Backup]) -> BTreeMap<String, Sets<'_>> {
+    let mut out: BTreeMap<String, Sets> = BTreeMap::new();
+    for b in backups {
+        out.entry(b.account.key()).or_default().entry((b.at, b.round)).or_default().push(b);
+    }
+    for sets in out.values_mut() {
+        for files in sets.values_mut() {
+            files.sort_by(|x, y| (kind_order(x.kind), &x.path).cmp(&(kind_order(y.kind), &y.path)));
+            files.dedup_by(|x, y| x.path == y.path);
+        }
+    }
+    out
+}
+
 /// What keeping `keep` deletes of `backups` (pure: nothing is read or written). For each
-/// account and file kind, the newest N stay (by time, then round, then path, so ties
-/// can't change the answer) and the older ones go, except any in `protected` (the
-/// backups the running operation made or named). Forever deletes none. The result is by
-/// account key, then kind (`FileKind::ALL` order), newest first.
+/// account, the newest N sets stay (by time, then round) and each older set goes whole,
+/// unless a file of it is in `protected` (the backups the running operation made or
+/// named): that set stays whole. Forever deletes none. The result is by account key, then
+/// set, newest first, each set's files in `FileKind::ALL` order.
 pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>) -> Vec<Backup> {
     let Keep::Last(n) = keep else { return Vec::new() };
     // Never below the minimum, whatever the caller built.
     let n = n.max(MIN_KEEP) as usize;
-    let mut groups: BTreeMap<(String, usize), Vec<&Backup>> = BTreeMap::new();
-    for b in backups {
-        groups.entry((b.account.key(), kind_order(b.kind))).or_default().push(b);
-    }
     let mut doomed = Vec::new();
-    for (_, mut g) in groups {
-        g.sort_by(|x, y| (y.at, y.round, &y.path).cmp(&(x.at, x.round, &x.path)));
-        g.dedup_by(|x, y| x.path == y.path);
-        doomed.extend(g.into_iter().skip(n).filter(|b| !protected.contains(&b.path)).cloned());
+    for sets in sets_by_account(backups).into_values() {
+        for files in sets.into_values().rev().skip(n) {
+            if !files.iter().any(|b| protected.contains(&b.path)) {
+                doomed.extend(files.into_iter().cloned());
+            }
+        }
     }
     doomed
 }
@@ -177,17 +196,14 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
 /// refuses anything but a plain file, so a folder or a link is never deleted), and says
-/// so in `rep`: a line per account and kind naming the files deleted, a failed line per
-/// file that could not be (counted in `prune_failures` too, so that it never makes the
-/// operation before the prune fail).
+/// so in `rep`: a line per account with how many backups (sets) were deleted, a failed
+/// line per file that could not be (counted in `prune_failures` too, so that it never
+/// makes the operation before the prune fail).
 pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
-    // Per account and kind: how many, and the range of times their names say.
+    // Per account: the sets of which a file went, and the range of times their names say.
     struct Gone {
         account: AccountId,
-        kind: FileKind,
-        count: usize,
-        oldest: DateTime<Utc>,
-        newest: DateTime<Utc>,
+        sets: BTreeSet<(DateTime<Utc>, u32)>,
     }
     let mut gone: Vec<Gone> = Vec::new();
     for b in doomed {
@@ -200,17 +216,17 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
             continue;
         }
         log::info!("{}", log_safe(&format!("deleted the old backup {}", b.path.display())));
-        match gone.iter_mut().find(|g| g.account == b.account && g.kind == b.kind) {
+        match gone.iter_mut().find(|g| g.account == b.account) {
             Some(g) => {
-                g.count += 1;
-                g.oldest = g.oldest.min(b.at);
-                g.newest = g.newest.max(b.at);
+                g.sets.insert((b.at, b.round));
             }
-            None => gone.push(Gone { account: b.account.clone(), kind: b.kind, count: 1, oldest: b.at, newest: b.at }),
+            None => gone.push(Gone { account: b.account.clone(), sets: BTreeSet::from([(b.at, b.round)]) }),
         }
     }
-    for Gone { account, kind, count, oldest, newest } in gone {
-        rep.lines.push(ReportLine::about(true, Subject::Pruned { account, kind, count, oldest, newest }, &l.sync_dir));
+    for Gone { account, sets } in gone {
+        let (Some(oldest), Some(newest)) = (sets.first().map(|s| s.0), sets.last().map(|s| s.0)) else { continue };
+        let subject = Subject::Pruned { account, count: sets.len(), oldest, newest };
+        rep.lines.push(ReportLine::about(true, subject, &l.sync_dir));
     }
 }
 
@@ -224,10 +240,10 @@ fn account_of(l: &Layout, dir: &Path) -> Option<AccountId> {
 }
 
 /// After an operation that reported `rep`: if it made backups and the setting is "The
-/// last N", deletes the oldest backups beyond N of each account it backed up (removed
-/// ones left alone), never one it made or named, and adds what it deleted to `rep`. An
-/// account's kind in which a backup it made is not among the newest N by the instant
-/// its name says (a clock set back) is left alone, with a note in `rep`.
+/// last N", deletes the oldest sets beyond N of each account it backed up (removed ones
+/// left alone), never a set holding one it made or named, and adds what it deleted to
+/// `rep`. An account in which a set it made is not among the newest N by the instant its
+/// name says (a clock set back) is left alone, with a note in `rep`.
 pub(crate) fn after(fs: &dyn Fs, l: &Layout, rep: &mut Report) {
     after_keeping(fs, l, rep, &[]);
 }
@@ -273,9 +289,9 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
     // A clock set back names a fresh backup older than the ones kept: pruning its group
     // would make the next run delete it. Such a group is left alone, and Results says so.
     let set_back = made_but_not_newest(&backups, keep, &made);
-    doomed.retain(|b| !set_back.contains(&(b.account.clone(), b.kind)));
-    for (account, kind) in set_back {
-        let line = ReportLine::about(true, Subject::PruneSkipped { account, kind }, &l.sync_dir);
+    doomed.retain(|b| !set_back.contains(&b.account));
+    for account in set_back {
+        let line = ReportLine::about(true, Subject::PruneSkipped { account }, &l.sync_dir);
         log::warn!("{}", log_safe(&line.text));
         rep.lines.push(line);
     }
@@ -339,21 +355,20 @@ fn temp_of(name: &str) -> Option<&str> {
     rest.strip_suffix(crate::fs::TMP_SUFFIX).filter(|_| digits)
 }
 
-/// The accounts and kinds of `backups` in which a backup in `made` (the running
-/// operation's) is not among the newest N by the instant its name says: the device
+/// The accounts of `backups` in which a set holding a backup in `made` (the running
+/// operation's) is not among the newest N sets by the instant its name says: the device
 /// clock must be set back. For Forever, none.
-fn made_but_not_newest(backups: &[Backup], keep: Keep, made: &[PathBuf]) -> Vec<(AccountId, FileKind)> {
+fn made_but_not_newest(backups: &[Backup], keep: Keep, made: &[PathBuf]) -> Vec<AccountId> {
     let Keep::Last(n) = keep else { return Vec::new() };
     let n = n.max(MIN_KEEP) as usize;
-    let mut out: Vec<(AccountId, FileKind)> = Vec::new();
-    for m in backups.iter().filter(|b| made.contains(&b.path)) {
-        let newer = backups
-            .iter()
-            .filter(|x| x.account == m.account && x.kind == m.kind && (x.at, x.round, &x.path) > (m.at, m.round, &m.path))
-            .count();
-        let group = (m.account.clone(), m.kind);
-        if newer >= n && !out.contains(&group) {
-            out.push(group);
+    let mut out: Vec<AccountId> = Vec::new();
+    for sets in sets_by_account(backups).into_values() {
+        for files in sets.into_values().rev().skip(n) {
+            if let Some(m) = files.iter().find(|b| made.contains(&b.path)) {
+                if !out.contains(&m.account) {
+                    out.push(m.account.clone());
+                }
+            }
         }
     }
     out
@@ -433,8 +448,10 @@ pub fn preview_in(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope) -> Result<V
     Ok(plan(&list_strict(fs, l, scope)?, keep, &BTreeSet::new()))
 }
 
-/// Deletes the backups in `shown` (what a confirm listed) that keeping `keep` still
-/// deletes in `scope` now, and says so in `rep`: never one the user wasn't shown.
+/// Deletes the sets in `shown` (the files a confirm listed) that keeping `keep` still
+/// deletes in `scope` now, and says so in `rep`: never a file the user wasn't shown, and
+/// a set only when every file of it now was shown (one that gained a file meanwhile
+/// stays whole).
 pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &[PathBuf], rep: &mut Report) {
     if shown.is_empty() {
         return;
@@ -442,7 +459,14 @@ pub fn delete_listed(fs: &dyn Fs, l: &Layout, keep: Keep, scope: Scope, shown: &
     match preview_in(fs, l, keep, scope) {
         Ok(now) => {
             let shown: HashSet<&Path> = shown.iter().map(PathBuf::as_path).collect();
-            let doomed: Vec<Backup> = now.into_iter().filter(|b| shown.contains(b.path.as_path())).collect();
+            let mut doomed: Vec<Backup> = Vec::new();
+            for sets in sets_by_account(&now).into_values() {
+                for files in sets.into_values().rev() {
+                    if files.iter().all(|b| shown.contains(b.path.as_path())) {
+                        doomed.extend(files.into_iter().cloned());
+                    }
+                }
+            }
             delete(fs, l, &doomed, rep);
         }
         Err(e) => rep.fail(format!("{e}; no old backups deleted")),
@@ -639,9 +663,10 @@ mod tests {
         assert!(fs.get(&game).is_some(), "the game folder is left alone");
     }
 
-    /// N counts per account and per kind: each keeps its own newest N.
+    /// N counts snapshot sets per account (the backups of one instant and round, of any
+    /// kinds): the newest N sets stay whole and each older set goes whole.
     #[test]
-    fn plan_counts_per_account_and_kind() {
+    fn plan_counts_whole_sets_per_account() {
         let fs = MemFs::new();
         let l = layout();
         let a_swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 8);
@@ -651,12 +676,20 @@ mod tests {
         let all = list(&fs, &l, &[a(), b(), c()]);
         assert_eq!(all.len(), 8 + 5 + 6 + 3);
         let doomed = plan(&all, Keep::Last(5), &BTreeSet::new());
-        // a: the 3 oldest entryswaps (newest first); its 5 preferences2 stay; b: its oldest.
-        let mut want = vec![a_swaps[2].clone(), a_swaps[1].clone(), a_swaps[0].clone(), b_swaps[0].clone()];
-        // b's key sorts before a's ("u0-1…" before "u0-8…"), whatever the order.
-        want.sort_by_key(|x| x.account.key());
+        // b's key sorts before a's ("u0-1…" before "u0-8…"): its oldest set; then a's 8
+        // sets (days 1–5 with both files, 6–8 entryswaps only): the 3 oldest, whole,
+        // newest first, each in `FileKind::ALL` order.
+        let want = vec![
+            b_swaps[0].clone(),
+            a_swaps[2].clone(),
+            a_prefs[2].clone(),
+            a_swaps[1].clone(),
+            a_prefs[1].clone(),
+            a_swaps[0].clone(),
+            a_prefs[0].clone(),
+        ];
         assert_eq!(doomed, want);
-        assert!(!doomed.iter().any(|d| a_prefs.contains(d) || c_alt.contains(d)));
+        assert!(!doomed.iter().any(|d| c_alt.contains(d)));
         assert!(plan(&all, Keep::Forever, &BTreeSet::new()).is_empty(), "Forever deletes none");
         assert!(plan(&all, Keep::Last(8), &BTreeSet::new()).is_empty());
         // A Last below the minimum from a caller still keeps 5.
@@ -665,6 +698,26 @@ mod tests {
         let mut shuffled = all.clone();
         shuffled.reverse();
         assert_eq!(plan(&shuffled, Keep::Last(5), &BTreeSet::new()), want);
+    }
+
+    /// I1/SC-2: sets of different kinds never split. Five whole snapshots, then two
+    /// one-file backups (a copy edit's): the two oldest snapshots go whole, and every set
+    /// left holds all the files it had.
+    #[test]
+    fn plan_never_splits_a_set() {
+        let fs = MemFs::new();
+        let l = layout();
+        let mut sets: Vec<Vec<Backup>> = (1..=5).map(|d| FileKind::ALL.iter().map(|k| backup(&l, &a(), *k, at(d, 10), 1)).collect()).collect();
+        sets.extend((6..=7).map(|d| vec![backup(&l, &a(), FileKind::EntrySwaps, at(d, 10), 1)]));
+        for b in sets.iter().flatten() {
+            fs.put(&norm(&b.path), b"x");
+        }
+        let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &BTreeSet::new());
+        assert_eq!(doomed, [sets[1].clone(), sets[0].clone()].concat());
+        // A set in which the run made or named one file is kept whole.
+        let protected = BTreeSet::from([sets[0][2].path.clone()]);
+        let doomed = plan(&list(&fs, &l, &[a()]), Keep::Last(5), &protected);
+        assert_eq!(doomed, sets[1]);
     }
 
     /// Two backups in the same second: the round decides (round 2 is newer).
@@ -756,7 +809,7 @@ mod tests {
         assert!(c_swaps.iter().all(|x| fs.get(&norm(&x.path)).is_some()), "removed account untouched");
         assert_eq!(
             rep.lines.last().unwrap().subject,
-            Some(Subject::Pruned { account: a(), kind: FileKind::EntrySwaps, count: 2, oldest: at(2, 10), newest: at(3, 10) })
+            Some(Subject::Pruned { account: a(), count: 2, oldest: at(2, 10), newest: at(3, 10) })
         );
         // The setting can't be saved: nothing deleted.
         fs.fail_writes_under(&norm(&l.sync_dir.join(settings::FILE)));

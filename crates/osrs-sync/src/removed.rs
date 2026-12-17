@@ -395,7 +395,7 @@ mod tests {
         // Shown only 3 of them (a backup came after the confirm): those 3 go.
         let r = done(bring_back(&fs, &l, &b(), Some(&asked[1..])));
         assert_eq!(shown(&r, &l)[0], "X is back.");
-        assert!(shown(&r, &l)[1].starts_with("X: deleted 3 old backups of entryswaps.dat, "), "{:?}", shown(&r, &l));
+        assert!(shown(&r, &l)[1].starts_with("X: deleted 3 old backups, "), "{:?}", shown(&r, &l));
         assert_eq!(r.failures, 0);
         assert!(try_read(&fs, &l).unwrap().is_empty(), "back");
         assert!(fs.get(&norm(&asked[0])).is_some(), "not shown: kept");

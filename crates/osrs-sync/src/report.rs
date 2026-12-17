@@ -1,4 +1,4 @@
-use crate::layout::{AccountId, FileKind};
+use crate::layout::AccountId;
 use chrono::{DateTime, Utc};
 use std::fmt;
 use std::io;
@@ -46,14 +46,14 @@ pub enum Subject {
     /// copies, `current/<key>/` (`copy`), its backups, `osrs_backups/<key>/` (`backups`),
     /// and took it out of the removed list (`unlisted`).
     Deleted { account: AccountId, game: bool, copy: bool, backups: bool, unlisted: bool },
-    /// Backup retention deleted `count` old backups of `account`'s `kind` file from
+    /// Backup retention deleted `count` old backups (snapshot sets) of `account` from
     /// `osrs_backups/<key>/` (see `retention`), the oldest made `oldest`, the newest
     /// `newest`. Their names are in the log, not in the report.
-    Pruned { account: AccountId, kind: FileKind, count: usize, oldest: DateTime<Utc>, newest: DateTime<Utc> },
-    /// Backup retention deleted none of `account`'s `kind` backups: the one this
-    /// operation made is not among the newest N by the instants their names say, so the
-    /// clock looks set back (pruning would delete it next time).
-    PruneSkipped { account: AccountId, kind: FileKind },
+    Pruned { account: AccountId, count: usize, oldest: DateTime<Utc>, newest: DateTime<Utc> },
+    /// Backup retention deleted none of `account`'s backups: the set this operation made
+    /// is not among the newest N by the instants their names say, so the clock looks set
+    /// back (pruning would delete it next time).
+    PruneSkipped { account: AccountId },
     /// `account` was removed from the app (the removed list, see `removed`).
     Removed { account: AccountId },
     /// The removed `account` was brought back.
@@ -104,21 +104,14 @@ impl Subject {
                     format!("{}: deleted {}", label(a), and_list(&parts))
                 }
             }
-            Subject::Pruned { account, kind, count, oldest, newest } => {
+            Subject::Pruned { account, count, oldest, newest } => {
                 // The names of the files are in the log (`retention::delete`), not here.
                 let s = if *count == 1 { "" } else { "s" };
-                format!(
-                    "{}: deleted {count} old backup{s} of {}, {} … {}",
-                    label(account),
-                    kind.file_name(),
-                    crate::shown_time(*oldest),
-                    crate::shown_time(*newest)
-                )
+                format!("{}: deleted {count} old backup{s}, {} … {}", label(account), crate::shown_time(*oldest), crate::shown_time(*newest))
             }
-            Subject::PruneSkipped { account, kind } => format!(
-                "{}: no old backups of {} deleted: the backup just made is older than the ones kept (is the clock right?)",
-                label(account),
-                kind.file_name()
+            Subject::PruneSkipped { account } => format!(
+                "{}: no old backups deleted: the backup just made is older than the ones kept (is the clock right?)",
+                label(account)
             ),
             Subject::Removed { account } => format!("{} is removed. Nothing was deleted.", label(account)),
             Subject::BroughtBack { account } => format!("{} is back.", label(account)),

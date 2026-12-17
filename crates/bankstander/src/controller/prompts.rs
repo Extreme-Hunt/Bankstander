@@ -248,25 +248,30 @@ pub(crate) struct RetentionAsk {
     pub(crate) back: Option<AccountId>,
 }
 
-/// What would be deleted, as the confirm lists it: a line per account and file kind,
-/// "<account>, <file>: <n> files, from <date> and older" (the date of the newest of
+/// What would be deleted, as the confirm lists it: a line per account, "<account>: <n>
+/// backups (<f> files), from <date> and older" (a backup is a snapshot set, deleted
+/// whole; the file count only when it says more than the sets; the date of the newest of
 /// them, in local time), in the order planned.
 pub(crate) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&AccountId) -> String) -> Vec<String> {
-    let mut groups: Vec<(&AccountId, FileKind, usize, chrono::DateTime<chrono::Utc>)> = Vec::new();
+    type Sets = std::collections::BTreeSet<(chrono::DateTime<chrono::Utc>, u32)>;
+    let mut groups: Vec<(&AccountId, Sets, usize)> = Vec::new();
     for b in doomed {
-        match groups.iter_mut().find(|g| *g.0 == b.account && g.1 == b.kind) {
+        match groups.iter_mut().find(|g| *g.0 == b.account) {
             Some(g) => {
+                g.1.insert((b.at, b.round));
                 g.2 += 1;
-                g.3 = g.3.max(b.at);
             }
-            None => groups.push((&b.account, b.kind, 1, b.at)),
+            None => groups.push((&b.account, Sets::from([(b.at, b.round)]), 1)),
         }
     }
     groups
         .into_iter()
-        .map(|(a, k, n, newest)| {
+        .filter_map(|(a, sets, files)| {
+            let newest = sets.last()?.0;
+            let n = sets.len();
             let s = if n == 1 { "" } else { "s" };
-            format!("{}, {}: {n} file{s}, from {} and older", label(a), k.file_name(), osrs_sync::shown_time(newest))
+            let files = if files > n { format!(" ({files} files)") } else { String::new() };
+            Some(format!("{}: {n} backup{s}{files}, from {} and older", label(a), osrs_sync::shown_time(newest)))
         })
         .collect()
 }

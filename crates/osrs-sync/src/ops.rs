@@ -2536,13 +2536,13 @@ pub(crate) mod tests {
         fs.paths().into_iter().filter(|p| p.starts_with(&backups(acct)) && p.contains("/entryswaps_")).collect()
     }
 
-    /// What each prune line says went: account, kind, how many, and the range of times.
-    pub(crate) type PrunedLine = (AccountId, FileKind, usize, DateTime<Utc>, DateTime<Utc>);
+    /// What each prune line says went: account, how many sets, and the range of times.
+    pub(crate) type PrunedLine = (AccountId, usize, DateTime<Utc>, DateTime<Utc>);
     pub(crate) fn pruned(rep: &Report) -> Vec<PrunedLine> {
         rep.lines
             .iter()
             .filter_map(|x| match &x.subject {
-                Some(Subject::Pruned { account, kind, count, oldest, newest }) => Some((account.clone(), *kind, *count, *oldest, *newest)),
+                Some(Subject::Pruned { account, count, oldest, newest }) => Some((account.clone(), *count, *oldest, *newest)),
                 _ => None,
             })
             .collect()
@@ -2553,7 +2553,7 @@ pub(crate) mod tests {
     }
 
     /// After a push, a save and a restore, each account they backed up keeps
-    /// only the newest N backups of each file; the run's own backups stay, and its report
+    /// only the newest N backups (snapshot sets); the run's own backups stay, and its report
     /// lists what was deleted. Other accounts are not touched.
     #[test]
     fn every_operation_that_backs_up_prunes_to_the_setting() {
@@ -2572,8 +2572,8 @@ pub(crate) mod tests {
         let name = |p: &String| p.rsplit('/').next().unwrap().to_string();
         let at = |p: &String| crate::backup::parse_backup_name(&name(p)).unwrap().1;
         let got = pruned(&rep);
-        assert!(got.contains(&(a(), FileKind::EntrySwaps, 2, at(&old[0]), at(&old[1]))), "{got:#?}");
-        assert!(got.contains(&(b(), FileKind::EntrySwaps, 3, at(&b_old[0]), at(&b_old[2]))), "{got:#?}");
+        assert!(got.contains(&(a(), 2, at(&old[0]), at(&old[1]))), "{got:#?}");
+        assert!(got.contains(&(b(), 3, at(&b_old[0]), at(&b_old[2]))), "{got:#?}");
         let said = rep.lines.iter().filter(|l| l.text.contains("deleted")).map(|l| l.text.clone()).collect::<Vec<_>>();
         assert!(!said.iter().any(|t| t.contains("entryswaps_2026")), "names go to the log, not the report: {said:#?}");
         // Push (changed copies): a gets a game backup in the same second, round 2.
@@ -2582,20 +2582,20 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(swaps_backups(&fs, &a()).len(), 5);
         assert!(!fs.paths().contains(&old[2]), "the oldest went");
-        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, 1, at(&old[2]), at(&old[2]))]);
+        assert_eq!(pruned(&rep), [(a(), 1, at(&old[2]), at(&old[2]))]);
         // A game save backs up the game file: one more, the oldest goes.
         let files = vec![(FileKind::EntrySwaps, b"1\nsaved\n".to_vec())];
         let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &files, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let left = swaps_backups(&fs, &a());
         assert_eq!(left.len(), 5);
-        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, 1, at(&old[3]), at(&old[3]))]);
+        assert_eq!(pruned(&rep), [(a(), 1, at(&old[3]), at(&old[3]))]);
         // A restore backs up the game file first: one more, the oldest goes.
         let set = crate::backup::list_backups(&fs, &l, &a()).into_iter().find(|s| s.round == 1).unwrap();
         let rep = crate::restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(swaps_backups(&fs, &a()).len(), 5);
-        assert_eq!(pruned(&rep), [(a(), FileKind::EntrySwaps, 1, at(&old[4]), at(&old[4]))]);
+        assert_eq!(pruned(&rep), [(a(), 1, at(&old[4]), at(&old[4]))]);
         // c had only its own new backups: nothing of it went.
         assert!(!rep.lines.iter().any(|x| matches!(&x.subject, Some(Subject::Pruned { account, .. }) if *account == c())));
     }
@@ -2618,8 +2618,8 @@ pub(crate) mod tests {
     }
 
     /// A backup the running operation made is never deleted, even when its name is the
-    /// oldest (a clock set back). Nor is any other of its kind: pruning them would make
-    /// the next run delete the fresh one, so that kind is left alone and Results says so.
+    /// oldest (a clock set back). Nor is any other of its account: pruning them would make
+    /// the next run delete the fresh one, so that account is left alone and Results says so.
     #[test]
     fn a_backup_just_made_is_never_pruned() {
         let (fs, l) = seeded();
@@ -2638,7 +2638,7 @@ pub(crate) mod tests {
         assert_eq!(swaps_backups(&fs, &a()), [&[made][..], &later[..]].concat(), "none deleted");
         let skipped: Vec<&ReportLine> = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::PruneSkipped { .. }))).collect();
         assert_eq!(skipped.len(), 1, "{:#?}", rep.lines);
-        assert_eq!(skipped[0].subject, Some(Subject::PruneSkipped { account: a(), kind: FileKind::EntrySwaps }));
+        assert_eq!(skipped[0].subject, Some(Subject::PruneSkipped { account: a() }));
         assert!(skipped[0].ok);
         assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Pruned { .. }))), "{:#?}", rep.lines);
         // With the clock right again, the next run's backup is the newest: the oldest go.

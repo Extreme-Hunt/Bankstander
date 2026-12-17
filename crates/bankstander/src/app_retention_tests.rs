@@ -145,8 +145,8 @@ fn a_corrupt_setting_shows_as_forever() {
     assert_eq!(saved_keep(&fs, &l).unwrap(), "last 3", "left as it was");
 }
 
-/// Choosing a smaller number that would delete backups asks first: per account and file how
-/// many, and from when. Cancel keeps the old setting and every backup; "Delete old
+/// Choosing a smaller number that would delete backups asks first: per account how many
+/// backups (snapshot sets, each deleted whole), and from when. Cancel keeps the old setting and every backup; "Delete old
 /// backups" saves it and deletes exactly those, and Results lists them.
 #[test]
 fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
@@ -165,11 +165,11 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     apply(&mut h);
     assert!(shown(&h, "Keep only the last 5 backups?"));
     // Each row with the newest backup it deletes (2026-12-10: "show the user they will
-    // lose backups after that date", per account and file).
+    // lose backups after that date", per account). Test Main has 8 sets (days 1–6 with
+    // both files, 7–8 entryswaps only): the 3 oldest go, both files of each.
     assert!(shown(&h, "Backups that will be deleted:"));
-    assert!(shown(&h, &format!("Test Main · Personal, entryswaps.dat: 3 files, from {} and older", crate::test_support::backup_time("entryswaps_20261103_100000Z.dat"))));
-    assert!(shown(&h, &format!("Test Main · Personal, preferences2.dat: 1 file, from {} and older", crate::test_support::backup_time("preferences2_20261101_100000Z.dat"))));
-    assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · Personal, ")).next().is_none(), "5 of 5: none of its");
+    assert!(shown(&h, &format!("Test Main · Personal: 3 backups (6 files), from {} and older", crate::test_support::backup_time("entryswaps_20261103_100000Z.dat"))));
+    assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · Personal: ")).next().is_none(), "5 of 5: none of its");
     assert!(h.query_all_by_label_contains("and older will be deleted").next().is_none(), "no single date for all");
     assert!(h.query_by_role_and_label(Role::Button, "Delete old backups").is_some());
     let before = fs.paths();
@@ -189,16 +189,16 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     wait_idle(&mut h);
     assert_eq!(saved_keep(&fs, &l).unwrap(), "last 5");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(5)));
-    assert_eq!((kept(&fs, &main_swaps), kept(&fs, &main_prefs), kept(&fs, &alt_swaps)), (5, 5, 5));
+    assert_eq!((kept(&fs, &main_swaps), kept(&fs, &main_prefs), kept(&fs, &alt_swaps)), (5, 3, 5));
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
+    assert!(fs.get(&main_prefs[2]).is_none() && fs.get(&main_prefs[3]).is_some(), "whole sets went");
     let lines = newest_run(&h);
     let day = |stem: &str, d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("{stem}_202611{d:02}_100000Z.dat")).unwrap().1);
     assert_eq!(
         lines,
         [
             "Keep backups: the last 5",
-            &format!("Test Main · Personal: deleted 3 old backups of entryswaps.dat, {} … {}", day("entryswaps", 1), day("entryswaps", 3)),
-            &format!("Test Main · Personal: deleted 1 old backup of preferences2.dat, {} … {}", day("preferences2", 1), day("preferences2", 1)),
+            &format!("Test Main · Personal: deleted 3 old backups, {} … {}", day("entryswaps", 1), day("entryswaps", 3)),
         ]
     );
 }
@@ -236,7 +236,7 @@ fn copy_prunes_to_the_setting() {
     let lines = newest_run(&h);
     // The count and the dates, not the names (those are in the log).
     let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000Z.dat")).unwrap().1);
-    let want = format!("Test Alt · Work: deleted 2 old backups of entryswaps.dat, {} … {}", time(1), time(2));
+    let want = format!("Test Alt · Work: deleted 2 old backups, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
     show(&mut h, Screen::Settings);
     assert!(shown(&h, &want), "in Results");
@@ -299,8 +299,8 @@ fn bring_back_asks_before_pruning_the_account() {
     h.run_steps(2);
     assert!(shown(&h, &format!("Bring back {label}?")));
     assert!(shown(&h, "Keep backups is the last 5: bringing it back deletes these backups."));
-    assert!(shown(&h, &format!("{label}, entryswaps.dat: 4 files, from {} and older", crate::test_support::backup_time("entryswaps_20261104_100000Z.dat"))));
-    assert!(h.query_all_by_label_contains("Test Main · Personal, ").next().is_none(), "that account only");
+    assert!(shown(&h, &format!("{label}: 4 backups, from {} and older", crate::test_support::backup_time("entryswaps_20261104_100000Z.dat"))));
+    assert!(h.query_all_by_label_contains("Test Main · Personal: ").next().is_none(), "that account only");
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
     assert!(osrs_sync::removed::read(fs.as_ref(), &l).contains(&alt_u0()), "still removed");
@@ -315,7 +315,7 @@ fn bring_back_asks_before_pruning_the_account() {
     let lines = newest_run(&h);
     assert_eq!(lines[0], format!("{label} is back."));
     let day = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000Z.dat")).unwrap().1);
-    assert!(lines[1].starts_with(&format!("{label}: deleted 4 old backups of entryswaps.dat, {} … ", day(1))), "{lines:#?}");
+    assert!(lines[1].starts_with(&format!("{label}: deleted 4 old backups, {} … ", day(1))), "{lines:#?}");
     // Forever: back at once, nothing deleted.
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
     seed(&fs, &l, &alt_u0(), FileKind::Preferences2, 9);
