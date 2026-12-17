@@ -1733,8 +1733,9 @@ fn settings_offer_interface_size_steps_that_fit_the_screen() {
 }
 
 /// A pick the screen has no room for uses the largest step offered under it, and stays
-/// the pick: 150 % on a 412 pt phone in portrait is 125 % (selected in Settings); turned
-/// to landscape (915 pt) it is 150 % again. Nothing is saved meanwhile.
+/// the pick: 150 % on a 412 pt phone is 125 % (selected in Settings), in landscape too
+/// (the phone's steps follow its shorter side); on a 600 pt tablet it is 150 % again.
+/// Nothing is saved meanwhile.
 #[test]
 fn a_size_too_big_for_the_screen_falls_back_and_is_kept() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
@@ -1750,7 +1751,11 @@ fn a_size_too_big_for_the_screen_falls_back_and_is_kept() {
     // The window's points are at the zoom in use (see `desktop_at`).
     h.set_size(vec2(915.0 / 1.25, 412.0 / 1.25));
     h.run_steps(3);
-    assert_eq!(h.ctx.zoom_factor(), 1.5, "landscape: the pick");
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "landscape: the same");
+    assert!(toggled(&h.get_by_label("Interface size 125%")));
+    h.set_size(vec2(960.0 / 1.25, 600.0 / 1.25));
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.5, "a tablet: the pick");
     assert_eq!(app(&h).display.settings.ui_scale, Some(150));
     assert!(toggled(&h.get_by_label("Interface size 150%")));
     assert!(!display_file(&h).contains("ui_scale"), "nothing saved: {}", display_file(&h));
@@ -1779,23 +1784,60 @@ fn a_lone_interface_size_says_why() {
     assert!(h.query_by_label(note).is_some(), "desktop: the note");
 }
 
-/// A phone in landscape is offered only the steps that leave it 270 pt tall, of its
-/// safe rect (the insets off): a 412 dp phone with 24 pt bars above and below (364 pt
-/// tall) up to 125 %, not the 150 % and 200 % its width has room for; a pick of 200 %
-/// is used as 125 %.
+/// A phone in landscape is offered only the steps that leave it 270 pt tall less its
+/// system bars (`layout::PHONE_BARS`): a 412 dp phone up to 125 %, not the 150 % and
+/// 200 % its width has room for; a pick of 200 % is used as 125 %.
 #[test]
 fn a_phone_in_landscape_keeps_its_height() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = harness("zoom-landscape-height", vec2(915.0, 412.0));
     bank_tests::wait_sync_idle(&mut h);
     let a = h.state_mut().as_mut().unwrap();
-    a.safe_area = [0.0, 24.0, 0.0, 24.0];
     a.display.settings.ui_scale = Some(200);
     a.screen = Screen::Settings;
     h.run_steps(4);
     assert_eq!(offered_sizes(&h), ["100%", "110%", "125%"].map(|p| format!("Interface size {p}")));
     assert_eq!(h.ctx.zoom_factor(), 1.25, "200 % has no room");
     assert_eq!(app(&h).display.settings.ui_scale, Some(200), "the pick is kept");
+}
+
+/// `n` frames of a phone screen `w`x`h` dp (points at 100 %), given as the window gives it:
+/// in points at the zoom in use. The zoom after each.
+fn phone_frames(h: &mut AppHarness, (w, tall): (f32, f32), n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|_| {
+            let z = h.ctx.zoom_factor();
+            h.set_size(vec2(w, tall) / z);
+            h.step();
+            h.ctx.zoom_factor()
+        })
+        .collect()
+}
+
+/// The phone's zoom goes straight to its step and stays there (task 4 review I1): started
+/// in landscape with a saved 150 % (an older build offered it there) before the insets are
+/// read, then the insets arriving, then turned with the old orientation's insets still in
+/// place, and back. 125 % throughout: the steps follow the screen's shorter side only.
+#[test]
+fn a_phone_zoom_never_passes_through_another_step() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("zoom-trace-phone", vec2(915.0, 412.0));
+    bank_tests::wait_sync_idle(&mut h);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(150);
+    let mut seen = phone_frames(&mut h, (915.0, 412.0), 3);
+    // The landscape insets arrive: the status bar above, the navigation at the side.
+    h.state_mut().as_mut().unwrap().safe_area = [0.0, 24.0, 48.0, 0.0];
+    seen.extend(phone_frames(&mut h, (915.0, 412.0), 3));
+    // Turned to portrait with the landscape insets still in place, then they settle.
+    seen.extend(phone_frames(&mut h, (412.0, 915.0), 3));
+    h.state_mut().as_mut().unwrap().safe_area = [0.0, 24.0, 0.0, 48.0];
+    seen.extend(phone_frames(&mut h, (412.0, 915.0), 3));
+    // And back, with the portrait ones.
+    seen.extend(phone_frames(&mut h, (915.0, 412.0), 3));
+    // 100 % until the pick is first applied (the harness started before it was set).
+    let after: Vec<f32> = seen.iter().copied().skip_while(|&z| z == 1.0).collect();
+    assert!(!after.is_empty() && after.iter().all(|&z| z == 1.25), "straight to 125 % and kept: {seen:?}");
+    assert_eq!(app(&h).display.settings.ui_scale, Some(150), "the pick is kept");
 }
 
 /// On the desktop the monitor's height counts too: a 1920x500 pt monitor stops at

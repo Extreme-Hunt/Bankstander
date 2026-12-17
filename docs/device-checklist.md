@@ -140,9 +140,13 @@ it doesn't, write what you saw under the item.
     *Expected:* no clipped or overlapping controls; every button reachable. Interface
     size offers 100, 110 and 125 % (the steps that leave at least 320 pt wide). Turned to
     landscape it offers the same (no step that leaves under 270 pt tall: 150 % would
-    leave about 245 pt under the status and navigation bars), and 125 % stays.
+    leave about 245 pt under the status and navigation bars), and 125 % stays: the size
+    never jumps on turning or at start, not even for a moment. On the open account's card
+    the name is whole ("editing" and the change pill under it when there is no room).
     - [ ] No clipping
-    - [ ] Landscape offers the same steps and keeps 125 %
+    - [ ] Landscape offers the same steps and keeps 125 %, no jump while turning
+    - [ ] Licences (Settings, at the foot) opens without a visible stall (under 0.5 s)
+      and scrolls smoothly to the end
 
 14. **A drag on the ≡ handle.** Open a swap line's editor, hold an option's ≡ still for
     a moment (the default hold, 250 ms; the handles have no setting of their own), then

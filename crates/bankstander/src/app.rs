@@ -947,7 +947,6 @@ impl App {
         ui.painter().rect_filled(full, 0.0, theme::BG);
         let safe = insets::shrink(full, self.safe_area);
         widgets::set_safe_rect(ui.ctx(), safe);
-        layout::note_safe(ui.ctx(), safe);
         let back = self.begin_back(ui.ctx());
         if let Some(display) = self.display.zoom_keys(ui.ctx(), full.width()) {
             self.apply(ui.ctx(), Outcome { display: Some(display), ..Outcome::default() });
