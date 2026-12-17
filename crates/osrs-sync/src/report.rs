@@ -288,10 +288,11 @@ impl fmt::Display for Refused {
 pub const NO_ROOT: &str = "No root access";
 
 /// `text` as a log gets it: each account key (`u0-<id>`, `u10-<id>`, `pc-<id>`) and each
-/// game folder `users/<id>` whose id is longer than 4 digits is shortened to its last 4
-/// (`u0-…6789`), so a shared log doesn't name the account. Results keeps the full text.
+/// game folder `users/<id>` (or `users\<id>`, as the desktop shows a PC path) whose id is
+/// longer than 4 digits is shortened to its last 4 (`u0-…6789`), so a shared log doesn't
+/// name the account. Results keeps the full text.
 pub fn log_safe(text: &str) -> String {
-    const PREFIXES: [&str; 4] = ["u0-", "u10-", "pc-", "users/"];
+    const PREFIXES: [&str; 5] = ["u0-", "u10-", "pc-", "users/", "users\\"];
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     // `text[..copied]` is in `out` already.
@@ -376,6 +377,11 @@ mod tests {
         assert_eq!(log_safe("u0-1234567890123456789: x"), "u0-\u{2026}6789: x");
         assert_eq!(log_safe("osrs_backups/u10-1234567890123456789/a.dat"), "osrs_backups/u10-\u{2026}6789/a.dat");
         assert_eq!(log_safe("pc-98765, users/1234567890123456789/x"), "pc-\u{2026}8765, users/\u{2026}6789/x");
+        assert_eq!(
+            log_safe(r"C:\Old School Runescape\users\123456789012\entryswaps.dat"),
+            "C:\\Old School Runescape\\users\\\u{2026}9012\\entryswaps.dat",
+            "a PC game path as the desktop shows it"
+        );
         assert_eq!(log_safe("u0-12 and u0-1234"), "u0-12 and u0-1234", "nothing to hide");
         assert_eq!(log_safe("menu-12345 xu0-12345 u0-12345a u1-12345"), "menu-12345 xu0-12345 u0-12345a u1-12345", "not keys");
         crate::ops::tests::capture_logs();
