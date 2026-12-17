@@ -59,6 +59,8 @@ impl Requests {
                     self.done.insert(id, None);
                 }
             }
+            // Its result: `None` copied, `Some(why)` not.
+            Some((id, Event::Copied(r))) => self.finish(id, r.err()),
             None => return false,
         }
         true
@@ -120,12 +122,15 @@ pub enum Event {
     Tap { id: Option<i32>, label: String },
     /// An add dialog closed (Done, Back or a tap outside).
     Closed,
+    /// "Copy log": the phone's clipboard took the text, or why it didn't.
+    Copied(Result<(), String>),
 }
 
 /// Parses a Java-side event: `"<id>:2<text>"` (live), `"<id>:1<text>"` (ended, put
 /// `text` in the field) or `"<id>:0"` (never shown); from an add dialog also
-/// `"<id>:3<item id or nothing>:<label>"` (a row tapped) and `"<id>:4"` (closed). Java
-/// prints the id as a signed `long`.
+/// `"<id>:3<item id or nothing>:<label>"` (a row tapped) and `"<id>:4"` (closed); from
+/// "Copy log" `"<id>:5"` (copied) or `"<id>:6<why>"` (not). Java prints the id as a
+/// signed `long`.
 pub fn decode(s: &str) -> Option<(u64, Event)> {
     let (id, rest) = s.split_once(':')?;
     let id = id.parse::<i64>().ok()? as u64;
@@ -139,6 +144,8 @@ pub fn decode(s: &str) -> Option<(u64, Event)> {
             Some((id, Event::Tap { id: item, label: label.to_string() }))
         }
         b'4' if rest.len() == 1 => Some((id, Event::Closed)),
+        b'5' if rest.len() == 1 => Some((id, Event::Copied(Ok(())))),
+        b'6' => Some((id, Event::Copied(Err(rest[1..].to_string())))),
         _ => None,
     }
 }
@@ -252,6 +259,22 @@ mod tests {
         assert_eq!(r.take(7), Some(Some("ranarr".into())));
         assert_eq!(r.take(7), None);
         assert!(r.start(7), "free again");
+    }
+
+    /// "Copy log" on the phone: Java answers when the clipboard took the text (`5`) or
+    /// why it didn't (`6<why>`); the outcome is the request's result.
+    #[test]
+    fn a_copy_reports_whether_it_was_copied() {
+        assert_eq!(decode("7:5"), Some((7, Event::Copied(Ok(())))));
+        assert_eq!(decode("7:6java.lang.SecurityException: no"), Some((7, Event::Copied(Err("java.lang.SecurityException: no".into())))));
+        assert_eq!(decode("7:5x"), None, "a copy carries no text");
+        let mut r = Requests::default();
+        r.start(7);
+        assert!(r.deliver("7:6no clipboard"));
+        assert_eq!(r.take(7), Some(Some("no clipboard".into())), "failed, with why");
+        r.start(8);
+        assert!(r.deliver("8:5"));
+        assert_eq!(r.take(8), Some(None), "copied");
     }
 
     /// A malformed event is logged by its size only, never with what the user typed.

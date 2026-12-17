@@ -352,18 +352,20 @@ pub fn restart(app: &AndroidApp) {
     });
 }
 
-/// Puts `text` on the phone's clipboard (`AndroidUi.copyText`); `Err` when Java could not
-/// be asked or refused.
-pub fn copy_text(text: &str) -> Result<(), String> {
+/// Asks Java to put `text` on the phone's clipboard (`AndroidUi.copyText`), on its UI
+/// thread: it answers under request `id` whether it did (see `native_bus::decode`).
+/// `Err` when it could not be asked.
+pub fn copy_text(id: u64, text: &str) -> Result<(), String> {
     if BRIDGE.get().is_none() {
         return Err("the Android bridge is unavailable".into());
     }
     with_bridge("copyText", |env, b, class| {
         let text = env.new_string(text)?;
-        env.call_static_method(class, "copyText", "(Landroid/app/Activity;Ljava/lang/String;)V", &[JValue::Object(b.activity.as_obj()), JValue::Object(&text)])?;
+        let args = [JValue::Object(b.activity.as_obj()), JValue::Long(id as i64), JValue::Object(&text)];
+        env.call_static_method(class, "copyText", "(Landroid/app/Activity;JLjava/lang/String;)V", &args)?;
         Ok(())
     })
-    .ok_or_else(|| "the phone's clipboard refused it".to_string())
+    .ok_or_else(|| "the phone could not be asked".to_string())
 }
 
 /// Moves the app's task to the background, as Back does at the root of an app.

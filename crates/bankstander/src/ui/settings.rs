@@ -10,7 +10,7 @@ use osrs_sync::retention::{self, Keep};
 use osrs_sync::{AccountId, Refused, Subject};
 
 use crate::controller::report::{line_text, refusal_line};
-use crate::controller::{Controller, Outcome, Refusal};
+use crate::controller::{Controller, Outcome, Refusal, Toast, ToastKind};
 use crate::settings::{DisplaySettings, LabelLength};
 use crate::settings::DragHold;
 use crate::session::Workspace;
@@ -84,12 +84,15 @@ pub struct ItemsInfo<'a> {
     pub display: DisplaySettings,
 }
 
-#[derive(Default)]
 pub struct SettingsScreen {
     /// The folder of the app's log (`file_log`), which "Copy log" reads.
     log_dir: std::path::PathBuf,
-    /// What the last "Copy log" did: whether it worked, and what it says.
-    log_note: Option<(bool, String)>,
+    /// Beside "Copy log": what the last one did, when it didn't fail (a failure is a
+    /// toast).
+    log_note: Option<String>,
+    /// A copy the phone hasn't answered yet: its request (`native_bus`) and the number of
+    /// lines.
+    copying: Option<(u64, usize)>,
     /// The third-party notices are shown ("Licences").
     licences: bool,
     /// "Keep backups" being changed, when it differs from the saved setting.
@@ -102,7 +105,15 @@ const LOG_LINES: usize = 200;
 impl SettingsScreen {
     /// Settings whose "Copy log" reads the log in `log_dir`.
     pub fn new(log_dir: std::path::PathBuf) -> SettingsScreen {
-        SettingsScreen { log_dir, ..SettingsScreen::default() }
+        SettingsScreen { log_dir, log_note: None, copying: None, licences: false, keep_edit: None }
+    }
+
+    /// Waits for the phone's answer to copy request `id` of `n` lines, as an Android
+    /// "Copy log" does.
+    #[cfg(test)]
+    pub(crate) fn await_copy_for_test(&mut self, id: u64, n: usize) {
+        crate::native_bus::requests().start(id);
+        self.copying = Some((id, n));
     }
 
     #[cfg_attr(target_os = "android", allow(unused_variables))]
@@ -117,7 +128,7 @@ impl SettingsScreen {
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
                 self.retention_section(ui, ctl);
-                self.log_section(ui, ctl);
+                self.log_section(ui, ctl, &mut out);
                 ui.add_space(GAP);
                 #[cfg(not(target_os = "android"))]
                 folders_section(ui, ctl, ws);
@@ -197,8 +208,9 @@ pub(crate) const ITEM_DATA_LINE: &str = "Item data: OSRS Wiki (CC BY-NC-SA 3.0).
 impl SettingsScreen {
     /// "Results": "Copy log", then the last runs, newest first. A finished run (or a toast's
     /// Details) scrolls it into view.
-    fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller) {
+    fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, out: &mut Outcome) {
         ui.add_space(GAP);
+        self.take_copy_answer(out);
         let accounts = &ctl.accounts;
         let label = |a: &AccountId| accounts.label(a);
         // The game's process is often still cached after the user left it: offer to stop it.
@@ -206,11 +218,11 @@ impl SettingsScreen {
         let mut ask_force = false;
         let r = widgets::panel(ui, Some("Results"), |ui| {
             ui.horizontal_wrapped(|ui| {
-                if button_if(ui, true, "Copy log") {
-                    self.log_note = Some(self.copy_log(ui.ctx()));
+                if button_if(ui, self.copying.is_none(), "Copy log") {
+                    self.copy_log(ui.ctx(), out);
                 }
-                if let Some((ok, note)) = &self.log_note {
-                    ui.label(RichText::new(note).color(if *ok { theme::MUTED } else { FAIL }));
+                if let Some(note) = &self.log_note {
+                    widgets::muted(ui, note);
                 }
             });
             for run in ctl.results().iter() {
@@ -249,25 +261,35 @@ impl SettingsScreen {
     }
 
     /// "Copy log": the log's last [`LOG_LINES`] lines to the clipboard (Android: the
-    /// phone's, through `AndroidUi.copyText`), so a log reaches any messenger without adb.
-    /// What it did, for the note beside the button.
-    fn copy_log(&self, ctx: &egui::Context) -> (bool, String) {
+    /// phone's, which answers later), so a log reaches any messenger without adb.
+    fn copy_log(&mut self, ctx: &egui::Context, out: &mut Outcome) {
+        self.log_note = None;
         let Some(text) = crate::file_log::tail(&self.log_dir, LOG_LINES) else {
-            return (false, "No log yet.".into());
+            self.log_note = Some("No log yet.".into());
+            return;
         };
         let n = text.lines().count();
-        #[cfg(target_os = "android")]
-        let copied = crate::android::copy_text(&text);
-        #[cfg(not(target_os = "android"))]
-        let copied: Result<(), String> = {
-            ctx.copy_text(text);
-            Ok(())
-        };
-        #[cfg(target_os = "android")]
-        let _ = ctx;
-        match copied {
-            Ok(()) => (true, format!("Copied the last {n} lines.")),
-            Err(e) => (false, format!("Could not copy the log: {e}")),
+        match put_on_clipboard(ctx, text) {
+            Ok(Some(id)) => self.copying = Some((id, n)),
+            Ok(None) => self.copied(n, Ok(()), out),
+            Err(e) => self.copied(n, Err(e), out),
+        }
+    }
+
+    /// The phone's answer to the copy under way, once it came.
+    fn take_copy_answer(&mut self, out: &mut Outcome) {
+        let Some((id, n)) = self.copying else { return };
+        if let Some(answer) = crate::native_bus::requests().take(id) {
+            self.copying = None;
+            self.copied(n, answer.map_or(Ok(()), Err), out);
+        }
+    }
+
+    /// A copy of `n` lines ended: "Copied…" beside the button, or a Failed toast.
+    fn copied(&mut self, n: usize, r: Result<(), String>, out: &mut Outcome) {
+        match r {
+            Ok(()) => self.log_note = Some(format!("Copied the last {n} lines.")),
+            Err(e) => out.toasts.push(Toast::new(format!("Could not copy the log: {e}"), ToastKind::Failed, Vec::new())),
         }
     }
 }
@@ -460,6 +482,24 @@ fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool,
             }
         });
     });
+}
+
+/// Puts `text` on the clipboard: `Ok(None)` when done (the desktop), `Ok(Some(id))` when
+/// the phone answers later under request `id` (`native_bus`), `Err` when it couldn't be
+/// asked.
+#[cfg(not(target_os = "android"))]
+fn put_on_clipboard(ctx: &egui::Context, text: String) -> Result<Option<u64>, String> {
+    ctx.copy_text(text);
+    Ok(None)
+}
+
+#[cfg(target_os = "android")]
+fn put_on_clipboard(_ctx: &egui::Context, text: String) -> Result<Option<u64>, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let id = egui::Id::new(("copy-log", NEXT.fetch_add(1, Ordering::Relaxed))).value();
+    crate::native_bus::requests().start(id);
+    crate::android::copy_text(id, &text).map(|()| Some(id)).inspect_err(|_| crate::native_bus::requests().forget(id))
 }
 
 #[cfg(test)]

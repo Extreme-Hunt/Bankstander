@@ -1257,18 +1257,29 @@ public final class AndroidUi {
     }
 
     /**
-     * Puts {@code text} on the phone's clipboard (Settings' "Copy log"), on the UI thread.
-     * Throws when the clipboard service is missing, so the caller can say so.
+     * Puts {@code text} on the phone's clipboard (Settings' "Copy log"), on the UI thread,
+     * then queues "id:5" (copied) or "id:6why" (not). Nothing it throws escapes: a
+     * clipboard that refuses (a SecurityException on some builds, a binder failure) is an
+     * answer, never a crash.
      */
-    public static void copyText(final Activity act, final String text) {
-        final ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm == null) {
-            throw new IllegalStateException("no clipboard");
-        }
+    public static void copyText(final Activity act, final long id, final String text) {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                cm.setPrimaryClip(ClipData.newPlainText("bankstander log", text));
+                String why = null;
+                try {
+                    ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm == null) {
+                        why = "no clipboard";
+                    } else {
+                        cm.setPrimaryClip(ClipData.newPlainText("bankstander log", text));
+                    }
+                } catch (Throwable t) {
+                    why = String.valueOf(t);
+                }
+                synchronized (RESULTS) {
+                    RESULTS.add(why == null ? id + ":5" : id + ":6" + why);
+                }
             }
         });
     }

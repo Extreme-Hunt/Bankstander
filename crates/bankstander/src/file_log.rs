@@ -89,10 +89,31 @@ pub(crate) fn dir_for(cache: &Path) -> PathBuf {
     drafts.parent().map_or_else(|| cache.to_path_buf(), Path::to_path_buf)
 }
 
+/// The most of each log file [`tail`] reads, from its end: far more than its lines need.
+const TAIL_BYTES: u64 = 256 << 10;
+
+/// The last [`TAIL_BYTES`] of `path` (a line cut at the start dropped), or `None` if it
+/// can't be read.
+fn read_end(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let from = len.saturating_sub(TAIL_BYTES);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b).ok()?;
+    let text = String::from_utf8_lossy(&b).into_owned();
+    Some(match (from > 0, text.find('\n')) {
+        (true, Some(i)) => text[i + 1..].to_string(),
+        _ => text,
+    })
+}
+
 /// The log's last `n` lines in `dir`, oldest first (the rotated file's end, then the
-/// current one's), each with its line break; `None` when there is no log yet.
+/// current one's), each with its line break; `None` when there is no log yet. Only the
+/// end of each file is read.
 pub(crate) fn tail(dir: &Path, n: usize) -> Option<String> {
-    let read = |name| std::fs::read(dir.join(name)).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+    let read = |name| read_end(&dir.join(name));
     let (old, new) = (read(OLD_NAME), read(NAME));
     if old.is_none() && new.is_none() {
         return None;
@@ -175,6 +196,13 @@ mod tests {
         assert_eq!(tail(&dir, 3).as_deref(), Some("c\nd\ne\n"));
         assert_eq!(tail(&dir, 10).as_deref(), Some("a\nb\nc\nd\ne\n"));
         assert_eq!(tail(&dir, 1).as_deref(), Some("e\n"));
+        // A long log is read from its end only; a line cut there is left out.
+        let long: String = (0..40_000).map(|i| format!("line {i:05} of a long log\n")).collect();
+        std::fs::write(dir.join(NAME), long).unwrap();
+        std::fs::remove_file(dir.join(OLD_NAME)).unwrap();
+        let t = tail(&dir, 100_000).unwrap();
+        assert!(t.ends_with("line 39999 of a long log\n"));
+        assert!(t.starts_with("line ") && (t.len() as u64) <= TAIL_BYTES, "{}", &t[..40]);
     }
 
     #[test]

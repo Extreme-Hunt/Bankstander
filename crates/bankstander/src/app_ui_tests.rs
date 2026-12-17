@@ -521,6 +521,31 @@ fn copy_log_copies_the_last_lines() {
     assert!(copied.lines().next().unwrap().ends_with("line 100"));
 }
 
+/// On the phone the copy happens on Java's UI thread, which answers later: "Copied…"
+/// shows only once it says the clipboard took it; a failure is a Failed toast.
+#[test]
+fn copy_log_says_copied_only_when_the_phone_did() {
+    let mut h = harness("copy-log-answer", vec2(1000.0, 720.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    press_button(&mut h, "Settings");
+    h.run_steps(2);
+    let key = 0x00c0_9e10_9001_u64;
+    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Copied the last").is_none(), "not before the phone answers");
+    assert!(crate::native_bus::requests().deliver(&format!("{}:6java.lang.SecurityException: denied", key as i64)));
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Copied the last").is_none(), "not when it failed");
+    let toasts = app(&h).toasts.texts_for_test();
+    assert!(toasts.iter().any(|t| t == "Could not copy the log: java.lang.SecurityException: denied"), "{toasts:?}");
+    let key = key + 1;
+    h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200);
+    assert!(crate::native_bus::requests().deliver(&format!("{}:5", key as i64)));
+    h.run_steps(2);
+    assert!(h.query_by_label("Copied the last 200 lines.").is_some(), "copied");
+}
+
 #[test]
 fn panicking_job_leaves_screen_idle_and_shows_failure() {
     let mut h = harness("job-panic", vec2(1000.0, 720.0));
