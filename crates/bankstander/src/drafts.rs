@@ -54,7 +54,7 @@ pub(crate) fn dir_for(cache_dir: &Path) -> PathBuf {
 }
 
 /// [`dir_for`] for `android` or not.
-fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
+pub(crate) fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
     match (cache_dir.file_name().is_some_and(|n| n == "cache"), android) {
         (true, true) => cache_dir.with_file_name("no_backup").join("drafts"),
         (true, false) => cache_dir.with_file_name("drafts"),

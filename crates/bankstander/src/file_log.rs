@@ -1,8 +1,8 @@
-//! The app's log file, `log.txt`, Info and above: on the desktop beside the drafts
-//! folder, the only trace of a failure there (a draft that could not be written, a job
-//! that stopped), since a desktop build has no console; on Android in the app's cache
-//! folder, next to logcat, so a phone away from adb has one too (Settings › Results ›
-//! "Copy log"). Like every log line of this app it never holds text the user typed.
+//! The app's log file, `log.txt`, Info and above, beside the drafts folder: on the
+//! desktop the only trace of a failure (a draft that could not be written, a job that
+//! stopped), since a desktop build has no console; on Android (in `no_backup`, which
+//! Clear cache keeps) next to logcat, so a phone away from adb has one too (Settings ›
+//! Results › "Copy log"). Like every log line of this app it never holds text the user typed.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -79,13 +79,16 @@ pub(crate) fn install(dir: &Path, also: Option<Box<dyn log::Log>>) {
     }
 }
 
-/// The folder of the log of the app whose cache folder is `cache`: Android, that cache
-/// folder; elsewhere beside the drafts folder (`<data folder>/bankstander/`).
+/// The folder of the log of the app whose cache folder is `cache`: beside the drafts
+/// folder, in the app's private storage (desktop: `<data folder>/bankstander/`; Android:
+/// `<app data>/no_backup`, which Clear cache keeps).
 pub(crate) fn dir_for(cache: &Path) -> PathBuf {
-    if cfg!(target_os = "android") {
-        return cache.to_path_buf();
-    }
-    let drafts = crate::drafts::dir_for(cache);
+    dir_on(cache, cfg!(target_os = "android"))
+}
+
+/// [`dir_for`] for `android` or not.
+fn dir_on(cache: &Path, android: bool) -> PathBuf {
+    let drafts = crate::drafts::dir_on(cache, android);
     drafts.parent().map_or_else(|| cache.to_path_buf(), Path::to_path_buf)
 }
 
@@ -132,6 +135,15 @@ mod tests {
         let dir = std::env::temp_dir().join("bankstander-log-tests").join(format!("{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    /// The log is kept beside the drafts, in the app's private storage: on Android in
+    /// `no_backup` (so Clear cache keeps it), on the desktop in the app's data folder.
+    #[test]
+    fn the_log_is_kept_beside_the_drafts_not_in_the_cache() {
+        assert_eq!(dir_on(Path::new("/data/user/0/app/cache"), true), Path::new("/data/user/0/app/no_backup"));
+        assert_eq!(dir_on(Path::new("C:/x/bankstander/cache"), false), Path::new("C:/x/bankstander"));
+        assert_eq!(dir_on(Path::new("/tmp/t"), true), Path::new("/tmp/t"));
     }
 
     fn write(l: &FileLog, level: log::Level, text: &str) {

@@ -171,7 +171,7 @@ fn android_main(app: winit::platform::android::activity::AndroidApp) {
         .internal_data_path()
         .and_then(|p| p.parent().map(|d| d.join("cache")))
         .unwrap_or_else(std::env::temp_dir);
-    // Logcat, and log.txt in the cache folder (Settings' "Copy log" reads it).
+    // Logcat, and log.txt beside the drafts (Settings' "Copy log" reads it).
     let logcat = android_logger::AndroidLogger::new(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("bankstander"),
     );
