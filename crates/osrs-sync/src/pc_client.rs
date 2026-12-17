@@ -28,6 +28,26 @@ pub const STEAM_APP: &str = "1343370";
 /// How many folders one search for Wine prefixes looks into, at most.
 const SEARCH_BUDGET: usize = 300;
 
+/// The largest `libraryfolders.vdf` read (a real one is a few KB).
+const VDF_MAX: u64 = 64 * 1024;
+
+/// The mount points of network file systems in `mounts` (`/proc/self/mounts`).
+pub fn network_mounts(mounts: &str) -> Vec<PathBuf> {
+    const NET: [&str; 12] = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "davfs", "ncpfs", "lustre"];
+    const FUSE_NET: [&str; 5] = ["sshfs", "rclone", "s3fs", "davfs2", "gcsfuse"];
+    // `/proc/self/mounts` writes a space in a path as `\040` (tab, newline, `\` likewise).
+    let unescape = |p: &str| p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
+    mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_dev, at, kind) = (f.next()?, f.next()?, f.next()?);
+            let net = NET.contains(&kind) || kind.strip_prefix("fuse.").is_some_and(|k| FUSE_NET.contains(&k));
+            net.then(|| PathBuf::from(unescape(at)))
+        })
+        .collect()
+}
+
 /// Reads an environment variable.
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
@@ -66,9 +86,15 @@ impl fmt::Display for GameFolderProblem {
 
 /// The PC client's folders found on this computer, the most likely first (see the module
 /// doc); none when there is none.
-pub fn find_clients(os: &str, env: Env, fs: &dyn Fs) -> Vec<ClientFolder> {
+///
+/// `skip` names folders never to look into (network mounts: a gone server can block a
+/// check for minutes).
+pub fn find_clients(os: &str, env: Env, fs: &dyn Fs, skip: &dyn Fn(&Path) -> bool) -> Vec<ClientFolder> {
     let mut out: Vec<ClientFolder> = Vec::new();
-    for local in local_folders(os, env, fs) {
+    for local in local_folders(os, env, fs, skip) {
+        if skip(&local) {
+            continue;
+        }
         if let Some(c) = client_in(fs, &local) {
             if !out.iter().any(|o| crate::layout::same_dir(&o.dir, &c.dir)) {
                 out.push(c);
@@ -80,7 +106,7 @@ pub fn find_clients(os: &str, env: Env, fs: &dyn Fs) -> Vec<ClientFolder> {
 
 /// The folders that may hold `Jagex/Old School Runescape` on `os`, the most likely first
 /// (a Wine prefix's `AppData/Local` only when the prefix is there).
-fn local_folders(os: &str, env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
+fn local_folders(os: &str, env: Env, fs: &dyn Fs, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     match os {
         "windows" => {
@@ -92,17 +118,17 @@ fn local_folders(os: &str, env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
             let lib = home.join("Library");
             vec![lib.join("Application Support"), home.clone(), lib.join("Caches"), lib.join("Preferences")]
         }
-        _ => wine_prefixes(env, fs).iter().flat_map(|p| prefix_locals(fs, p)).collect(),
+        _ => wine_prefixes(env, fs, skip).iter().flat_map(|p| prefix_locals(fs, p)).collect(),
     }
 }
 
 /// The Wine prefixes the client may be in on Linux (see the module doc), in order; each
 /// one is there (holds `drive_c/`).
-fn wine_prefixes(env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
+fn wine_prefixes(env: Env, fs: &dyn Fs, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let var = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let mut out: Vec<PathBuf> = Vec::new();
     let mut add = |p: PathBuf| {
-        if is_prefix(fs, &p) && !out.iter().any(|o| crate::layout::same_dir(o, &p)) {
+        if !skip(&p) && is_prefix(fs, &p) && !out.iter().any(|o| crate::layout::same_dir(o, &p)) {
             out.push(p);
         }
     };
@@ -121,7 +147,7 @@ fn wine_prefixes(env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
         Some(flatpak.join(".local").join("share").join("Steam")),
         Some(home.join("snap").join("steam").join("common").join(".local").join("share").join("Steam")),
     ];
-    for root in steam_roots.into_iter().flatten() {
+    for root in steam_roots.into_iter().flatten().filter(|r| !skip(r)) {
         for library in steam_libraries(fs, &root) {
             add(library.join("steamapps").join("compatdata").join(STEAM_APP).join("pfx"));
         }
@@ -134,7 +160,7 @@ fn wine_prefixes(env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
         (home.join(".local").join("share").join("bolt-launcher"), 3),
     ];
     for (root, depth) in searched {
-        for p in prefixes_under(fs, &root, depth) {
+        for p in prefixes_under(fs, &root, depth, skip) {
             add(p);
         }
     }
@@ -144,7 +170,12 @@ fn wine_prefixes(env: Env, fs: &dyn Fs) -> Vec<PathBuf> {
 /// A Steam folder and the other libraries its `steamapps/libraryfolders.vdf` names.
 fn steam_libraries(fs: &dyn Fs, root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
-    let Ok(vdf) = fs.read(&root.join("steamapps").join("libraryfolders.vdf")) else { return out };
+    let path = root.join("steamapps").join("libraryfolders.vdf");
+    // Read only when its size is known and small.
+    if !matches!(fs.info(&path), Ok(Some(i)) if i.size <= VDF_MAX) {
+        return out;
+    }
+    let Ok(vdf) = fs.read(&path) else { return out };
     for line in String::from_utf8_lossy(&vdf).lines() {
         // `"path"		"/mnt/games/SteamLibrary"`
         let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
@@ -161,12 +192,13 @@ fn is_prefix(fs: &dyn Fs, p: &Path) -> bool {
 }
 
 /// The Wine prefixes in `root`, down to `depth` folders below it (`root` itself
-/// included), never more than [`SEARCH_BUDGET`] folders looked at; a folder that can't be
-/// listed is passed over.
-fn prefixes_under(fs: &dyn Fs, root: &Path, depth: usize) -> Vec<PathBuf> {
+/// included), never more than [`SEARCH_BUDGET`] folders looked into nor as many names
+/// checked; a folder that can't be listed, or that `skip` names, is
+/// passed over.
+fn prefixes_under(fs: &dyn Fs, root: &Path, depth: usize, skip: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut level = vec![root.to_path_buf()];
-    let mut budget = SEARCH_BUDGET;
+    let (mut budget, mut names_left) = (SEARCH_BUDGET, SEARCH_BUDGET);
     for d in 0..=depth {
         let mut next = Vec::new();
         for dir in level {
@@ -174,12 +206,17 @@ fn prefixes_under(fs: &dyn Fs, root: &Path, depth: usize) -> Vec<PathBuf> {
                 return out;
             }
             budget -= 1;
+            if skip(&dir) {
+                continue;
+            }
             if is_prefix(fs, &dir) {
                 out.push(dir);
             } else if d < depth {
                 let mut names = fs.list_dir(&dir).unwrap_or_default();
                 names.sort();
-                next.extend(names.into_iter().map(|n| dir.join(n)).filter(|p| matches!(fs.is_dir(p), Ok(true))));
+                names.truncate(names_left);
+                names_left -= names.len();
+                next.extend(names.into_iter().map(|n| dir.join(n)).filter(|p| !skip(p) && matches!(fs.is_dir(p), Ok(true))));
             }
         }
         level = next;
@@ -231,7 +268,17 @@ fn named(p: &Path, name: &str) -> bool {
 
 /// [`find_clients`] on this computer.
 pub fn find_clients_here() -> Vec<ClientFolder> {
-    find_clients(std::env::consts::OS, &|k| std::env::var_os(k), &crate::LocalFs)
+    // Linux: network mounts are never looked into (see `find_clients`).
+    let net = std::fs::File::open("/proc/self/mounts")
+        .and_then(|f| {
+            use std::io::Read;
+            let mut text = String::new();
+            f.take(1 << 20).read_to_string(&mut text)?;
+            Ok(network_mounts(&text))
+        })
+        .unwrap_or_default();
+    let skip = |p: &Path| net.iter().any(|m| p.starts_with(m));
+    find_clients(std::env::consts::OS, &|k| std::env::var_os(k), &crate::LocalFs, &skip)
 }
 
 /// The game's folder for a folder the user picked: the client's folder itself, its
@@ -290,7 +337,7 @@ mod tests {
 
     /// The client folders found, as `/`-separated text.
     fn found(os: &str, vars: &[(&str, &str)], fs: &MemFs) -> Vec<String> {
-        find_clients(os, &env(vars), fs).iter().map(|c| norm(&c.dir)).collect()
+        find_clients(os, &env(vars), fs, &|_| false).iter().map(|c| norm(&c.dir)).collect()
     }
 
     /// A client folder with `users/` (and one account with a file) at `dir`.
@@ -306,7 +353,7 @@ mod tests {
         client(&fs, &format!("C:/Users/me/AppData/Local/{CLIENT}"));
         let vars = [("LOCALAPPDATA", "C:/Users/me/AppData/Local"), ("USERPROFILE", "C:/Users/me")];
         assert_eq!(found("windows", &vars, &fs), [format!("C:/Users/me/AppData/Local/{CLIENT}")]);
-        let c = &find_clients("windows", &env(&vars), &fs)[0];
+        let c = &find_clients("windows", &env(&vars), &fs, &|_| false)[0];
         assert_eq!(norm(&c.users), format!("C:/Users/me/AppData/Local/{CLIENT}/users"));
         // Without LOCALAPPDATA: the profile's AppData\Local.
         assert_eq!(found("windows", &[("USERPROFILE", "C:/Users/me")], &fs), [format!("C:/Users/me/AppData/Local/{CLIENT}")]);
@@ -398,6 +445,51 @@ mod tests {
         assert!(found("linux", &[("HOME", "/home/me")], &fs).is_empty());
         client(&fs, &format!("/home/me/Games/a/drive_c/users/me/AppData/Local/{CLIENT}"));
         assert_eq!(found("linux", &[("HOME", "/home/me")], &fs).len(), 1, "one within the budget");
+    }
+
+    /// Entries count toward the budget too, not only folders: a folder of many files
+    /// stops the search as well.
+    #[test]
+    fn a_search_counts_entries() {
+        let fs = MemFs::new();
+        for i in 0..2 * SEARCH_BUDGET {
+            fs.put(&format!("/home/me/Games/f{i:04}.txt"), b"x");
+        }
+        client(&fs, &format!("/home/me/Games/zz/drive_c/users/me/AppData/Local/{CLIENT}"));
+        assert!(found("linux", &[("HOME", "/home/me")], &fs).is_empty(), "past the budget");
+        client(&fs, &format!("/home/me/Games/a/drive_c/users/me/AppData/Local/{CLIENT}"));
+        assert_eq!(found("linux", &[("HOME", "/home/me")], &fs).len(), 1, "within it");
+    }
+
+    /// A `libraryfolders.vdf` past [`VDF_MAX`] is not read (only its Steam folder is
+    /// searched).
+    #[test]
+    fn a_huge_vdf_is_not_read() {
+        let fs = MemFs::new();
+        let mut vdf = "\t\t\"path\"\t\t\"/mnt/lib\"\n".to_string();
+        vdf.push_str(&" ".repeat(VDF_MAX as usize));
+        fs.put("/home/me/.local/share/Steam/steamapps/libraryfolders.vdf", vdf.as_bytes());
+        client(&fs, &format!("/mnt/lib/steamapps/compatdata/1343370/pfx/drive_c/users/steamuser/AppData/Local/{CLIENT}"));
+        assert!(found("linux", &[("HOME", "/home/me")], &fs).is_empty());
+    }
+
+    /// Network mounts (which can block a check for minutes when the server is gone) are
+    /// never looked into: a Steam library or a prefix there is not found.
+    #[test]
+    fn network_mounts_are_skipped() {
+        let mounts = "sysfs /sys sysfs rw 0 0\n/dev/sda2 / ext4 rw 0 0\nnas:/games /mnt/nas nfs4 rw 0 0\n//srv/share /mnt/my\\040share cifs rw 0 0\nme@h: /home/me/remote fuse.sshfs rw 0 0\n/dev/sdb1 /mnt/disk ext4 rw 0 0\n";
+        let net = network_mounts(mounts);
+        assert_eq!(net, [PathBuf::from("/mnt/nas"), PathBuf::from("/mnt/my share"), PathBuf::from("/home/me/remote")]);
+        let fs = MemFs::new();
+        let vdf = "\t\t\"path\"\t\t\"/mnt/nas/SteamLibrary\"\n\t\t\"path\"\t\t\"/mnt/disk/SteamLibrary\"\n";
+        fs.put("/home/me/.local/share/Steam/steamapps/libraryfolders.vdf", vdf.as_bytes());
+        let pfx = format!("steamapps/compatdata/1343370/pfx/drive_c/users/steamuser/AppData/Local/{CLIENT}");
+        client(&fs, &format!("/mnt/nas/SteamLibrary/{pfx}"));
+        client(&fs, &format!("/mnt/disk/SteamLibrary/{pfx}"));
+        client(&fs, &format!("/home/me/remote/drive_c/users/me/AppData/Local/{CLIENT}"));
+        let skip = |p: &Path| net.iter().any(|m| p.starts_with(m));
+        let got: Vec<String> = find_clients("linux", &env(&[("HOME", "/home/me"), ("WINEPREFIX", "/home/me/remote")]), &fs, &skip).iter().map(|c| norm(&c.dir)).collect();
+        assert_eq!(got, [format!("/mnt/disk/SteamLibrary/{pfx}")]);
     }
 
     #[test]
