@@ -53,6 +53,24 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
     }
 }
 
+/// Why a run was refused, as the log says it (EC-4): a fixed reason per kind, never an
+/// account's label; an account key or a failed check's text goes through `log_safe` with
+/// the line.
+fn refusal_reason(r: &Refusal) -> String {
+    match r {
+        Refusal::Sync(Refused::GameRunning) => "game running".into(),
+        Refusal::Sync(Refused::NoRoot) => "no root".into(),
+        Refusal::Sync(Refused::NoPcClient) => "no PC client".into(),
+        Refusal::Sync(Refused::UnknownAccount(key)) => format!("unknown account {key}"),
+        Refusal::Sync(Refused::BadPath(_)) => "not an account's folder".into(),
+        Refusal::Sync(Refused::CheckFailed(why)) => format!("check failed: {why}"),
+        Refusal::Unsaved(_) | Refusal::UnsavedRemove(_) => "unsaved edits".into(),
+        Refusal::NothingToDelete(_) => "nothing to delete".into(),
+        Refusal::EditedMeanwhile(_) => "edited meanwhile".into(),
+        Refusal::ReadOnly { file, version, .. } => format!("read only: {file} version {version}"),
+    }
+}
+
 /// The log's line for a finished `run` (see [`osrs_sync::log_safe`]): the title's first
 /// word (the rest names an account by its label), then the files it wrote by name and
 /// account key, and the backups made first by name, e.g. "Save: wrote entryswaps.dat of
@@ -63,7 +81,7 @@ pub(crate) fn run_log_line(run: &super::Run) -> String {
     let verb = if run.title.starts_with("Back up ") { "Back up" } else { run.title.split_whitespace().next().unwrap_or_default() };
     let rep = match &run.result {
         Ok(rep) => rep,
-        Err(_) => return format!("{verb}: refused"),
+        Err(r) => return osrs_sync::log_safe(&format!("{verb}: refused ({})", refusal_reason(r))),
     };
     let mut wrote = Vec::new();
     let mut backups = Vec::new();
@@ -239,7 +257,25 @@ mod tests {
         failed.fail("x".into());
         assert_eq!(run_log_line(&run("Restore Test Main · Personal", Ok(failed))), "Restore: wrote nothing; 1 failed");
         let refused = Refused::GameRunning.into();
-        assert_eq!(run_log_line(&run("Save to Test Main · Personal", Err(refused))), "Save: refused");
+        assert_eq!(run_log_line(&run("Save to Test Main · Personal", Err(refused))), "Save: refused (game running)");
+    }
+
+    /// EC-4: a refused run's log line says why, never naming the account by its label or
+    /// its whole id.
+    #[test]
+    fn a_refused_run_logs_its_reason() {
+        let line = |r: Refusal| run_log_line(&run("Copy Test Main · Personal to 1 account", Err(r)));
+        assert_eq!(line(Refused::NoRoot.into()), "Copy: refused (no root)");
+        assert_eq!(line(Refused::NoPcClient.into()), "Copy: refused (no PC client)");
+        assert_eq!(line(Refused::UnknownAccount("u0-123456789".into()).into()), "Copy: refused (unknown account u0-…6789)");
+        assert_eq!(line(Refused::BadPath("/data/users/123456789".into()).into()), "Copy: refused (not an account's folder)");
+        assert_eq!(line(Refused::CheckFailed("reading users/123456789/entryswaps.dat failed".into()).into()), "Copy: refused (check failed: reading users/…6789/entryswaps.dat failed)");
+        assert_eq!(line(Refusal::Unsaved("Test Main · Personal".into())), "Copy: refused (unsaved edits)");
+        assert_eq!(line(Refusal::UnsavedRemove("Test Main · Personal".into())), "Copy: refused (unsaved edits)");
+        assert_eq!(line(Refusal::NothingToDelete("Test Main · Personal".into())), "Copy: refused (nothing to delete)");
+        assert_eq!(line(Refusal::EditedMeanwhile("Test Main · Personal".into())), "Copy: refused (edited meanwhile)");
+        let ro = Refusal::ReadOnly { name: "Test Main · Personal".into(), file: "entryswaps.dat", version: "2".into() };
+        assert_eq!(line(ro), "Copy: refused (read only: entryswaps.dat version 2)");
     }
 
     /// Back up now's log line: "Back up: backups …", its files by name.
@@ -250,7 +286,7 @@ mod tests {
         let line = run_log_line(&run("Back up Test Main · Personal", Ok(rep)));
         assert!(line.starts_with("Back up: backups entryswaps_"), "{line}");
         assert!(line.contains("preferences2_") && !line.contains("wrote"), "{line}");
-        assert_eq!(run_log_line(&run("Back up Test Main · Personal", Err(Refused::GameRunning.into()))), "Back up: refused");
+        assert_eq!(run_log_line(&run("Back up Test Main · Personal", Err(Refused::GameRunning.into()))), "Back up: refused (game running)");
     }
 
 }
