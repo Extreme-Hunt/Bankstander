@@ -368,9 +368,12 @@ pub(crate) fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], no
 /// (edits saved into `current/<key>/` with Open folder…, which exist nowhere else): that
 /// file is backed up first into `osrs_backups/<key>/`, all such files of one operation in
 /// one round, found once the first is needed. A copy without a record line is taken as
-/// the app's own.
+/// the app's own. Every doubt leans toward a backup: a record that can't be read or is
+/// damaged counts every copy file as edited, and so does a copy file that can't be read
+/// (its backup then fails, so it is not overwritten).
 pub(crate) struct CopyEdits<'a> {
-    record: std::collections::HashMap<FileKind, crate::synced::Synced>,
+    /// `None` when the record couldn't be read or is damaged.
+    record: Option<std::collections::HashMap<FileKind, crate::synced::Synced>>,
     dir: &'a Path,
     copies: Vec<PathBuf>,
     round: Option<Option<BackupTo<'a>>>,
@@ -380,13 +383,21 @@ impl<'a> CopyEdits<'a> {
     /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`).
     pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path) -> Self {
         let copies = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
-        CopyEdits { record: crate::synced::read(fs, l, a), dir, copies, round: None }
+        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, copies, round: None }
     }
 
     /// The `Before` for overwriting `copy`, the copy of `kind`; `None` (and reported) when
     /// it needs a backup and the backups can't be checked, so it is not to be overwritten.
     pub(crate) fn before<'s>(&mut self, fs: &dyn Fs, kind: FileKind, copy: &Path, now: DateTime<Utc>, rep: &mut Report) -> Option<Before<'s, 'a>> {
-        let edited = self.record.get(&kind).and_then(|r| r.copy).is_some_and(|h| matches!(fs.read(copy), Ok(d) if content_hash(&d) != h));
+        // `None`: no record line with a copy hash, so the app's own copy.
+        let synced = match &self.record {
+            Some(r) => r.get(&kind).and_then(|r| r.copy).map(Some),
+            None => Some(None),
+        };
+        let edited = synced.is_some_and(|h| match fs.read(copy) {
+            Ok(d) => h.is_none_or(|h| content_hash(&d) != h),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        });
         if !edited {
             return Some(Before::Nothing);
         }
@@ -3422,5 +3433,37 @@ pub(crate) mod tests {
             let stem = kind.file_name().trim_end_matches(".dat");
             assert!(fs.get(&format!("{}{stem}_{}.dat", backups(&a()), days[0])).is_some(), "{kind:?} of the restored set is kept");
         }
+    }
+
+    /// The edit check leans toward a backup: a sync record that can't be read or is
+    /// damaged counts every copy file as edited, and so does a copy file that can't be
+    /// read (whose backup then fails, so it is not overwritten).
+    #[test]
+    fn the_copy_edit_check_leans_toward_a_backup() {
+        let k = FileKind::EntrySwaps;
+        let stem = |p: &String| p.starts_with(&format!("{}entryswaps_", backups(&a())));
+        for how in ["damaged record", "unreadable record"] {
+            let (fs, l) = seeded();
+            assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+            // A copy unlike the game's, so its backup is not the snapshot's ("already there").
+            fs.put(&cur_file(&l, &a(), k), &bytes("mine", &a(), k));
+            let record = crate::synced::record_path(&l, &a()).to_string_lossy().replace('\\', "/");
+            if how == "damaged record" {
+                fs.put(&record, b"not a record");
+            } else {
+                fs.fail_reads_under(&record);
+            }
+            let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+            assert_eq!(fs.paths().iter().filter(|p| stem(p)).count(), 2, "{how}: the snapshot's and the copy's: {:#?}", rep.lines);
+            assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("new", &a(), k), "{how}: then brought in line");
+        }
+        let (fs, l) = seeded();
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        let copy = cur_file(&l, &a(), k);
+        fs.fail_reads_under(&copy);
+        let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], now() + chrono::Duration::seconds(5), &Versions::default()).unwrap();
+        assert!(rep.failures > 0, "an unreadable copy is not overwritten: {:#?}", rep.lines);
+        fs.clear_failures();
+        assert_ne!(fs.get(&copy).unwrap(), bytes("new", &a(), k), "the copy is left as it was");
     }
 }

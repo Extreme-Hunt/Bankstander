@@ -51,8 +51,8 @@ pub fn restore_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, 
     restore_kinds_to_game(fs, l, a, set, &all, now, ok)
 }
 
-/// [`restore_to_game`] of only the files of `set` whose kind is in `only` (refused, as an
-/// empty set is, when none is). Retention still keeps the whole set: a file left out now
+/// [`restore_to_game`] of only the files of `set` whose kind is in `only` (refused, with
+/// nothing written, when none is). Retention still keeps the whole set: a file left out now
 /// can be restored later, however old the set.
 pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &BackupSet, only: &[FileKind], now: DateTime<Utc>, ok: &Versions) -> Result<Report, Refused> {
     check_closed(fs)?;
@@ -63,7 +63,7 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
     }
     check_set(l, a, set)?;
     if !set.files.iter().any(|f| only.contains(&f.0)) {
-        return Err(Refused::BadPath(l.backup_dir_for(a)));
+        return Err(Refused::CheckFailed("No file of the backup set was chosen; nothing restored".into()));
     }
     let mut read = Vec::new();
     for (kind, src, _) in set.files.iter().filter(|f| only.contains(&f.0)) {
@@ -405,5 +405,15 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("newer", &a(), FileKind::EntrySwaps));
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::Preferences2)).unwrap(), bytes("older", &a(), FileKind::Preferences2));
+    }
+
+    /// A restore of none of the set's files is refused as that, not as a bad path.
+    #[test]
+    fn a_restore_of_no_file_is_refused_clearly() {
+        let (fs, l) = seeded();
+        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let got = restore_kinds_to_game(&fs, &l, &a(), &set, &[], now(), &Versions::default()).unwrap_err();
+        assert_eq!(got.to_string(), "No file of the backup set was chosen; nothing restored");
     }
 }
