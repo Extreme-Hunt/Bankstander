@@ -51,6 +51,11 @@ type AppHarness = Harness<'static, Option<App>>;
 /// The app is made before its first frame (as `App::new` is), so the theme and fonts
 /// are in place when the first frame starts.
 fn with_app(builder: egui_kittest::HarnessBuilder<Option<App>>, tag: &str) -> AppHarness {
+    with_app_made(builder, |ctx| open(ctx, tag))
+}
+
+/// [`with_app`] with the app `make` builds.
+fn with_app_made(builder: egui_kittest::HarnessBuilder<Option<App>>, make: impl FnOnce(&egui::Context) -> App) -> AppHarness {
     let draw = |ui: &mut egui::Ui, app: &mut Option<App>| {
         if let Some(a) = app {
             // The whole window, as eframe gives it (the harness's root has a margin).
@@ -61,7 +66,7 @@ fn with_app(builder: egui_kittest::HarnessBuilder<Option<App>>, tag: &str) -> Ap
         }
     };
     let mut h = builder.with_step_dt(0.1).build_ui_state(draw, None);
-    *h.state_mut() = Some(open(&h.ctx, tag));
+    *h.state_mut() = Some(make(&h.ctx));
     h
 }
 

@@ -216,6 +216,52 @@ fn gear_glyph_exists() {
     assert!(h.ctx.fonts_mut(|f| f.has_glyph(&font, '⚙')), "{font:?}");
 }
 
+/// The phone's first frame has its Display settings from the start-up copy in its
+/// private storage (the sync folder's file needs root, read with the first account
+/// read): the font and the interface size are in use before that read, which then wins
+/// and refreshes the copy; the copy's values never go into the shared file.
+#[test]
+fn the_phone_starts_with_its_start_up_copy() {
+    let root = std::env::temp_dir().join("bankstander-ui-tests").join(format!("start-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cache = root.join("cache");
+    let paths = crate::settings::LocalPaths::of(&cache);
+    let d = crate::settings::DEVICE;
+    std::fs::create_dir_all(paths.start.parent().unwrap()).unwrap();
+    std::fs::write(&paths.start, format!("{d}font=noto_sans\n{d}ui_scale=150\n")).unwrap();
+    crate::settings::phone_start_for_test();
+    let sync = root.join("sync");
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), None, crate::icons::offline);
+    let mut h = with_app_made(Harness::builder().with_size(vec2(1200.0, 900.0)), make);
+    let s = app(&h).display.settings;
+    assert_eq!((s.font, s.ui_scale), (crate::settings::FontChoice::NotoSans, Some(150)), "before the first frame");
+    assert!(!app(&h).ctl.settings_known(), "the sync folder's file is not read yet");
+    h.run_steps(2);
+    assert_eq!(h.ctx.zoom_factor(), 1.5, "the first frame's size");
+    // The account read brings the file, which says otherwise: it wins.
+    let (fs, l) = accounts_fs();
+    let file = l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/");
+    fs.put(&file, format!("{d}font=runescape\n{d}ui_scale=125\nlater.key=x\n").as_bytes());
+    let a = h.state_mut().as_mut().unwrap();
+    a.ws = None;
+    a.ctl.use_fs_for_test(fs.clone(), l);
+    a.begin(None);
+    wait_idle(&mut h);
+    let s = app(&h).display.settings;
+    assert_eq!((s.font, s.ui_scale), (crate::settings::FontChoice::RuneScape, Some(125)), "the file wins");
+    let copy = std::fs::read_to_string(&paths.start).unwrap();
+    assert!(copy.contains(&format!("{d}font=runescape\n")) && copy.contains(&format!("{d}ui_scale=125\n")), "the copy follows: {copy}");
+    assert!(!copy.contains("later.key"), "{copy}");
+    // A change writes only itself; the file never gets the copy's old values.
+    let changed = crate::settings::DisplaySettings { seeds: false, ..s };
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().apply(&ctx, crate::controller::Outcome { display: Some(changed), ..Default::default() });
+    let text = app(&h).saved_display_text();
+    assert!(text.contains(&format!("{d}seeds=false\n")) && text.contains(&format!("{d}ui_scale=125\n")), "{text}");
+    assert!(!text.contains("noto_sans") && !text.contains("ui_scale=150"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 // ---- Start-up: the last account opened live is opened again (Task 7) -----------------
 
 /// A new start on `fs`: no session open, the phone layout, `last` as the account opened
@@ -301,7 +347,7 @@ fn opening_live_remembers_the_account() {
 }
 
 /// The settings come from the sync folder's file with the first account read (on the
-/// phone that read needs root, so the first frame has the defaults): the Display
+/// phone that read needs root, so the first frame has the start-up copy's): the Display
 /// settings and the account opened last follow it, and a change is written back with
 /// the file's other lines (another device's, a later build's).
 #[test]

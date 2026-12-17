@@ -254,8 +254,12 @@ pc.ui_scale=125
   file; a value it can't read counts as that setting's default and changes nothing else.
   The app writes the whole file at once (never half of it), a second after your last
   change, and never over a file it couldn't read.
-- On the phone the file is read with the first account read (through root), so the very
-  first frame may show the default font and size for a moment. On the desktop, until you
+- On the phone the file is read with the first account read (through root). So that the
+  first frame already has your font and interface size, the phone keeps a start-up copy
+  of its own Display settings (the `phone.` ones) in `no_backup/settings-start.txt`,
+  refreshed after every read and write of `settings.txt`. It is only read at start:
+  `settings.txt` wins as soon as it is read, and the copy is never written into it.
+  On the desktop, until you
   choose a backups folder, the settings are kept in the app's `settings\settings.txt` and
   move into the backups folder's file once you choose one.
 - Earlier builds kept these in other files: `removed-accounts.txt` and
@@ -277,7 +281,8 @@ The app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 - `log.txt` (see "Install" below).
 
 On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`);
-the drafts and `log.txt` are in `no_backup/` of the app's data folder: never cleared with
+the drafts, `log.txt` and `settings-start.txt` (the start-up copy above) are in
+`no_backup/` of the app's data folder: never cleared with
 the cache, and left out of Auto Backup and device transfer.
 
 The bundled fonts (Noto Sans, Noto Emoji, emoji-icon-font) are subsets, to keep the APK

@@ -690,10 +690,12 @@ impl App {
             }
         }
         if let Some(s) = out.display {
+            let before = self.display.settings;
             self.show_display(ctx, s);
-            // Written on the writer's thread: a typed hold or a click never waits for the
-            // disk (or root) here.
-            self.ctl.save_settings(s.edits());
+            // Only what changed, written on the writer's thread: a typed hold or a click
+            // never waits for the disk (or root) here, and a setting not changed is never
+            // written over the file (on the phone, not yet read: the start-up copy's).
+            self.ctl.save_settings(s.changes_from(&before));
         }
         let stay = if out.opened { self.stay_on.take() } else { None };
         if out.opened {
