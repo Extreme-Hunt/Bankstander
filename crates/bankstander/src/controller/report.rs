@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use osrs_sync::{AccountId, Refused, ReportLine};
+use osrs_sync::{AccountId, End, Refused, ReportLine, Subject};
 
 use super::Refusal;
 
@@ -51,6 +51,40 @@ pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) 
         Some(s) => s.text(base, label),
         None => l.text.clone(),
     }
+}
+
+/// The log's line for a finished `run` (see [`osrs_sync::log_safe`]): the title's first
+/// word (the rest names an account by its label), then the files it wrote by name and
+/// account key, and the backups made first by name, e.g. "Save: wrote entryswaps.dat of
+/// u0-…6789, entryswaps.dat copy of u0-…6789; backups entryswaps_20261217_093000Z.dat".
+/// Never a line's text, which may quote what the user typed.
+pub(crate) fn run_log_line(run: &super::Run) -> String {
+    let verb = run.title.split_whitespace().next().unwrap_or_default();
+    let rep = match &run.result {
+        Ok(rep) => rep,
+        Err(_) => return format!("{verb}: refused"),
+    };
+    let mut wrote = Vec::new();
+    let mut backups = Vec::new();
+    for s in rep.lines.iter().filter(|l| l.ok).filter_map(|l| l.subject.as_ref()) {
+        match s {
+            Subject::Copied { to, .. } | Subject::Created { to, .. } => wrote.push(match to {
+                End::Game { account, name } => format!("{name} of {}", account.key()),
+                End::Copy { account, .. } => format!("{} copy of {}", to.name(), account.key()),
+                End::File(_) | End::Edited(_) => to.name(),
+            }),
+            Subject::Backup(p) => backups.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            _ => {}
+        }
+    }
+    let mut line = if wrote.is_empty() { format!("{verb}: wrote nothing") } else { format!("{verb}: wrote {}", wrote.join(", ")) };
+    if !backups.is_empty() {
+        line += &format!("; backups {}", backups.join(", "));
+    }
+    if rep.failures > 0 {
+        line += &format!("; {} failed", rep.failures);
+    }
+    osrs_sync::log_safe(&line)
 }
 
 #[cfg(test)]
@@ -176,6 +210,28 @@ mod tests {
         assert!(lines.iter().any(|x| x == "… 5555 · Personal's settings -> … 6789 · Personal: entryswaps.dat (new file)"), "{lines:#?}");
         let ghost = Refused::UnknownAccount(AccountId::new(Place::U10, "42").key());
         assert_eq!(refused_text(&ghost.into(), &nameless), "… 42 · Work is not in the game on this device; log in with it once first");
+    }
+
+    fn run(title: &str, result: Result<Report, super::super::Refusal>) -> super::super::Run {
+        super::super::Run { title: title.into(), at: "12:00:00".into(), base: std::path::PathBuf::new(), result }
+    }
+
+    /// A finished run's log line: what it wrote, by file and account key (shortened), and
+    /// its backups by name; never a label, a typed text or the title's account.
+    #[test]
+    fn a_run_logs_what_it_wrote_by_key() {
+        let (fs, l) = seeded();
+        let rep = osrs_sync::push(&fs, &l, &PushSource::From(AccountId::fixture(Place::U0)), &fixture()[1..], &FileKind::ALL, at(), &osrs_sync::Versions::default()).unwrap();
+        let line = run_log_line(&run("Copy Test Main · Personal to 1 account", Ok(rep)));
+        assert!(line.starts_with("Copy: wrote "), "{line}");
+        assert!(line.contains("entryswaps.dat of u10-…2222"), "{line}");
+        assert!(line.contains("; backups entryswaps_20261202_224505Z.dat"), "{line}");
+        assert!(!line.contains("Test Main") && !line.contains("12222222222222222222"), "{line}");
+        let mut failed = Report::default();
+        failed.fail("x".into());
+        assert_eq!(run_log_line(&run("Restore Test Main · Personal", Ok(failed))), "Restore: wrote nothing; 1 failed");
+        let refused = Refused::GameRunning.into();
+        assert_eq!(run_log_line(&run("Save to Test Main · Personal", Err(refused))), "Save: refused");
     }
 
 }

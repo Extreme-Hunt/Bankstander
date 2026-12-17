@@ -2058,6 +2058,25 @@ fn discard_keeps_the_session_when_nothing_can_be_read_again() {
     assert!(newest_run(&h)[0].starts_with(note), "{:?}", newest_run(&h));
 }
 
+/// A finished save leaves one line in the log: the files it wrote and the backup made
+/// first, the account by its shortened key.
+#[test]
+fn a_finished_save_logs_what_it_wrote() {
+    crate::test_log::init();
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-save-log", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_swaps(s, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz logged,Drop")));
+    h.run_steps(2);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    let lines = crate::test_log::lines();
+    let line = lines.iter().find(|l| l.starts_with("Save: wrote ") && l.contains("wrote entryswaps.dat of u0-…")).unwrap_or_else(|| panic!("{lines:?}"));
+    assert!(line.contains("; backups entryswaps_"), "{line}");
+    assert!(!line.contains("Test Main") && !line.contains("Zz logged"), "{line}");
+}
+
 /// The note of a re-read that read nothing names the account in Results only: the log
 /// line says "the open account".
 #[test]

@@ -462,6 +462,8 @@ impl Results {
     /// Adds `run` as the newest (the oldest beyond [`LOG_LEN`] go); `scroll` brings it into
     /// view.
     pub(super) fn push(&mut self, run: Run, scroll: bool) {
+        // One line per finished run: what it wrote (V-6).
+        log::info!("{}", super::report::run_log_line(&run));
         self.runs.insert(0, run);
         self.runs.truncate(LOG_LEN);
         self.scroll |= scroll;

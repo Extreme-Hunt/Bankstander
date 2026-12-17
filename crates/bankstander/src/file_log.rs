@@ -51,7 +51,8 @@ impl log::Log for FileLog {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            // With the offset: the backups' names are UTC.
+            let at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%:z");
             let _ = self.append(&format!("{at} {:<5} {}: {}\n", record.level(), record.target(), record.args()));
         }
     }
@@ -95,6 +96,38 @@ mod tests {
         assert_eq!(lines.len(), 2, "{text}");
         assert!(lines[0].ends_with("INFO  t: hello"), "{}", lines[0]);
         assert!(lines[1].ends_with("ERROR t: broken"), "{}", lines[1]);
+    }
+
+    /// Each line starts with its local time and UTC offset, so it lines up with the
+    /// backups' UTC names.
+    #[test]
+    fn log_lines_carry_the_utc_offset() {
+        let dir = scratch("offset");
+        let l = FileLog::new(&dir, MAX_BYTES);
+        write(&l, log::Level::Info, "stamped");
+        let text = std::fs::read_to_string(dir.join(NAME)).unwrap();
+        let line = text.lines().next().unwrap();
+        let b = line.as_bytes();
+        let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+        // `2026-12-17 09:30:00+01:00 `
+        let shape = line.len() > 26
+            && digits(0..4)
+            && b[4] == b'-'
+            && digits(5..7)
+            && b[7] == b'-'
+            && digits(8..10)
+            && b[10] == b' '
+            && digits(11..13)
+            && b[13] == b':'
+            && digits(14..16)
+            && b[16] == b':'
+            && digits(17..19)
+            && matches!(b[19], b'+' | b'-')
+            && digits(20..22)
+            && b[22] == b':'
+            && digits(23..25)
+            && b[25] == b' ';
+        assert!(shape, "{line}");
     }
 
     #[test]
