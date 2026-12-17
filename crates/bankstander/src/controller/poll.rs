@@ -141,8 +141,8 @@ impl Controller {
     /// Undo's, follow it.
     pub(super) fn on_status(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, mut data: StatusData) -> bool {
         let root = data.root;
-        if let Some((doc, old_left)) = data.settings.take() {
-            self.settings_read(ws, out, doc, old_left);
+        if let Some(doc) = data.settings.take() {
+            self.settings_read(ws, out, doc);
         }
         self.apply_status(data);
         if std::mem::take(&mut self.reopen.due) {

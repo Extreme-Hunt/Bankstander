@@ -33,10 +33,6 @@ use crate::ui::{theme, widgets};
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
 
-/// eframe's storage key of the account opened live last, where earlier desktop versions
-/// kept it (the settings file keeps it now; see `settings`).
-const LAST_ACCOUNT_KEY: &str = "last_account";
-
 /// Installs the fonts for `choice`, and tells the native dialog where the RuneScape fonts
 /// are when the text is in them (else it keeps the system font too).
 fn install_rs(ctx: &egui::Context, rs: &crate::fonts::RsFonts, choice: theme::FontChoice, dir: &Path) {
@@ -337,8 +333,7 @@ impl App {
     /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(|d| osrs_sync::sync_root_for(Path::new(&d)));
-        let eframe_last = cc.storage.and_then(|s| s.get_string(LAST_ACCOUNT_KEY));
-        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, eframe_last, osrs_items::fetch_icon);
+        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         app.rebuild_old_fonts(&cc.egui_ctx);
@@ -356,9 +351,8 @@ impl App {
     }
 
     /// Applies the theme and fonts and builds an idle app (nothing loading yet); icons
-    /// not cached are got with `fetch`. `eframe_last` is the desktop's account opened
-    /// last as earlier versions kept it.
-    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, eframe_last: Option<String>, fetch: crate::icons::Fetch) -> App {
+    /// not cached are got with `fetch`.
+    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
         // "Interface size" has its own steps and keys (see `Display::zoom_keys`); egui's
         // 10 % zoom keys would apply on top of them.
@@ -367,7 +361,7 @@ impl App {
         let fonts = crate::fonts::load(&fonts_dir);
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
         let paths = settings::LocalPaths::of(&cache_dir);
-        let ctl = Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir.clone(), paths, eframe_last, drafts.clone());
+        let ctl = Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir.clone(), paths, drafts.clone());
         let display = DisplaySettings::from_doc(ctl.settings());
         install_rs(ctx, &fonts, display.font, &fonts_dir);
         App {
@@ -915,15 +909,11 @@ impl eframe::App for App {
     }
 
     /// Remembers the desktop sync folder (eframe persistence: it is where the
-    /// settings file is). The account opened last, which earlier versions kept here, is
-    /// cleared once it is in the settings file.
+    /// settings file is).
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_os = "android"))]
         if let Some(d) = &self.ctl.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
-        }
-        if self.ctl.local_settings_moved() {
-            storage.set_string(LAST_ACCOUNT_KEY, String::new());
         }
     }
 

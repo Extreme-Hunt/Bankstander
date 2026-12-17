@@ -465,7 +465,7 @@ fn removed_scene(h: &mut AppHarness, out: &mut Vec<String>) {
         fs.put(&a.base(&l).unwrap().join("preferences2.dat").to_string_lossy(), &super::accounts_tests::prefs_named(name));
     }
     let gone = super::accounts_tests::alt_u10();
-    fs.put(&l.sync_dir.join("removed-accounts.txt").to_string_lossy(), format!("{}
+    fs.put(&l.sync_dir.join("settings.txt").to_string_lossy(), format!("removed_account={}
 ", gone.key()).as_bytes());
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.use_fs_for_test(std::sync::Arc::new(fs), l);

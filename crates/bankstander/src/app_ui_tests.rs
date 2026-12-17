@@ -39,7 +39,7 @@ fn scratch_current(tag: &str) -> PathBuf {
 
 fn open(ctx: &egui::Context, tag: &str) -> App {
     let dir = scratch_current(tag);
-    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, None, crate::icons::offline);
+    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None).unwrap();
     app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
     app.session_changed();
@@ -676,7 +676,7 @@ fn first_start_offers_to_build_fonts_once() {
     assert!(app(&h).saved_display().build_offered, "kept");
     // A restart, on the same settings.
     let cache = app(&h).cache_dir.clone();
-    let mut again = App::styled(&h.ctx, cache, None, None, crate::icons::offline);
+    let mut again = App::styled(&h.ctx, cache, None, crate::icons::offline);
     again.offer_build();
     assert!(again.toasts.texts_for_test().is_empty(), "offered once: {:?}", again.toasts.texts_for_test());
     // Build: the fonts' refresh and the menus' build both start.
@@ -784,7 +784,7 @@ fn app_with_saved_fonts(ctx: &egui::Context, tag: &str, ttf: &[u8]) -> App {
     for face in osrs_fonts::Face::ALL {
         std::fs::write(osrs_fonts::font_path(&dir, face), ttf).unwrap();
     }
-    App::styled(ctx, cache, None, None, crate::icons::offline)
+    App::styled(ctx, cache, None, crate::icons::offline)
 }
 
 /// Runs the app's polling until the start-up font rebuild is done.
@@ -1422,7 +1422,7 @@ fn edit_is_inline_pencil() {
 fn manual_refresh_blocked_while_items_load() {
     let ctx = egui::Context::default();
     let dir = scratch_current("refresh-blocked");
-    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, None, crate::icons::offline);
+    let mut app = App::styled(&ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     // A load is running (nothing sent yet).
     let (hold, rx) = std::sync::mpsc::channel();
     app.items.rx = Some(rx);

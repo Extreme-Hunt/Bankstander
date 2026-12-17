@@ -571,7 +571,7 @@ fn a_failed_prune_does_not_fail_save_and_copy() {
     for (i, p) in old.iter().enumerate() {
         fs.put(p, format!("old {i}").as_bytes());
     }
-    fs.put(&format!("{}/backup-retention.txt", norm(&l.sync_dir)), b"last 5\n");
+    fs.put(&format!("{}/settings.txt", norm(&l.sync_dir)), b"keep_backups=last 5\n");
     fs.fail_writes_under(&old[0]);
     eframe::App::on_exit(h.state_mut().as_mut().unwrap());
     let draft = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&SaveTarget::Game(main.clone())));

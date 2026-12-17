@@ -395,15 +395,13 @@ pub(crate) struct Controller {
 impl Controller {
     /// `repaint` asks for a frame when a job finishes. The settings are read from
     /// `settings` (the app's private paths) and the sync folder (see
-    /// `settings::Prefs::new`); `eframe_last` is the desktop's account opened last as
-    /// earlier versions kept it.
+    /// `settings::Prefs::new`).
     pub(crate) fn new(
         fs: FsMaker,
         repaint: Repaint,
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
         settings: crate::settings::LocalPaths,
-        eframe_last: Option<String>,
         drafts: Arc<Keeper>,
     ) -> Controller {
         #[cfg(target_os = "android")]
@@ -415,7 +413,7 @@ impl Controller {
             Some(dir) => crate::settings::Target::Sync { fs: fs.clone(), dir },
             None => crate::settings::Target::Local(settings_dir.clone()),
         };
-        let prefs = crate::settings::Prefs::new(settings, eframe_last, &target, crate::settings::WRITE_AFTER);
+        let prefs = crate::settings::Prefs::new(settings, &target, crate::settings::WRITE_AFTER);
         let accepted = crate::versions::Accepted::from_doc(prefs.doc());
         let last_account = crate::settings::last_account(prefs.doc());
         Controller {
@@ -515,18 +513,12 @@ impl Controller {
         self.prefs.writer().install();
     }
 
-    /// Whether the settings earlier versions kept in the app's private storage are in a
-    /// settings file now (and their files deleted).
-    pub(crate) fn local_settings_moved(&self) -> bool {
-        self.prefs.writer().cleaned()
-    }
-
     /// Takes in the settings file as an account read found it: the file versions to edit,
     /// the account opened last and (for the app) the Display settings follow it, with
     /// this run's changes on top.
-    fn settings_read(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, doc: osrs_sync::settings::Doc, old_left: bool) {
+    fn settings_read(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, doc: osrs_sync::settings::Doc) {
         let target = self.settings_target();
-        self.prefs.read(&target, doc, old_left);
+        self.prefs.read(&target, doc);
         let accepted = crate::versions::Accepted::from_doc(self.prefs.doc());
         if accepted != self.accepted {
             self.accepted = accepted;
@@ -744,8 +736,6 @@ impl Controller {
         let l = self.layout();
         let has_sync_dir = l.is_some();
         let l = l.unwrap_or_else(|| Layout::windows_default(PathBuf::new()));
-        // Old settings files are looked for on the first read of a folder only.
-        let first = !self.prefs.read_before(&self.settings_target());
         self.names_next &= !names;
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
@@ -806,7 +796,6 @@ impl Controller {
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
             // Read with the removed accounts and "Keep backups" (remembered: one read).
             let settings = has_sync_dir.then(|| osrs_sync::settings::read(fs, &l)).and_then(|r| r.map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
-            let settings = settings.map(|d| (d, first && osrs_sync::settings::old_files_left(fs, &l.sync_dir)));
             let running = matches!(fs.game_running(), Ok(true));
             let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
             Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client, settings })

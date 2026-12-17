@@ -231,7 +231,7 @@ fn the_phone_starts_with_its_start_up_copy() {
     std::fs::write(&paths.start, format!("{d}font=noto_sans\n{d}ui_scale=150\n")).unwrap();
     crate::settings::phone_start_for_test();
     let sync = root.join("sync");
-    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), None, crate::icons::offline);
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(sync.clone()), crate::icons::offline);
     let mut h = with_app_made(Harness::builder().with_size(vec2(1200.0, 900.0)), make);
     let s = app(&h).display.settings;
     assert_eq!((s.font, s.ui_scale), (crate::settings::FontChoice::NotoSans, Some(150)), "before the first frame");
@@ -276,7 +276,7 @@ fn another_backups_folder_keeps_this_devices_settings() {
     let d = crate::settings::DEVICE;
     std::fs::write(a.join(osrs_sync::settings::FILE), format!("{d}font=noto_sans\n{d}ui_scale=150\nedit_version.entryswaps=3\n")).unwrap();
     let cache = root.join("cache");
-    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(a.clone()), None, crate::icons::offline);
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(a.clone()), crate::icons::offline);
     let mut h = with_app_made(Harness::builder().with_size(vec2(1200.0, 900.0)), make);
     assert_eq!(app(&h).display.settings.font, crate::settings::FontChoice::NotoSans, "folder A's, read at start");
     let ctl = &mut h.state_mut().as_mut().unwrap().ctl;
@@ -346,24 +346,9 @@ fn no_root_opens_nothing() {
     assert!(h.query_by_label_contains(NOTHING_OPENED).is_none(), "not said to be gone");
 }
 
-/// Opening an account live remembers it, in the settings file (this device's key);
-/// eframe's storage, where earlier desktop versions kept it, no longer gets it.
+/// Opening an account live remembers it, in the settings file (this device's key).
 #[test]
 fn opening_live_remembers_the_account() {
-    #[derive(Default)]
-    struct Mem(std::collections::HashMap<String, String>);
-    impl eframe::Storage for Mem {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.into(), value);
-        }
-        fn remove_string(&mut self, key: &str) {
-            self.0.remove(key);
-        }
-        fn flush(&mut self) {}
-    }
     let (fs, l) = accounts_fs();
     let mut h = phone_on("start-remember", fs, l);
     assert_eq!(app(&h).ctl.last_account(), None);
@@ -372,10 +357,7 @@ fn opening_live_remembers_the_account() {
     let alt = AccountId::fixture(Place::U10);
     assert_eq!(app(&h).ctl.last_account(), Some(&alt));
     let saved = osrs_sync::settings::Doc::parse(&app(&h).ctl.saved_settings_for_test());
-    assert_eq!(crate::settings::last_account(&saved), Some(alt.clone()));
-    let mut storage = Mem::default();
-    eframe::App::save(h.state_mut().as_mut().unwrap(), &mut storage);
-    assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), None);
+    assert_eq!(crate::settings::last_account(&saved), Some(alt));
 }
 
 /// The settings come from the sync folder's file with the first account read (on the

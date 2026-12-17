@@ -9,12 +9,10 @@
 //! [`Prefs`] holds them as the app uses them: as last read, with this run's own changes
 //! on top, which the [`Writer`] writes on its own thread. On the desktop before a sync
 //! folder is chosen they are kept in the app's own settings folder ([`dir_for`]), and
-//! move into the sync folder's file once one is. Earlier versions kept them in the app's
-//! private storage ([`Local`]): those files fill the keys the file lacks, and are deleted
-//! once that is written. The phone, which reads the sync folder's file only with root
-//! after the first frame, starts with a start-up copy of its Display settings
-//! ([`LocalPaths::start`]), kept after every read and write of that file and never
-//! written into it.
+//! move into the sync folder's file once one is (the keys it lacks). The phone, which
+//! reads the sync folder's file only with root after the first frame, starts with a
+//! start-up copy of its Display settings ([`LocalPaths::start`]), kept after every read
+//! and write of that file and never written into it.
 //!
 //! A later build's new value of a key this build knows (`ui_scale=175`, a new `font=`)
 //! reads as that key's default here; only a change of that setting writes over it.
@@ -42,7 +40,7 @@ const LAST_ACCOUNT: &str = "last_account";
 /// `drafts::dir_for`): beside the app's own `…/cache` folder (desktop:
 /// `%LOCALAPPDATA%\bankstander\settings`), or inside any other cache folder (the desktop's
 /// fallback in the temp folder); on Android `<app data>/no_backup/settings`. It holds the
-/// desktop's settings while no sync folder is chosen, and earlier versions' files.
+/// desktop's settings while no sync folder is chosen.
 pub(crate) fn dir_for(cache_dir: &Path) -> PathBuf {
     dir_on(cache_dir, cfg!(target_os = "android"))
 }
@@ -149,7 +147,7 @@ fn key(name: &str) -> String {
     format!("{DEVICE}{name}")
 }
 
-/// The Display settings' keys (after [`DEVICE`]), as `display.txt` named them.
+/// The Display settings' keys (after [`DEVICE`]).
 const DISPLAY_KEYS: [&str; 10] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered"];
 
 impl DisplaySettings {
@@ -342,17 +340,13 @@ fn phone_start() -> bool {
     false
 }
 
-/// Where the app keeps settings in its private storage: earlier versions' files, and
-/// the desktop's while no sync folder is chosen.
+/// Where the app keeps settings in its private storage: the desktop's while no sync
+/// folder is chosen, and the phone's start-up copy.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalPaths {
-    /// The app's settings folder ([`dir_for`]): `display.txt`, `versions.txt`, and the
-    /// desktop's `settings.txt` while no sync folder is chosen.
+    /// The app's settings folder ([`dir_for`]): the desktop's `settings.txt` while no sync
+    /// folder is chosen.
     pub(crate) dir: PathBuf,
-    /// The cache's `fonts` folder, where still earlier versions kept the first two.
-    pub(crate) fonts_dir: PathBuf,
-    /// Android's `no_backup/last_account.txt`, beside the drafts folder.
-    pub(crate) last_account: PathBuf,
     /// The phone's start-up copy of its Display settings (`no_backup/settings-start.txt`,
     /// beside the drafts folder): see [`Prefs::new`].
     pub(crate) start: PathBuf,
@@ -363,83 +357,24 @@ impl LocalPaths {
     pub(crate) fn of(cache_dir: &Path) -> LocalPaths {
         let drafts = crate::drafts::dir_for(cache_dir);
         let private = drafts.parent().unwrap_or(&drafts);
-        LocalPaths { dir: dir_for(cache_dir), fonts_dir: crate::fonts::fonts_dir(cache_dir), last_account: private.join("last_account.txt"), start: private.join(START_FILE) }
+        LocalPaths { dir: dir_for(cache_dir), start: private.join(START_FILE) }
     }
 
     /// The desktop's settings file while no sync folder is chosen.
     pub(crate) fn store(&self) -> PathBuf {
         self.dir.join(osrs_sync::settings::FILE)
     }
-}
 
-/// Settings kept in the app's private storage, as the keys of the sync folder's file, and
-/// their files, which go once those keys are written there.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Local {
-    pub(crate) doc: Doc,
-    pub(crate) files: Vec<PathBuf>,
-    /// eframe's account opened last was read (it goes, as the files do, once written).
-    pub(crate) eframe: bool,
+    /// The desktop's settings kept while no sync folder is chosen, if there are any.
+    fn read_store(&self) -> Option<Doc> {
+        local_text(&self.store()).map(|t| Doc::parse(&t))
+    }
 }
 
 /// The text of the file `p`, if it is there and readable (one that can't be read is
 /// left, and read again at the next start).
 fn local_text(p: &Path) -> Option<String> {
     std::fs::read(p).ok().map(|b| osrs_sync::settings::text_of(&b))
-}
-
-/// Adds `v` to the values of `k` in `d`.
-fn push(d: &mut Doc, k: &str, v: &str) {
-    let mut values: Vec<String> = d.values(k).into_iter().map(str::to_string).collect();
-    values.push(v.to_string());
-    d.set(k, &values);
-}
-
-impl Local {
-    /// What `paths` hold: the desktop's no-folder `settings.txt` (`with_store`), then
-    /// earlier versions' `display.txt` (each line this device's key), `versions.txt`
-    /// (each an `edit_version.` key) and `last_account.txt`, in the settings folder, else
-    /// in the fonts folder; and `eframe_last`, the desktop's account opened last as eframe
-    /// kept it. Every copy found is listed for deleting, read or not.
-    pub(crate) fn read(paths: &LocalPaths, with_store: bool, eframe_last: Option<&str>) -> Local {
-        let mut local = Local::default();
-        if with_store {
-            if let Some(t) = local_text(&paths.store()) {
-                local.doc = Doc::parse(&t);
-                local.files.push(paths.store());
-            }
-        }
-        let mut old = Doc::default();
-        for (name, prefix) in [("display.txt", DEVICE), ("versions.txt", crate::versions::KEY)] {
-            let mut done = false;
-            for dir in [&paths.dir, &paths.fonts_dir] {
-                let p = dir.join(name);
-                let Some(text) = local_text(&p) else { continue };
-                local.files.push(p);
-                if std::mem::replace(&mut done, true) {
-                    continue;
-                }
-                for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
-                    if !v.trim().is_empty() {
-                        push(&mut old, &format!("{prefix}{}", k.trim()), v.trim());
-                    }
-                }
-            }
-        }
-        if let Some(text) = local_text(&paths.last_account) {
-            local.files.push(paths.last_account.clone());
-            old.set(&key(LAST_ACCOUNT), &[text.trim()]);
-        }
-        if let Some(a) = eframe_last.filter(|a| !a.trim().is_empty()) {
-            local.eframe = true;
-            if !old.has(&key(LAST_ACCOUNT)) {
-                old.set(&key(LAST_ACCOUNT), &[a.trim()]);
-            }
-        }
-        local.doc.fill_from(&old);
-        local
-    }
-
 }
 
 /// Where settings are written: the sync folder, through the jobs' files (`FsMaker`:
@@ -496,14 +431,10 @@ struct Pending {
     set: BTreeMap<String, Vec<String>>,
     /// The keys to give the file if it lacks them.
     fill: Doc,
-    /// The app's private files to delete once written.
+    /// The desktop's no-folder settings file, to delete once written.
     cleanup: Vec<PathBuf>,
-    /// eframe's account opened last is in what is written: it goes once written.
-    eframe: bool,
     /// The file as read, to keep the start-up copy of.
     copy: Option<Doc>,
-    /// The sync folder still has old settings files to delete (even with nothing to set).
-    tidy: bool,
     /// When to write.
     due: Option<Instant>,
     busy: bool,
@@ -512,13 +443,11 @@ struct Pending {
     tries: u64,
     /// Why the last write failed, until the app takes it.
     failure: Option<String>,
-    /// A write that moved the app's private settings (files, eframe's) has gone through.
-    cleaned: bool,
 }
 
 impl Pending {
     fn has_work(&self) -> bool {
-        !self.set.is_empty() || !self.fill.is_empty() || !self.cleanup.is_empty() || self.eframe || self.tidy
+        !self.set.is_empty() || !self.fill.is_empty() || !self.cleanup.is_empty()
     }
 
     fn ready(&self) -> bool {
@@ -558,8 +487,7 @@ impl Shared {
             }
             if p.ready() {
                 let target = p.target.clone().expect("ready");
-                let (set, fill, cleanup, tidy) = (std::mem::take(&mut p.set), std::mem::take(&mut p.fill), std::mem::take(&mut p.cleanup), std::mem::take(&mut p.tidy));
-                let eframe = std::mem::take(&mut p.eframe);
+                let (set, fill, cleanup) = (std::mem::take(&mut p.set), std::mem::take(&mut p.fill), std::mem::take(&mut p.cleanup));
                 p.due = None;
                 p.busy = true;
                 drop(p);
@@ -574,7 +502,7 @@ impl Shared {
                         match std::fs::remove_file(f) {
                             Ok(()) => log::info!("{name} is in the settings file now: deleted"),
                             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                            Err(e) => log::warn!("deleting the old {name} failed: {e}"),
+                            Err(e) => log::warn!("deleting {name} failed: {e}"),
                         }
                     }
                 }
@@ -582,10 +510,7 @@ impl Shared {
                 p.busy = false;
                 p.tries += 1;
                 match result {
-                    Ok(()) => {
-                        p.failure = None;
-                        p.cleaned |= !cleanup.is_empty() || eframe;
-                    }
+                    Ok(()) => p.failure = None,
                     Err(e) => {
                         log::warn!("saving the settings failed: {e}");
                         p.failure = Some(e.to_string());
@@ -595,8 +520,6 @@ impl Shared {
                         }
                         fill_in(&mut p.fill, &fill);
                         p.cleanup.extend(cleanup);
-                        p.eframe |= eframe;
-                        p.tidy |= tidy;
                     }
                 }
                 self.cv.notify_all();
@@ -636,17 +559,14 @@ impl Writer {
     }
 
     /// Writes into `target` soon: `set` (each key's latest values win; a shared list
-    /// gains them), `fill` (keys the file lacks), then deletes `moved`'s files (its doc
-    /// is not written: that is `fill`'s part); `tidy` writes even with nothing else, to
-    /// delete the sync folder's old files. What is pending moves to `target`.
-    pub(crate) fn request(&self, target: Target, set: Edits, fill: &Doc, moved: Local, tidy: bool) {
+    /// gains them), `fill` (keys the file lacks), then deletes `moved` (the desktop's
+    /// no-folder settings file, whose keys are `fill`). What is pending moves to `target`.
+    pub(crate) fn request(&self, target: Target, set: Edits, fill: &Doc, moved: Option<PathBuf>) {
         let mut p = self.shared.lock();
         p.target = Some(target);
         p.set.extend(set);
         fill_in(&mut p.fill, fill);
-        p.cleanup.extend(moved.files);
-        p.eframe |= moved.eframe;
-        p.tidy |= tidy;
+        p.cleanup.extend(moved);
         p.due = Some(Instant::now() + self.shared.wait);
         self.shared.cv.notify_all();
     }
@@ -690,12 +610,6 @@ impl Writer {
         self.shared.lock().failure.take()
     }
 
-    /// Whether the app's private settings files were written into a settings file (and
-    /// deleted).
-    pub(crate) fn cleaned(&self) -> bool {
-        self.shared.lock().cleaned
-    }
-
     /// Makes this the writer the Android lifecycle hook kicks ([`kick_installed`]).
     pub(crate) fn install(&self) {
         *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&self.shared));
@@ -736,10 +650,8 @@ pub(crate) struct Prefs {
     /// This run's changes (each key's latest values), put on top of every read.
     mine: BTreeMap<String, Vec<String>>,
     paths: LocalPaths,
-    /// The desktop's account opened last, as eframe kept it (earlier versions).
-    eframe_last: Option<String>,
-    /// The folder whose settings file was read last, with the app's private settings put
-    /// in it (`None`: none yet; on the phone until the first account read).
+    /// The folder whose settings file was read last, with the desktop's no-folder settings
+    /// put in it (`None`: none yet; on the phone until the first account read).
     read_from: Option<PathBuf>,
     /// The phone's start-up copy, read at start (the writer keeps it).
     start: Option<PathBuf>,
@@ -750,26 +662,23 @@ impl Prefs {
     /// The settings at start, written to `target` `wait` after a change. Its file is read
     /// now, unless it is the sync folder on the phone (root, which the first frame never
     /// waits for: the first account read brings it, see [`Prefs::read`]); until then, or
-    /// if it can't be read, the app's private settings, else the defaults. On the phone the
-    /// Display settings come from the start-up copy ([`LocalPaths::start`]) the last read
-    /// or write of the file left, so the first frame has the font and size it will keep.
-    pub(crate) fn new(paths: LocalPaths, eframe_last: Option<String>, target: &Target, wait: Duration) -> Prefs {
+    /// if it can't be read, the desktop's no-folder settings, else the defaults. On the
+    /// phone the Display settings come from the start-up copy ([`LocalPaths::start`]) the
+    /// last read or write of the file left, so the first frame has the font and size it
+    /// will keep.
+    pub(crate) fn new(paths: LocalPaths, target: &Target, wait: Duration) -> Prefs {
         let now = reads_at_start(target);
         let start = (!now).then(|| paths.start.clone());
         let writer = Writer::spawn(wait, start.clone());
-        let mut prefs = Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths, eframe_last, read_from: None, start, writer };
-        let read = now.then(|| {
-            let fs = target.fs();
-            let old_left = matches!(target, Target::Sync { .. }) && osrs_sync::settings::old_files_left(&*fs, target.dir());
-            osrs_sync::settings::read_in(&*fs, target.dir()).map(|doc| (doc, old_left))
-        });
+        let mut prefs = Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths, read_from: None, start, writer };
+        let read = now.then(|| osrs_sync::settings::read_in(&*target.fs(), target.dir()));
         match read {
-            Some(Ok((doc, old_left))) => prefs.read(target, doc, old_left),
+            Some(Ok(doc)) => prefs.read(target, doc),
             failed => {
                 if let Some(Err(e)) = failed {
                     log::warn!("reading the settings failed: {e}");
                 }
-                prefs.doc = Local::read(&prefs.paths, true, prefs.eframe_last.as_deref()).doc;
+                prefs.doc = prefs.paths.read_store().unwrap_or_default();
                 if let Some(text) = prefs.start.as_deref().and_then(local_text) {
                     let copy = start_copy(&Doc::parse(&text));
                     for k in copy.keys() {
@@ -793,28 +702,29 @@ impl Prefs {
     }
 
     /// Whether `target`'s settings file was read before.
-    pub(crate) fn read_before(&self, target: &Target) -> bool {
+    fn read_before(&self, target: &Target) -> bool {
         self.read_from.as_deref() == Some(target.dir())
     }
 
-    /// Takes in `file`, the settings file of `target` as just read (`old_left`: the sync
-    /// folder still has old settings files). This run's changes stay on top. The first
-    /// read of a folder puts in it the settings the app keeps privately (the keys its file
-    /// lacks), and this run's changes, and deletes those files once that is written; a
-    /// folder read after another one (the desktop chose another) also gets this device's
-    /// own settings from the one before (see [`own_settings`]), as keys its file lacks.
-    pub(crate) fn read(&mut self, target: &Target, file: Doc, old_left: bool) {
+    /// Takes in `file`, the settings file of `target` as just read. This run's changes
+    /// stay on top. The first read of a sync folder puts in it the desktop's no-folder
+    /// settings (the keys its file lacks), and this run's changes, and deletes that file
+    /// once that is written; a folder read after another one (the desktop chose another)
+    /// also gets this device's own settings from the one before (see [`own_settings`]), as
+    /// keys its file lacks.
+    pub(crate) fn read(&mut self, target: &Target, file: Doc) {
         let mut doc = file;
         if !self.read_before(target) {
-            let mut local = Local::read(&self.paths, !matches!(target, Target::Local(_)), self.eframe_last.as_deref());
-            let mut fill = std::mem::take(&mut local.doc);
+            let store = matches!(target, Target::Sync { .. }).then(|| self.paths.read_store()).flatten();
+            let moved = store.is_some().then(|| self.paths.store());
+            let mut fill = store.unwrap_or_default();
             if self.read_from.is_some() {
                 fill_in(&mut fill, &own_settings(&self.doc));
             }
             fill_in(&mut doc, &fill);
-            if !fill.is_empty() || !local.files.is_empty() || old_left || !self.mine.is_empty() {
+            if !fill.is_empty() || moved.is_some() || !self.mine.is_empty() {
                 let mine = self.mine.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                self.writer.request(target.clone(), mine, &fill, local, old_left);
+                self.writer.request(target.clone(), mine, &fill, moved);
             }
             self.read_from = Some(target.dir().to_path_buf());
         }
@@ -831,7 +741,7 @@ impl Prefs {
             self.doc.set(k, v);
             self.mine.insert(k.clone(), v.clone());
         }
-        self.writer.request(target, edits, &Doc::default(), Local::default(), false);
+        self.writer.request(target, edits, &Doc::default(), None);
     }
 
     pub(crate) fn writer(&self) -> &Writer {
@@ -869,7 +779,7 @@ mod tests {
     }
 
     fn prefs_on(p: &LocalPaths) -> Prefs {
-        Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths: p.clone(), eframe_last: None, read_from: None, start: None, writer: Writer::spawn(Duration::from_secs(60), None) }
+        Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths: p.clone(), read_from: None, start: None, writer: Writer::spawn(Duration::from_secs(60), None) }
     }
 
     /// The settings folder is in the app's private storage, beside the drafts: on Android
@@ -917,35 +827,6 @@ mod tests {
         assert!(unpicked.iter().any(|(k, v)| k.ends_with("ui_scale") && v.is_empty()));
     }
 
-    /// Earlier versions' files in the app's private storage: `display.txt` (also its older
-    /// copy with the fonts), `versions.txt` and `last_account.txt`, each read into its keys.
-    #[test]
-    fn each_old_local_file_is_read() {
-        let root = scratch("local");
-        let p = paths(&root);
-        std::fs::create_dir_all(&p.dir).unwrap();
-        std::fs::create_dir_all(&p.fonts_dir).unwrap();
-        assert_eq!(Local::read(&p, true, None), Local::default(), "none");
-        std::fs::write(p.fonts_dir.join("display.txt"), "font=runescape\nseeds=false\n").unwrap();
-        let l = Local::read(&p, true, None);
-        assert_eq!(l.doc.get(&key("seeds")), Some("false"), "the older copy, while it is the only one");
-        let bom = char::from_u32(0xfeff).unwrap();
-        std::fs::write(p.dir.join("display.txt"), format!("{bom}font=noto_sans\ntheme=dark\n")).unwrap();
-        std::fs::write(p.fonts_dir.join("versions.txt"), "entryswaps=2\nentryswaps=3\n").unwrap();
-        std::fs::create_dir_all(p.last_account.parent().unwrap()).unwrap();
-        std::fs::write(&p.last_account, "u0-5555555555555555555\n").unwrap();
-        let l = Local::read(&p, true, Some("pc-1"));
-        assert_eq!(DisplaySettings::from_doc(&l.doc).font, FontChoice::NotoSans, "the settings folder's copy wins");
-        assert_eq!(l.doc.get(&key("seeds")), None, "the older copy is not mixed in");
-        assert_eq!(l.doc.get(&key("theme")), Some("dark"), "a line this build doesn't read is kept");
-        assert_eq!(l.doc.values("edit_version.entryswaps"), ["2", "3"]);
-        assert_eq!(l.doc.get(&key("last_account")), Some("u0-5555555555555555555"));
-        assert_eq!(l.files.len(), 4, "{:?}", l.files);
-        std::fs::remove_file(&p.last_account).unwrap();
-        assert_eq!(Local::read(&p, true, Some("pc-1")).doc.get(&key("last_account")), Some("pc-1"), "eframe's");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
     /// Changes wait before they are written (here 10 s), together; a flush writes at once.
     /// Keys this build doesn't read are kept.
     #[test]
@@ -954,8 +835,8 @@ mod tests {
         let (target, file) = sync_target(&fs);
         fs.put(&file, b"later.key=1\nkeep_backups=last 9\n");
         let w = Writer::spawn(Duration::from_secs(10), None);
-        w.request(target.clone(), vec![("pc.ui_scale".into(), vec!["125".into()])], &Doc::default(), Local::default(), false);
-        w.request(target, vec![("pc.ui_scale".into(), vec!["150".into()])], &Doc::default(), Local::default(), false);
+        w.request(target.clone(), vec![("pc.ui_scale".into(), vec!["125".into()])], &Doc::default(), None);
+        w.request(target, vec![("pc.ui_scale".into(), vec!["150".into()])], &Doc::default(), None);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(text(&fs, &file), "later.key=1\nkeep_backups=last 9\n", "not yet");
         w.flush();
@@ -972,7 +853,7 @@ mod tests {
         fs.put(&file, b"removed_account=u0-1\n");
         fs.fail_reads_under(&file);
         let w = Writer::spawn(Duration::ZERO, None);
-        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), Local::default(), false);
+        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), None);
         w.flush();
         assert_eq!(text(&fs, &file), "removed_account=u0-1\n", "not written over");
         assert!(w.take_failure().is_some(), "said");
@@ -989,47 +870,9 @@ mod tests {
         let fs = Arc::new(MemFs::new());
         let (target, file) = sync_target(&fs);
         let w = Writer::spawn(Duration::from_secs(60), None);
-        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), Local::default(), false);
+        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), None);
         drop(w);
         assert!(text(&fs, &file).ends_with("\npc.seeds=false\n"));
-    }
-
-    /// On the first read of a sync folder, the app's private settings fill the keys its
-    /// file lacks (the file wins), with this run's changes on top; their files are
-    /// deleted only once that is written.
-    #[test]
-    fn private_settings_move_into_the_sync_folder_once() {
-        let root = scratch("move");
-        let p = paths(&root);
-        std::fs::create_dir_all(&p.dir).unwrap();
-        std::fs::write(p.dir.join("display.txt"), "font=noto_sans\nseeds=false\n").unwrap();
-        std::fs::write(p.dir.join("versions.txt"), "preferences2=6\n").unwrap();
-        let fs = Arc::new(MemFs::new());
-        let (target, file) = sync_target(&fs);
-        fs.put(&file, format!("{DEVICE}seeds=true\n").as_bytes());
-        let mut prefs = prefs_on(&p);
-        prefs.set(target.clone(), vec![(key("herbs"), vec!["false".into()])]);
-        // The folder can't be written yet: the old files stay.
-        fs.fail_writes_under(&file);
-        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
-        let s = DisplaySettings::from_doc(prefs.doc());
-        assert_eq!((s.font, s.seeds, s.herbs), (FontChoice::NotoSans, true, false), "the file wins; this run's change on top");
-        prefs.writer().flush();
-        assert!(prefs.writer().take_failure().is_some());
-        assert!(p.dir.join("display.txt").is_file() && p.dir.join("versions.txt").is_file(), "kept until written");
-        fs.clear_failures();
-        prefs.writer().flush();
-        let t = text(&fs, &file);
-        for want in [format!("{DEVICE}seeds=true\n"), format!("{DEVICE}font=noto_sans\n"), format!("{DEVICE}herbs=false\n"), "edit_version.preferences2=6\n".to_string()] {
-            assert!(t.contains(&want), "{want} in {t}");
-        }
-        assert!(!p.dir.join("display.txt").exists() && !p.dir.join("versions.txt").exists(), "deleted once written");
-        assert!(prefs.writer().cleaned());
-        // A later read of the same folder puts in nothing again.
-        std::fs::write(p.dir.join("display.txt"), "font=runescape\n").unwrap();
-        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
-        assert_eq!(DisplaySettings::from_doc(prefs.doc()).font, FontChoice::NotoSans);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The desktop before a sync folder is chosen: the settings are kept in the app's own
@@ -1039,17 +882,17 @@ mod tests {
         let root = scratch("no-folder");
         let p = paths(&root);
         let local = Target::Local(p.dir.clone());
-        let mut prefs = Prefs::new(p.clone(), None, &local, Duration::from_secs(60));
+        let mut prefs = Prefs::new(p.clone(), &local, Duration::from_secs(60));
         assert!(prefs.known(), "read at start");
         prefs.set(local.clone(), vec![(key("font"), vec!["noto_sans".into()])]);
         drop(prefs);
         assert!(std::fs::read_to_string(p.store()).unwrap().contains(&format!("{DEVICE}font=noto_sans\n")));
-        let mut again = Prefs::new(p.clone(), None, &local, Duration::from_secs(60));
+        let mut again = Prefs::new(p.clone(), &local, Duration::from_secs(60));
         assert_eq!(DisplaySettings::from_doc(again.doc()).font, FontChoice::NotoSans, "kept for the next start");
         // A folder is chosen: what was kept moves into its file.
         let fs = Arc::new(MemFs::new());
         let (sync, file) = sync_target(&fs);
-        again.read(&sync, Doc::default(), false);
+        again.read(&sync, Doc::default());
         again.writer().flush();
         assert!(text(&fs, &file).contains(&format!("{DEVICE}font=noto_sans\n")));
         assert!(!p.store().exists(), "and goes from the app's folder");
@@ -1066,7 +909,7 @@ mod tests {
             std::fs::write(&p.start, c).unwrap();
         }
         let (target, file) = sync_target(fs);
-        let prefs = Prefs::new(p.clone(), None, &target, Duration::from_secs(60));
+        let prefs = Prefs::new(p.clone(), &target, Duration::from_secs(60));
         (p, target, file, prefs)
     }
 
@@ -1087,7 +930,7 @@ mod tests {
         assert_eq!((s.font, s.ui_scale, s.seeds), (FontChoice::NotoSans, Some(150), false), "before the read");
         assert!(!prefs.known());
         // The file says otherwise: it wins, and the copy follows it.
-        prefs.read(&target, Doc::parse(&format!("{DEVICE}font=runescape\n{DEVICE}ui_scale=125\nphone.x=1\npc.y=2\n")), false);
+        prefs.read(&target, Doc::parse(&format!("{DEVICE}font=runescape\n{DEVICE}ui_scale=125\nphone.x=1\npc.y=2\n")));
         prefs.writer().flush();
         let s = DisplaySettings::from_doc(prefs.doc());
         assert_eq!((s.font, s.ui_scale, s.seeds), (FontChoice::RuneScape, Some(125), true));
@@ -1127,9 +970,9 @@ mod tests {
         let t = text(&fs, &file);
         assert!(t.contains(&format!("{DEVICE}seeds=false\n")) && t.contains("later.key=x\n"), "{t}");
         assert_eq!(t.lines().filter(|l| l.starts_with(DEVICE)).count(), 1, "the copy's values (and the defaults) stay out: {t}");
-        // The first read: its write fills only the app's private settings.
+        // The first read writes nothing of the copy.
         let doc = osrs_sync::settings::read_in(&*target.fs(), target.dir()).unwrap();
-        prefs.read(&target, doc, false);
+        prefs.read(&target, doc);
         prefs.writer().flush();
         let t = text(&fs, &file);
         assert!(!t.contains(&format!("{DEVICE}font=")) && !t.contains(&format!("{DEVICE}ui_scale=")), "{t}");
@@ -1144,7 +987,7 @@ mod tests {
         let fs = Arc::new(MemFs::new());
         let (target, file) = sync_target(&fs);
         fs.put(&file, format!("{DEVICE}font=noto_sans\n").as_bytes());
-        let prefs = Prefs::new(p.clone(), None, &target, Duration::from_secs(60));
+        let prefs = Prefs::new(p.clone(), &target, Duration::from_secs(60));
         assert_eq!(DisplaySettings::from_doc(prefs.doc()).font, FontChoice::NotoSans);
         drop(prefs);
         assert!(!p.start.exists());
@@ -1170,9 +1013,9 @@ mod tests {
         let (a, _) = sync_target(&fs);
         let (b, b_file) = other_target(&fs);
         let mut prefs = prefs_on(&p);
-        prefs.read(&a, Doc::parse(&format!("{DEVICE}font=noto_sans\n{DEVICE}ui_scale=150\n{DEVICE}seeds=false\nedit_version.entryswaps=3\nkeep_backups=last 9\nremoved_account=u0-1\n")), false);
+        prefs.read(&a, Doc::parse(&format!("{DEVICE}font=noto_sans\n{DEVICE}ui_scale=150\n{DEVICE}seeds=false\nedit_version.entryswaps=3\nkeep_backups=last 9\nremoved_account=u0-1\n")));
         fs.put(&b_file, format!("{DEVICE}seeds=true\n").as_bytes());
-        prefs.read(&b, Doc::parse(&text(&fs, &b_file)), false);
+        prefs.read(&b, Doc::parse(&text(&fs, &b_file)));
         let s = DisplaySettings::from_doc(prefs.doc());
         assert_eq!((s.font, s.ui_scale, s.seeds), (FontChoice::NotoSans, Some(150), true), "kept; the folder's file wins per key");
         assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["3"]);
@@ -1187,19 +1030,16 @@ mod tests {
     }
 
     /// The edit-version answers are one list both devices add to: a write adds this
-    /// device's answers to the file's (never drops one the other device added), and so
-    /// does the first read's fill from the app's private `versions.txt`.
+    /// device's answers to the file's (never drops one the other device added).
     #[test]
     fn version_answers_are_merged() {
         let root = scratch("versions-merge");
         let p = paths(&root);
-        std::fs::create_dir_all(&p.dir).unwrap();
-        std::fs::write(p.dir.join("versions.txt"), "entryswaps=3\n").unwrap();
         let fs = Arc::new(MemFs::new());
         let (target, file) = sync_target(&fs);
-        fs.put(&file, b"edit_version.entryswaps=4\n");
+        fs.put(&file, b"edit_version.entryswaps=4\nedit_version.entryswaps=3\n");
         let mut prefs = prefs_on(&p);
-        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
+        prefs.read(&target, Doc::parse(&text(&fs, &file)));
         assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["4", "3"], "both, in use");
         prefs.writer().flush();
         assert!(text(&fs, &file).contains("edit_version.entryswaps=4\nedit_version.entryswaps=3\n"), "{}", text(&fs, &file));
@@ -1210,48 +1050,8 @@ mod tests {
         let d = Doc::parse(&text(&fs, &file));
         assert_eq!(d.values("edit_version.entryswaps"), ["4", "3", "9", "5"]);
         // And a read keeps both too.
-        prefs.read(&target, d, false);
+        prefs.read(&target, d);
         assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["4", "3", "9", "5"]);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// The desktop's account opened last as eframe kept it (no private files) counts as
-    /// moved once written, so the app clears it and the next start writes nothing.
-    #[test]
-    fn the_eframe_account_moves_once() {
-        let root = scratch("eframe-moves");
-        let p = paths(&root);
-        let fs = Arc::new(MemFs::new());
-        let (target, file) = sync_target(&fs);
-        let mut prefs = Prefs { eframe_last: Some("u0-77".into()), ..prefs_on(&p) };
-        prefs.read(&target, Doc::default(), false);
-        prefs.writer().flush();
-        assert!(text(&fs, &file).contains(&format!("{DEVICE}last_account=u0-77\n")));
-        assert!(prefs.writer().cleaned(), "moved: eframe's copy can go");
-        // The next start, eframe's copy gone: nothing to write.
-        let mut next = prefs_on(&p);
-        next.read(&target, Doc::parse(&text(&fs, &file)), false);
-        next.writer().flush();
-        assert_eq!(next.writer.shared.lock().tries, 0, "no write");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// A desktop that reads the sync folder's file at start also deletes the folder's
-    /// old settings files once that file is safely written.
-    #[test]
-    fn a_desktop_start_tidies_the_old_folder_files() {
-        let root = scratch("tidy-at-start");
-        let p = paths(&root);
-        let fs = Arc::new(MemFs::new());
-        let (target, file) = sync_target(&fs);
-        let old = |name: &str| target.dir().join(name).to_string_lossy().replace('\\', "/");
-        fs.put(&old("removed-accounts.txt"), b"u0-1\n");
-        fs.put(&old("backup-retention.txt"), b"last 9\n");
-        let prefs = Prefs::new(p.clone(), None, &target, Duration::from_secs(60));
-        prefs.writer().flush();
-        let t = text(&fs, &file);
-        assert!(t.contains("removed_account=u0-1\n") && t.contains("keep_backups=last 9\n"), "{t}");
-        assert!(fs.get(&old("removed-accounts.txt")).is_none() && fs.get(&old("backup-retention.txt")).is_none(), "gone once written");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1292,7 +1092,7 @@ mod tests {
         let l = Layout::android_default();
         let target = Target::Sync { fs: maker, dir: l.sync_dir.clone() };
         let file = l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/");
-        let mut prefs = Prefs::new(paths(&root), None, &target, Duration::from_secs(60));
+        let mut prefs = Prefs::new(paths(&root), &target, Duration::from_secs(60));
         let held = gate.lock().unwrap();
         prefs.set(target.clone(), vec![(key("seeds"), vec!["false".into()])]);
         let (tx, rx) = std::sync::mpsc::channel();

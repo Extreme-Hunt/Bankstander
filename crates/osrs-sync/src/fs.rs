@@ -82,10 +82,8 @@ pub trait Fs {
     /// Removes the plain file `p` (never a folder or a link). Only backup retention calls
     /// this: `retention::delete`, after checking that `p` is a parsed backup directly in
     /// an account's `osrs_backups/<key>` folder, and `retention::remove_stale_temps`, for a
-    /// backup's leftover temporary file (`<parsed backup name>.osrs-tmp`) there; and
-    /// `settings::update_in`, for the old settings files (`settings::OLD_FILES`) directly
-    /// in the sync folder, once their settings are written. An `Fs` that can't remove
-    /// files refuses (the default).
+    /// backup's leftover temporary file (`<parsed backup name>.osrs-tmp`) there. An `Fs`
+    /// that can't remove files refuses (the default).
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))
     }

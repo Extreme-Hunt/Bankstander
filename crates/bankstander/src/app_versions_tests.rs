@@ -101,7 +101,7 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     let cache = app(&h).cache_dir.clone();
     let mut later = harness("versions-continue-later", vec2(412.0, 915.0));
     let ctx = later.ctx.clone();
-    *later.state_mut() = Some(App::styled(&ctx, cache, None, None, crate::icons::offline));
+    *later.state_mut() = Some(App::styled(&ctx, cache, None, crate::icons::offline));
     let a = later.state_mut().as_mut().unwrap();
     a.ctl.set_phone_for_test();
     a.ctl.use_fs_for_test(fs, l);

@@ -150,9 +150,8 @@ pub(crate) struct StatusData {
     pub(crate) running: bool,
     /// The PC client's users folder is there (a failed check counts as there).
     pub(crate) pc_client: bool,
-    /// The sync folder's settings file as read (`None`: not read, or no sync folder),
-    /// and whether old settings files are still beside it (checked on its first read).
-    pub(crate) settings: Option<(osrs_sync::settings::Doc, bool)>,
+    /// The sync folder's settings file as read (`None`: not read, or no sync folder).
+    pub(crate) settings: Option<osrs_sync::settings::Doc>,
 }
 
 /// A save, the session read back from disk if every write succeeded, the copy run
