@@ -196,45 +196,49 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
 /// refuses anything but a plain file, so a folder or a link is never deleted), and says
-/// so in `rep`: a line per account with how many backups (sets) were deleted, a failed
-/// line per file that could not be (counted in `prune_failures` too, so that it never
-/// makes the operation before the prune fail).
+/// so in `rep`: a line per account with how many backups (sets) were deleted, counting
+/// only sets of which every doomed file went (one deleted in part is still there), and a
+/// failed line per file that could not be (counted in `prune_failures` too, so that it
+/// never makes the operation before the prune fail).
 pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
-    // Per account: the sets of which a file went, and how many files.
-    struct Gone {
-        account: AccountId,
-        sets: BTreeSet<(DateTime<Utc>, u32)>,
-        files: usize,
-    }
+    // Per account and set: how many of its files are doomed, and how many went.
+    let mut sets: BTreeMap<(AccountId, DateTime<Utc>, u32), (usize, usize)> = BTreeMap::new();
     let mut go: Vec<&Backup> = Vec::new();
     for b in doomed {
+        sets.entry((b.account.clone(), b.at, b.round)).or_default().0 += 1;
         if deletable(l, b) {
             go.push(b);
         } else {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
         }
     }
-    // All in one batch: on the phone one root command, however many (P3-2).
+    // All in one batch: on the phone a few bounded root commands, however many (P3-2).
     let paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
-    let mut gone: Vec<Gone> = Vec::new();
     for (b, r) in go.into_iter().zip(fs.remove_files(&paths)) {
-        if let Err(e) = r {
-            rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
-            continue;
-        }
-        match gone.iter_mut().find(|g| g.account == b.account) {
-            Some(g) => {
-                g.sets.insert((b.at, b.round));
-                g.files += 1;
-            }
-            None => gone.push(Gone { account: b.account.clone(), sets: BTreeSet::from([(b.at, b.round)]), files: 1 }),
+        match r {
+            Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
+            Err(e) => rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e))),
         }
     }
-    for Gone { account, sets, files } in gone {
-        let (Some(oldest), Some(newest)) = (sets.first().map(|s| s.0), sets.last().map(|s| s.0)) else { continue };
+    // Per account: the sets that went whole (oldest first), and their files.
+    let mut gone: Vec<(AccountId, Vec<DateTime<Utc>>, usize)> = Vec::new();
+    for ((account, at, _), (doomed, went)) in sets {
+        if went == 0 || went < doomed {
+            continue;
+        }
+        match gone.iter_mut().find(|g| g.0 == account) {
+            Some(g) => {
+                g.1.push(at);
+                g.2 += went;
+            }
+            None => gone.push((account, vec![at], went)),
+        }
+    }
+    for (account, ats, files) in gone {
+        let (Some(&oldest), Some(&newest)) = (ats.first(), ats.last()) else { continue };
         // One log line per account, not one per file.
         let dir = l.backup_dir_for(&account);
-        let (n, first, last) = (sets.len(), crate::backup::shown_time(oldest), crate::backup::shown_time(newest));
+        let (n, first, last) = (ats.len(), crate::backup::shown_time(oldest), crate::backup::shown_time(newest));
         log::info!("{}", log_safe(&format!("deleted {n} old backups ({files} files) in {}, {first} … {last}", dir.display())));
         let subject = Subject::Pruned { account, count: n, oldest, newest };
         rep.lines.push(ReportLine::about(true, subject, &l.sync_dir));
@@ -846,6 +850,24 @@ mod tests {
         assert_eq!((rep.prune_failures, rep.op_failures()), (1, 0), "a prune failure, not the operation's");
         assert!(rep.lines[0].text.starts_with(&format!("Could not delete the old backup {}: ", swaps[0].path.display())));
         assert!(fs.get(&norm(&swaps[0].path)).is_some() && fs.get(&norm(&swaps[1].path)).is_none());
+    }
+
+    /// Task 1 review M1: a set of which a file could not be deleted is not counted as
+    /// removed (it is still on disk, in part); the sets that went whole are.
+    #[test]
+    fn a_set_deleted_in_part_is_not_counted() {
+        let fs = MemFs::new();
+        let l = layout();
+        let sets: Vec<Vec<Backup>> = (1..=7).map(|d| FileKind::ALL.iter().map(|k| backup(&l, &a(), *k, at(d, 10), 1)).collect()).collect();
+        for b in sets.iter().flatten() {
+            fs.put(&norm(&b.path), b"x");
+        }
+        fs.fail_writes_under(&norm(&sets[0][1].path));
+        let mut rep = Report::default();
+        delete(&fs, &l, &plan(&list(&fs, &l, &[a()]), Keep::Last(5), &BTreeSet::new()), &mut rep);
+        assert_eq!(rep.prune_failures, 1, "{:?}", rep.lines);
+        let pruned: Vec<&Subject> = rep.lines.iter().filter_map(|x| x.subject.as_ref()).collect();
+        assert_eq!(pruned, [&Subject::Pruned { account: a(), count: 1, oldest: at(2, 10), newest: at(2, 10) }]);
     }
 
     /// A preview never reads a failed listing or check as "no backups": the backups
