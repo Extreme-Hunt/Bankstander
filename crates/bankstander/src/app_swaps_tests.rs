@@ -1486,3 +1486,22 @@ fn option_menu_makes_an_option_left_click() {
     assert_eq!(opts[0], before[4]);
     assert_eq!(opts[1..], [&before[..4], &before[5..]].concat()[..]);
 }
+
+/// A font switch changes how the cards wrap: every row is measured again in the new face
+/// rather than kept at its old height while out of view (E6), so the scroll extent is
+/// right at once.
+#[test]
+fn swap_card_heights_are_measured_again_after_a_font_switch() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness("swaps-heights-font", vec2(412.0, 915.0), None);
+    h.run_steps(3);
+    let cached = |h: &AppHarness| app(h).swaps_view.cached_rows_for_test();
+    assert!(cached(&h) > 0, "rows out of view keep their measured heights");
+    let f = || Some(osrs_fonts::testutil::sample_ttf());
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().install_fonts(&ctx, crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() });
+    h.run_steps(1);
+    assert_eq!(cached(&h), 0, "every row measured again in the new face");
+    h.run_steps(1);
+    assert!(cached(&h) > 0, "and kept again");
+}

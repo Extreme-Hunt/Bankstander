@@ -204,7 +204,7 @@ pub fn current(ctx: &egui::Context) -> DisplaySettings {
 }
 
 /// Draws the herb label for `item_name` (if any) at the bottom-left of `rect` with a 1 pt
-/// shadow, at a slot label's size ([`theme::slot_label_sizes`]): never past `rect`'s
+/// shadow, at a slot label's size ([`theme::slot_sizes`]): never past `rect`'s
 /// right or top edge, shadow included, so a long one is drawn smaller, never cut.
 pub fn paint(ctx: &egui::Context, painter: &Painter, rect: Rect, item_name: &str) {
     let Some((text, kind)) = label(item_name, &current(ctx)) else { return };
@@ -220,19 +220,26 @@ fn paint_text(ctx: &egui::Context, painter: &Painter, rect: Rect, text: &str, ki
     let layout = |size: f32| painter.layout_no_wrap(text.to_owned(), egui::FontId::new(size, family.clone()), ink(kind));
     let fits = |g: &egui::Galley| g.size().x <= room.x && g.size().y <= room.y;
     // The largest size that fits (the RuneScape face steps down by whole pixel scales),
-    // else the smallest, shrunk until it fits.
-    let sizes = theme::slot_label_sizes(theme::rs_installed(ctx), theme::native_ppp(ctx));
+    // else the smallest, shrunk until it fits in steps of half a screen pixel, so a
+    // window resized across many widths rasterises a few sizes, not one per width.
+    let sizes = theme::slot_sizes(ctx);
     let mut size = sizes[sizes.len() - 1];
     let mut g = layout(size);
-    for &s in &sizes {
+    for &s in sizes.iter() {
         let at = layout(s);
         if fits(&at) {
             (size, g) = (s, at);
             break;
         }
     }
+    let half_px = ctx.pixels_per_point() * 2.0;
     while !fits(&g) && room.x > 0.0 && room.y > 0.0 {
-        size *= (room.x / g.size().x).min(room.y / g.size().y).min(1.0) * 0.98;
+        let shrunk = size * (room.x / g.size().x).min(room.y / g.size().y).min(1.0) * 0.98;
+        let stepped = (shrunk * half_px).floor() / half_px;
+        if stepped <= 0.0 {
+            break;
+        }
+        size = stepped;
         g = layout(size);
     }
     // Two layouts: a galley's own colour wins over the colour given to `galley`.
@@ -338,6 +345,44 @@ mod tests {
     /// lengths.
     fn every_label() -> Vec<&'static str> {
         HERBS.iter().flat_map(|h| [h.medium, h.short]).chain(TREES.iter().flat_map(|t| [t.medium, t.short])).collect()
+    }
+
+    /// A label too long for its slot even at the smallest size is shrunk to a size of
+    /// whole half pixels at the screen's scale (E5): a window resized across many widths
+    /// rasterises a few sizes, not one per width.
+    #[test]
+    fn shrunk_label_sizes_are_half_pixel_steps() {
+        for ppp in [1.0, 1.25, 2.625] {
+            let draw = |ui: &mut egui::Ui| {
+                if !ui.style().text_styles.contains_key(&theme::overlay_style()) {
+                    return;
+                }
+                for (i, w) in [9.0, 11.3, 13.7, 17.1].into_iter().enumerate() {
+                    let rect = Rect::from_min_size(pos2(i as f32 * 40.0, 0.0), egui::vec2(w, 30.0));
+                    paint_text(ui.ctx(), ui.painter(), rect, "Cadantine", HerbKind::Clean);
+                }
+            };
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 100.0)).with_pixels_per_point(ppp).build_ui(draw);
+            theme::apply(&h.ctx);
+            theme::install_fonts(&h.ctx, &crate::fonts::RsFonts::default(), theme::FontChoice::NotoSans);
+            h.run_steps(3);
+            let mut sizes = Vec::new();
+            fn walk(s: &egui::Shape, out: &mut Vec<f32>) {
+                match s {
+                    egui::Shape::Text(t) => out.push(t.galley.job.sections[0].format.font_id.size),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                    _ => {}
+                }
+            }
+            for cs in &h.output().shapes {
+                walk(&cs.shape, &mut sizes);
+            }
+            assert_eq!(sizes.len(), 8, "four labels and their shadows");
+            for s in sizes {
+                let half_px = s * ppp * 2.0;
+                assert!((half_px - half_px.round()).abs() < 1e-3, "{s} pt at {ppp}: {half_px} half pixels");
+            }
+        }
     }
 
     /// Bug: in Noto Sans the labels were at the overlay size and ran past their slot

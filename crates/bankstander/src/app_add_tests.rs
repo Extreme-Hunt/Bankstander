@@ -189,3 +189,30 @@ fn limit_note_only_when_cut() {
         assert!(h.query_by_label("Hide “zed”").is_some(), "and the row that isn't a match");
     }
 }
+
+/// The dialog's rows draw an item's icon from `Icons`, the one texture map the bank and
+/// the lists share (E10): no second cache reading PNGs on the UI thread.
+#[test]
+fn add_dialog_rows_draw_shared_icons() {
+    let mut h = open_ground_add("add-shared-icons", vec2(412.0, 915.0));
+    let ctx = h.ctx.clone();
+    let tex = {
+        let a = h.state_mut().as_mut().unwrap();
+        a.icons.insert_for_test(&ctx, 257);
+        a.icons.texture(&ctx, &a.db, 257).expect("loaded").id()
+    };
+    type_text(&mut h, "ran");
+    let row = points(&h, h.get_by_label("Ranarr weed").rect());
+    fn walk(s: &egui::Shape, tex: egui::TextureId, row: Rect, found: &mut bool) {
+        match s {
+            egui::Shape::Mesh(m) if m.texture_id == tex && row.expand(1.0).contains_rect(m.calc_bounds()) => *found = true,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, tex, row, found)),
+            _ => {}
+        }
+    }
+    let mut found = false;
+    for cs in &h.output().shapes {
+        walk(&cs.shape, tex, row, &mut found);
+    }
+    assert!(found, "Ranarr weed's row draws the icon Icons holds");
+}

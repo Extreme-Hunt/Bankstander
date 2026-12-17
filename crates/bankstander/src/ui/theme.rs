@@ -313,6 +313,45 @@ fn definitions(rs: &RsFonts, choice: FontChoice) -> FontDefinitions {
 pub fn install_fonts(ctx: &egui::Context, rs: &RsFonts, choice: FontChoice) {
     ctx.set_fonts(definitions(rs, choice));
     size_text(ctx, rs, choice);
+    let state = Installed { revision: fonts_revision(ctx) + 1, rs_on: rs_in_use(rs, choice) };
+    ctx.data_mut(|d| d.insert_temp(installed_id(), state));
+}
+
+/// What the last [`install_fonts`] put in: its count, and whether the text leads with the
+/// RuneScape faces.
+#[derive(Debug, Clone, Copy, Default)]
+struct Installed {
+    revision: u64,
+    rs_on: bool,
+}
+
+fn installed_id() -> egui::Id {
+    egui::Id::new("theme-fonts-installed")
+}
+
+/// How many times fonts were installed ([`install_fonts`], `App`'s `install_rs`
+/// included): what is measured in the text (a card's height, a label's size) is kept
+/// only as long as this stays the same.
+pub fn fonts_revision(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<Installed>(installed_id())).unwrap_or_default().revision
+}
+
+/// [`slot_label_sizes`] for the fonts installed and the screen's scale, worked out once
+/// per scale and install (kept in `ctx`'s memory, not per cell and frame).
+pub fn slot_sizes(ctx: &egui::Context) -> Arc<Vec<f32>> {
+    let installed = ctx.data(|d| d.get_temp::<Installed>(installed_id()));
+    let ppp = native_ppp(ctx);
+    let key = (ppp.to_bits(), installed.map(|i| i.revision));
+    let id = egui::Id::new("theme-slot-sizes");
+    if let Some((k, sizes)) = ctx.data(|d| d.get_temp::<((u32, Option<u64>), Arc<Vec<f32>>)>(id)) {
+        if k == key {
+            return sizes;
+        }
+    }
+    let rs_on = installed.map_or_else(|| rs_installed(ctx), |i| i.rs_on);
+    let sizes = Arc::new(slot_label_sizes(rs_on, ppp));
+    ctx.data_mut(|d| d.insert_temp(id, (key, sizes.clone())));
+    sizes
 }
 
 /// Text style sizes, in points (Interface size scales them all alike): with the RuneScape
@@ -407,6 +446,25 @@ pub fn apply(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slot label sizes are worked out once per scale and font install, and follow a
+    /// font switch (E5).
+    #[test]
+    fn label_sizes_follow_a_font_switch() {
+        let ctx = egui::Context::default();
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        let rs = RsFonts { plain11: f(), plain12: f(), bold12: f() };
+        install_fonts(&ctx, &rs, FontChoice::NotoSans);
+        let noto = slot_sizes(&ctx);
+        assert_eq!(*noto, slot_label_sizes(false, 1.0));
+        assert!(std::sync::Arc::ptr_eq(&noto, &slot_sizes(&ctx)), "kept, not worked out again");
+        let rev = fonts_revision(&ctx);
+        install_fonts(&ctx, &rs, FontChoice::RuneScape);
+        assert!(fonts_revision(&ctx) > rev, "an install bumps the revision");
+        let pixel = slot_sizes(&ctx);
+        assert_eq!(*pixel, slot_label_sizes(true, 1.0));
+        assert_ne!(*noto, *pixel, "recomputed for the RuneScape face");
+    }
 
     #[test]
     fn touch_is_48() {

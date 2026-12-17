@@ -15,7 +15,6 @@
 //! position, so a tap on a row list that Rust has since replaced still finds its row
 //! (or none, and is dropped) instead of hitting whatever now sits at that position.
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -25,8 +24,9 @@ use eframe::egui::{self, pos2, vec2, Rect, RichText, Sense, Ui, WidgetInfo, Widg
 use crate::text_input;
 use crate::ui::{picker, theme, widgets};
 
-/// Sprites read so far, by file (`None`: unreadable).
-pub(crate) type Sprites = HashMap<PathBuf, Option<egui::TextureHandle>>;
+/// An item's icon by id, as `Icons::texture` gives it (`None` while it loads, or if
+/// there is none): the rows draw from the one texture map the whole app shares.
+pub(crate) type Icon<'a> = dyn FnMut(i32) -> Option<egui::TextureHandle> + 'a;
 
 /// One result row.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -35,7 +35,8 @@ pub struct AddRow {
     /// The item id, shown muted on the right (`None`: a row that isn't an item, such as
     /// "Hide “Bandos*”").
     pub id: Option<i32>,
-    /// The sprite's file (the RuneLite icon cache), if it has one yet.
+    /// The sprite's file (the RuneLite icon cache), if it has one yet: for the Android
+    /// native dialog, which reads it in Java (the desktop rows draw through [`Icon`]).
     pub icon: Option<PathBuf>,
     /// Already added: shows a ✓.
     pub ticked: bool,
@@ -81,8 +82,6 @@ struct Open {
     scroll_top: bool,
     /// Desktop: focus the text box on the next frame.
     focus: bool,
-    /// Desktop: the sprites read so far.
-    sprites: Sprites,
 }
 
 /// The native dialog, as [`AddDialog::show`] drives it (tests use their own).
@@ -138,7 +137,6 @@ impl AddDialog {
             pushed: None,
             scroll_top: false,
             focus: true,
-            sprites: HashMap::new(),
         });
     }
 
@@ -155,14 +153,14 @@ impl AddDialog {
     /// matches were cut at the limit, see `picker::first_matches`); call every frame
     /// while it is open, after `text_input::poll`. Returns this frame's events; after
     /// [`AddEvent::Closed`] it is closed.
-    pub fn show(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool) -> Vec<AddEvent> {
+    pub fn show(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool, icon: &mut Icon) -> Vec<AddEvent> {
         #[cfg(target_os = "android")]
         {
-            let _ = ctx;
+            let _ = (ctx, icon);
             self.show_native(&mut Android, rows, cut)
         }
         #[cfg(not(target_os = "android"))]
-        self.show_modal(ctx, rows, cut)
+        self.show_modal(ctx, rows, cut, icon)
     }
 
     /// Forgets an open dialog that is going away without its close: its request and
@@ -219,7 +217,7 @@ impl AddDialog {
     /// The egui modal, at the top of the safe area and as tall as it, so the list fills
     /// the room down to the buttons and nothing moves as the results change.
     #[cfg_attr(target_os = "android", allow(dead_code))]
-    fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool) -> Vec<AddEvent> {
+    fn show_modal(&mut self, ctx: &egui::Context, rows: &[AddRow], cut: bool, icon: &mut Icon) -> Vec<AddEvent> {
         let Some(o) = self.open.as_mut() else { return Vec::new() };
         let mut events = Vec::new();
         let id = egui::Id::new(("add-dialog", o.salt.as_str()));
@@ -253,7 +251,7 @@ impl AddDialog {
                 }
                 list.show(ui, |ui| {
                     for (i, r) in rows.iter().enumerate() {
-                        if result_row(ui, &mut o.sprites, r, Sense::click()).clicked() {
+                        if result_row(ui, icon, r, Sense::click()).clicked() {
                             events.push(AddEvent::Tapped(i));
                         }
                     }
@@ -303,7 +301,7 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
 /// One result row in the picker's look: the sprite's slot, the name, a ✓ when added
 /// and the id, sensing `sense` (the bank's inspector drags its rows too). Its accessible
 /// name is the label (selected when ticked).
-pub(crate) fn result_row(ui: &mut Ui, sprites: &mut Sprites, r: &AddRow, sense: Sense) -> egui::Response {
+pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense) -> egui::Response {
     let h = widgets::row_min();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
     resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, r.ticked, &r.label));
@@ -318,7 +316,7 @@ pub(crate) fn result_row(ui: &mut Ui, sprites: &mut Sprites, r: &AddRow, sense: 
     widgets::focus_ring(ui, &resp, rect);
     let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(picker::ICON_INSET);
     if r.id.is_some() {
-        let tex = r.icon.as_ref().and_then(|p| sprite(ui.ctx(), sprites, p));
+        let tex = r.id.and_then(&mut *icon);
         widgets::paint_item_slot(ui, slot, hovered, false, |p, s| {
             if let Some(tex) = tex {
                 // The sprite's 36x32 box, at whole-pixel scale when it fits.
@@ -332,18 +330,6 @@ pub(crate) fn result_row(ui: &mut Ui, sprites: &mut Sprites, r: &AddRow, sense: 
     let right = r.id.map(|i| i.to_string()).unwrap_or_default();
     picker::paint_row_text(ui, rect, slot.right() + theme::SPACE_M, &r.label, &right, r.ticked, hovered);
     resp
-}
-
-/// The sprite in file `path`, read once.
-fn sprite(ctx: &egui::Context, sprites: &mut Sprites, path: &PathBuf) -> Option<egui::TextureHandle> {
-    sprites
-        .entry(path.clone())
-        .or_insert_with(|| {
-            let png = std::fs::read(path).ok()?;
-            let img = crate::icons::decode(&png).ok()?;
-            Some(ctx.load_texture(format!("add-sprite-{}", path.display()), img, egui::TextureOptions::NEAREST))
-        })
-        .clone()
 }
 
 #[cfg(test)]

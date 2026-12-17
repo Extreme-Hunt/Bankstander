@@ -219,7 +219,7 @@ impl GroundView {
             names.push(item.name.clone());
         }
         let mut op = None;
-        for e in self.add.show(ctx, &rows, cut) {
+        for e in self.add.show(ctx, &rows, cut, &mut |id| icons.texture(ctx, db, id)) {
             if let AddEvent::Tapped(i) = e {
                 if rows.get(i).is_some_and(|r| !r.ticked) {
                     op = Some(Op::Add(names[i].clone()));
@@ -249,10 +249,13 @@ fn row_height() -> f32 {
     widgets::row_min()
 }
 
-/// How many columns of names: `clamp(floor(w / 360), 2, 3)` at Expanded, else one.
+/// The width a column of names takes at Expanded (see [`columns`]).
+const GROUND_COLUMN_W: f32 = 360.0;
+
+/// How many columns of names: `clamp(floor(w / GROUND_COLUMN_W), 2, 3)` at Expanded, else one.
 fn columns(room: &Room) -> usize {
     if room.size.expanded() {
-        ((room.size.width / 360.0).floor() as usize).clamp(2, 3)
+        ((room.size.width / GROUND_COLUMN_W).floor() as usize).clamp(2, 3)
     } else {
         1
     }

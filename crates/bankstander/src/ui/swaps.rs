@@ -880,6 +880,12 @@ impl SwapsView {
         ui.separator();
     }
 
+    /// How many swap cards took their kept height, undrawn, last frame.
+    #[cfg(test)]
+    pub(crate) fn cached_rows_for_test(&self) -> usize {
+        self.lines.cached
+    }
+
     /// The visible parts of last frame's option rows (edit mode and "+ New swap") and chips.
     #[cfg(test)]
     pub(crate) fn rows_for_test(&self) -> Vec<Rect> {
@@ -1092,7 +1098,7 @@ impl NewSwap {
             names.push(n.clone());
         }
         let mut picked = None;
-        for e in self.add.show(ctx, &rows, cut) {
+        for e in self.add.show(ctx, &rows, cut, &mut |id| icons.texture(ctx, db, id)) {
             if let AddEvent::Tapped(i) = e {
                 picked = names.get(i).cloned();
             }
@@ -1323,6 +1329,9 @@ pub struct LineEditor {
     /// Each line's height when last drawn, with the [`line_key`] it was drawn for: a
     /// line out of view with an unchanged key takes that much room, undrawn.
     heights: HashMap<usize, (u64, f32)>,
+    /// How many lines took their kept height, undrawn, last frame.
+    #[cfg(test)]
+    cached: usize,
     /// The file is read only (see `Session::read_only`): the ✎ and the chips look
     /// inactive, and opening a line or dragging a chip is only noted (`tried`).
     read_only: bool,
@@ -1340,12 +1349,13 @@ impl Default for LineEditor {
 /// only, so this matters only to a hot reload: bump it when the layout changes.
 const LINE_LAYOUT: u32 = 3;
 
-/// What a line's height depends on: its text, the width and scale it is drawn at,
-/// whether it has a sprite slot and whether it is in edit mode (and [`LINE_LAYOUT`]).
-fn line_key(l: &SwapLine, width: f32, ppp: f32, sprites: bool, open: bool, inline: bool) -> u64 {
+/// What a line's height depends on: its text, the width and scale it is drawn at, the
+/// fonts (`fonts`: [`theme::fonts_revision`] and the Font setting), whether it has a
+/// sprite slot and whether it is in edit mode (and [`LINE_LAYOUT`]).
+fn line_key(l: &SwapLine, width: f32, ppp: f32, fonts: (u64, crate::settings::FontChoice), sprites: bool, open: bool, inline: bool) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (LINE_LAYOUT, &l.name, &l.options, width.to_bits(), ppp.to_bits(), sprites, open, inline).hash(&mut h);
+    (LINE_LAYOUT, &l.name, &l.options, width.to_bits(), ppp.to_bits(), fonts, sprites, open, inline).hash(&mut h);
     h.finish()
 }
 
@@ -1359,6 +1369,8 @@ impl LineEditor {
             drag: None,
             chips: HashMap::new(),
             heights: HashMap::new(),
+            #[cfg(test)]
+            cached: 0,
             read_only: false,
             tried: false,
         }
@@ -1474,16 +1486,25 @@ impl LineEditor {
         let mut chips = HashMap::new();
         let mut edit = None;
         let (width, ppp, clip) = (ui.available_width(), ui.ctx().pixels_per_point(), ui.clip_rect());
+        let fonts = (theme::fonts_revision(ui.ctx()), crate::herb_labels::current(ui.ctx()).font);
         let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, theme::SPACE_S);
+        #[cfg(test)]
+        {
+            self.cached = 0;
+        }
         for &i in rows {
             let open = self.editing == Some(i);
-            let key = line_key(&f.lines[i], width, ppp, sprites.is_some(), open, self.inline);
+            let key = line_key(&f.lines[i], width, ppp, fonts, sprites.is_some(), open, self.inline);
             let live = (self.inline && open) || self.drag.is_some_and(|d| d.line == i);
             let known = self.heights.get(&i).filter(|(k, _)| *k == key).map(|&(_, h)| h);
             let top = ui.cursor().top();
             match known.filter(|&h| !live && (top > clip.bottom() || top + h < clip.top())) {
                 Some(h) => {
                     ui.allocate_space(vec2(width, h));
+                    #[cfg(test)]
+                    {
+                        self.cached += 1;
+                    }
                 }
                 None => {
                     let card = line_card(open && !self.inline).show(ui, |ui| self.line(ui, f, i, &mut chips, menus, sprites.as_deref_mut()));

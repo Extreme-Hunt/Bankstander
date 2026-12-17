@@ -137,7 +137,9 @@ impl BankView {
             for id in ids {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
                 let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
-                let resp = add_dialog::result_row(ui, &mut self.find_sprites, &row, widgets::drag_sense(ui, Sense::click_and_drag()));
+                let ctx = ui.ctx().clone();
+                let sense = widgets::drag_sense(ui, Sense::click_and_drag());
+                let resp = add_dialog::result_row(ui, &mut |id| items.icons.texture(&ctx, items.db, id), &row, sense);
                 let hold = crate::herb_labels::current(ui.ctx()).bank_drag_hold;
                 // A finger held long enough to arm a drag, then lifted in place, is no
                 // tap. (A mouse on a touch screen arms at once: its click still adds.)
@@ -256,7 +258,7 @@ impl BankView {
             .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: self.added.contains(&id) })
             .collect();
         let mut op = None;
-        for e in self.add.show(ctx, &rows, cut) {
+        for e in self.add.show(ctx, &rows, cut, &mut |id| items.icons.texture(ctx, items.db, id)) {
             if let AddEvent::Tapped(i) = e {
                 if let Some(AddRow { id: Some(id), ticked: false, .. }) = rows.get(i) {
                     op = Some(Op::AddItem(*id));

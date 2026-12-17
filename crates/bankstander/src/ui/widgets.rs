@@ -1698,6 +1698,11 @@ impl MenuEntry {
     }
 }
 
+/// A tooltip's widest box on a wide screen, and the room its text leaves for the box's
+/// padding (4 pt a side) and margins.
+const TOOLTIP_MAX_W: f32 = 360.0;
+const TOOLTIP_PAD: f32 = 16.0;
+
 /// The near-black box of menus and tooltips.
 fn dark_box() -> Frame {
     Frame::new()
@@ -2236,7 +2241,7 @@ fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) 
         t.popup = t.popup.align(align).align_alternatives(&[]);
         t.show(|ui| {
             // Wraps within the screen (and stays compact on a wide one).
-            let max = popup_max_width(ui.ctx()).min(360.0) - 16.0;
+            let max = popup_max_width(ui.ctx()).min(TOOLTIP_MAX_W) - TOOLTIP_PAD;
             let g = wrapped_galley(ui, title, font(ui, title_style.clone()), max);
             let (r, t) = ui.allocate_exact_size(g.size() + vec2(8.0, 2.0), Sense::hover());
             t.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, title));

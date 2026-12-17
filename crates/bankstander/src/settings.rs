@@ -61,7 +61,7 @@ pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
 
 /// Settings > Display > "Font": the RuneScape faces (the default) or Noto Sans for every
 /// text. Android's native text fields keep the system font either way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum FontChoice {
     #[default]
     RuneScape,

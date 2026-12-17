@@ -31,6 +31,15 @@ const KEYBOARD_GAP: f32 = 140.0;
 /// grid and its square cells are sized from).
 const GAP: f32 = 3.0;
 const NO_SESSION: &str = "No account open";
+/// The side panel's width beside the grid (Medium, wide enough): narrower than the
+/// inspector (360 to 480, [`inspector_width`]), since it sits beside an 8-column grid
+/// whose cells must stay touch-sized.
+const BANK_SIDE_W: f32 = 340.0;
+/// Below the grid, the side panel's share of the height, its least height, and the
+/// least room it leaves above itself while the keyboard is up.
+const SIDE_SHARE: f32 = 0.45;
+const SIDE_MIN_H: f32 = 200.0;
+const ABOVE_KEYBOARD_MIN: f32 = 100.0;
 
 /// The bank tags of `s`'s prefs, or why there are none.
 pub fn state_of(s: &Session) -> Result<BankState, String> {
@@ -255,7 +264,6 @@ pub struct BankView {
     /// The inspector's "Search items to add" text and results.
     find: String,
     find_search: ItemSearch,
-    find_sprites: crate::add_dialog::Sprites,
     /// Ctrl+F: show Add items and focus its field (next drawn).
     pub focus_search: bool,
     new_tag_name: String,
@@ -290,7 +298,6 @@ impl Default for BankView {
             tab: InspectorTab::default(),
             find: String::new(),
             find_search: ItemSearch::default(),
-            find_sprites: Default::default(),
             focus_search: false,
             new_tag_name: String::new(),
             error: None,
@@ -323,8 +330,6 @@ impl BankView {
         self.add = AddDialog::default();
         self.added.clear();
         self.items_note = false;
-        // Textures of another account's lookups needn't stay.
-        self.find_sprites.clear();
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
             self.set_side(Side::None);
         }
@@ -513,13 +518,13 @@ impl BankView {
             if self.side != Side::None {
                 // Beside the grid when it leaves the grid touch-sized cells, else below it.
                 let panel = if room.size.bank_side_beside() {
-                    egui::Panel::right("bank-side").exact_size(340.0)
+                    egui::Panel::right("bank-side").exact_size(BANK_SIDE_W)
                 } else {
                     // While typing on the phone it reaches well above the keyboard, so its
                     // fields can be scrolled into view there.
                     let h = ui.available_height();
                     let keyboard = crate::text_input::keyboard_room(ui.ctx());
-                    let size = (h * 0.45).max(200.0).max((keyboard + KEYBOARD_GAP).min(h - 100.0));
+                    let size = (h * SIDE_SHARE).max(SIDE_MIN_H).max((keyboard + KEYBOARD_GAP).min(h - ABOVE_KEYBOARD_MIN));
                     egui::Panel::bottom("bank-side").exact_size(size)
                 };
                 let below = !room.size.bank_side_beside();
