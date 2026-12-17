@@ -1727,3 +1727,43 @@ fn bank_panel_lines_are_cards() {
     let gap = deposit.top() - withdraw.bottom();
     assert!((gap - crate::ui::theme::SPACE_S).abs() <= 0.5, "SPACE_S apart: {gap}");
 }
+
+/// Shift+F10 opens the focused item's Choose Option menu (U3): a keyboard reaches
+/// Remove, Duplicate and Use as tag icon.
+#[test]
+fn shift_f10_opens_the_focused_items_menu() {
+    let mut h = bank_harness("bank-shift-f10", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let cell = bank(&h).cell_center_for_test(0, 2); // the first of three Magic secateurs
+    let item = h.get_all_by_label("Magic secateurs").find(|n| points(&h, n.rect()).contains(cell)).expect("the item's cell");
+    item.focus();
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove Magic secateurs").is_none(), "no menu before the key");
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "the menu opened");
+    assert!(h.query_by_label("Remove Magic secateurs").is_some());
+}
+
+/// A tag's menu moves it down and up the strip (U3): reordering without a drag.
+#[test]
+fn tag_menu_moves_a_tag_down() {
+    let mut h = bank_harness("bank-tag-menu-move", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let names = |h: &AppHarness| tags(h).iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&h)[..3], ["farming ", "bird house", "fishing"]);
+    let at = tag_centre(&h, "farming");
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Move tag up farming").is_none(), "the first tag can't move up");
+    h.get_by_label("Move tag down farming").click();
+    h.run_steps(2);
+    assert_eq!(names(&h)[..3], ["bird house", "farming ", "fishing"]);
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    let at = tag_centre(&h, "farming");
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Move tag up farming").click();
+    h.run_steps(2);
+    assert_eq!(names(&h)[..3], ["farming ", "bird house", "fishing"]);
+}

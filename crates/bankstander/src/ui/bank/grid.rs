@@ -32,6 +32,7 @@ impl BankView {
         widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
             let mut rects = Vec::with_capacity(st.tags.len());
+            let n = st.tags.len();
             for (i, t) in st.tags.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(side, side), widgets::drag_sense(ui, Sense::click_and_drag()));
                 let name = t.name.trim_end();
@@ -43,8 +44,9 @@ impl BankView {
                         items.paint(ui.ctx(), p, r.shrink(widgets::SLOT_INSET), t.icon);
                     }
                 });
-                if let Some(k) = widgets::choose_option_on_release(&resp, || tag_menu(t).into_iter().map(|(_, e)| e).collect()) {
-                    match tag_menu(t)[k].0 {
+                widgets::focus_ring(ui, &resp, rect);
+                if let Some(k) = widgets::choose_option_on_release(&resp, || tag_menu(t, i, n).into_iter().map(|(_, e)| e).collect()) {
+                    match tag_menu(t, i, n)[k].0 {
                         TagAction::Rename if self.may_edit() => {
                             open = Some(i);
                             self.open_rename(i, &t.name);
@@ -53,7 +55,8 @@ impl BankView {
                             self.set_side(Side::Picker(PickFor::Icon(i)));
                             self.picker.focus = true;
                         }
-                        TagAction::Rename | TagAction::Icon => {}
+                        TagAction::Move(to) if self.may_edit() => op = Some(Op::MoveTag(i, to)),
+                        TagAction::Rename | TagAction::Icon | TagAction::Move(_) => {}
                         TagAction::Delete => op = Some(Op::DeleteTag(i)),
                     }
                 }
@@ -85,6 +88,7 @@ impl BankView {
                     let font = egui::FontId::proportional(theme::TITLE_SIZE);
                     p.text(rect.center(), Align2::CENTER_CENTER, "+", font, theme::LABEL);
                 }
+                widgets::focus_ring(ui, &resp, rect);
                 if widgets::tooltip(resp, "New tag", "").clicked() && self.may_edit() {
                     self.open_new_tag_picker();
                 }
@@ -195,6 +199,7 @@ impl BankView {
                         items.paint(ui.ctx(), p, cell, it.id);
                     }
                 });
+                widgets::focus_ring(ui, &resp, rect);
                 if let Some(k) = widgets::choose_option_on_release(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
                     match item_menu(&label)[k].0 {
                         ItemAction::Swaps => self.open_swaps(idx, it.id),

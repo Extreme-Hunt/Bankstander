@@ -568,10 +568,12 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let rect = Rect::from_center_size(slot.center(), vec2(w, painted_h));
     let row = ui.interact(rect, id.with("row"), Sense::hover());
     row.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, text));
-    // A column of the painted row, `t` wide from `x`, grown to a touch target.
-    let cell = |x: f32| touch_rect(Rect::from_x_y_ranges(x..=x + t, rect.y_range()), slot);
-    let (handle_r, dash_r, remove_r) = (cell(slot.left()), cell(slot.right() - 2.0 * t), cell(slot.right() - t));
-    let handle = ui.interact(handle_r, id.with("handle"), drag_sense(ui, Sense::drag()));
+    // A column of the painted row, `t` wide from `x` (its focus ring), grown to a touch target.
+    let column = |x: f32| Rect::from_x_y_ranges(x..=x + t, rect.y_range());
+    let (handle_v, dash_v, remove_v) = (column(slot.left()), column(slot.right() - 2.0 * t), column(slot.right() - t));
+    let (handle_r, dash_r, remove_r) = (touch_rect(handle_v, slot), touch_rect(dash_v, slot), touch_rect(remove_v, slot));
+    // Click too: a secondary click (or Shift+F10) opens its menu of moves.
+    let handle = ui.interact(handle_r, id.with("handle"), drag_sense(ui, Sense::click_and_drag()));
     let dash = ui.interact(dash_r, id.with("dash"), Sense::click());
     let remove = ui.interact(remove_r, id.with("remove"), Sense::click());
     let hidden = kind == ChipKind::Hidden;
@@ -618,6 +620,9 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
         ChipKind::Normal => TEXT,
     };
     p.galley(pos2(handle_r.right() + theme::SPACE_XS, rect.center().y - g.size().y / 2.0), g, ink);
+    for (resp, visual) in [(&handle, handle_v), (&dash, dash_v), (&remove, remove_v)] {
+        focus_ring(ui, resp, visual);
+    }
     OptionRow { rect: slot, handle, dash, remove }
 }
 
@@ -1965,7 +1970,7 @@ pub fn tapped(resp: &Response) -> bool {
 }
 
 /// The "Choose Option" menu of `resp`: opens at the pointer on a secondary click
-/// (desktop) or when a touch is held still for [`theme::LONG_PRESS`]; releasing
+/// (desktop), on [`menu_key`] under it, or when a touch is held still for [`theme::LONG_PRESS`]; releasing
 /// that hold is not a click (see [`tapped`]). Returns the picked entry's index on
 /// the frame it is clicked. "Cancel" is appended; it, a click on `resp` and a click
 /// anywhere else close the menu. `entries` is only called while the menu is open.
@@ -2047,6 +2052,13 @@ fn released_still(resp: &Response) -> Option<Pos2> {
     (released && !hold.moved && now - hold.start >= theme::LONG_PRESS).then_some(hold.origin)
 }
 
+/// Shift+F10 pressed while `resp` has the focus: the keyboard's way to open its
+/// [`choose_option`] menu (consumed, so it opens one menu). egui 0.35 has no key for the
+/// keyboard's Menu key, so that key can't be read.
+pub fn menu_key(resp: &Response) -> bool {
+    resp.has_focus() && resp.ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
+}
+
 /// The Choose Option menu of `resp`, opened by a touch as `open` says.
 fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
     let ctx = &resp.ctx;
@@ -2073,6 +2085,10 @@ fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry
         cmd = Some(SetOpenCommand::Bool(true));
     } else if open == MenuOpen::OnRelease && resp.long_touched() {
         // egui's own long touch, while the finger is down: the release decides.
+    } else if menu_key(resp) {
+        // The keyboard: under the widget, as a dropdown opens.
+        open_at = Some(resp.rect.left_bottom());
+        cmd = Some(SetOpenCommand::Bool(true));
     } else if resp.secondary_clicked() {
         // Also egui's own long-touch, which comes later than ours: keep the spot.
         if !holding {

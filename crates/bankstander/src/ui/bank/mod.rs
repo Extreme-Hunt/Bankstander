@@ -183,16 +183,26 @@ impl Grid {
 enum TagAction {
     Rename,
     Icon,
+    /// To this place in the strip: the keyboard's (and a screen reader's) reorder.
+    Move(usize),
     Delete,
 }
 
-fn tag_menu(t: &BankTag) -> Vec<(TagAction, MenuEntry)> {
+/// The menu of tag `i` of `n`: "Move tag up"/"Move tag down" only where it can move.
+fn tag_menu(t: &BankTag, i: usize, n: usize) -> Vec<(TagAction, MenuEntry)> {
     let name = t.name.trim_end();
-    vec![
+    let mut out = vec![
         (TagAction::Rename, MenuEntry::new("Rename", Some(name))),
         (TagAction::Icon, MenuEntry::new("Change icon", Some(name))),
-        (TagAction::Delete, MenuEntry::new("Delete", Some(name))),
-    ]
+    ];
+    if i > 0 {
+        out.push((TagAction::Move(i - 1), MenuEntry::new("Move tag up", Some(name))));
+    }
+    if i + 1 < n {
+        out.push((TagAction::Move(i + 1), MenuEntry::new("Move tag down", Some(name))));
+    }
+    out.push((TagAction::Delete, MenuEntry::new("Delete", Some(name))));
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -900,9 +910,10 @@ mod tests {
     #[test]
     fn tag_menu_names_the_tag() {
         let t = BankTag { slot: Some(0), name: "farming ".into(), icon: 1, items: vec![] };
-        let menu = tag_menu(&t);
-        assert_eq!(menu[0].1.label(), "Rename farming");
-        assert_eq!(menu[2].1.label(), "Delete farming");
+        let labels = |i, n| tag_menu(&t, i, n).iter().map(|(_, e)| e.label()).collect::<Vec<_>>();
+        assert_eq!(labels(0, 3), ["Rename farming", "Change icon farming", "Move tag down farming", "Delete farming"]);
+        assert_eq!(labels(1, 3), ["Rename farming", "Change icon farming", "Move tag up farming", "Move tag down farming", "Delete farming"]);
+        assert_eq!(labels(0, 1), ["Rename farming", "Change icon farming", "Delete farming"]);
     }
 
     #[test]

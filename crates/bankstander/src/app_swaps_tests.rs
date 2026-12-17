@@ -30,11 +30,20 @@ pub(super) fn search(h: &mut AppHarness, text: &str) {
     h.run_steps(2);
 }
 
+/// Is `label` how dense row `name` is read out ("{name}, {context}: …")?
+pub(super) fn is_row_of(label: &str, name: &str) -> bool {
+    label.strip_prefix(name).and_then(|l| l.strip_prefix(", ")).is_some_and(|l| l.contains(": "))
+}
+
+/// Is `label` a line's: a chip row's ✎ ("Edit …") or a dense row?
+pub(super) fn is_line(label: &str) -> bool {
+    label.starts_with("Edit ") || label.split_once(", ").is_some_and(|(_, rest)| rest.contains(": "))
+}
+
 /// Where the first line named `name` opens its menu: its name, or at Expanded its dense
-/// row (read out as "Edit {name}").
+/// row (see [`is_row_of`]).
 pub(super) fn line_anchor(h: &AppHarness, name: &str) -> Rect {
-    let row = format!("Edit {name}");
-    let n = h.query_all_by_label(name).next().or_else(|| h.query_all_by_label(&row).next());
+    let n = h.query_all_by_label(name).next().or_else(|| h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, name))).next());
     points(h, n.unwrap_or_else(|| panic!("no line {name:?}")).rect())
 }
 
@@ -1421,4 +1430,59 @@ fn page_header_names_line_and_context() {
         assert!((r.center().y - back.center().y).abs() <= 1.0, "the {what} {r:?} is on the ← row {back:?}");
     }
     assert!(more.right() > context.right(), "the ⋯ is at the right");
+}
+
+/// Opens the Choose Option menu of the edit-mode row of option `o` (its ≡ handle).
+fn option_menu(h: &mut AppHarness, o: &str) {
+    h.run_steps(8); // the open line scrolls into view first
+    let at = button(h, &format!("Move {o}")).center();
+    tap(h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_some(), "the menu of {o} opened");
+}
+
+/// The Battlestaff deposit line (7 options) open in edit mode on the phone.
+fn battlestaff_in_edit(tag: &str) -> (AppHarness, usize) {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness(tag, vec2(412.0, 915.0), None);
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+    search(&mut h, "Battlestaff");
+    edit_line(&mut h, i);
+    (h, i)
+}
+
+/// An option row's menu moves it up one place, as one undo step (U3: no drag needed).
+#[test]
+fn option_menu_moves_an_option_up() {
+    let (mut h, i) = battlestaff_in_edit("swaps-option-menu-up");
+    let before = swaps(&h).lines[i].options.clone();
+    assert!(h.query_by_label(&format!("Move up {}", before[0])).is_none());
+    option_menu(&mut h, &before[2]);
+    assert!(h.query_by_label(&format!("Move down {}", before[2])).is_some());
+    h.get_by_label(&format!("Move up {}", before[2])).click();
+    h.run_steps(2);
+    let mut want = before.clone();
+    want.swap(1, 2);
+    assert_eq!(swaps(&h).lines[i].options, want);
+    assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
+    let ws = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    ws.session.undo();
+    assert_eq!(swaps(&h).lines[i].options, before, "one undo step puts it back");
+}
+
+/// "Make left-click" moves the option first; the left-click itself has no such entry.
+#[test]
+fn option_menu_makes_an_option_left_click() {
+    let (mut h, i) = battlestaff_in_edit("swaps-option-menu-left");
+    let before = swaps(&h).lines[i].options.clone();
+    option_menu(&mut h, &before[0]);
+    assert!(h.query_by_label(&format!("Make left-click {}", before[0])).is_none(), "already the left-click");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    option_menu(&mut h, &before[4]);
+    h.get_by_label(&format!("Make left-click {}", before[4])).click();
+    h.run_steps(2);
+    let opts = &swaps(&h).lines[i].options;
+    assert_eq!(opts[0], before[4]);
+    assert_eq!(opts[1..], [&before[..4], &before[5..]].concat()[..]);
 }

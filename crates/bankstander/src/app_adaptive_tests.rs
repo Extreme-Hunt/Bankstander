@@ -410,7 +410,7 @@ fn bank_ctrl_f_is_not_kept_for_a_later_visit() {
 
 // ---- Swaps: page, pane and dense list ------------------------------------------------
 
-use super::swaps_tests::swaps_harness;
+use super::swaps_tests::{is_line, is_row_of, swaps_harness};
 
 /// The swaps screen at `size` (no game menus).
 fn swaps_at(tag: &str, size: (f32, f32)) -> AppHarness {
@@ -422,15 +422,24 @@ fn battlestaff(h: &AppHarness) -> usize {
     swaps(h).lines.iter().position(|l| l.name == "Battlestaff").unwrap()
 }
 
-/// The rects (points) of everything labelled `Edit …`: the ✎ buttons of the chip rows,
-/// the dense rows at Expanded.
+/// The rects (points) of every line: the ✎ buttons (`Edit …`) of the chip rows, the
+/// dense rows at Expanded.
 fn edit_rects(h: &AppHarness) -> Vec<Rect> {
-    h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).map(|n| points(h, n.rect())).collect()
+    h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l))).map(|n| points(h, n.rect())).collect()
 }
 
-/// Taps the first widget labelled `label`.
+/// Taps the first dense row of line `name` (read out as "{name}, {context}: …").
+fn tap_row(h: &mut AppHarness, name: &str) {
+    let at = points(h, h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, name))).next().unwrap_or_else(|| panic!("no row {name:?}")).rect()).center();
+    tap(h, at, PointerButton::Primary);
+    h.run_steps(2);
+}
+
+/// Taps the first widget labelled `label`; "Edit {name}" is also line `name`'s dense row.
 fn tap_first(h: &mut AppHarness, label: &str) {
-    let at = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect()).center();
+    let row = |l: &str| label.strip_prefix("Edit ").is_some_and(|name| is_row_of(l, name));
+    let n = h.query_all_by_label(label).next().or_else(|| h.query_all_by(|n| n.label().is_some_and(|l| row(&l))).next());
+    let at = points(h, n.unwrap_or_else(|| panic!("no {label:?}")).rect()).center();
     tap(h, at, PointerButton::Primary);
     h.run_steps(2);
 }
@@ -495,7 +504,7 @@ fn expanded_has_list_and_editor_panes() {
     }
     let pane = app(&h).swaps_view.list_pane_for_test();
     let name = swaps(&h).lines[2].name.clone();
-    tap_first(&mut h, &format!("Edit {name}"));
+    tap_row(&mut h, &name);
     assert_eq!(editing(&h), Some(2));
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2));
     let more = points(&h, h.get_by_label(&format!("More for {name}")).rect());
@@ -513,7 +522,7 @@ fn expanded_editor_pane_is_capped_beside_the_list() {
     use crate::ui::layout::READABLE_W;
     let mut h = swaps_at("adaptive-swaps-pane-cap", (2560.0, 1440.0));
     let name = swaps(&h).lines[2].name.clone();
-    tap_first(&mut h, &format!("Edit {name}"));
+    tap_row(&mut h, &name);
     assert_eq!(editing(&h), Some(2));
     let list = app(&h).swaps_view.list_pane_for_test();
     let pane = app(&h).swaps_view.pane_rect_for_test().expect("the pane");
@@ -795,7 +804,7 @@ fn ring_around(h: &AppHarness, r: Rect) -> bool {
 #[test]
 fn dense_rows_show_a_focus_ring() {
     let mut h = swaps_at("adaptive-dense-ring", DESKTOP);
-    let row = tab_to(&mut h, |l| l.starts_with("Edit "));
+    let row = tab_to(&mut h, is_line);
     assert!(ring_around(&h, row), "a focus ring around the focused row {row:?}");
 }
 
@@ -818,7 +827,7 @@ fn expanded_arrows_move_the_open_line_with_the_selection() {
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(0));
     assert_eq!(editing(&h), None, "no line open: ↓ only selects");
     let name = swaps(&h).lines[2].name.clone();
-    tap_first(&mut h, &format!("Edit {name}"));
+    tap_row(&mut h, &name);
     assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(2), Some(2)));
     key(&mut h, egui::Key::ArrowDown);
     assert_eq!((app(&h).swaps_view.selected_for_test(), editing(&h)), (Some(3), Some(3)), "↓ moved both");
@@ -836,7 +845,7 @@ fn expanded_back_clears_the_selection_before_leaving() {
     use super::accounts_tests::back;
     let mut h = swaps_at("adaptive-swaps-back-selection", DESKTOP);
     let name = swaps(&h).lines[2].name.clone();
-    tap_first(&mut h, &format!("Edit {name}"));
+    tap_row(&mut h, &name);
     back(&mut h);
     assert_eq!(editing(&h), None, "Back closed the line");
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2), "its row stays selected");
@@ -1391,7 +1400,7 @@ fn adaptive_screenshots() {
         shot(&mut h, "accounts");
         screen_tab(&mut h, "Swaps", Screen::Swaps);
         shot(&mut h, "swaps");
-        let first = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).next().map(|n| points(&h, n.rect()));
+        let first = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l))).next().map(|n| points(&h, n.rect()));
         tap(&mut h, first.expect("a line").center(), PointerButton::Primary);
         h.run_steps(3);
         shot(&mut h, "swaps-line");
@@ -1924,7 +1933,7 @@ fn large_desktops_swaps_fit_and_keys_work() {
             key(&mut h, egui::Key::Enter);
             assert_eq!(editing(&h), Some(1), "{tag}: Enter opens the line");
         } else {
-            let line = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).nth(1).map(|n| points(&h, n.rect()));
+            let line = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l))).nth(1).map(|n| points(&h, n.rect()));
             tap(&mut h, line.expect("a line").center(), PointerButton::Primary);
             h.run_steps(3);
             assert!(editing(&h).is_some(), "{tag}: a tap opens the line");
@@ -1942,7 +1951,7 @@ fn large_desktops_swaps_fit_and_keys_work() {
         }
         let out = overflows(&h, &format!("{tag} editor"));
         assert!(out.is_empty(), "{}", out.join("\n"));
-        let row = tab_to(&mut h, |l| l.starts_with("Edit "));
+        let row = tab_to(&mut h, is_line);
         assert!(ring_around(&h, row), "{tag}: a focus ring around {row:?}");
     }
 }
@@ -2015,7 +2024,7 @@ fn followups_shots(choice: theme::FontChoice, fonts: &str) {
         a.install_fonts(&ctx, rs);
         h.run_steps(3);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
-        let first = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Edit "))).nth(2).map(|n| points(&h, n.rect()));
+        let first = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l))).nth(2).map(|n| points(&h, n.rect()));
         tap(&mut h, first.expect("a line").center(), PointerButton::Primary);
         h.run_steps(3);
         shot(&mut h, "swaps");
@@ -2070,3 +2079,82 @@ fn fontfix_screenshots() {
     }
 }
 
+
+/// A dense row is read out with its context, its left-click and how many options follow,
+/// and says whether it is the selected row (U5): four "Battlestaff" rows read differently.
+#[test]
+fn swap_row_is_announced_with_its_options() {
+    let mut h = swaps_at("adaptive-row-name", DESKTOP);
+    let name = "Battlestaff, Bank \u{b7} Withdraw: Withdraw-14 first, then 6 more";
+    let row = h.get_by_label(name);
+    assert_eq!(row.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::False), "not selected yet");
+    assert!(h.query_by_label("Battlestaff, Bank \u{b7} Deposit: Deposit-All first, then 6 more").is_some());
+    let at = points(&h, h.get_by_label(name).rect()).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(name).accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "the selected row says so");
+}
+
+/// Every focusable widget the review listed (U4) shows the gold focus ring when focused:
+/// the bank's tags, New tag and items, the icon picker's rows, the Ground items rows and
+/// an option row's ≡, eye and ✕.
+#[test]
+fn every_focusable_widget_draws_a_focus_ring() {
+    let mut missing = Vec::new();
+    let mut check = |h: &mut AppHarness, label: &str, what: &str| {
+        let node = h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{what}: no {label:?}"));
+        node.focus();
+        h.run_steps(2);
+        let r = points(h, h.get_all_by_label(label).find(|n| n.is_focused()).unwrap_or_else(|| panic!("{what}: {label:?} took no focus")).rect());
+        if !ring_within(h, r) {
+            missing.push(format!("{what} ({label})"));
+        }
+    };
+    let mut h = bank_at("adaptive-ring-bank", DESKTOP);
+    check(&mut h, "farming", "bank tag");
+    check(&mut h, "New tag", "New tag");
+    check(&mut h, "Magic secateurs", "bank item");
+    let at = bank_tests::tag_centre(&h, "farming");
+    tap(&mut h, at, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Change icon farming").click();
+    h.run_steps(3);
+    let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).max_by(|a, b| a.left().total_cmp(&b.left())).expect("the picker's field");
+    bank_tests::retype(&mut h, field.center(), "rake");
+    h.run_steps(2);
+    check(&mut h, "Rake", "icon picker row");
+    drop(h);
+    let mut h = harness("adaptive-ring-ground", vec2(DESKTOP.0, DESKTOP.1));
+    super::ground_tests::to_ground(&mut h);
+    let first = super::bank_tests::session_prefs(&h).hidden_ground_items()[0].clone();
+    check(&mut h, &first, "Ground items row");
+    drop(h);
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness("adaptive-ring-option", vec2(412.0, 915.0), None);
+    let i = battlestaff(&h);
+    super::swaps_tests::search(&mut h, "Battlestaff");
+    super::swaps_tests::edit_line(&mut h, i);
+    let o = swaps(&h).lines[i].options[1].clone();
+    check(&mut h, &format!("Move {o}"), "option ≡");
+    check(&mut h, &format!("Hide {o} in the game's menu"), "option eye");
+    check(&mut h, &format!("Remove {o}"), "option ✕");
+    assert!(missing.is_empty(), "no focus ring on: {missing:?}");
+}
+
+/// A 2 pt gold ring round the painted part of a widget whose hit area is `hit` (a
+/// compact control's hit slot is larger than what it paints): inside `hit`, around its
+/// centre.
+fn ring_within(h: &AppHarness, hit: Rect) -> bool {
+    fn walk(s: &egui::Shape, hit: Rect, found: &mut bool) {
+        match s {
+            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::GOLD && x.fill == egui::Color32::TRANSPARENT && hit.expand(4.0).contains_rect(x.rect) && x.rect.contains(hit.center()) => *found = true,
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, hit, found)),
+            _ => {}
+        }
+    }
+    let mut found = false;
+    for cs in &h.output().shapes {
+        walk(&cs.shape, hit, &mut found);
+    }
+    found
+}

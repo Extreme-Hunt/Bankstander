@@ -274,6 +274,7 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     if resp.hovered() {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
+    widgets::focus_ring(ui, &resp, rect);
     // The sprite slot is always reserved, so names line up with or without one.
     let slot = egui::Rect::from_min_size(
         egui::pos2(rect.left() + theme::SPACE_S, rect.center().y - widgets::ROW_ICON / 2.0),

@@ -185,6 +185,36 @@ fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
     out
 }
 
+/// What a dense row is read out as: "{name}, {context}: {left-click} first, then {n}
+/// more" (`n` the other options shown in the game's menu), "{name}, {context}:
+/// {left-click}" when it is the only one, and "… all options hidden" when none is shown.
+pub(crate) fn row_name(l: &SwapLine, context: &str) -> String {
+    let shown: Vec<&String> = l.options.iter().filter(|o| !o.starts_with('-')).collect();
+    match shown.split_first() {
+        None => format!("{}, {context}: all options hidden", l.name),
+        Some((first, [])) => format!("{}, {context}: {first}", l.name),
+        Some((first, rest)) => format!("{}, {context}: {first} first, then {} more", l.name, rest.len()),
+    }
+}
+
+/// The Choose Option menu of option `o` of `options` in edit mode: "Move up", "Move
+/// down" and "Make left-click", each only where it changes the order (a hidden option
+/// first would still not be the left-click, so it has no "Make left-click").
+fn option_menu(options: &[String], o: usize) -> Vec<(OptEdit, MenuEntry)> {
+    let name = options[o].strip_prefix('-').unwrap_or(&options[o]);
+    let mut out = Vec::new();
+    if o > 0 {
+        out.push((OptEdit::Move { from: o, to: o - 1 }, MenuEntry::new("Move up", Some(name))));
+    }
+    if o + 1 < options.len() {
+        out.push((OptEdit::Move { from: o, to: o + 1 }, MenuEntry::new("Move down", Some(name))));
+    }
+    if chip_kind(options, o) == ChipKind::Normal {
+        out.push((OptEdit::Move { from: o, to: 0 }, MenuEntry::new("Make left-click", Some(name))));
+    }
+    out
+}
+
 /// How option `o` of `options` (with any `-`) is shown: a `-` option is hidden from the
 /// game's menu; the left-click is the first one that isn't.
 pub(crate) fn chip_kind(options: &[String], o: usize) -> ChipKind {
@@ -1146,6 +1176,10 @@ impl OptionList {
                 if vis.is_positive() {
                     shown.push(vis);
                 }
+                // The handle's menu reorders without a drag (a keyboard, a screen reader).
+                if let Some(k) = widgets::choose_option_on_release(&r.handle, || option_menu(options, o).into_iter().map(|(_, e)| e).collect()) {
+                    edit = option_menu(options, o).into_iter().nth(k).map(|(e, _)| e);
+                }
                 let g = widgets::drag_gesture(ui, &r.handle);
                 if g == DragGesture::Started {
                     self.drag = Some(ListDrag { opt: o, pos: r.handle.interact_pointer_pos() });
@@ -1667,7 +1701,7 @@ impl LineEditor {
     /// Line `i` as one dense row, `row_min` high: the sprite, the name, its options as
     /// text (the left-click in gold ink, the rest muted, cut with "…") and the context at
     /// the right; `selected` filled with a gold edge; focused, a focus ring. A hold or right-click opens the
-    /// line's menu; the caller takes the tap. Read out as "Edit {name}".
+    /// line's menu; the caller takes the tap. Read out as [`row_name`] says, selected or not.
     pub fn dense_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -1679,7 +1713,8 @@ impl LineEditor {
     ) -> (egui::Response, Option<Edit>) {
         let l = &f.lines[i];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::row_min()), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Edit {}", l.name)));
+        let context = st::context_label(l.category(), Some(OptionsKind::of_line(l, menus)));
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, row_name(l, context)));
         let edit = self.menu(&resp, l, i, false);
         if !ui.is_rect_visible(rect) {
             return (resp, edit);
@@ -1697,7 +1732,7 @@ impl LineEditor {
             s.paint(ui, slot, &l.name, st::names_item(l, menus));
         }
         let small = egui::TextStyle::Small.resolve(ui.style());
-        let context = ui.painter().layout_no_wrap(st::context_label(l.category(), Some(OptionsKind::of_line(l, menus))).to_owned(), small, theme::MUTED);
+        let context = ui.painter().layout_no_wrap(context.to_owned(), small, theme::MUTED);
         let context_x = rect.right() - pad - context.size().x;
         let left = slot.right() + widgets::ROW_ICON_GAP;
         let room = (context_x - theme::SPACE_M - left).max(0.0);
