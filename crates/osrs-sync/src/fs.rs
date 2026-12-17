@@ -87,6 +87,11 @@ pub trait Fs {
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))
     }
+    /// [`Fs::remove_file`] of each of `paths`, in order: on the phone one root command for
+    /// all (a prune of many old backups).
+    fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        paths.iter().map(|p| self.remove_file(p)).collect()
+    }
     /// Whether the root access this `Fs` needs works: `su` runs and is allowed. Plain file
     /// access needs none (`true`). Root access asks once and remembers the answer.
     fn root_ok(&self) -> bool {
@@ -146,6 +151,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         (**self).remove_file(p)
+    }
+    fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        (**self).remove_files(paths)
     }
     fn root_ok(&self) -> bool {
         (**self).root_ok()
@@ -775,6 +783,11 @@ pub mod counting {
         fn remove_file(&self, p: &Path) -> io::Result<()> {
             self.count("remove_file");
             self.inner.remove_file(p)
+        }
+        /// One call (one root command on the phone), however many paths.
+        fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            self.count("remove_files");
+            paths.iter().map(|p| self.inner.remove_file(p)).collect()
         }
         fn root_ok(&self) -> bool {
             self.inner.root_ok()

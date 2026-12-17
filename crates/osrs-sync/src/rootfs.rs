@@ -372,6 +372,40 @@ fn remove_file_script(p: &Path) -> String {
     format!("{}{{ [ -f {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a plain file' >&2; exit 1; }}; rm -f -- {f}", guard(p))
 }
 
+/// Removes each of `paths` as [`remove_file_script`] removes one, in one script: each in
+/// a subshell of its own (its refusal or failure is its alone), printing `<i> O` when it
+/// went or `<i> E <its error words>` when not (see [`parse_remove_files`]). Globbing is
+/// off, so the error's words are printed as they are.
+fn remove_files_script(paths: &[PathBuf]) -> String {
+    let mut s = String::from("set -f; ");
+    for (i, p) in paths.iter().enumerate() {
+        s += &format!("if e=$( {{ {}; }} 2>&1 >/dev/null ); then echo '{i} O'; else echo '{i} E' $e; fi; ", remove_file_script(p));
+    }
+    s
+}
+
+/// What `remove_files_script` printed, for each of `paths` in order: `Ok` only for a path
+/// it said went; a refusal (a link: the symlink error), a failure, or no answer is an
+/// error. `success`: the command itself ran (not refused by `su`).
+fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<()>> {
+    let failed = || su_failure("su rm failed", stdout, stderr);
+    if !success {
+        return paths.iter().map(|_| Err(failed())).collect();
+    }
+    let out = String::from_utf8_lossy(stdout);
+    let mut said: std::collections::HashMap<usize, std::io::Result<()>> = std::collections::HashMap::new();
+    for line in out.lines() {
+        let mut it = line.splitn(3, ' ');
+        let (Some(Ok(i)), Some(what)) = (it.next().map(str::parse::<usize>), it.next()) else { continue };
+        match what {
+            "O" => said.insert(i, Ok(())),
+            "E" => said.insert(i, Err(su_failure("su rm failed", b"", it.next().unwrap_or_default()))),
+            _ => None,
+        };
+    }
+    (0..paths.len()).map(|i| said.remove(&i).unwrap_or_else(|| Err(std::io::Error::other("su rm: no answer")))).collect()
+}
+
 /// Whether the game runs: `pidof` exits 0 if so, 1 if not (see [`interpret_pidof`]).
 const GAME_RUNNING_SCRIPT: &str = "pidof com.jagex.oldscape.android";
 
@@ -1115,6 +1149,27 @@ impl Fs for RootFs {
         self.run_ok(&remove_file_script(p)).map(|_| ())
     }
 
+    /// One root command for all of them (see `remove_files_script`). A path `remove_file`
+    /// would refuse fails alone.
+    fn remove_files(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
+        let bad = |p: &Path| {
+            (shell_path(p).is_err() || !plain_abs_path(p)).then(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not removing {}: not a plain absolute path", path_str(p)))
+            })
+        };
+        let ask: Vec<PathBuf> = paths.iter().filter(|p| bad(p).is_none()).cloned().collect();
+        let mut asked = if ask.is_empty() {
+            Vec::new()
+        } else {
+            match self.run(&remove_files_script(&ask)) {
+                Ok(out) => parse_remove_files(&ask, out.success(), &out.stdout, &out.stderr_text()),
+                Err(e) => ask.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
+            }
+        }
+        .into_iter();
+        paths.iter().map(|p| bad(p).map_or_else(|| asked.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))), Err)).collect()
+    }
+
     /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
     /// trivial command all mean no root.
     fn root_ok(&self) -> bool {
@@ -1601,6 +1656,55 @@ mod tests {
         }
         assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
+    /// `remove_files` through a real `sh`, in one command: plain files go (a name with a
+    /// space and a quote); a folder, a link and a missing file are each refused alone.
+    /// Ignored by default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_remove_files_behaves() {
+        for shell in some_shells() {
+            remove_files_behaves(&shell);
+        }
+    }
+
+    fn remove_files_behaves(shell: &str) {
+        let (launch, shells) = sh_shells(shell);
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(20));
+        let top = format!("/tmp/osrs-sync-rmmany-{shell}-{}", std::process::id());
+        let root = format!("{top}/a/b/c");
+        let p = |s: &str| PathBuf::from(format!("{root}/{s}"));
+        fs.create_dir_all(&p("d/sub")).unwrap();
+        fs.write(&p("d/it's here.dat"), b"1").unwrap();
+        fs.write(&p("d/two.dat"), b"2").unwrap();
+        let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{root}/d/two.dat")), sh_quote(&format!("{root}/d/link")), sh_quote(&format!("{root}/d/link")))).status().is_ok_and(|s| s.success());
+        let paths = [p("d/it's here.dat"), p("d/sub"), p("d/gone.dat"), p("d/link"), p("d/two.dat"), PathBuf::from("relative.dat")];
+        let got = fs.remove_files(&paths);
+        assert!(got[0].is_ok() && got[4].is_ok(), "{got:?}");
+        assert!(got[1].is_err() && got[2].is_err() && got[5].is_err(), "{got:?}");
+        if link_made {
+            assert!(got[3].is_err(), "{got:?}");
+            assert!(fs.info(&p("d/link")).is_err(), "the link is still there");
+        }
+        assert!(fs.info(&p("d/it's here.dat")).unwrap().is_none() && fs.info(&p("d/two.dat")).unwrap().is_none());
+        assert!(fs.is_dir(&p("d/sub")).unwrap(), "a folder is never removed");
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
+    /// What `remove_files_script` prints is read per path: an answer missing or out of
+    /// range is an error, never "removed".
+    #[test]
+    fn parse_remove_files_reads_each_answer() {
+        let paths: Vec<PathBuf> = ["/a/1", "/a/2", "/a/3"].iter().map(PathBuf::from).collect();
+        let got = parse_remove_files(&paths, true, b"0 O\n1 E not a plain file\n7 O\n", "");
+        assert!(got[0].is_ok());
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("not a plain file"), "{got:?}");
+        assert!(got[2].is_err(), "no answer: {got:?}");
+        assert!(parse_remove_files(&paths, true, b"0 E OSRS_SYMLINK\n", "")[0].as_ref().unwrap_err().to_string().contains("symlink"));
+        assert!(parse_remove_files(&paths, false, b"0 O\n", "denied").iter().all(|r| r.is_err()), "su refused");
     }
 
     use crate::rootshell::fake::{self, Answer};
@@ -2649,6 +2753,7 @@ mod tests {
             ("list-dir".into(), list_dir_script(users)),
             ("list-entries".into(), list_entries_script(sync)),
             ("remove-file".into(), remove_file_script(&sync.join("entryswaps.dat"))),
+            ("remove-files".into(), remove_files_script(&[sync.join("entryswaps.dat"), sync.join("it's.dat")])),
             ("remove-dir".into(), remove_dir_script(sync)),
             ("pidof".into(), GAME_RUNNING_SCRIPT.into()),
             ("force-stop".into(), stop_game_script()),

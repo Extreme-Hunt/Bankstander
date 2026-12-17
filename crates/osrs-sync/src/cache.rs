@@ -347,6 +347,18 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    fn remove_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
+        let rs = self.inner.remove_files(paths);
+        let mut m = self.memo();
+        for (p, r) in paths.iter().zip(&rs) {
+            match r {
+                Ok(()) => m.removed(p),
+                Err(_) => m.forget(p),
+            }
+        }
+        rs
+    }
+
     fn root_ok(&self) -> bool {
         self.inner.root_ok()
     }

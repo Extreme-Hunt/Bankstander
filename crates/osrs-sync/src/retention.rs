@@ -200,32 +200,43 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 /// line per file that could not be (counted in `prune_failures` too, so that it never
 /// makes the operation before the prune fail).
 pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
-    // Per account: the sets of which a file went, and the range of times their names say.
+    // Per account: the sets of which a file went, and how many files.
     struct Gone {
         account: AccountId,
         sets: BTreeSet<(DateTime<Utc>, u32)>,
+        files: usize,
     }
-    let mut gone: Vec<Gone> = Vec::new();
+    let mut go: Vec<&Backup> = Vec::new();
     for b in doomed {
-        if !deletable(l, b) {
+        if deletable(l, b) {
+            go.push(b);
+        } else {
             rep.fail_prune(format!("Could not delete the old backup {}: it is not a backup file", b.path.display()));
-            continue;
         }
-        if let Err(e) = fs.remove_file(&b.path) {
+    }
+    // All in one batch: on the phone one root command, however many (P3-2).
+    let paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
+    let mut gone: Vec<Gone> = Vec::new();
+    for (b, r) in go.into_iter().zip(fs.remove_files(&paths)) {
+        if let Err(e) = r {
             rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e)));
             continue;
         }
-        log::info!("{}", log_safe(&format!("deleted the old backup {}", b.path.display())));
         match gone.iter_mut().find(|g| g.account == b.account) {
             Some(g) => {
                 g.sets.insert((b.at, b.round));
+                g.files += 1;
             }
-            None => gone.push(Gone { account: b.account.clone(), sets: BTreeSet::from([(b.at, b.round)]) }),
+            None => gone.push(Gone { account: b.account.clone(), sets: BTreeSet::from([(b.at, b.round)]), files: 1 }),
         }
     }
-    for Gone { account, sets } in gone {
+    for Gone { account, sets, files } in gone {
         let (Some(oldest), Some(newest)) = (sets.first().map(|s| s.0), sets.last().map(|s| s.0)) else { continue };
-        let subject = Subject::Pruned { account, count: sets.len(), oldest, newest };
+        // One log line per account, not one per file.
+        let dir = l.backup_dir_for(&account);
+        let (n, first, last) = (sets.len(), crate::backup::shown_time(oldest), crate::backup::shown_time(newest));
+        log::info!("{}", log_safe(&format!("deleted {n} old backups ({files} files) in {}, {first} … {last}", dir.display())));
+        let subject = Subject::Pruned { account, count: n, oldest, newest };
         rep.lines.push(ReportLine::about(true, subject, &l.sync_dir));
     }
 }
@@ -960,7 +971,7 @@ mod tests {
     }
 
     /// A preview lists each folder once, however many backups there are, and applying
-    /// it adds only one delete per backup: no check per file.
+    /// it deletes them all in one batch (P3-2: one root command, not one per file).
     #[test]
     fn preview_and_apply_make_constant_root_calls() {
         use crate::fs::counting::Counting;
@@ -983,10 +994,10 @@ mod tests {
         let shown: Vec<PathBuf> = doomed.iter().map(|b| b.path.clone()).collect();
         let rep = apply(&fs, &l, Keep::Last(20), &shown).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
-        assert_eq!(fs.of("remove_file"), shown.len());
+        assert_eq!((fs.of("remove_file"), fs.of("remove_files")), (0, 1), "{:?}", fs.calls());
         // The setting (its read, the old files' check, folder and file), the preview
         // again, and the deletes.
-        assert!(fs.total() <= 4 + 4 + shown.len(), "{:?}", fs.calls());
+        assert!(fs.total() <= 4 + 4 + 1, "{:?}", fs.calls());
         assert_eq!(list(&fs.inner, &l, &[a()]).len(), 60);
     }
 
@@ -1004,7 +1015,7 @@ mod tests {
         let mut rep = Report::default();
         delete(&fs, &l, &[swaps[0].clone(), swaps[1].clone(), folder.clone()], &mut rep);
         assert_eq!(fs.of("is_dir"), 0, "{:?}", fs.calls());
-        assert_eq!(fs.of("remove_file"), 3);
+        assert_eq!(fs.of("remove_files"), 1);
         assert!(fs.inner.get(&norm(&swaps[0].path)).is_none() && fs.inner.get(&norm(&swaps[1].path)).is_none());
         assert!(fs.inner.is_dir(&folder.path).unwrap(), "a folder is never deleted");
         assert_eq!((rep.failures, rep.prune_failures), (1, 1), "{:?}", rep.lines);
