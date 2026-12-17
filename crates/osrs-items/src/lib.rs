@@ -305,11 +305,11 @@ enum BodyError {
     TooBig(String),
 }
 
-/// `cap` for people: "8 MiB", "1024 KB", "10 bytes".
+/// `cap` for people, exactly: "8 MiB", "64 KB", else in bytes (as osrs-js5 says it).
 fn limit(cap: u64) -> String {
     match cap {
         c if c >= 1 << 20 && c % (1 << 20) == 0 => format!("{} MiB", c >> 20),
-        c if c >= 1 << 10 => format!("{} KB", c >> 10),
+        c if c >= 1 << 10 && c % (1 << 10) == 0 => format!("{} KB", c >> 10),
         c => format!("{c} bytes"),
     }
 }
@@ -368,6 +368,11 @@ fn fetch_pass(page: &mut impl FnMut(usize) -> Result<String, ItemsError>, pause:
             std::thread::sleep(pause);
         }
         let p = parse_rows(&page(n * PAGE_STEP)?)?;
+        // Pages are matched up by their rows' sort keys: a row without one (the API no
+        // longer sends the column) can't be.
+        if (n > 0 || p.more) && p.keys.iter().any(String::is_empty) {
+            return Err(ItemsError::Format("the wiki's item list has rows with no sort key (page_name_sub or page_name), so it can't be read page by page".into()));
+        }
         if n > 0 && !pages_meet(&last_keys, &p.keys) {
             return Ok(None);
         }
@@ -734,6 +739,19 @@ mod tests {
         let (page, _) = wiki(moving);
         let e = fetch_pages(page, Duration::ZERO).unwrap_err();
         assert!(matches!(&e, ItemsError::Format(m) if m.contains("changed while it was read")), "{e:?}");
+    }
+
+    /// Task 5 Minor 3: rows without a sort key (no `page_name_sub` nor `page_name`, say
+    /// the API stopped returning the column) can't be paged: a distinct error, not "the
+    /// list changed while it was read". A single short page needs no key.
+    #[test]
+    fn paging_without_sort_keys_says_so() {
+        let keyless = |i: usize| format!(r#"{{"item_id":["{}"],"item_name":"Item {i}"}}"#, i + 1);
+        let full = |_| Ok(format!(r#"{{"bucket":[{}]}}"#, (0..PAGE_SIZE).map(keyless).collect::<Vec<_>>().join(",")));
+        let e = fetch_pages(full, Duration::ZERO).unwrap_err();
+        assert!(matches!(&e, ItemsError::Format(m) if m.contains("no sort key")), "{e:?}");
+        let short = |_| Ok(format!(r#"{{"bucket":[{}]}}"#, (0..3).map(keyless).collect::<Vec<_>>().join(",")));
+        assert!(fetch_pages(short, Duration::ZERO).is_err_and(|e| !e.to_string().contains("no sort key")), "only a plausibility error");
     }
 
     /// The query pages by `page_name_sub` (one row per item version), the Bucket API's

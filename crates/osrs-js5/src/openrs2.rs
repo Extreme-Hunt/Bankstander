@@ -111,13 +111,13 @@ impl OpenRs2 {
         if resp.status() == 304 {
             return Err(Js5Error::Http(format!("{url}: HTTP 304 to a request that asked for the whole body")));
         }
-        body_capped(resp, body.cap()).map_err(|e| Js5Error::Http(format!("{url}: {e}")))
+        body_capped(resp, body.cap()).map_err(|e| e.error(url))
     }
 
     /// The archive's list of caches.
     pub fn caches_json(&self) -> Result<String, Js5Error> {
-        Ok(String::from_utf8_lossy(&self.get(&format!("{ARCHIVE}/caches.json"), Body::CachesJson, &Validators::default())?)
-            .into_owned())
+        let url = format!("{ARCHIVE}/caches.json");
+        list_text(&url, self.get(&url, Body::CachesJson, &Validators::default())?)
     }
 
     /// The archive's list of caches, unless it is still the one `since` came with (a
@@ -136,8 +136,8 @@ impl OpenRs2 {
         }
         let validators =
             Validators { etag: header_value(resp.header("ETag")), last_modified: header_value(resp.header("Last-Modified")) };
-        let bytes = body_capped(resp, Body::CachesJson.cap()).map_err(|e| Js5Error::Http(format!("{url}: {e}")))?;
-        Ok(CachesJson::Changed { json: String::from_utf8_lossy(&bytes).into_owned(), validators })
+        let bytes = body_capped(resp, Body::CachesJson.cap()).map_err(|e| e.error(url))?;
+        Ok(CachesJson::Changed { json: list_text(url, bytes)?, validators })
     }
 
     fn container(&self, cache_id: u32, archive: u32, group: u32) -> Result<Vec<u8>, Js5Error> {
@@ -177,21 +177,47 @@ pub fn check_crc(bytes: &[u8], crc: u32, group: u32) -> Result<(), Js5Error> {
     }
 }
 
-/// `cap` for people: "16 MiB", "10 bytes".
+/// The cache list's text (JSON): bytes from `url` that aren't UTF-8 are refused, as the
+/// wiki's page is.
+fn list_text(url: &str, bytes: Vec<u8>) -> Result<String, Js5Error> {
+    String::from_utf8(bytes).map_err(|_| Js5Error::Format(format!("{url}: the cache list is not UTF-8 text")))
+}
+
+/// `cap` for people, exactly: "16 MiB", "64 KB", else in bytes ("16777227 bytes").
 fn limit(cap: u64) -> String {
-    if cap >= 1 << 20 {
-        format!("{} MiB", cap >> 20)
-    } else {
-        format!("{cap} bytes")
+    match cap {
+        c if c >= 1 << 20 && c % (1 << 20) == 0 => format!("{} MiB", c >> 20),
+        c if c >= 1 << 10 && c % (1 << 10) == 0 => format!("{} KB", c >> 10),
+        c => format!("{c} bytes"),
+    }
+}
+
+/// Why [`body_capped`] gave no body.
+#[derive(Debug)]
+enum Capped {
+    /// The read failed (a broken connection): the download's failure.
+    Read(String),
+    /// The body is over the cap: not what the archive should send (a format error, as
+    /// the wiki's oversized page is).
+    TooBig(String),
+}
+
+impl Capped {
+    /// As the error of a download of `url`.
+    fn error(self, url: &str) -> Js5Error {
+        match self {
+            Capped::Read(e) => Js5Error::Http(format!("{url}: {e}")),
+            Capped::TooBig(e) => Js5Error::Format(format!("{url}: {e}")),
+        }
     }
 }
 
 /// The body of `resp`, if it is no more than `cap` bytes: refused at once when its
 /// Content-Length says more, else read up to one byte past the cap.
-fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, String> {
+fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, Capped> {
     if let Some(n) = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
         if n > cap {
-            return Err(format!("the download is {n} bytes, over the {} limit", limit(cap)));
+            return Err(Capped::TooBig(format!("the download is {n} bytes, over the {} limit", limit(cap))));
         }
     }
     read_capped(resp.into_reader(), cap)
@@ -199,11 +225,11 @@ fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, String> {
 
 /// All of `r`, if it is no more than `cap` bytes; a longer body is an error, not cut
 /// short.
-fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
+fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, Capped> {
     let mut buf = Vec::new();
-    r.take(cap + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    r.take(cap + 1).read_to_end(&mut buf).map_err(|e| Capped::Read(e.to_string()))?;
     if buf.len() as u64 > cap {
-        return Err(format!("the download is larger than {}", limit(cap)));
+        return Err(Capped::TooBig(format!("the download is larger than {}", limit(cap))));
     }
     Ok(buf)
 }
@@ -336,8 +362,42 @@ mod tests {
         let (url, _rx) = serve("HTTP/1.1 200 OK\r\nContent-Length: 16777228\r\n\r\n");
         let started = std::time::Instant::now();
         let e = local().get(&url, Body::Container, &Validators::default()).unwrap_err();
-        assert!(e.to_string().contains("16777228 bytes") && e.to_string().contains("16 MiB"), "{e}");
+        // A format error, as the wiki's oversized page is, naming the real cap (Task 5
+        // Minor 2): 16 MiB and the header and trailer.
+        assert!(matches!(&e, Js5Error::Format(m) if m.contains("16777228 bytes") && m.contains("over the 16777227 bytes limit")), "{e:?}");
         assert!(started.elapsed() < Duration::from_secs(5), "waited for a body: {:?}", started.elapsed());
+    }
+
+    /// Task 5 Minor 4: a body sent without a Content-Length (chunked) that runs past the
+    /// cap is refused once one byte past it is read, through the same path.
+    #[test]
+    fn a_chunked_body_over_the_cap_is_refused() {
+        let (url, _rx) = serve("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nb\r\n01234567890\r\n0\r\n\r\n");
+        let resp = local().call(&url, &Validators::default()).unwrap();
+        assert!(resp.header("Content-Length").is_none());
+        let e = body_capped(resp, 10).unwrap_err();
+        assert!(matches!(&e, Capped::TooBig(m) if m.contains("larger than 10 bytes")), "{e:?}");
+        let (url, _rx) = serve("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\n0123456789\r\n0\r\n\r\n");
+        let resp = local().call(&url, &Validators::default()).unwrap();
+        assert_eq!(body_capped(resp, 10).unwrap(), b"0123456789", "up to the cap is read whole");
+    }
+
+    /// Task 5 Minor 2: the cache list is JSON text: bytes that aren't UTF-8 are refused, as
+    /// the wiki's page is, not read with replacement characters.
+    #[test]
+    fn a_cache_list_that_is_not_utf8_is_refused() {
+        let e = list_text("x/caches.json", vec![b'[', 0xff, b']']).unwrap_err();
+        assert!(matches!(&e, Js5Error::Format(m) if m.contains("x/caches.json") && m.contains("not UTF-8")), "{e:?}");
+        assert_eq!(list_text("x", b"[]".to_vec()).unwrap(), "[]");
+    }
+
+    /// A cap is said as it is: whole MiB or KB, else in bytes.
+    #[test]
+    fn caps_are_said_exactly() {
+        assert_eq!(limit(8 << 20), "8 MiB");
+        assert_eq!(limit(64 << 10), "64 KB");
+        assert_eq!(limit((16 << 20) + 11), "16777227 bytes");
+        assert_eq!(limit(10), "10 bytes");
     }
 
     /// The cache list is asked for with the validators of the last one: a 304 is "not
@@ -384,7 +444,7 @@ mod tests {
     #[test]
     fn a_body_over_the_cap_is_refused() {
         let e = read_capped(&[0u8; 11][..], 10).unwrap_err();
-        assert!(e.contains("larger"), "{e}");
+        assert!(matches!(&e, Capped::TooBig(m) if m.contains("larger")), "{e:?}");
         assert_eq!(read_capped(&[1u8; 10][..], 10).unwrap(), vec![1u8; 10], "up to the cap is read whole");
     }
 
