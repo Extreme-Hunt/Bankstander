@@ -650,7 +650,8 @@ const ROOT_SHELL: &str = "sh";
 /// How long a new root shell may take to say it is ready (its set-up ran), before any
 /// command is sent to it. One that doesn't in that time never got its stdin (an `su` that
 /// doesn't pass it on): no command ran, and root commands then run one `su` each, with
-/// [`SU_TIMEOUT`]. Long enough for Magisk's grant prompt (10 s by default).
+/// [`SU_TIMEOUT`]. Long enough for Magisk's grant prompt (10 s by default); while root is
+/// not known to work yet a second shell gets this wait too (see `Shell::run_somehow`).
 const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(15);
 
 /// Arguments for `su` that run `script` in the global mount namespace.
@@ -897,14 +898,19 @@ impl Shell {
 
     fn run_somehow(&mut self, script: &str) -> std::io::Result<CmdOut> {
         if !self.state.per_call() {
-            match self.run_in_session(script) {
-                Err(e) if is_no_stdin(&e) => {
-                    self.session = None;
-                    if !self.state.per_call.swap(true, Ordering::Relaxed) {
-                        log::warn!("{}", log_safe(&format!("su's shell did not get its commands within {} s: running one su per command", self.first_wait.as_secs_f32())));
-                    }
+            // A2: while root is not known to work, the wait may have been the root
+            // manager's grant prompt (Magisk's can be up to 60 s), not an `su` that
+            // keeps stdin: one more shell is tried (granted by then, it answers at once)
+            // before one `su` per command for the rest of the process.
+            let tries = if self.state.root.load(Ordering::Relaxed) == ROOT_UNKNOWN { 2 } else { 1 };
+            for _ in 0..tries {
+                match self.run_in_session(script) {
+                    Err(e) if is_no_stdin(&e) => self.session = None,
+                    r => return r,
                 }
-                r => return r,
+            }
+            if !self.state.per_call.swap(true, Ordering::Relaxed) {
+                log::warn!("{}", log_safe(&format!("su's shell did not get its commands within {} s ({tries} tries): running one su per command", self.first_wait.as_secs_f32())));
             }
         }
         let mode = self.per_call_mode()?;
@@ -2179,19 +2185,62 @@ mod tests {
         let count = || (shells.load(Ordering::Relaxed), single.load(Ordering::Relaxed));
         assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
         assert!(state.per_call());
-        assert_eq!(count(), (1, 2), "one deaf shell; then the probe and the command each their own su");
+        assert_eq!(count(), (2, 2), "two deaf shells (root not known yet: one retry); then the probe and the command each their own su");
         assert_eq!(state.pick(), Some(Pick::Use(NsMode::MountMaster)));
         assert!(fs.root_ok(), "nothing latched");
         assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
-        assert_eq!(count(), (1, 3), "no shell tried again");
+        assert_eq!(count(), (2, 3), "no shell tried again");
         // Check again: a shell is tried again, and used once it gets its commands.
         deaf.store(false, Ordering::Relaxed);
         fs.recheck_root();
         assert!(!state.per_call());
         assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
         assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
-        assert_eq!(count(), (2, 3));
+        assert_eq!(count(), (3, 3));
         assert!(!state.per_call());
+    }
+
+    /// A2: the process's first shell waits on the root manager's grant prompt, longer than
+    /// the start-up wait: while root is not known to work, a second shell is tried before
+    /// one `su` per command, and once granted it answers. With root known to work, a deaf
+    /// shell falls back at once.
+    #[test]
+    fn a_grant_prompt_longer_than_the_start_up_wait_gets_a_second_shell() {
+        let shells = Arc::new(AtomicUsize::new(0));
+        let single = Arc::new(AtomicUsize::new(0));
+        let answer = |s: &str| match s {
+            NS_PROBE => ok("OSRS_GLOBAL_NS\n"),
+            _ => ok("1\n"),
+        };
+        // The first shell waits on the prompt (deaf); granted meanwhile, the next answers.
+        let launcher = |first_deaf_until: usize| -> Launcher {
+            let (sh, si) = (shells.clone(), single.clone());
+            Box::new(move |_, program| {
+                Ok(match program {
+                    Some(p) => {
+                        si.fetch_add(1, Ordering::Relaxed);
+                        fake::oneshot(p, answer)
+                    }
+                    None if sh.fetch_add(1, Ordering::Relaxed) < first_deaf_until => fake::deaf(),
+                    None => fake::shell(b"", answer),
+                })
+            })
+        };
+        let count = || (shells.load(Ordering::Relaxed), single.load(Ordering::Relaxed));
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launcher(1), state, Duration::from_millis(300));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert!(!state.per_call(), "the second shell answered: no fallback");
+        assert_eq!(count(), (2, 0));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert_eq!(count(), (2, 0), "the shell is kept");
+        // Root known to work (an earlier command ran): a deaf shell falls back at once.
+        drop(fs);
+        shells.store(0, Ordering::Relaxed);
+        let fs = root_fs(launcher(usize::MAX), state, Duration::from_millis(300));
+        assert_eq!(fs.list_dir(Path::new("/data")).unwrap(), vec!["1"]);
+        assert!(state.per_call());
+        assert_eq!(count(), (1, 1), "one deaf shell, then one su for the command");
     }
 
     /// A shell that said it is ready, whose first command takes longer than the start-up
@@ -2402,7 +2451,7 @@ mod tests {
         assert!(!fs.game_running().unwrap());
         assert!(fs.root_ok());
         fs.remove_dir_all(&root).unwrap();
-        assert_eq!(started.load(Ordering::Relaxed), 1 + 6, "{shell}: the deaf shell, then one per command");
+        assert_eq!(started.load(Ordering::Relaxed), 2 + 6, "{shell}: two deaf shells (root not known yet: one retry), then one per command");
     }
 
     /// Counts the `Fs` calls that each started their own `su` before one shell per job:
