@@ -1,10 +1,11 @@
-//! Accounts removed from the app (reversible): `<sync folder>/removed-accounts.txt`, one
-//! account key per line. Pull, Push and the status leave them out; nothing of theirs is
-//! deleted. The file lives in the sync folder, so the choice survives a reinstall.
+//! Accounts removed from the app (reversible): the `removed_account` lines of the
+//! settings file (`settings`), one account key each. Pull, Push and the status leave them
+//! out; nothing of theirs is deleted. The file lives in the sync folder, so the choice
+//! survives a reinstall.
 //!
-//! Adding or taking out one account ([`set_removed`]) rewrites the file with its keys
-//! sorted, then every line that isn't an account key (a comment, or a line of a newer
-//! format) as it was, in order: the file is shared between the phone and the PC.
+//! Adding or taking out one account ([`set_removed`]) writes the list with its keys
+//! sorted, then every value that isn't an account key (a newer format's) as it was, in
+//! order: the file is shared between the phone and the PC.
 //!
 //! [`remove`] and [`bring_back`] are the Accounts screen's "Remove from list" and "Bring back".
 
@@ -16,42 +17,31 @@ use crate::fs::Fs;
 use crate::layout::{AccountId, Layout};
 use crate::report::{why, Refused, Report, ReportLine, Subject};
 use crate::retention::{self, Backup, Keep, Scope};
+use crate::settings::{self, Doc};
 
-/// Where the removed keys are kept, or `None` when no sync folder is known (the desktop
-/// before one is chosen): then none are removed.
-fn file(l: &Layout) -> Option<PathBuf> {
-    l.has_sync_dir().then(|| l.sync_dir.join("removed-accounts.txt"))
-}
+/// The settings key of a removed account (one line each).
+pub const KEY: &str = "removed_account";
 
-/// The removed accounts. A missing file means none; lines that aren't account keys, and a
-/// leading byte order mark, are ignored. Any other failed read is an error, never "none":
-/// only a read that says the file is not there (`NotFound`) counts as missing.
+/// The removed accounts. None when the list is empty or no sync folder is known (the
+/// desktop before one is chosen); values that aren't account keys are ignored. A
+/// settings file that can't be read is an error, never "none": only a file that is not
+/// there counts as no list.
 pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<BTreeSet<AccountId>> {
-    read_all(fs, l).map(|(keys, _)| keys)
+    settings::read(fs, l).map(|d| split(&d).0)
 }
 
-/// The removed accounts, and the other lines of the file (not empty, without their line
-/// ends), in order; as [`try_read`].
-fn read_all(fs: &dyn Fs, l: &Layout) -> io::Result<(BTreeSet<AccountId>, Vec<String>)> {
-    let Some(p) = file(l) else { return Ok(Default::default()) };
-    let bytes = match fs.read(&p) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
-        Err(e) => return Err(e),
-    };
-    // A byte order mark (an editor's "UTF-8 with BOM") is not part of the first key.
-    let text = String::from_utf8_lossy(&bytes);
+/// The removed accounts in `d`, and its other values of the key, in order.
+fn split(d: &Doc) -> (BTreeSet<AccountId>, Vec<String>) {
     let (mut keys, mut other) = (BTreeSet::new(), Vec::new());
-    for line in text.trim_start_matches('\u{feff}').lines() {
-        match AccountId::from_key(line.trim()) {
+    for v in d.values(KEY) {
+        match AccountId::from_key(v) {
             Some(a) => {
                 keys.insert(a);
             }
-            None if line.trim().is_empty() => {}
-            None => other.push(line.to_string()),
+            None => other.push(v.to_string()),
         }
     }
-    Ok((keys, other))
+    (keys, other)
 }
 
 /// The removed accounts; none if the file is missing or can't be read.
@@ -59,36 +49,36 @@ pub fn read(fs: &dyn Fs, l: &Layout) -> BTreeSet<AccountId> {
     try_read(fs, l).unwrap_or_default()
 }
 
-/// Writes `set` as the removed accounts: their keys sorted, one per line, each ending in a
-/// newline. No accounts writes an empty file (the `Fs` deletes only folders).
-pub fn write(fs: &dyn Fs, l: &Layout, set: &BTreeSet<AccountId>) -> io::Result<()> {
-    write_all(fs, l, set, &[])
-}
-
-/// [`write`], then the `other` lines, each ending in a newline.
-fn write_all(fs: &dyn Fs, l: &Layout, set: &BTreeSet<AccountId>, other: &[String]) -> io::Result<()> {
-    let p = file(l).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no sync folder chosen"))?;
+/// The list's values: the keys of `set` sorted, then `other`.
+fn values(set: &BTreeSet<AccountId>, other: &[String]) -> Vec<String> {
     let mut keys: Vec<String> = set.iter().map(AccountId::key).collect();
     keys.sort();
-    let text: String = keys.into_iter().chain(other.iter().cloned()).map(|k| k + "\n").collect();
-    fs.create_dir_all(&l.sync_dir)?;
-    fs.write(&p, text.as_bytes())
+    keys.into_iter().chain(other.iter().cloned()).collect()
 }
 
-/// Adds (`removed`) or takes out `a` in the file, keeping the others, and the lines that
-/// aren't account keys after them. Refused, with the file as it was, if it can't be read
-/// or written.
+/// Writes `set` as the removed accounts (their keys sorted), and nothing else of the
+/// list. Refused without a sync folder.
+pub fn write(fs: &dyn Fs, l: &Layout, set: &BTreeSet<AccountId>) -> io::Result<()> {
+    settings::update(fs, l, |d| d.set(KEY, &values(set, &[]))).map(|_| ())
+}
+
+/// Adds (`removed`) or takes out `a` in the list, keeping the others, and the values
+/// that aren't account keys after them. Refused, with the file as it was, if it can't be
+/// read or written.
 pub fn set_removed(fs: &dyn Fs, l: &Layout, a: &AccountId, removed: bool) -> io::Result<()> {
-    let (mut set, other) = read_all(fs, l)?;
-    if removed {
-        set.insert(a.clone());
-    } else {
-        set.remove(a);
-    }
-    write_all(fs, l, &set, &other)
+    settings::update(fs, l, |d| {
+        let (mut set, other) = split(d);
+        if removed {
+            set.insert(a.clone());
+        } else {
+            set.remove(a);
+        }
+        d.set(KEY, &values(&set, &other));
+    })
+    .map(|_| ())
 }
 
-/// Removes `a` from the app: adds it to `removed-accounts.txt` and nothing else (no file
+/// Removes `a` from the app: adds it to the removed list and nothing else (no file
 /// of its own is deleted). If the list can't be read or written, a failed line says so
 /// and nothing changes. Refused without root (`NoRoot`).
 pub fn remove(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Report, Refused> {
@@ -116,7 +106,7 @@ pub enum BringBack {
     Done(Report),
 }
 
-/// Brings back the removed account `a`: takes it out of `removed-accounts.txt`, then
+/// Brings back the removed account `a`: takes it out of the removed list, then
 /// keeps "Keep backups" for its backups, which it was left out of while removed.
 ///
 /// The setting is read strictly ([`retention::try_read`]): one that can't be read or
@@ -138,7 +128,7 @@ pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[Pa
     }
     let keep = match retention::try_read(fs, l) {
         Ok(keep) => keep,
-        Err(e) => return still_removed(format!("Could not read {}: {e}", retention::FILE)),
+        Err(e) => return still_removed(format!("Could not read {}: {e}", settings::FILE)),
     };
     if confirmed.is_none() {
         match retention::preview_in(fs, l, keep, Scope::Account(a)) {
@@ -156,15 +146,15 @@ pub fn bring_back(fs: &dyn Fs, l: &Layout, a: &AccountId, confirmed: Option<&[Pa
     Ok(BringBack::Done(r))
 }
 
-/// The line for a removed list that couldn't be read: "Could not read
-/// removed-accounts.txt: <why>".
+/// The line for a removed list that couldn't be read: "Could not read settings.txt:
+/// <why>".
 pub fn unread(e: &io::Error) -> String {
-    format!("Could not read removed-accounts.txt: {}", why(e))
+    format!("Could not read {}: {}", settings::FILE, why(e))
 }
 
 /// The failed line of a removed list that couldn't be read or written.
 fn unwritten(e: &io::Error) -> String {
-    format!("Could not write removed-accounts.txt: {e}")
+    format!("Could not write {}: {e}", settings::FILE)
 }
 
 #[cfg(test)]
@@ -174,7 +164,17 @@ mod tests {
     use crate::fs::MemFs;
 
     fn path(l: &Layout) -> String {
-        norm(&l.sync_dir.join("removed-accounts.txt"))
+        norm(&l.sync_dir.join(settings::FILE))
+    }
+
+    /// The settings file holding `lines` (each a removed account's value).
+    fn put_list(fs: &MemFs, l: &Layout, lines: &[&str]) {
+        fs.put(&path(l), lines.iter().map(|v| format!("{KEY}={v}\n")).collect::<String>().as_bytes());
+    }
+
+    /// The list's values as written.
+    fn listed(fs: &MemFs, l: &Layout) -> Vec<String> {
+        Doc::parse(&String::from_utf8(fs.get(&path(l)).unwrap()).unwrap()).values(KEY).into_iter().map(str::to_string).collect()
     }
 
     /// A list that can't be read says why as every report line does: a phone that didn't
@@ -182,9 +182,9 @@ mod tests {
     #[test]
     fn unread_says_why_plainly() {
         let e = io::Error::new(io::ErrorKind::TimedOut, "su did not answer within 30 s");
-        assert_eq!(unread(&e), "Could not read removed-accounts.txt: root access did not answer in time; tap Check again");
+        assert_eq!(unread(&e), "Could not read settings.txt: root access did not answer in time; tap Check again");
         let e = io::Error::new(io::ErrorKind::PermissionDenied, "blocked");
-        assert_eq!(unread(&e), "Could not read removed-accounts.txt: blocked");
+        assert_eq!(unread(&e), "Could not read settings.txt: blocked");
     }
 
     #[test]
@@ -192,39 +192,39 @@ mod tests {
         let fs = MemFs::new();
         let l = layout();
         assert!(read(&fs, &l).is_empty(), "a missing file: none removed");
-        fs.put(&path(&l), format!("junk\n{}\r\n\n  {}  \nu1-12\nu0-\n", c().key(), b().key()).as_bytes());
+        let (ck, bk) = (c().key(), b().key());
+        put_list(&fs, &l, &["junk", &ck, &format!("  {bk}  "), "u1-12", "u0-"]);
         assert_eq!(read(&fs, &l), BTreeSet::from([b(), c()]));
         // Written back sorted by key, one per line; the junk is dropped.
         let set = BTreeSet::from([pc_a(), c(), a()]);
         write(&fs, &l, &set).unwrap();
         let mut keys = [a().key(), c().key(), pc_a().key()];
         keys.sort();
-        assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), format!("{}\n", keys.join("\n")));
+        assert_eq!(listed(&fs, &l), keys);
         assert_eq!(read(&fs, &l), set);
         // Adding and taking out one keeps the rest.
         set_removed(&fs, &l, &b(), true).unwrap();
         set_removed(&fs, &l, &c(), false).unwrap();
         assert_eq!(read(&fs, &l), BTreeSet::from([a(), b(), pc_a()]));
-        // None left: an empty file.
+        // None left: no line.
         write(&fs, &l, &BTreeSet::new()).unwrap();
-        assert_eq!(fs.get(&path(&l)).unwrap(), b"");
+        assert!(listed(&fs, &l).is_empty());
         assert!(read(&fs, &l).is_empty());
     }
 
-    /// Lines that aren't account keys (a newer build's, or a comment) are kept, as they
-    /// are and in order, after the keys: the file is shared with other installs.
+    /// Values that aren't account keys (a newer build's) are kept, as they are and in
+    /// order, after the keys: the file is shared with other installs.
     #[test]
-    fn set_removed_keeps_lines_it_cannot_read() {
+    fn set_removed_keeps_values_it_cannot_read() {
         let fs = MemFs::new();
         let l = layout();
-        fs.put(&path(&l), b"u0-1\nzz-new-place-9\n# note\r\n");
+        put_list(&fs, &l, &["u0-1", "zz-new-place-9", "x y"]);
         set_removed(&fs, &l, &c(), true).unwrap();
         let mut keys = ["u0-1".to_string(), c().key()];
         keys.sort();
-        let want = format!("{}\n{}\nzz-new-place-9\n# note\n", keys[0], keys[1]);
-        assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), want);
+        assert_eq!(listed(&fs, &l), [keys[0].as_str(), &keys[1], "zz-new-place-9", "x y"]);
         set_removed(&fs, &l, &AccountId::from_key("u0-1").unwrap(), false).unwrap();
-        assert_eq!(String::from_utf8(fs.get(&path(&l)).unwrap()).unwrap(), format!("{}\nzz-new-place-9\n# note\n", c().key()));
+        assert_eq!(listed(&fs, &l), [c().key().as_str(), "zz-new-place-9", "x y"]);
     }
 
     /// A file saved by an editor that writes a UTF-8 byte order mark keeps its first line.
@@ -232,7 +232,7 @@ mod tests {
     fn removed_ignores_a_bom() {
         let fs = MemFs::new();
         let l = layout();
-        fs.put(&path(&l), format!("\u{feff}{}\r\n{}\r\n", a().key(), b().key()).as_bytes());
+        fs.put(&path(&l), format!("\u{feff}{KEY}={}\r\n{KEY}={}\r\n", a().key(), b().key()).as_bytes());
         assert_eq!(read(&fs, &l), BTreeSet::from([a(), b()]));
     }
 
@@ -240,7 +240,7 @@ mod tests {
     fn write_fails_and_changes_nothing() {
         let fs = MemFs::new();
         let l = layout();
-        fs.put(&path(&l), format!("{}\n", a().key()).as_bytes());
+        put_list(&fs, &l, &[&a().key()]);
         fs.fail_writes_under(&norm(&l.sync_dir));
         assert!(set_removed(&fs, &l, &b(), true).is_err());
         assert_eq!(read(&fs, &l), BTreeSet::from([a()]));
@@ -257,14 +257,15 @@ mod tests {
     fn failed_read_is_not_missing() {
         let fs = MemFs::new();
         let l = layout();
-        fs.put(&path(&l), format!("{}\n", a().key()).as_bytes());
+        put_list(&fs, &l, &[&a().key()]);
+        let before = fs.get(&path(&l)).unwrap();
         // As under su: the stat fails too, and that is an error, not a missing file.
         fs.fail_reads_under(&norm(&l.sync_dir));
-        assert!(fs.info(&l.sync_dir.join("removed-accounts.txt")).is_err());
+        assert!(fs.info(&l.sync_dir.join(settings::FILE)).is_err());
         assert!(try_read(&fs, &l).is_err());
         assert!(set_removed(&fs, &l, &b(), true).is_err());
         assert!(set_removed(&fs, &l, &a(), false).is_err());
-        assert_eq!(fs.get(&path(&l)).unwrap(), format!("{}\n", a().key()).as_bytes(), "not written");
+        assert_eq!(fs.get(&path(&l)).unwrap(), before, "not written");
     }
 
     /// `n` backups of `acct`'s entryswaps.dat, one a day from 1 November 2026, put in `fs`.
@@ -282,8 +283,9 @@ mod tests {
         paths.iter().filter(|p| fs.get(&norm(p)).is_some()).count()
     }
 
+    /// "Keep backups" saved as `text` in the settings file, the other settings kept.
     fn put_setting(fs: &MemFs, l: &Layout, text: &str) {
-        fs.put(&norm(&l.sync_dir.join(retention::FILE)), text.as_bytes());
+        settings::update(fs, l, |d| d.set(retention::KEY, &[text.trim()])).unwrap();
     }
 
     /// Each line as shown with `X` for the account.
@@ -326,7 +328,7 @@ mod tests {
         fs.fail_writes_under(&norm(&l.sync_dir));
         let r = remove(&fs, &l, &a()).unwrap();
         assert_eq!(r.failures, 1);
-        assert!(shown(&r, &l)[0].starts_with("Could not write removed-accounts.txt: "), "{:?}", shown(&r, &l));
+        assert!(shown(&r, &l)[0].starts_with("Could not write settings.txt: "), "{:?}", shown(&r, &l));
         assert_eq!(read(&fs, &l), BTreeSet::from([b()]));
     }
 
@@ -350,15 +352,16 @@ mod tests {
     fn bring_back_reads_the_setting_strictly() {
         let (fs, l, own, _) = removed_with_backups();
         put_setting(&fs, &l, "last 3\n");
-        let garbled = "Could not read backup-retention.txt: it doesn't say \"forever\" or \"last <number>\" (5 or more); X is still removed";
+        let garbled = "Could not read settings.txt: it doesn't say \"forever\" or \"last <number>\" (5 or more); X is still removed";
         for confirmed in [None, Some(&own[..4])] {
             let r = done(bring_back(&fs, &l, &b(), confirmed));
             assert_eq!((shown(&r, &l), r.failures), (vec![garbled.to_string()], 1));
         }
         put_setting(&fs, &l, "last 5\n");
-        fs.fail_reads_under(&norm(&l.sync_dir.join(retention::FILE)));
+        fs.fail_reads_under(&norm(&l.sync_dir.join(settings::FILE)));
         let r = done(bring_back(&fs, &l, &b(), None));
-        assert_eq!(shown(&r, &l), ["Could not read backup-retention.txt: MemFs: reads blocked; X is still removed"]);
+        assert_eq!(shown(&r, &l), ["Could not read settings.txt: MemFs: reads blocked; X is still removed"]);
+        fs.clear_failures();
         assert_eq!(try_read(&fs, &l).unwrap(), BTreeSet::from([b()]), "still removed");
         assert_eq!(kept(&fs, &own), 9);
     }

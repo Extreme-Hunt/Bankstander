@@ -93,7 +93,7 @@ pub(crate) struct DeletePart {
 /// The open delete dialog: whose folders (the game folder, the copy in `current/`, the
 /// backups in `osrs_backups/`, those that exist: osrs-sync's `delete_plan`), and the tick.
 /// Exactly the folders shown are what a confirm deletes (`parts`); its line in
-/// `removed-accounts.txt` goes too.
+/// the removed list goes too.
 pub(crate) struct DeleteDialog {
     pub(crate) account: AccountId,
     /// The plan's folders, which a confirm deletes.
@@ -101,7 +101,7 @@ pub(crate) struct DeleteDialog {
     pub(crate) game: Option<DeletePart>,
     pub(crate) copy: Option<DeletePart>,
     pub(crate) backups: Option<DeletePart>,
-    /// It has a line in `removed-accounts.txt`.
+    /// It is in the removed list.
     pub(crate) listed: bool,
     /// A copy-only account of the other side: where its game folder is ("PC", "phone"),
     /// which the delete doesn't touch.

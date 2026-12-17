@@ -92,6 +92,10 @@ pub trait Fs {
     fn root_ok(&self) -> bool {
         true
     }
+    /// Forgets what is remembered of `p` (`CachedFs`), so the next read of it asks the
+    /// disk: before a read that a write depends on, when another writer may have changed
+    /// the file meanwhile.
+    fn forget(&self, _p: &Path) {}
     /// Forgets a remembered root check, so the next [`Fs::root_ok`] asks again
     /// ("Check again").
     fn recheck_root(&self) {}
@@ -145,6 +149,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn root_ok(&self) -> bool {
         (**self).root_ok()
+    }
+    fn forget(&self, p: &Path) {
+        (**self).forget(p)
     }
     fn recheck_root(&self) {
         (**self).recheck_root()
@@ -487,6 +494,12 @@ mod mem {
         /// `prefix`.
         pub fn fail_reads_under(&self, prefix: &str) {
             self.state.lock().unwrap().fail_read_prefixes.push(norm(prefix));
+        }
+        /// Ends what [`MemFs::fail_writes_under`] and [`MemFs::fail_reads_under`] started.
+        pub fn clear_failures(&self) {
+            let mut st = self.state.lock().unwrap();
+            st.fail_prefixes.clear();
+            st.fail_read_prefixes.clear();
         }
         /// Makes `read` of `p` find nothing while `info` still sees it: a file deleted
         /// between the two.

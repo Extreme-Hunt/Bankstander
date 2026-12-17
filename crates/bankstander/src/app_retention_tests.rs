@@ -13,8 +13,15 @@ fn norm(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-fn setting_file(l: &Layout) -> String {
-    format!("{}/backup-retention.txt", norm(&l.sync_dir))
+/// Saves "Keep backups" as `text` in the sync folder's settings file, the rest kept.
+fn put_keep(fs: &MemFs, l: &Layout, text: &str) {
+    osrs_sync::settings::update(fs, l, |d| d.set(osrs_sync::retention::KEY, &[text])).unwrap();
+}
+
+/// "Keep backups" as saved in the settings file (`None`: not saved).
+fn saved_keep(fs: &MemFs, l: &Layout) -> Option<String> {
+    let text = String::from_utf8(fs.get(&norm(&l.sync_dir.join(osrs_sync::settings::FILE)))?).unwrap();
+    osrs_sync::settings::Doc::parse(&text).get(osrs_sync::retention::KEY).map(str::to_string)
 }
 
 /// `n` backups of `a`'s `kind` file, one a day from 1 November 2026, put in `fs`.
@@ -111,7 +118,7 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     // No backups to lose: saved at once, no confirm.
     apply(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"));
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 5");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(5)));
     assert_eq!(newest_run(&h), ["Keep backups: the last 5"]);
     assert!(selected(&h, "Custom") && !apply_enabled(&h));
@@ -119,7 +126,7 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     press_label(&mut h, "Forever");
     h.run_steps(2);
     apply(&mut h);
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"forever\n");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "forever");
     assert_eq!(newest_run(&h), ["Keep backups: Forever"]);
 }
 
@@ -129,13 +136,13 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
 fn a_corrupt_setting_shows_as_forever() {
     crate::test_log::init();
     let (fs, l) = accounts_fs();
-    fs.put(&setting_file(&l), b"last 3\n");
+    put_keep(&fs, &l, "last 3");
     let mut h = phone_on("keep-corrupt", fs.clone(), l.clone());
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever));
     bring_into_view(&mut h, "Apply");
     assert!(selected(&h, "Forever"));
-    assert!(crate::test_log::lines().iter().any(|x| x == "backup-retention.txt doesn't say a valid setting; keeping every backup"));
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 3\n", "left as it was");
+    assert!(crate::test_log::lines().iter().any(|x| x == "settings.txt: keep_backups isn't a valid setting; keeping every backup"));
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 3", "left as it was");
 }
 
 /// Choosing a smaller number that would delete backups asks first: per account and file how
@@ -148,7 +155,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     let main_swaps = seed(&fs, &l, &main, FileKind::EntrySwaps, 8);
     let main_prefs = seed(&fs, &l, &main, FileKind::Preferences2, 6);
     let alt_swaps = seed(&fs, &l, &alt_u0(), FileKind::EntrySwaps, 5);
-    fs.put(&setting_file(&l), b"last 20\n");
+    put_keep(&fs, &l, "last 20");
     let mut h = phone_on("keep-confirm", fs.clone(), l.clone());
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
@@ -170,7 +177,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     wait_idle(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(fs.paths(), before, "nothing deleted");
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 20\n", "the old setting");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 20", "the old setting");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(20)));
     bring_into_view(&mut h, "Apply");
     assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some("20"), "shown as before");
@@ -180,7 +187,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     apply(&mut h);
     press_last(&mut h, "Delete old backups");
     wait_idle(&mut h);
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 5");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Last(5)));
     assert_eq!((kept(&fs, &main_swaps), kept(&fs, &main_prefs), kept(&fs, &alt_swaps)), (5, 5, 5));
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
@@ -208,7 +215,7 @@ fn a_removed_accounts_backups_are_left_alone() {
     set_n(&mut h, "5");
     apply(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"), "nothing to delete: no confirm");
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 5\n");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 5");
     assert_eq!(kept(&fs, &alt), 9);
 }
 
@@ -222,7 +229,7 @@ fn copy_prunes_to_the_setting() {
     fs.put(&game, b"1\nWalk here,Use\n");
     let mut h = phone_on("keep-copy", fs.clone(), l.clone());
     let old = seed(&fs, &l, &alt, FileKind::EntrySwaps, 6);
-    fs.put(&setting_file(&l), b"last 5\n");
+    put_keep(&fs, &l, "last 5");
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     assert_eq!(kept(&fs, &old), 4, "two of the old ones went");
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
@@ -250,7 +257,7 @@ fn a_failed_listing_changes_nothing() {
     apply(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"));
     assert_eq!(newest_run(&h), ["Could not read the backups: MemFs: stat blocked; the setting is not changed"]);
-    assert!(fs.get(&setting_file(&l)).is_none(), "not saved");
+    assert!(saved_keep(&fs, &l).is_none(), "not saved");
     assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever));
     assert_eq!(kept(&fs, &swaps), 8);
 }
@@ -281,7 +288,7 @@ fn bring_back_asks_before_pruning_the_account() {
     let alt = seed(&fs, &l, &alt_u0(), FileKind::EntrySwaps, 9);
     let main = seed(&fs, &l, &AccountId::fixture(Place::U0), FileKind::EntrySwaps, 9);
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
-    fs.put(&setting_file(&l), b"last 5\n");
+    put_keep(&fs, &l, "last 5");
     // The removed accounts are listed on Accounts.
     let mut h = super::accounts_tests::phone_on("keep-bring-back", fs.clone(), l.clone());
     let label = format!("{LONG} 6789 · Personal");
@@ -312,7 +319,7 @@ fn bring_back_asks_before_pruning_the_account() {
     // Forever: back at once, nothing deleted.
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
     seed(&fs, &l, &alt_u0(), FileKind::Preferences2, 9);
-    fs.put(&setting_file(&l), b"forever\n");
+    put_keep(&fs, &l, "forever");
     press_label(&mut h, "Refresh");
     wait_idle(&mut h);
     // The section is still unfolded.
@@ -330,7 +337,7 @@ fn cancelled_undo_of_a_remove_does_not_reopen_later() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     seed(&fs, &l, &main, FileKind::EntrySwaps, 9);
-    fs.put(&setting_file(&l), b"last 5\n");
+    put_keep(&fs, &l, "last 5");
     let mut h = super::accounts_tests::phone_on("keep-undo-remove-cancel", fs.clone(), l.clone());
     super::accounts_tests::open_game(&mut h, "Test Main · Personal");
     super::accounts_tests::more(&mut h, "Test Main · Personal", "Remove from list");
@@ -387,7 +394,7 @@ fn custom_number_takes_digits_only() {
 #[test]
 fn a_saved_large_number_is_shown_as_it_is() {
     let (fs, l) = accounts_fs();
-    fs.put(&setting_file(&l), b"last 10000\n");
+    put_keep(&fs, &l, "last 10000");
     let mut h = phone_on("keep-large", fs, l);
     let _fake = crate::text_input::fake::install(&h.ctx);
     h.run_steps(3);
@@ -404,7 +411,7 @@ fn backdrop_tap_keeps_the_retention_confirm() {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     seed(&fs, &l, &main, FileKind::EntrySwaps, 8);
-    fs.put(&setting_file(&l), b"last 20\n");
+    put_keep(&fs, &l, "last 20");
     let mut h = phone_on("keep-backdrop", fs.clone(), l.clone());
     set_n(&mut h, "5");
     apply(&mut h);
@@ -413,5 +420,5 @@ fn backdrop_tap_keeps_the_retention_confirm() {
     assert!(shown(&h, "Keep only the last 5 backups?"), "still open");
     super::accounts_tests::back(&mut h);
     assert!(!shown(&h, "Keep only the last 5 backups?"), "Back cancels it");
-    assert_eq!(fs.get(&setting_file(&l)).unwrap(), b"last 20\n", "the old setting");
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 20", "the old setting");
 }

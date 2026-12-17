@@ -1,12 +1,12 @@
 //! Backup retention: keep every backup ("Forever", the default) or only the last N of
-//! each account's file kind. The choice is `<sync folder>/backup-retention.txt`, so the
-//! phone and the PC share it.
+//! each account's file kind. The choice is the `keep_backups` line of the settings file in
+//! the sync folder (`settings`), so the phone and the PC share it.
 //!
 //! Pruning deletes only files whose names parse as backups (`backup::parse_backup_name`),
 //! directly in an account's `osrs_backups/<key>/` folder: never a folder, a temporary
 //! file, another name, or anything elsewhere. A backup made by the running operation is
 //! never deleted, and when its name is not among the newest N (a clock set back) none of
-//! its account's backups of that kind are. Removed accounts (`removed-accounts.txt`) are left alone: their backups
+//! its account's backups of that kind are. Removed accounts (`removed`) are left alone: their backups
 //! are neither counted nor deleted while they are removed.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -19,13 +19,15 @@ use chrono::{DateTime, Utc};
 use crate::fs::{Entry, EntryKind, Fs};
 use crate::layout::{AccountId, FileKind, Layout};
 use crate::report::{log_safe, why, Refused, Report, ReportLine, Subject};
+use crate::settings;
 
 /// The fewest backups "The last N" keeps.
 pub const MIN_KEEP: u32 = 5;
 /// What "The last N" starts at.
 pub const DEFAULT_LAST: u32 = 20;
-/// The setting's file name in the sync folder.
-pub const FILE: &str = "backup-retention.txt";
+
+/// The setting's key in the settings file.
+pub const KEY: &str = "keep_backups";
 
 /// How many backups of each account's file kind are kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -43,7 +45,7 @@ impl Keep {
         (n >= MIN_KEEP).then_some(Keep::Last(n))
     }
 
-    /// What the file says: `forever`, or `last <N>` with N at least [`MIN_KEEP`]. Case,
+    /// What the setting says: `forever`, or `last <N>` with N at least [`MIN_KEEP`]. Case,
     /// surrounding blanks and a byte order mark don't matter; anything else is `None`.
     pub fn parse(text: &str) -> Option<Keep> {
         let t = text.trim_start_matches('\u{feff}').trim().to_ascii_lowercase();
@@ -57,18 +59,13 @@ impl Keep {
         Keep::last(n.parse().ok()?)
     }
 
-    /// The file's text: `forever` or `last <N>`, and a newline.
+    /// The setting's text: `forever` or `last <N>`.
     pub fn text(&self) -> String {
         match self {
-            Keep::Forever => "forever\n".into(),
-            Keep::Last(n) => format!("last {n}\n"),
+            Keep::Forever => "forever".into(),
+            Keep::Last(n) => format!("last {n}"),
         }
     }
-}
-
-/// Where the setting is kept, or `None` when no sync folder is known (then: Forever).
-fn file(l: &Layout) -> Option<PathBuf> {
-    l.has_sync_dir().then(|| l.sync_dir.join(FILE))
 }
 
 /// Why [`try_read`] refuses a file that doesn't say a valid setting.
@@ -76,47 +73,43 @@ pub(crate) fn not_a_setting() -> String {
     format!("it doesn't say \"forever\" or \"last <number>\" ({MIN_KEEP} or more)")
 }
 
-/// The setting, strictly: a missing file (or no sync folder) is Forever, but a file that
-/// can't be read or doesn't say a valid setting (an N below [`MIN_KEEP`] included) is an
-/// error ([`not_a_setting`] for the latter). For a step that must not go ahead on a
-/// guess, such as bringing back a removed account, whose confirm depends on it.
+/// The setting, strictly: none saved (or no sync folder) is Forever, but a settings file
+/// that can't be read or a value that isn't a valid setting (an N below [`MIN_KEEP`]
+/// included) is an error ([`not_a_setting`] for the latter). For a step that must not go
+/// ahead on a guess, such as bringing back a removed account, whose confirm depends on it.
 pub fn try_read(fs: &dyn Fs, l: &Layout) -> io::Result<Keep> {
-    let Some(p) = file(l) else { return Ok(Keep::Forever) };
-    match fs.read(&p) {
-        Ok(bytes) => Keep::parse(&String::from_utf8_lossy(&bytes)).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, not_a_setting())),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Keep::Forever),
-        Err(e) => Err(e),
+    match settings::read(fs, l)?.get(KEY) {
+        None => Ok(Keep::Forever),
+        Some(v) => Keep::parse(v).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, not_a_setting())),
     }
 }
 
-/// The setting. A missing file is Forever. So is one that can't be read or doesn't say
-/// a valid setting (an N below [`MIN_KEEP`] included): that is logged, and nothing is
-/// pruned until a valid setting is saved.
+/// The setting. None saved is Forever. So is a settings file that can't be read or a
+/// value that isn't a valid setting (an N below [`MIN_KEEP`] included): that is logged,
+/// and nothing is pruned until a valid setting is saved.
 pub fn read(fs: &dyn Fs, l: &Layout) -> Keep {
     match try_read(fs, l) {
         Ok(keep) => keep,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-            log::warn!("{}", log_safe(&format!("{FILE} doesn't say a valid setting; keeping every backup")));
+            log::warn!("{}", log_safe(&format!("{}: {KEY} isn't a valid setting; keeping every backup", settings::FILE)));
             Keep::Forever
         }
         Err(e) => {
-            log::warn!("{}", log_safe(&format!("{FILE} could not be read ({e}); keeping every backup")));
+            log::warn!("{}", log_safe(&format!("{} could not be read ({e}); keeping every backup", settings::FILE)));
             Keep::Forever
         }
     }
 }
 
-/// Saves `keep` (atomically, as every write). Refused below [`MIN_KEEP`], and without a
-/// sync folder.
+/// Saves `keep` in the settings file (atomically, as every write). Refused below
+/// [`MIN_KEEP`], and without a sync folder.
 pub(crate) fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
     if let Keep::Last(n) = keep {
         if n < MIN_KEEP {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("at least {MIN_KEEP} backups are kept")));
         }
     }
-    let p = file(l).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no sync folder chosen"))?;
-    fs.create_dir_all(&l.sync_dir)?;
-    fs.write(&p, keep.text().as_bytes())
+    settings::update(fs, l, |d| d.set(KEY, &[keep.text()])).map(|_| ())
 }
 
 /// One backup file: whose, of which file, when (and its `_N` round), and where.
@@ -265,7 +258,7 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
     let removed = match crate::removed::try_read(fs, l) {
         Ok(r) => r,
         Err(e) => {
-            log::warn!("{}", log_safe(&format!("removed-accounts.txt could not be read ({e}); no old backups deleted")));
+            log::warn!("{}", log_safe(&format!("{} could not be read ({e}); no old backups deleted", settings::FILE)));
             return;
         }
     };
@@ -509,8 +502,9 @@ mod tests {
             .collect()
     }
 
+    /// "Keep backups" saved as `text`, as the settings file's only line.
     fn put_setting(fs: &MemFs, l: &Layout, text: &str) {
-        fs.put(&norm(&l.sync_dir.join(FILE)), text.as_bytes());
+        fs.put(&norm(&l.sync_dir.join(settings::FILE)), format!("{KEY}={text}\n").as_bytes());
     }
 
     #[test]
@@ -523,12 +517,12 @@ mod tests {
         }
         assert_eq!(Keep::last(4), None);
         assert_eq!(Keep::last(5), Some(Keep::Last(5)));
-        assert_eq!(Keep::Last(20).text(), "last 20\n");
+        assert_eq!(Keep::Last(20).text(), "last 20");
         let fs = MemFs::new();
         let l = layout();
         assert_eq!(read(&fs, &l), Keep::Forever, "missing: Forever");
         write(&fs, &l, Keep::Last(7)).unwrap();
-        assert_eq!(fs.get(&norm(&l.sync_dir.join(FILE))).unwrap(), b"last 7\n");
+        assert!(String::from_utf8(fs.get(&norm(&l.sync_dir.join(settings::FILE))).unwrap()).unwrap().ends_with("\nkeep_backups=last 7\n"));
         assert_eq!(read(&fs, &l), Keep::Last(7));
         // Below 5 is refused, and the file stays as it was.
         assert_eq!(write(&fs, &l, Keep::Last(4)).unwrap_err().kind(), io::ErrorKind::InvalidInput);
@@ -563,7 +557,7 @@ mod tests {
         assert_eq!(list(&fs, &l, &[a()]).len(), 9, "nothing deleted");
         put_setting(&fs, &l, "last 5");
         assert_eq!(try_read(&fs, &l).unwrap(), Keep::Last(5));
-        fs.fail_reads_under(&norm(&l.sync_dir.join(FILE)));
+        fs.fail_reads_under(&norm(&l.sync_dir.join(settings::FILE)));
         assert_eq!(read(&fs, &l), Keep::Forever);
         assert!(try_read(&fs, &l).is_err(), "unreadable: an error");
         // Missing, or no sync folder: Forever either way.
@@ -757,7 +751,7 @@ mod tests {
             Some(Subject::Pruned { account: a(), kind: FileKind::EntrySwaps, count: 2, oldest: at(2, 10), newest: at(3, 10) })
         );
         // The setting can't be saved: nothing deleted.
-        fs.fail_writes_under(&norm(&l.sync_dir.join(FILE)));
+        fs.fail_writes_under(&norm(&l.sync_dir.join(settings::FILE)));
         let rep = apply(&fs, &l, Keep::Last(6), &[a_swaps[0].path.clone()]).unwrap();
         assert_eq!(rep.failures, 1);
         assert!(rep.lines[0].text.starts_with("Could not save the setting: "), "{:?}", rep.lines);
@@ -922,15 +916,16 @@ mod tests {
         let fs = Counting::new(mem);
         let doomed = preview(&fs, &l, Keep::Last(20)).unwrap();
         assert_eq!(doomed.len(), 5 * 3 + 225);
-        // removed-accounts.txt, osrs_backups/, and each account's folder.
-        assert!(fs.total() <= 4, "{:?}", fs.calls());
+        // settings.txt (and a check for the old files), osrs_backups/, and each account's folder.
+        assert!(fs.total() <= 5, "{:?}", fs.calls());
         fs.reset();
         let shown: Vec<PathBuf> = doomed.iter().map(|b| b.path.clone()).collect();
         let rep = apply(&fs, &l, Keep::Last(20), &shown).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert_eq!(fs.of("remove_file"), shown.len());
-        // The setting (folder and file), the preview again, and the deletes.
-        assert!(fs.total() <= 2 + 4 + shown.len(), "{:?}", fs.calls());
+        // The setting (its read, the old files' check, folder and file), the preview
+        // again, and the deletes.
+        assert!(fs.total() <= 4 + 4 + shown.len(), "{:?}", fs.calls());
         assert_eq!(list(&fs.inner, &l, &[a()]).len(), 60);
     }
 

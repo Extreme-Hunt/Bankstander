@@ -11,6 +11,7 @@ mod restore;
 pub mod retention;
 mod rootfs;
 mod rootshell;
+pub mod settings;
 mod synced;
 mod versions;
 

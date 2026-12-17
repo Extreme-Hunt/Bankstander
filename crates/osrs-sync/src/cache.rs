@@ -332,6 +332,11 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    fn forget(&self, p: &Path) {
+        self.memo().forget(p);
+        self.inner.forget(p);
+    }
+
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         let r = self.inner.remove_file(p);
         let mut m = self.memo();

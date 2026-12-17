@@ -44,7 +44,7 @@ pub enum Subject {
     BackupThere(PathBuf),
     /// A delete removed `account`'s game folder, `users/<id>/` (`game`), its working
     /// copies, `current/<key>/` (`copy`), its backups, `osrs_backups/<key>/` (`backups`),
-    /// and took its line out of `removed-accounts.txt` (`unlisted`).
+    /// and took it out of the removed list (`unlisted`).
     Deleted { account: AccountId, game: bool, copy: bool, backups: bool, unlisted: bool },
     /// Backup retention deleted `count` old backups of `account`'s `kind` file from
     /// `osrs_backups/<key>/` (see `retention`), the oldest made `oldest`, the newest
@@ -54,7 +54,7 @@ pub enum Subject {
     /// operation made is not among the newest N by the instants their names say, so the
     /// clock looks set back (pruning would delete it next time).
     PruneSkipped { account: AccountId, kind: FileKind },
-    /// `account` was removed from the app (`removed-accounts.txt`, see `removed`).
+    /// `account` was removed from the app (the removed list, see `removed`).
     Removed { account: AccountId },
     /// The removed `account` was brought back.
     BroughtBack { account: AccountId },

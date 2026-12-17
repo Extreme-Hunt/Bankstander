@@ -348,7 +348,7 @@ pub(crate) fn unchanged(fs: &dyn Fs, dst: &Path, data: &[u8]) -> bool {
 }
 
 /// The three files of every discovered account, except removed ones. An unreadable
-/// `removed-accounts.txt` is an error, not "none removed". The editor does this itself
+/// the settings file (`removed`) is an error, not "none removed". The editor does this itself
 /// (it lists removed accounts apart); tests use it.
 #[cfg(test)]
 pub fn status(fs: &dyn Fs, l: &Layout) -> io::Result<Vec<StatusRow>> {
@@ -442,7 +442,7 @@ pub fn pull_account(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) 
         Ok(removed) if removed.contains(a) => return Err(Refused::UnknownAccount(a.key())),
         Ok(_) => {}
         Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
+            rep.fail(format!("Could not read {}, nothing was copied: {}", crate::settings::FILE, why(&e)));
             return Ok(rep);
         }
     }
@@ -502,7 +502,7 @@ fn push_to(
     let removed = match crate::removed::try_read(fs, l) {
         Ok(r) => r,
         Err(e) => {
-            rep.fail(format!("Could not read removed-accounts.txt, nothing was copied: {}", why(&e)));
+            rep.fail(format!("Could not read {}, nothing was copied: {}", crate::settings::FILE, why(&e)));
             return Ok(rep);
         }
     };
@@ -1745,7 +1745,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn removed_file(l: &Layout) -> String {
-        norm(&l.sync_dir.join("removed-accounts.txt"))
+        norm(&l.sync_dir.join(crate::settings::FILE))
     }
 
     /// R1 gap: a check of the copy folder that fails is a failure, not "not found,
@@ -1778,7 +1778,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded_for_delete();
         fs.put(&removed_file(&l), b"");
         fs.fail_reads_under(&removed_file(&l));
-        assert!(matches!(delete_plan(&fs, &l, &a(), true), Err(Refused::CheckFailed(m)) if m.contains("removed-accounts.txt")));
+        assert!(matches!(delete_plan(&fs, &l, &a(), true), Err(Refused::CheckFailed(m)) if m.contains("settings.txt")));
     }
 
     #[test]
@@ -1799,7 +1799,7 @@ pub(crate) mod tests {
         assert!(matches!(prefs.info, Ok(None)), "a really missing file is missing");
         let swaps = rows.iter().find(|r| r.account == c() && r.kind == FileKind::EntrySwaps).unwrap();
         assert!(matches!(swaps.info, Ok(Some(_))));
-        // The strict listing: a removed-accounts.txt that can't be read is an error.
+        // The strict listing: a settings file that can't be read is an error.
         fs2.put(&removed_file(&l), b"");
         fs2.fail_reads_under(&removed_file(&l));
         assert!(status(&fs2, &l).is_err());
@@ -1830,7 +1830,7 @@ pub(crate) mod tests {
             let rep = pull_account(&fs, &l, &acct, now()).unwrap();
             let failed = failed_texts(&rep);
             assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
-            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was copied"), "{failed:?}");
+            assert!(failed[0].starts_with("Could not read settings.txt, nothing was copied"), "{failed:?}");
             assert_eq!(rep.lines.len(), 1, "{:#?}", rep.lines);
         }
         assert_eq!(before, snapshot(&fs), "nothing pulled, and no backups made");
@@ -1849,7 +1849,7 @@ pub(crate) mod tests {
         ] {
             let failed = failed_texts(&rep);
             assert_eq!(failed.len(), 1, "{:#?}", rep.lines);
-            assert!(failed[0].starts_with("Could not read removed-accounts.txt, nothing was copied"), "{failed:?}");
+            assert!(failed[0].starts_with("Could not read settings.txt, nothing was copied"), "{failed:?}");
             assert_eq!(rep.lines.len(), 1, "{:#?}", rep.lines);
         }
         assert_eq!(before, snapshot(&fs), "nothing pushed");

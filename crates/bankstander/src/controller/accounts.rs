@@ -14,7 +14,7 @@ pub(crate) struct Accounts {
     /// The time of each of their newest backup set: when it was last saved (every save
     /// backs up first).
     pub(crate) last_backup: HashMap<AccountId, chrono::DateTime<chrono::Utc>>,
-    /// Accounts removed from the app (`removed-accounts.txt`), by place and then id. They
+    /// Accounts removed from the app (`osrs_sync::removed`), by place and then id. They
     /// are in none of the lists above.
     pub(crate) removed: Vec<AccountId>,
     /// The removed accounts with a game folder on this side (so a profile whose every
@@ -27,7 +27,7 @@ pub(crate) struct Accounts {
     /// An account read has finished, so a side without accounts really has none.
     pub(crate) read: bool,
     /// What the last read couldn't read: a users folder that couldn't be listed, a
-    /// removed-accounts.txt that couldn't be read. Accounts may be missing from the lists.
+    /// removed list that couldn't be read. Accounts may be missing from the lists.
     pub(crate) problems: Vec<String>,
     /// The files of the accounts found, as the last read found them.
     pub(crate) status: Vec<StatusRow>,

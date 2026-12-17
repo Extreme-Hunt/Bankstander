@@ -1464,8 +1464,10 @@ fn back_cancels_copy_dialog() {
 
 // ---- Remove an account from the app, and bring it back (Task 12w) -------------------
 
+/// The removed list as the settings file holds it, a value per line (`None`: no file).
 fn removed_file(fs: &MemFs, l: &Layout) -> Option<String> {
-    fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).map(|b| String::from_utf8(b).unwrap())
+    let text = String::from_utf8(fs.get(&norm(&l.sync_dir.join(osrs_sync::settings::FILE)))?).unwrap();
+    Some(osrs_sync::settings::Doc::parse(&text).values(osrs_sync::removed::KEY).iter().map(|v| format!("{v}\n")).collect())
 }
 
 /// Picks "Remove from list" in `label`'s ⋯ menu (it asks nothing), and waits.
@@ -1503,7 +1505,7 @@ fn remove_hides_row_and_copy_targets() {
     assert!(app(&h).ws.is_none(), "the clean open session was closed");
     // Nothing deleted: only the removed list was written.
     let mut after = fs.paths();
-    after.retain(|p| !p.ends_with("removed-accounts.txt"));
+    after.retain(|p| !p.ends_with(osrs_sync::settings::FILE));
     assert_eq!(after, before);
     // Its card is gone (the folded section doesn't show it either).
     for gone in ["Open Test Main · Personal", "More for Test Main · Personal"] {
@@ -1712,7 +1714,7 @@ fn remove_refused_with_unsaved_edits() {
     fs.fail_writes_under(&norm(&l.sync_dir));
     remove(&mut h, "Test Main · Personal");
     assert_eq!(results(&mut h)[0], "Remove Test Main · Personal");
-    assert!(newest_run(&h).iter().any(|t| t.starts_with("Could not write removed-accounts.txt")), "{:?}", newest_run(&h));
+    assert!(newest_run(&h).iter().any(|t| t.starts_with("Could not write settings.txt")), "{:?}", newest_run(&h));
     assert!(h.query_by_label("Open Test Main · Personal").is_some());
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", AccountId::fixture(Place::U10).key()));
 }
@@ -1726,7 +1728,7 @@ fn app_discard(h: &mut AppHarness) {
 fn removed_section_absent_when_none() {
     let (fs, l) = accounts_fs();
     // Lines that aren't account keys remove nothing.
-    fs.put(&norm(&l.sync_dir.join("removed-accounts.txt")), b"junk\nu0-\n");
+    fs.put(&norm(&l.sync_dir.join(osrs_sync::settings::FILE)), b"removed_account=junk\nremoved_account=u0-\n");
     let mut h = phone_on("acct-removed-none", fs, l);
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("Removed accounts").next().is_none());

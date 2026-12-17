@@ -119,7 +119,7 @@ pub struct DeletePlan {
     pub copy: Option<PathBuf>,
     /// Its backups, `osrs_backups/<key>/`.
     pub backups: Option<PathBuf>,
-    /// It has a line in `removed-accounts.txt`, which the delete takes out.
+    /// It is in the removed list (`removed`), which the delete takes it out of.
     pub listed: bool,
 }
 
@@ -156,7 +156,7 @@ pub fn delete_plan(fs: &dyn Fs, l: &Layout, a: &AccountId, phone: bool) -> Resul
 /// (`users/<id>/`), its working copies (`current/<key>/`) and its backups
 /// (`osrs_backups/<key>/`), and everything in them. Only those: a part that appeared since
 /// is left alone, and a confirmed part that is gone by now is skipped and reported as not
-/// found. Once every confirmed part is gone, `a`'s line in `removed-accounts.txt` (if it
+/// found. Once every confirmed part is gone, `a`'s line in the removed list (if it
 /// has one) is taken out too. The report's `Subject::Deleted` says what was removed.
 ///
 /// Refused, with nothing deleted, without root (`NoRoot`); when a confirmed folder is not exactly `<users
@@ -187,7 +187,7 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
     };
     let (game, copy, backups) = (game.as_ref(), copy.as_ref(), backups.as_ref());
     let game_dir = &folders[0];
-    // Whether `a` has a line in removed-accounts.txt (an error if that can't be read).
+    // Whether `a` is in the removed list (an error if that can't be read).
     let listed = crate::removed::try_read(fs, l).map(|set| set.contains(a));
     if game.is_none() && copy.is_none() && backups.is_none() && !matches!(listed, Ok(true)) {
         return Err(Refused::UnknownAccount(a.key()));
@@ -236,14 +236,14 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
             Ok(true) => match crate::removed::set_removed(fs, l, a, false) {
                 Ok(()) => true,
                 Err(e) => {
-                    rep.fail(format!("Could not take {} out of removed-accounts.txt: {}", a.key(), why(&e)));
+                    rep.fail(format!("Could not take {} out of the removed accounts in {}: {}", a.key(), crate::settings::FILE, why(&e)));
                     false
                 }
             },
             Ok(false) => false,
             // Whether it had a line is unknown: say so, write nothing.
             Err(_) => {
-                rep.ok(format!("Couldn't check removed-accounts.txt; if {} is listed under Removed accounts, delete again.", a.key()));
+                rep.ok(format!("Couldn't check {}; if {} is listed under Removed accounts, delete again.", crate::settings::FILE, a.key()));
                 false
             }
         };
@@ -635,19 +635,19 @@ pub(crate) mod tests {
         // Not removed: the file is not touched.
         let (fs, l) = seeded_for_delete();
         delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
-        assert!(fs.get(&norm(&l.sync_dir.join("removed-accounts.txt"))).is_none());
+        assert!(fs.get(&norm(&l.sync_dir.join(crate::settings::FILE))).is_none());
         // The file can't be read: the folders go, a plain note (not a failure), nothing written.
         let (fs, l) = seeded_for_delete();
-        let file = norm(&l.sync_dir.join("removed-accounts.txt"));
-        fs.put(&file, format!("{}\n", a().key()).as_bytes());
+        let file = norm(&l.sync_dir.join(crate::settings::FILE));
+        fs.put(&file, format!("removed_account={}\n", a().key()).as_bytes());
         fs.fail_reads_under(&file);
         let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert!(matches!(rep.lines[0].subject, Some(Subject::Deleted { game: true, copy: true, backups: true, unlisted: false, .. })));
-        let note = format!("Couldn't check removed-accounts.txt; if {} is listed under Removed accounts, delete again.", a().key());
+        let note = format!("Couldn't check settings.txt; if {} is listed under Removed accounts, delete again.", a().key());
         assert_eq!(rep.lines.last().unwrap().text, note);
         assert!(rep.lines.last().unwrap().ok);
-        assert_eq!(fs.get(&file).unwrap(), format!("{}\n", a().key()).as_bytes(), "not written");
+        assert_eq!(fs.get(&file).unwrap(), format!("removed_account={}\n", a().key()).as_bytes(), "not written");
         assert!(!fs.is_dir(&l.backup_dir_for(&a())).unwrap());
     }
 }

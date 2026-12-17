@@ -272,7 +272,7 @@ impl Controller {
         dirty
     }
 
-    /// Deletes `a`'s folders in a job, then its line in `removed-accounts.txt` (osrs-sync
+    /// Deletes `a`'s folders in a job, then its line in the removed list (osrs-sync
     /// refuses while the game runs if the game folder is part of it, and for an account or
     /// path that isn't right). Every outcome is shown in Results; the accounts and the
     /// removed ones are read again afterwards, so a deleted account leaves every list and
@@ -337,7 +337,7 @@ impl Controller {
     }
 
     /// Removes `a` from the app (`remove`) or brings it back, in a job
-    /// (`osrs_sync::removed::{remove, bring_back}`): only `removed-accounts.txt` in the
+    /// (`osrs_sync::removed::{remove, bring_back}`): only `settings.txt` in the
     /// sync folder is written (through root on the phone). Every outcome is shown in
     /// Results and the accounts are read again; a clean open session on a removed account
     /// is closed (see `poll`).
