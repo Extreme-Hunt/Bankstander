@@ -605,6 +605,18 @@ fn a_restore_never_replaces_other_unsaved_edits() {
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_BUSY).is_some());
     assert!(h.query_by_label("Restore").is_none());
     assert!(!app(&h).ws.as_ref().unwrap().session.dirty().is_empty(), "the open edits stay");
+    // EC-7: the controller refuses it too, whatever asks (not only the dialog's buttons).
+    let before = app(&h).ws.as_ref().unwrap().session.source.clone();
+    for answer in [crate::controller::DraftAnswer::Restore, crate::controller::DraftAnswer::UseTheirs] {
+        let a = h.state_mut().as_mut().unwrap();
+        let mut out = crate::controller::Outcome::default();
+        a.ctl.draft_answered(&mut a.ws, answer, &mut out);
+        h.run_steps(2);
+        let s = &app(&h).ws.as_ref().unwrap().session;
+        assert_eq!(s.source, before, "{answer:?}: not replaced");
+        assert!(!s.dirty().is_empty(), "{answer:?}: the open edits stay");
+        assert!(h.query_by_label(crate::ui::accounts::DRAFT_BUSY).is_some(), "{answer:?}: still asked");
+    }
 }
 
 /// A restored draft is what the start opens: the last account is not opened over it.

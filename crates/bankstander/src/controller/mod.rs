@@ -52,7 +52,7 @@ pub(crate) use toasts::short_when;
 #[cfg(test)]
 pub(crate) use prompts::size_text;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
-pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, Prompts, RetentionAsk};
+pub(crate) use prompts::{retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, DraftBlock, Prompts, RetentionAsk};
 pub(crate) use toasts::{Toast, ToastAction, ToastKind};
 pub(crate) use versions::VersionAsk;
 #[cfg(test)]
@@ -897,11 +897,6 @@ impl Controller {
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     pub(crate) fn keep(&self) -> Option<Keep> {
         self.keep
-    }
-
-    /// Whether a draft of `target` is kept under its own name (see `Keeper::has_named`).
-    pub(crate) fn has_named_draft(&self, target: &SaveTarget) -> bool {
-        self.drafts.has_named(target)
     }
 
     /// Said when the picked folder was inside the sync folder and its parent was used.

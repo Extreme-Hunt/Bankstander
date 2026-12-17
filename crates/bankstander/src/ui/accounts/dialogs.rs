@@ -4,7 +4,7 @@
 use super::*;
 use osrs_sync::retention::Keep;
 
-use crate::controller::{retention_rows, DraftAnswer, VersionAsk};
+use crate::controller::{retention_rows, DraftAnswer, DraftBlock, VersionAsk};
 use crate::drafts::Found;
 
 /// The red "Delete…" of the account `label` (accessible name "Delete <label>"), on a row of
@@ -309,13 +309,10 @@ impl AccountsScreen {
         let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
         let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
         let shown = ctl.draft_name(d);
-        // An old copy's edits go into its account's game.
-        let target = &ask.ws.session.source;
-        let busy = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != *target);
-        let moved = d.source != *target;
+        let block = ctl.draft_block(ws);
         let (title, actions): (String, &[&str]) = match &ask.found {
-            Found::Ready { .. } if busy || (moved && ctl.has_named_draft(target)) => {
-                lines.push(if busy { DRAFT_BUSY } else { DRAFT_OLDER }.into());
+            Found::Ready { .. } if block.is_some() => {
+                lines.push(if block == Some(DraftBlock::Busy) { DRAFT_BUSY } else { DRAFT_OLDER }.into());
                 (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
             }
             Found::Ready { changed, skip, merged, .. } => {

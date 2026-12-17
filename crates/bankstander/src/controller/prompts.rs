@@ -486,6 +486,15 @@ impl Controller {
     }
 }
 
+/// Why a draft that could be restored can only be discarded or kept for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DraftBlock {
+    /// Another source is open with unsaved edits: a restore would replace them.
+    Busy,
+    /// An old copy's draft, whose account's game has a (newer) draft of its own.
+    Older,
+}
+
 /// The answer to the start-up question about a draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DraftAnswer {
@@ -612,9 +621,28 @@ impl Controller {
         }
     }
 
+    /// Why the asked draft can't be restored now (only discarded or kept), if so: the
+    /// dialog offers only "Discard draft" then, and [`Self::draft_answered`] refuses a
+    /// restore whoever asks (EC-7).
+    pub(crate) fn draft_block(&self, ws: &Option<Workspace>) -> Option<DraftBlock> {
+        let ask = self.prompts.draft.as_ref()?;
+        let target = &ask.ws.session.source;
+        if ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty() && w.session.source != *target) {
+            return Some(DraftBlock::Busy);
+        }
+        (ask.stored.draft.source != *target && self.drafts.has_named(target)).then_some(DraftBlock::Older)
+    }
+
     /// The start-up question about a draft was answered (`prompts.draft`). Each answer but
-    /// Cancel goes on to the next draft; Cancel keeps this draft and the rest.
+    /// Cancel goes on to the next draft; Cancel keeps this draft and the rest. A restore
+    /// that [`Self::draft_block`] refuses changes nothing: the question stays.
     pub(crate) fn draft_answered(&mut self, ws: &mut Option<Workspace>, answer: DraftAnswer, out: &mut Outcome) {
+        if matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs) {
+            if let Some(why) = self.draft_block(ws) {
+                log::warn!("draft not restored: {why:?}");
+                return;
+            }
+        }
         let Some(mut ask) = self.prompts.draft.take() else { return };
         let Found::Ready { apply, merged, skip, .. } = &ask.found else {
             assert!(!matches!(answer, DraftAnswer::Restore | DraftAnswer::UseTheirs), "Restore is offered only when ready");
