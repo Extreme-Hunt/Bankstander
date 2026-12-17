@@ -2,9 +2,18 @@
 # writes the notices the app shows under "Licences" (some crates' texts have CRLF
 # line ends; the file keeps LF).
 
-# What ships: the Windows app (built with the GNU toolchain; an MSVC build differs only
-# in windows-sys's import-library crate, listed too) and the Android library.
-targets = ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc", "aarch64-linux-android"]
+# What ships: the desktop app for Windows (built with the GNU toolchain; an MSVC build
+# differs only in windows-sys's import-library crate, listed too), Linux and macOS, and
+# the Android library. One notices file covers them all.
+targets = [
+    "x86_64-pc-windows-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "aarch64-linux-android",
+]
 ignore-dev-dependencies = true
 ignore-build-dependencies = true
 # The workspace's own crates (publish = false) are the app itself.

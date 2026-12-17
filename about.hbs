@@ -246,8 +246,8 @@ The Windows app is built with the GNU toolchain (MSYS2 MINGW64), which links
 the MinGW-w64 runtime into it. Its notices follow, as MSYS2's
 mingw-w64-x86_64-crt package ships them (COPYING.MinGW-w64-runtime.txt). The
 Windows app also contains GCC's runtime library (libgcc), under GPL-3.0 with the
-GCC Runtime Library Exception, which asks for no notice. The Android app
-contains neither.
+GCC Runtime Library Exception, which asks for no notice. The Linux, macOS and
+Android apps contain neither (they use the system's own C library).
 
 MinGW-w64 runtime licensing
 ***************************
@@ -519,7 +519,8 @@ Lesser General Public License for more details.
 Rust crates
 ================================================================================
 
-The app is built from these crates (Windows and Android builds), by licence:
+The app is built from these crates (Windows, Linux, macOS and Android builds),
+by licence:
 
 {{#each overview}}
 - {{{name}}} ({{{id}}}): {{count}}

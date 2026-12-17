@@ -1,8 +1,17 @@
 # `cargo deny check` (run from the repo root): advisories, licenses, bans and sources.
 
 [graph]
-# The app ships for Windows and Android only: Linux-only crates (accesskit_unix, zbus) are never built.
-targets = ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu", "aarch64-linux-android"]
+# The desktop app builds for Windows, Linux and macOS, the phone's for Android: every
+# crate any of them builds is checked (on Linux accesskit_unix, zbus and rfd's portal).
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-pc-windows-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "aarch64-linux-android",
+]
 
 [advisories]
 ignore = [
@@ -10,6 +19,13 @@ ignore = [
     # timestamps use it (local time, formatting and parsing of NaiveDateTime), and no
     # vulnerability is reported. Revisit when moving to jiff or time is convenient.
     { id = "RUSTSEC-2026-0543", reason = "kept on purpose: backup timestamps only, no vulnerability" },
+    # zbus's zvariant, zvariant_derive and zbus_names are unmaintained (z-galaxy/zbus#2043),
+    # with no release to move to. Linux only: accesskit_unix (eframe's screen-reader
+    # support, AT-SPI over D-Bus) pulls them in. No vulnerability is reported. Revisit
+    # with the next eframe / accesskit update.
+    { id = "RUSTSEC-2026-0370", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
+    { id = "RUSTSEC-2026-0371", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
+    { id = "RUSTSEC-2026-0372", reason = "Linux only, via accesskit_unix; unmaintained, no vulnerability, no upgrade yet" },
 ]
 
 [licenses]
