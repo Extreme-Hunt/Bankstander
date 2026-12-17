@@ -1491,6 +1491,29 @@ fn option_menu_makes_an_option_left_click() {
 /// rather than kept at its old height while out of view (E6), so the scroll extent is
 /// right at once.
 #[test]
+fn swap_card_heights_follow_fonts_installed_mid_frame() {
+    // Fonts built by a job are installed from `App::poll`, in the middle of a frame,
+    // while egui switches faces only at the next frame (as after the first start's Build).
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness("swaps-heights-poll", vec2(412.0, 915.0), None);
+    h.run_steps(3);
+    let before = app(&h).swaps_view.heights_for_test();
+    let built = osrs_fonts::Face::ALL.iter().map(|&f| (f, osrs_fonts::testutil::sample_ttf())).collect();
+    h.state_mut().as_mut().unwrap().ctl.finish_fonts_for_test(Ok(built));
+    for _ in 0..6 {
+        h.run_steps(1);
+    }
+    assert_eq!(app(&h).fonts.count(), 3, "the fonts went in");
+    let kept = app(&h).swaps_view.heights_for_test();
+    h.state_mut().as_mut().unwrap().swaps_view.forget_heights_for_test();
+    h.run_steps(1);
+    let fresh = app(&h).swaps_view.heights_for_test();
+    assert_ne!(before, fresh, "the new face changes the heights");
+    let stale: Vec<_> = fresh.iter().filter(|(i, h)| kept.get(i) != Some(h)).map(|(i, h)| (i, kept.get(i), h)).collect();
+    assert!(stale.is_empty(), "kept heights in the old face: {stale:?}");
+}
+
+#[test]
 fn swap_card_heights_are_measured_again_after_a_font_switch() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = swaps_harness("swaps-heights-font", vec2(412.0, 915.0), None);

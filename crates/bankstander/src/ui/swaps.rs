@@ -880,6 +880,18 @@ impl SwapsView {
         ui.separator();
     }
 
+    /// Each swap card's kept height, by line.
+    #[cfg(test)]
+    pub(crate) fn heights_for_test(&self) -> std::collections::BTreeMap<usize, f32> {
+        self.lines.heights.iter().map(|(&i, &(_, h))| (i, h)).collect()
+    }
+
+    /// Forgets the kept heights, so the next frame measures every card.
+    #[cfg(test)]
+    pub(crate) fn forget_heights_for_test(&mut self) {
+        self.lines.heights.clear();
+    }
+
     /// How many swap cards took their kept height, undrawn, last frame.
     #[cfg(test)]
     pub(crate) fn cached_rows_for_test(&self) -> usize {

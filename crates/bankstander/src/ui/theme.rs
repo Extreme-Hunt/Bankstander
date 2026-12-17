@@ -309,16 +309,37 @@ fn definitions(rs: &RsFonts, choice: FontChoice) -> FontDefinitions {
 }
 
 /// Installs the fonts for `choice` and maps the text styles onto them, sized for the
-/// current scale.
+/// current scale. egui switches to them at the start of the next pass, and so does
+/// [`fonts_revision`]: what this pass measures is still in the old face.
 pub fn install_fonts(ctx: &egui::Context, rs: &RsFonts, choice: FontChoice) {
     ctx.set_fonts(definitions(rs, choice));
     size_text(ctx, rs, choice);
-    let state = Installed { revision: fonts_revision(ctx) + 1, rs_on: rs_in_use(rs, choice) };
-    ctx.data_mut(|d| d.insert_temp(installed_id(), state));
+    // A fresh number per install in the process, so a key can't match one from before
+    // even if `ctx`'s memory was cleared.
+    static REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let revision = REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let state = Installed { revision, rs_on: rs_in_use(rs, choice) };
+    let hooked = ctx.data_mut(|d| {
+        d.insert_temp(pending_id(), Some(state));
+        std::mem::replace(d.get_temp_mut_or_default::<bool>(pending_id().with("hooked")), true)
+    });
+    if !hooked {
+        ctx.on_begin_pass("theme-fonts", Arc::new(|ui: &mut egui::Ui| take_pending(ui.ctx())));
+    }
 }
 
-/// What the last [`install_fonts`] put in: its count, and whether the text leads with the
-/// RuneScape faces.
+/// At the start of a pass, where egui applies fonts set since the last: the install
+/// waiting for it takes effect.
+fn take_pending(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        if let Some(state) = d.get_temp_mut_or_default::<Option<Installed>>(pending_id()).take() {
+            d.insert_temp(installed_id(), state);
+        }
+    });
+}
+
+/// What the last [`install_fonts`] put in that is in effect: its number, and whether
+/// the text leads with the RuneScape faces.
 #[derive(Debug, Clone, Copy, Default)]
 struct Installed {
     revision: u64,
@@ -329,9 +350,15 @@ fn installed_id() -> egui::Id {
     egui::Id::new("theme-fonts-installed")
 }
 
-/// How many times fonts were installed ([`install_fonts`], `App`'s `install_rs`
-/// included): what is measured in the text (a card's height, a label's size) is kept
-/// only as long as this stays the same.
+/// An install waiting for the next pass.
+fn pending_id() -> egui::Id {
+    egui::Id::new("theme-fonts-pending")
+}
+
+/// Which install of fonts ([`install_fonts`], `App`'s `install_rs` included) this pass
+/// draws in (0 before any): what is measured in the text (a card's height, a label's
+/// size) is kept only as long as this stays the same. Fonts set past `install_fonts`
+/// (`ctx.set_fonts`) aren't counted.
 pub fn fonts_revision(ctx: &egui::Context) -> u64 {
     ctx.data(|d| d.get_temp::<Installed>(installed_id())).unwrap_or_default().revision
 }
@@ -454,13 +481,19 @@ mod tests {
         let ctx = egui::Context::default();
         let f = || Some(osrs_fonts::testutil::sample_ttf());
         let rs = RsFonts { plain11: f(), plain12: f(), bold12: f() };
+        let pass = || {
+            let _ = ctx.run_ui(Default::default(), |_| {});
+        };
         install_fonts(&ctx, &rs, FontChoice::NotoSans);
+        pass();
         let noto = slot_sizes(&ctx);
         assert_eq!(*noto, slot_label_sizes(false, 1.0));
         assert!(std::sync::Arc::ptr_eq(&noto, &slot_sizes(&ctx)), "kept, not worked out again");
         let rev = fonts_revision(&ctx);
         install_fonts(&ctx, &rs, FontChoice::RuneScape);
-        assert!(fonts_revision(&ctx) > rev, "an install bumps the revision");
+        assert_eq!(fonts_revision(&ctx), rev, "the old fonts until the next pass");
+        pass();
+        assert!(fonts_revision(&ctx) != rev, "an install changes the revision when it takes effect");
         let pixel = slot_sizes(&ctx);
         assert_eq!(*pixel, slot_label_sizes(true, 1.0));
         assert_ne!(*noto, *pixel, "recomputed for the RuneScape face");
