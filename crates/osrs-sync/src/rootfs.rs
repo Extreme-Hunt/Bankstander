@@ -372,6 +372,9 @@ fn remove_file_script(p: &Path) -> String {
     format!("{}{{ [ -f {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a plain file' >&2; exit 1; }}; rm -f -- {f}", guard(p))
 }
 
+/// Whether the game runs: `pidof` exits 0 if so, 1 if not (see [`interpret_pidof`]).
+const GAME_RUNNING_SCRIPT: &str = "pidof com.jagex.oldscape.android";
+
 /// Force-stops the game on every profile (u0 and u10), like Force stop in app info.
 fn stop_game_script() -> String {
     "am force-stop --user all com.jagex.oldscape.android".to_string()
@@ -1148,7 +1151,7 @@ impl Fs for RootFs {
     }
 
     fn game_running(&self) -> std::io::Result<bool> {
-        let out = self.run("pidof com.jagex.oldscape.android")?;
+        let out = self.run(GAME_RUNNING_SCRIPT)?;
         interpret_pidof(out.code, &out.stderr_text())
     }
 }
@@ -2647,7 +2650,7 @@ mod tests {
             ("list-entries".into(), list_entries_script(sync)),
             ("remove-file".into(), remove_file_script(&sync.join("entryswaps.dat"))),
             ("remove-dir".into(), remove_dir_script(sync)),
-            ("pidof".into(), "pidof com.jagex.oldscape.android".into()),
+            ("pidof".into(), GAME_RUNNING_SCRIPT.into()),
             ("force-stop".into(), stop_game_script()),
         ];
         for i in 0..FLUSHES {
