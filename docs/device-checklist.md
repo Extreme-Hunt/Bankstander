@@ -35,6 +35,13 @@ it doesn't, write what you saw under the item.
    - [ ] 16 KB-page device or option: ________
    - [ ] Your own phone
 
+   Then roll back once: install the previous build's copy from `dist/` (README ›
+   Install: `adb install -r -d dist/bankstander-<version>-<commit>.apk`), start it, then
+   install this build again.
+   *Expected:* both installs succeed (same key); Settings' build label names each
+   build's version and commit; accounts, settings and drafts are kept.
+   - [ ] Rolled back and forward: ________
+
 2. **The root scripts parse under mksh.**
    `adb shell rm -rf /data/local/tmp/osrs-scripts` (a second push would nest the folder),
    `adb push target/root-scripts /data/local/tmp/osrs-scripts`, then
