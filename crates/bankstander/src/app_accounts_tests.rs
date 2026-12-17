@@ -456,6 +456,20 @@ fn copy_confirm_warns_of_unsaved_edits_in_the_source() {
     h.run_steps(3);
 }
 
+/// Unsaved edits only in files left out of the copy aren't mentioned (the open game
+/// folder's are in preferences2.dat): a plain Copy.
+#[test]
+fn copy_confirm_skips_unsaved_edits_in_files_not_copied() {
+    let (mut h, _fs, _l) = dirty_main_game("acct-unsaved-not-copied");
+    open_copy(&mut h, "Test Main · Personal");
+    press_role(&mut h, Role::CheckBox, TAGS_TICK);
+    copy_next(&mut h, &strs(&others()));
+    assert!(h.query_all_by_label_contains("Copy Test Main · Personal to").next().is_some(), "the confirm");
+    assert!(!shown(&h, UNSAVED));
+    assert!(h.query_by_label("Save and copy").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Copy").is_some());
+}
+
 #[test]
 fn confirm_has_no_name_note() {
     let (mut h, _fs, _l) = dirty_main_game("acct-no-name-note");
@@ -2437,11 +2451,13 @@ fn card_shows_last_saved() {
     let main = AccountId::fixture(Place::U0);
     // Not the game file's bytes, so the save below backs it up (a file whose newest
     // backup holds its bytes is not backed up again).
-    fs.put(&backup_file(&l, &main, "entryswaps_20261205_100000.dat"), SWAPS_ALT);
-    fs.put(&backup_file(&l, &main, "preferences2_20261207_120000.dat"), &prefs_named("Test Main"));
+    // Of last year, so the card says the year (this year's dates: `last_saved`'s tests).
+    let year = chrono::Datelike::year(&chrono::Local::now()) - 1;
+    fs.put(&backup_file(&l, &main, &format!("entryswaps_{year}1205_100000.dat")), SWAPS_ALT);
+    fs.put(&backup_file(&l, &main, &format!("preferences2_{year}1207_120000.dat")), &prefs_named("Test Main"));
     let mut h = phone_on("acct-last-saved", fs.clone(), l.clone());
-    // The backup is of 2026: from 2027 on the card says the year.
-    let day = if chrono::Datelike::year(&chrono::Local::now()) == 2026 { "Last saved 7 Dec · backed up" } else { "Last saved 7 Dec 2026 · backed up" };
+    let day = format!("Last saved 7 Dec {year} · backed up");
+    let day = day.as_str();
     assert_eq!(last_saved_lines(&h), [day], "only the account with backups");
     open_game(&mut h, "Test Main · Personal");
     assert_eq!(last_saved_lines(&h), [day], "the open card too");

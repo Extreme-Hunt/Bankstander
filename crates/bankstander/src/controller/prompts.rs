@@ -340,8 +340,8 @@ impl Controller {
 
     /// The confirm of a copy: the game files it replaces although they changed since the
     /// last copy, and those that could not be checked (`found`), first; the files, folded.
-    /// When the source is open with unsaved edits, it says they are not included, and
-    /// offers to save them first ("Save and copy").
+    /// When the source is open with unsaved edits in the files copied, it says they are
+    /// not included, and offers to save them first ("Save and copy").
     pub(super) fn copy_confirm(&mut self, d: CopyDialog, ws: &Option<Workspace>, found: &Checked) {
         let to = d.ticked();
         let from = self.accounts.label(&d.from);
@@ -353,13 +353,14 @@ impl Controller {
             .map(|c| format!("{}: {} changed in the game since the last copy; copying replaces those changes", self.accounts.label(&c.account), c.kind.file_name()))
             .collect();
         lines.extend(self.unchecked_lines(found));
-        let unsaved = ws.as_ref().filter(|w| !w.session.dirty().is_empty() && Self::is_game_of(w, &d.from));
+        let kinds = d.kinds();
+        // Only edits in the files copied matter.
+        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && Self::is_game_of(w, &d.from));
         let unsaved = unsaved.map(|w| self.describe(&w.session.source, &w.layout, true));
         if let Some(open) = &unsaved {
             lines.push(format!("Unsaved changes in {open} are not included."));
         }
         lines.push(BACKS_UP.into());
-        let kinds = d.kinds();
         let folded = names.iter().flat_map(|t| kinds.iter().map(|k| format!("{from} -> {t}: {}", k.file_name())).collect::<Vec<_>>()).collect();
         let op = SyncOp::Copy { from: d.from, to, kinds };
         let (button, action, alt) = match unsaved {
