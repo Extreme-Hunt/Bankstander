@@ -63,12 +63,19 @@ pub(crate) struct DraftAsk {
 pub(crate) struct CopyDialog {
     pub(crate) from: AccountId,
     pub(crate) targets: Vec<(AccountId, bool)>,
+    /// The files to copy, each ticked or not (all at first).
+    pub(crate) files: Vec<(FileKind, bool)>,
 }
 
 impl CopyDialog {
     /// The ticked accounts.
     pub(crate) fn ticked(&self) -> Vec<AccountId> {
         self.targets.iter().filter(|t| t.1).map(|t| t.0.clone()).collect()
+    }
+
+    /// The ticked files.
+    pub(crate) fn kinds(&self) -> Vec<FileKind> {
+        self.files.iter().filter(|f| f.1).map(|f| f.0).collect()
     }
 }
 
@@ -352,8 +359,9 @@ impl Controller {
             lines.push(format!("Unsaved changes in {open} are not included."));
         }
         lines.push(BACKS_UP.into());
-        let folded = names.iter().flat_map(|t| FileKind::ALL.map(|k| format!("{from} -> {t}: {}", k.file_name()))).collect();
-        let op = SyncOp::Copy { from: d.from, to };
+        let kinds = d.kinds();
+        let folded = names.iter().flat_map(|t| kinds.iter().map(|k| format!("{from} -> {t}: {}", k.file_name())).collect::<Vec<_>>()).collect();
+        let op = SyncOp::Copy { from: d.from, to, kinds };
         let (button, action, alt) = match unsaved {
             Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),
             None => ("Copy", Action::Sync(op), None),

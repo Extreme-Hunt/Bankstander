@@ -72,7 +72,7 @@ impl Controller {
 
     /// Runs a copy of `from` to `to` as its confirm does.
     pub(crate) fn copy_for_test(&mut self, ws: &Option<Workspace>, from: AccountId, to: Vec<AccountId>) {
-        self.run(ws, Action::Sync(SyncOp::Copy { from, to }));
+        self.run(ws, Action::Sync(SyncOp::Copy { from, to, kinds: FileKind::ALL.to_vec() }));
     }
 
     /// Starts restoring `set` into `a`'s game files as its confirm does.

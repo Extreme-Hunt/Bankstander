@@ -109,14 +109,15 @@ impl Clock {
 #[derive(Debug, Clone)]
 enum SyncOp {
     /// "Copy settings to accounts…": `from`'s copy refreshed from its game files, then
-    /// pushed to exactly the accounts `to` the confirm listed (of `from`'s side).
-    Copy { from: AccountId, to: Vec<AccountId> },
+    /// its files of `kinds` (the Copy dialog's ticks) pushed to exactly the accounts `to`
+    /// the confirm listed (of `from`'s side).
+    Copy { from: AccountId, to: Vec<AccountId>, kinds: Vec<FileKind> },
 }
 
 impl SyncOp {
     /// The accounts whose files it may change: the source's copy, the targets' game files.
     fn accounts(&self) -> Vec<AccountId> {
-        let SyncOp::Copy { from, to } = self;
+        let SyncOp::Copy { from, to, .. } = self;
         std::iter::once(from).chain(to).cloned().collect()
     }
 }

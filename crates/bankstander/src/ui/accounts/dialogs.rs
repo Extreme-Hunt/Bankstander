@@ -20,15 +20,29 @@ pub(super) fn delete_row(ui: &mut egui::Ui, idle: bool, label: &str) -> bool {
     .inner
 }
 
+/// The Copy dialog's tick for the file `k`: what is in it.
+fn copy_tick(k: FileKind) -> &'static str {
+    match k {
+        FileKind::EntrySwaps => "Swaps",
+        FileKind::EntrySwapsAlt => "Shift-click swaps",
+        FileKind::Preferences2 => "Bank tags, ground items and client settings",
+    }
+}
+
 impl AccountsScreen {
-    /// The Copy dialog: what is copied, and a tick per target; Next (with one ticked) checks
+    /// The Copy dialog: a tick per file (all at first), and a tick per target; Next (with one ticked) checks
     /// that the game is closed, then goes on (see `check_copy_closed`).
     pub(super) fn copy_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller) {
         let (Some(d), accounts) = (&mut ctl.prompts.copy, &ctl.accounts) else { return };
         let title = format!("Copy {}'s settings", accounts.label(&d.from));
-        let any = d.targets.iter().any(|t| t.1);
+        let any = d.targets.iter().any(|t| t.1) && d.files.iter().any(|f| f.1);
         let choice = widgets::dialog(ctx, "sync-copy", &title, "Next", any, widgets::Backdrop::Keeps, |ui| {
-            ui.label(RichText::new("Swaps, shift-click swaps, bank tags and ground items (all three files) go to:").color(theme::TEXT));
+            ui.label(RichText::new("Copy:").color(theme::TEXT));
+            for (k, on) in &mut d.files {
+                widgets::checkbox(ui, on, copy_tick(*k));
+            }
+            ui.add_space(theme::SPACE_S);
+            ui.label(RichText::new("To:").color(theme::TEXT));
             if d.targets.is_empty() {
                 widgets::muted(ui, "No other accounts on this device.");
             }

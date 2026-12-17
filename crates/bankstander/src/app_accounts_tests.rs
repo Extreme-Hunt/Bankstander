@@ -2242,7 +2242,7 @@ fn copy_none_ticked_by_default() {
     let mut h = phone_on("copy-none-ticked", fs, l);
     open_copy(&mut h, "Test Main · Personal");
     assert!(shown(&h, "Copy Test Main · Personal's settings"));
-    assert!(shown(&h, "Swaps, shift-click swaps, bank tags and ground items (all three files) go to:"));
+    assert!(shown(&h, "Copy:") && shown(&h, "To:"), "the files, then the accounts");
     // The other accounts on this device, none ticked; not the source.
     let others: Vec<String> = four_labels().into_iter().filter(|t| t != "Test Main · Personal").collect();
     for t in &others {
@@ -2259,6 +2259,47 @@ fn copy_none_ticked_by_default() {
     h.run_steps(2);
     assert!(!shown(&h, "Copy Test Main · Personal's settings"), "closed");
     assert!(results(&mut h).is_empty(), "nothing ran");
+}
+
+const TAGS_TICK: &str = "Bank tags, ground items and client settings";
+
+/// The Copy dialog's file ticks (User-S5), all on at first: one left out is neither
+/// written nor warned about, nor listed; with none on, Next is off.
+#[test]
+fn copy_can_leave_out_bank_tags() {
+    let (fs, l) = accounts_fs();
+    let alt = AccountId::fixture(Place::U10);
+    fs.put(&game_file(&l, &alt, FileKind::EntrySwaps), SWAPS_ALT);
+    let mut h = phone_on("copy-leave-out-tags", fs.clone(), l.clone());
+    make_copies(&mut h, &fs, &l);
+    // Played on Test Alt since: a ground item hidden in the game.
+    let played = with_hidden(&fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), "Played item");
+    fs.put(&game_file(&l, &alt, FileKind::Preferences2), &played);
+    open_copy(&mut h, "Test Main · Personal");
+    let ticks = ["Swaps", "Shift-click swaps", TAGS_TICK];
+    for t in ticks {
+        assert!(checkbox_ticked(&h, t), "{t}: on at first");
+    }
+    for t in ticks {
+        press_role(&mut h, Role::CheckBox, t);
+    }
+    press_role(&mut h, Role::CheckBox, "Test Alt · Work");
+    assert!(h.get_by_label("Next").accesskit_node().is_disabled(), "no file ticked: Next is off");
+    press_role(&mut h, Role::CheckBox, "Swaps");
+    press_role(&mut h, Role::CheckBox, "Shift-click swaps");
+    assert!(!h.get_by_label("Next").accesskit_node().is_disabled());
+    copy_next(&mut h, &[]);
+    assert!(shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "the confirm");
+    assert!(!h.query_all_by_label_contains(CHANGED_IN_GAME).any(|_| true), "preferences2.dat isn't copied, so not warned about");
+    press_label(&mut h, "Files");
+    h.run_steps(2);
+    assert!(shown(&h, "Test Main · Personal -> Test Alt · Work: entryswaps.dat"));
+    assert!(!shown(&h, "Test Main · Personal -> Test Alt · Work: preferences2.dat"), "not listed");
+    press_last(&mut h, "Copy");
+    wait_idle(&mut h);
+    let main = AccountId::fixture(Place::U0);
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::Preferences2)).unwrap(), played, "the bank tags stay");
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)), fs.get(&game_file(&l, &main, FileKind::EntrySwaps)), "the swaps are copied");
 }
 
 #[test]

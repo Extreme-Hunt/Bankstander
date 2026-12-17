@@ -443,7 +443,7 @@ impl Controller {
         match found.or_else(|r| if r == Refused::NoRoot { Ok(Checked::default()) } else { Err(r) }) {
             Ok(f) => self.copy_confirm(dialog, ws, &f),
             Err(r) => {
-                let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), from: dialog.from });
+                let (_, title, _) = self.op_titles(&SyncOp::Copy { to: dialog.ticked(), kinds: dialog.kinds(), from: dialog.from });
                 self.refuse(title, Refusal::Sync(r));
             }
         }

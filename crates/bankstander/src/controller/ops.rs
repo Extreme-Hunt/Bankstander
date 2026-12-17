@@ -84,17 +84,17 @@ impl Controller {
     /// The busy label, the Results title and the number of targets of a copy: "Copy
     /// Test Main · Personal to 3 accounts".
     pub(super) fn op_titles(&self, op: &SyncOp) -> (&'static str, String, usize) {
-        let SyncOp::Copy { from, to } = op;
+        let SyncOp::Copy { from, to, .. } = op;
         let n = to.len();
         let s = if n == 1 { "" } else { "s" };
         ("Copying…", format!("Copy {} to {n} account{s}", self.accounts.label(from)), n)
     }
 
-    /// "Copy settings…" on `from`'s row: the Copy dialog, with the other accounts on this
-    /// device as targets, none ticked.
+    /// "Copy settings…" on `from`'s row: the Copy dialog, every file ticked, with the other
+    /// accounts on this device as targets, none ticked.
     pub(crate) fn open_copy(&mut self, from: AccountId) {
         let targets = self.accounts.found.iter().filter(|a| **a != from).map(|a| (a.clone(), false)).collect();
-        self.prompts.copy = Some(CopyDialog { from, targets });
+        self.prompts.copy = Some(CopyDialog { from, targets, files: FileKind::ALL.map(|k| (k, true)).to_vec() });
     }
 
     /// Next in the Copy dialog: first checks that the game is closed (a running game is a
@@ -105,7 +105,7 @@ impl Controller {
         let ok = self.accepted.versions().clone();
         self.start(CHECKING_CLOSED, move |fs| {
             let closed = osrs_sync::check_closed(fs);
-            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &ok));
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &d.kinds(), &ok));
             Job::CopyClosed { closed, found, dialog: d }
         });
     }
@@ -166,10 +166,10 @@ impl Controller {
     /// last copy, then shows the confirm.
     pub(super) fn check_copy(&mut self, d: CopyDialog) {
         let Some(l) = self.known_layout() else { return };
-        let (to, ok) = (d.ticked(), self.accepted.versions().clone());
+        let (to, kinds, ok) = (d.ticked(), d.kinds(), self.accepted.versions().clone());
         self.start(CHECKING, move |fs| {
             // Against the source's game files: what the copy writes (see `sync_op`).
-            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &ok);
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds, &ok);
             Job::CopyChecked { dialog: d, found }
         });
     }

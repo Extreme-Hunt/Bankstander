@@ -756,12 +756,13 @@ fn read_checked(fs: &dyn Fs, p: &Path, a: &AccountId, kind: FileKind, found: &mu
 /// copy, so each file is compared with `from`'s game file, or, where the pull keeps the
 /// copy as it is (the game file missing or damaged), with the copy. A game file of `from`
 /// that can't be read stops the copy before the push, so nothing is flagged for it.
-pub fn copy_conflicts(fs: &dyn Fs, l: &Layout, from: &AccountId, targets: &[AccountId], ok: &Versions) -> Result<Found, Refused> {
+/// Only `kinds` are looked at: the files the push is given (see [`push`]).
+pub fn copy_conflicts(fs: &dyn Fs, l: &Layout, from: &AccountId, targets: &[AccountId], kinds: &[FileKind], ok: &Versions) -> Result<Found, Refused> {
     if !fs.root_ok() {
         return Err(Refused::NoRoot);
     }
     let Some(base) = from.base(l) else { return Ok(Found::default()) };
-    let srcs: Copies = read_copies(fs, l, from, &FileKind::ALL)
+    let srcs: Copies = read_copies(fs, l, from, kinds)
         .into_iter()
         .map(|(k, p, d)| match read_if_there(fs, &base.join(k.file_name())) {
             Ok(Some(game)) if looks_damaged_at_rest(k, &game).is_none() => (k, p, Ok(Some(game))),
@@ -2603,12 +2604,26 @@ pub(crate) mod tests {
         // Played since: the game changed its preferences2.dat (only its name record, here).
         // b's differs from it only in the name, which a copy keeps: nothing is lost.
         fs.put(&prefs, &bytes("played", &a(), FileKind::Preferences2));
-        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts.is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty());
         // A ground item hidden in the game is.
         let mut played = osrs_formats::Prefs::parse(&bytes("played", &a(), FileKind::Preferences2)).unwrap();
         played.hidden_ground_items_mut().push("Played item".into());
         fs.put(&prefs, &played.to_bytes().unwrap());
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, vec![conflict(a(), FileKind::Preferences2, Side::Game)]);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, vec![conflict(a(), FileKind::Preferences2, Side::Game)]);
+    }
+
+    /// A copy of some kinds only (the Copy dialog's ticks) warns only about those: a file
+    /// it won't write is never named.
+    #[test]
+    fn copy_conflicts_look_only_at_the_kinds_copied() {
+        let (fs, l) = seeded();
+        assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
+        let mut played = osrs_formats::Prefs::parse(&bytes("played", &a(), FileKind::Preferences2)).unwrap();
+        played.hidden_ground_items_mut().push("Played item".into());
+        fs.put(&game_file(&l, &a(), FileKind::Preferences2), &played.to_bytes().unwrap());
+        let swaps = [FileKind::EntrySwaps, FileKind::EntrySwapsAlt];
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &swaps, &crate::Versions::default()).unwrap().conflicts.is_empty(), "preferences2.dat isn't copied");
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &[FileKind::Preferences2], &crate::Versions::default()).unwrap().conflicts, vec![conflict(a(), FileKind::Preferences2, Side::Game)]);
     }
 
     /// A copy's check compares with the source's game files, which the copy writes (its
@@ -2623,21 +2638,21 @@ pub(crate) mod tests {
         assert!(fs.get(&cur_file(&l, &b(), k)).is_none());
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
         let want = vec![conflict(a(), k, Side::Game)];
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, want);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, want);
         // A stale copy of b's that holds what a's game has now: b's game file is what goes.
         fs.put(&cur_file(&l, &b(), k), b"1\nplayed\n");
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, want);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, want);
         // b's game file holding it too: nothing is lost.
         fs.put(&game_file(&l, &b(), k), b"1\nplayed\n");
-        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().is_empty());
         // A damaged game file of b's is not pulled: its copy is what goes.
         fs.put(&game_file(&l, &b(), k), b"cut sh\n");
-        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().is_empty(), "the copy holds a's bytes");
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().is_empty(), "the copy holds a's bytes");
         fs.put(&cur_file(&l, &b(), k), &bytes("copy", &b(), k));
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, want);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, want);
         // Without root nothing is checked.
         fs.set_root(false);
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()), Err(Refused::NoRoot));
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()), Err(Refused::NoRoot));
     }
 
     /// A target the copy's push refuses as a whole (a name that can't be kept) gets
@@ -2650,15 +2665,15 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
         let want = vec![conflict(a(), k, Side::Game)];
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, want);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, want);
         // Another account's preferences2.dat can't keep this account's name: its own
         // preferences2.dat is not in the known format.
         fs.put(&game_file(&l, &a(), FileKind::Preferences2), b"junk");
         assert!(push(&fs, &l, &PushSource::From(b()), &[a()], &FileKind::ALL, now() + chrono::Duration::minutes(1), &crate::Versions::default()).unwrap().op_failures() > 0);
         assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), b"1\nplayed\n", "refused: nothing written");
-        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().is_empty());
         fs.put(&game_file(&l, &c(), k), b"1\nplayed\n");
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a(), c()], &crate::Versions::default()).unwrap().conflicts, vec![conflict(c(), k, Side::Game)]);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a(), c()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, vec![conflict(c(), k, Side::Game)]);
     }
 
     #[test]
@@ -2667,7 +2682,7 @@ pub(crate) mod tests {
         // Game files that differ from the source's, but no sync was ever recorded.
         seed_current(&fs, &l, "cur");
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
-        assert!(copy_conflicts(&fs, &l, &b(), &[a(), c()], &crate::Versions::default()).unwrap().conflicts.is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a(), c()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty());
         // The check writes nothing.
         assert_eq!(record_of(&fs, &l, &a()), None);
     }
@@ -2734,14 +2749,14 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         let record = norm(&crate::synced::record_path(&l, &a()));
         fs.put(&game_file(&l, &a(), FileKind::EntrySwaps), b"1\nplayed\n");
-        assert!(!copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts.is_empty(), "a good record warns");
+        assert!(!copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty(), "a good record warns");
         for junk in [&b"entryswaps.dat 12 34\n"[..], b"garbage", &[0xff, 0x00]] {
             fs.put(&record, junk);
-            assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts.is_empty(), "{junk:?}");
+            assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty(), "{junk:?}");
         }
         // Unreadable counts as none too.
         fs.fail_reads_under(&record);
-        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts.is_empty());
+        assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty());
         // A pull or push keeps it as it is (its other lines may be someone's), and says
         // so in a failed line that doesn't fail the run.
         let (fs, l) = seeded();
@@ -2767,7 +2782,7 @@ pub(crate) mod tests {
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
         fs.put(&game_file(&l, &b(), FileKind::EntrySwaps), b"1\nplayed\n");
         fs.fail_reads_under(&game_file(&l, &a(), FileKind::EntrySwapsAlt));
-        let found = copy_conflicts(&fs, &l, &c(), &[a(), b()], &crate::Versions::default()).unwrap();
+        let found = copy_conflicts(&fs, &l, &c(), &[a(), b()], &FileKind::ALL, &crate::Versions::default()).unwrap();
         assert_eq!(unchecked(&found), [(a(), FileKind::EntrySwapsAlt)]);
         assert!(found.unchecked[0].why.contains("blocked"), "{:?}", found.unchecked);
         assert_eq!(found.conflicts, [conflict(b(), FileKind::EntrySwaps, Side::Game)]);
@@ -2806,7 +2821,7 @@ pub(crate) mod tests {
         assert_eq!(recorded(&fs, &l, &a(), FileKind::EntrySwapsAlt), Some((alt.clone(), alt)), "files not saved keep their line");
         // The game writes the file again after the save: a copy over it warns.
         fs.put(&game_file(&l, &a(), k), b"1\nplayed\n");
-        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &crate::Versions::default()).unwrap().conflicts, vec![conflict(a(), k, Side::Game)]);
+        assert_eq!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts, vec![conflict(a(), k, Side::Game)]);
         // An unchanged game file whose copy is brought in line gets its line too.
         let (fs, l) = seeded();
         assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
