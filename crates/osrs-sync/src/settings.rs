@@ -98,15 +98,6 @@ impl Doc {
         self.lines.splice(at..at, new);
     }
 
-    /// Gives each key of `other` that this lacks `other`'s values (the keys it has keep
-    /// theirs): how settings kept elsewhere join this file without overriding it.
-    pub fn fill_from(&mut self, other: &Doc) {
-        for k in other.keys() {
-            if !self.has(k) {
-                self.set(k, &other.values(k));
-            }
-        }
-    }
 }
 
 /// A settings file's text: lossy UTF-8, without a byte order mark (an editor's "UTF-8
@@ -205,9 +196,6 @@ mod tests {
         d.set::<&str>("removed_account", &[]);
         d.set("b", &["two\nc=3"]);
         assert_eq!(d.render(), format!("{HEADER}\na=1\nb=two c=3\n"));
-        let mut e = d.clone();
-        e.fill_from(&Doc::parse("a=9\nn=1\nn=2\n"));
-        assert_eq!(e.render(), format!("{HEADER}\na=1\nb=two c=3\nn=1\nn=2\n"), "only the keys it lacks");
     }
 
     /// A file that can't be read is never written over.

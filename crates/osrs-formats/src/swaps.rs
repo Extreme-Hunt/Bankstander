@@ -228,15 +228,6 @@ impl SwapFile {
         }
     }
 
-    pub fn dedupe_exact(&mut self) {
-        let mut seen = std::collections::HashSet::new();
-        self.lines.retain(|l| seen.insert(l.clone()));
-    }
-
-    pub fn indices_for(&self, name: &str) -> Vec<usize> {
-        (0..self.lines.len()).filter(|&i| self.lines[i].name == name).collect()
-    }
-
     /// Three-way merge by menu (see `same_menu`): `theirs` (the file on disk now) with the
     /// lines the user changed, added or removed from `base` to `mine`. A menu both changed
     /// differently is a clash, named for the user; `mine`'s lines of it are taken. The
@@ -384,11 +375,6 @@ mod tests {
         let mut f = SwapFile::parse(b"1\nX,a,b\nX,a\n").unwrap();
         f.upsert(SwapLine::from_csv("X,b,a"));
         assert_eq!(f.to_bytes().unwrap(), b"1\nX,b,a\nX,a\n".to_vec());
-    }
-    #[test] fn dedupe_removes_only_exact_duplicates() {
-        let mut f = SwapFile::parse(b"1\nX,a,b\nX,a,b\nX,b,a\n").unwrap();
-        f.dedupe_exact();
-        assert_eq!(f.lines.len(), 2);
     }
     #[test] fn categories() {
         assert_eq!(SwapLine::from_csv("Coins,Withdraw-All,Withdraw-5").category(), Category::BankWithdraw);

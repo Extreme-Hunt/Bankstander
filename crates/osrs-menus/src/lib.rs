@@ -94,6 +94,7 @@ impl ItemMenus {
     }
 
     /// Every inventory option from the cache, in slot order.
+    #[cfg(test)]
     pub fn inventory_ops(&self) -> Vec<String> {
         self.ops(0..5)
     }
@@ -194,6 +195,7 @@ impl MenuIndex {
         self.npcs.len()
     }
 
+    #[cfg(test)]
     pub fn object_count(&self) -> usize {
         self.objects.len()
     }
@@ -338,11 +340,6 @@ fn decode_all<T>(
         return Err(format_err(format!("{failed} of {total} {noun} definitions failed to decode (first: {e})")));
     }
     Ok((defs, failed))
-}
-
-/// Downloads the newest live cache's definitions and builds the index.
-pub fn fetch_index() -> Result<MenuIndex, MenuError> {
-    fetch_index_with(&fetch_caches_json()?)
 }
 
 /// OpenRS2's `caches.json`.
@@ -639,7 +636,7 @@ mod tests {
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
     fn live_index_has_cloak_and_banker() {
-        let ix = fetch_index().unwrap();
+        let ix = fetch_index_with(&fetch_caches_json().unwrap()).unwrap();
         let cloak = ix.item("Ardougne cloak 3").unwrap();
         let banker = ix.npc("Banker").unwrap();
         eprintln!(

@@ -152,11 +152,9 @@ struct Display {
     zoom_set: Option<f32>,
     /// Desktop: the interface size used while none is picked, decided once at start (see
     /// [`Display::ui_scale`]); not saved.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
     auto_scale: Option<u16>,
     /// Desktop, until [`Display::auto_scale`] is decided without a monitor size: the pass
     /// and the window width (points at the system's scale) last seen.
-    #[cfg_attr(target_os = "android", allow(dead_code))]
     auto_seen: Option<(u64, f32)>,
     /// The start's rebuild of fonts saved by an older build, while it runs.
     fonts_rx: Option<Receiver<crate::fonts::Built>>,
@@ -910,8 +908,8 @@ impl eframe::App for App {
 
     /// Remembers the desktop sync folder (eframe persistence: it is where the
     /// settings file is).
+    #[cfg(not(target_os = "android"))]
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        #[cfg(not(target_os = "android"))]
         if let Some(d) = &self.ctl.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
         }

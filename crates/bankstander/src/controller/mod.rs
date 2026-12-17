@@ -376,7 +376,6 @@ pub(crate) struct Controller {
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     keep: Option<Keep>,
     /// The folder to open once the start-up question is answered (desktop).
-    #[cfg_attr(target_os = "android", allow(dead_code))]
     start_dir: Option<PathBuf>,
     /// The start's reopening of the account opened live last.
     reopen: StartReopen,
@@ -497,7 +496,7 @@ impl Controller {
     }
 
     /// Writes the settings changes not written yet, and waits for it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn flush_settings(&self) {
         self.prefs.writer().flush();
     }
