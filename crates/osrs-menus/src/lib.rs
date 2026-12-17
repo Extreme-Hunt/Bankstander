@@ -354,10 +354,13 @@ pub fn fetch_caches_json() -> Result<String, MenuError> {
 pub fn fetch_index_with(caches_json: &str) -> Result<MenuIndex, MenuError> {
     let cache = latest_cache(caches_json)?;
     let rs2 = OpenRs2::new();
-    let reftable = rs2.group(cache.id, 255, CONFIG)?;
-    let items = rs2.group(cache.id, CONFIG, ITEMS)?;
-    let npcs = rs2.group(cache.id, CONFIG, NPCS)?;
-    let objects = rs2.group(cache.id, CONFIG, OBJECTS)?;
+    let reftable = rs2.reference_table(cache.id, CONFIG)?;
+    let table = RefTable::parse(&reftable)?;
+    let group = |id| {
+        let g = table.group(id).ok_or_else(|| format_err(format!("cache {}: the reference table has no group {id}", cache.id)))?;
+        rs2.group(cache.id, CONFIG, g)
+    };
+    let (items, npcs, objects) = (group(ITEMS)?, group(NPCS)?, group(OBJECTS)?);
     MenuIndex::build(cache, &reftable, &items, &npcs, &objects).map_err(|e| format_err(format!("cache {}: {e}", cache.id)))
 }
 

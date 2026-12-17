@@ -35,7 +35,7 @@ mod reftable;
 use std::fmt;
 
 pub use container::{decode_container, MAX_GROUP};
-pub use openrs2::{latest_cache, latest_cache_id, CacheInfo, OpenRs2};
+pub use openrs2::{check_crc, latest_cache, latest_cache_id, CacheInfo, OpenRs2};
 pub use reader::Reader;
 pub use reftable::{find_group, GroupInfo, RefTable};
 
@@ -45,6 +45,8 @@ pub enum Js5Error {
     Http(String),
     /// Data was not in the expected shape.
     Format(String),
+    /// A downloaded group's bytes don't match its CRC in the reference table.
+    Crc { group: u32 },
 }
 
 impl fmt::Display for Js5Error {
@@ -52,6 +54,7 @@ impl fmt::Display for Js5Error {
         match self {
             Js5Error::Http(m) => write!(f, "download failed: {m}"),
             Js5Error::Format(m) => write!(f, "{m}"),
+            Js5Error::Crc { group } => write!(f, "group {group} does not match its checksum in the reference table"),
         }
     }
 }

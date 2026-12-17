@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::time::Duration;
 
-use crate::{decode_container, format_err, Js5Error};
+use crate::{decode_container, format_err, GroupInfo, Js5Error};
 
 /// `bankstander/<version> (OSRS settings editor)`: the app, its version and what it is
 /// (it has no public URL), and no personal data.
@@ -42,12 +42,7 @@ impl OpenRs2 {
 
     fn get(&self, url: &str) -> Result<Vec<u8>, Js5Error> {
         let resp = self.agent.get(url).call().map_err(|e| Js5Error::Http(format!("{url}: {e}")))?;
-        let mut buf = Vec::new();
-        resp.into_reader()
-            .take(MAX_BODY)
-            .read_to_end(&mut buf)
-            .map_err(|e| Js5Error::Http(format!("{url}: {e}")))?;
-        Ok(buf)
+        read_capped(resp.into_reader(), MAX_BODY).map_err(|e| Js5Error::Http(format!("{url}: {e}")))
     }
 
     /// The archive's list of caches.
@@ -55,12 +50,52 @@ impl OpenRs2 {
         Ok(String::from_utf8_lossy(&self.get(&format!("{ARCHIVE}/caches.json"))?).into_owned())
     }
 
-    /// Group `group` of index `archive` (255 for reference tables) of cache `cache_id`,
-    /// decompressed.
-    pub fn group(&self, cache_id: u32, archive: u32, group: u32) -> Result<Vec<u8>, Js5Error> {
-        let url = format!("{ARCHIVE}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat");
-        decode_container(&self.get(&url)?)
+    fn container(&self, cache_id: u32, archive: u32, group: u32) -> Result<Vec<u8>, Js5Error> {
+        self.get(&format!("{ARCHIVE}/caches/runescape/{cache_id}/archives/{archive}/groups/{group}.dat"))
     }
+
+    /// The reference table of index `archive` of cache `cache_id`, decompressed. It has
+    /// no CRC to check against: it is trusted on TLS.
+    pub fn reference_table(&self, cache_id: u32, archive: u32) -> Result<Vec<u8>, Js5Error> {
+        decode_container(&self.container(cache_id, 255, archive)?)
+    }
+
+    /// Group `g` (from index `archive`'s reference table) of cache `cache_id`,
+    /// decompressed, once its bytes match the table's CRC.
+    pub fn group(&self, cache_id: u32, archive: u32, g: &GroupInfo) -> Result<Vec<u8>, Js5Error> {
+        let bytes = self.container(cache_id, archive, g.id)?;
+        check_crc(&bytes, g.crc, g.id)?;
+        decode_container(&bytes)
+    }
+}
+
+/// Checks container `bytes` of group `group` against `crc`, its reference table's
+/// CRC-32. The CRC covers the container without its optional 2-byte version trailer.
+pub fn check_crc(bytes: &[u8], crc: u32, group: u32) -> Result<(), Js5Error> {
+    let kind = *bytes.first().ok_or_else(|| format_err("container is empty"))?;
+    let clen = bytes.get(1..5).map(|s| u32::from_be_bytes(s.try_into().unwrap()) as usize).ok_or_else(|| format_err("container is truncated"))?;
+    let header = if kind == 0 { 5 } else { 9 };
+    let end = header + clen;
+    // A container with no version trailer, or one cut short (decoding says so), is
+    // checked whole.
+    let covered = if bytes.len() == end + 2 { &bytes[..end] } else { bytes };
+    if crc32fast::hash(covered) == crc {
+        Ok(())
+    } else {
+        Err(Js5Error::Crc { group })
+    }
+}
+
+/// All of `r`, if it is no more than `cap` bytes; a longer body is an error, not cut
+/// short.
+fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    r.take(cap + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() as u64 > cap {
+        let limit = if cap >= 1 << 20 { format!("{} MiB", cap >> 20) } else { format!("{cap} bytes") };
+        return Err(format!("the download is larger than {limit}"));
+    }
+    Ok(buf)
 }
 
 /// Sort key of an ISO-8601 UTC timestamp: whole seconds, then the fraction padded so
@@ -115,6 +150,30 @@ mod tests {
         let r = OpenRs2::new().get(&format!("http://127.0.0.1:{port}/x"));
         assert!(matches!(r, Err(Js5Error::Http(_))), "{r:?}");
         assert!(listener.accept().is_err(), "the client connected over plain http");
+    }
+
+    /// A group whose bytes don't match the reference table's CRC is refused before it is
+    /// decoded; the 2-byte version trailer is not part of the CRC.
+    #[test]
+    fn a_group_with_the_wrong_crc_is_refused() {
+        for kind in [0, 2] {
+            let c = crate::testutil::container(kind, b"group bytes");
+            let crc = crc32fast::hash(&c);
+            assert_eq!(check_crc(&c, crc ^ 1, 7), Err(Js5Error::Crc { group: 7 }), "type {kind}");
+            assert_eq!(check_crc(&c, crc, 7), Ok(()), "type {kind}");
+            let mut versioned = c.clone();
+            versioned.extend([0, 5]);
+            assert_eq!(check_crc(&versioned, crc, 7), Ok(()), "type {kind}, with a version");
+        }
+        assert!(Js5Error::Crc { group: 7 }.to_string().contains("group 7"));
+    }
+
+    /// A body over the cap is an error, not cut short silently.
+    #[test]
+    fn a_body_over_the_cap_is_refused() {
+        let e = read_capped(&[0u8; 11][..], 10).unwrap_err();
+        assert!(e.contains("larger"), "{e}");
+        assert_eq!(read_capped(&[1u8; 10][..], 10).unwrap(), vec![1u8; 10], "up to the cap is read whole");
     }
 
     #[test]

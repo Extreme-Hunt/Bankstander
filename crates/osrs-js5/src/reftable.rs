@@ -1,6 +1,6 @@
 //! Reference tables (index 255; RuneLite `index/IndexData.java`, BSD-2-Clause): the
-//! group ids, their name hashes, and each group's file ids. CRCs, sizes and revisions
-//! are skipped.
+//! group ids, their name hashes, their CRCs, and each group's file ids. Sizes and
+//! revisions are skipped.
 
 use crate::{format_err, Js5Error, Reader};
 
@@ -13,6 +13,9 @@ pub struct GroupInfo {
     pub id: u32,
     /// Only in named tables.
     pub name_hash: Option<i32>,
+    /// The CRC-32 of its container (without the version trailer): a download is checked
+    /// against it (`OpenRs2::group`).
+    pub crc: u32,
     /// The ids of its files, ascending. A multi-file group stores them in this order.
     pub files: Vec<u32>,
 }
@@ -56,14 +59,16 @@ impl RefTable {
         let mut id = 0u32;
         for _ in 0..count {
             id = id.wrapping_add(num(&mut r)?);
-            groups.push(GroupInfo { id, name_hash: None, files: Vec::new() });
+            groups.push(GroupInfo { id, name_hash: None, crc: 0, files: Vec::new() });
         }
         if flags & NAMED != 0 {
             for g in &mut groups {
                 g.name_hash = Some(r.i32()?);
             }
         }
-        r.skip(count * 4)?; // CRCs
+        for g in &mut groups {
+            g.crc = r.i32()? as u32;
+        }
         if flags & SIZED != 0 {
             r.skip(count * 8)?; // compressed and uncompressed sizes
         }
@@ -159,5 +164,19 @@ mod tests {
         let mut huge = vec![7, 0, 0, 0, 1, 0];
         huge.extend(0xffff_ffffu32.to_be_bytes());
         assert!(RefTable::parse(&huge).is_err());
+    }
+
+    /// Each group's CRC is kept, for the download to be checked against.
+    #[test]
+    fn each_groups_crc_is_kept() {
+        let groups = [TestGroup { id: 3, name_hash: 0, files: vec![0] }, TestGroup { id: 5, name_hash: 0, files: vec![0] }];
+        let mut t = reftable_with(6, 0, &groups);
+        // protocol, revision, flags, the count and two id deltas: the CRCs follow.
+        let at = 1 + 4 + 1 + 2 + 2 * 2;
+        t[at..at + 4].copy_from_slice(&0xdead_beefu32.to_be_bytes());
+        t[at + 4..at + 8].copy_from_slice(&7u32.to_be_bytes());
+        let t = RefTable::parse(&t).unwrap();
+        assert_eq!(t.group(3).unwrap().crc, 0xdead_beef);
+        assert_eq!(t.group(5).unwrap().crc, 7);
     }
 }

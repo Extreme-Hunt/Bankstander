@@ -2407,6 +2407,7 @@ name = "osrs-js5"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "crc32fast",
  "flate2",
  "serde_json",
  "ureq",
