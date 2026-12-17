@@ -1349,7 +1349,7 @@ fn settings_shows_build_label() {
 }
 
 /// "Licences" beside the build label shows the third-party notices the app carries;
-/// Cancel closes them.
+/// Close (a list asks nothing to cancel: R3-UI-3) closes them.
 #[test]
 fn settings_licences_shows_the_notices() {
     // Tall enough for the whole Settings screen: the label is at its foot.
@@ -1366,7 +1366,8 @@ fn settings_licences_shows_the_notices() {
         "where the item data comes from"
     );
     assert!(h.query_by_label_contains("- eframe 0.35.0").is_some(), "and the crates");
-    bank_tests::tap_on(&mut h, "Cancel", PointerButton::Primary);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Cancel").is_none(), "no Cancel");
+    bank_tests::tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(notice).is_none(), "closed");
 }

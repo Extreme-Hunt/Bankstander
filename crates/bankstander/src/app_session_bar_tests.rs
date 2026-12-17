@@ -512,7 +512,7 @@ fn restore_puts_backup_into_the_game() {
 #[test]
 fn restore_asks_when_open_account_has_edits() {
     let (mut h, fs, l, _) = two_saves_then_backups("bar-restore-edits");
-    press_last(&mut h, "Cancel");
+    press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
     more(&mut h, "Test Main · Personal", "Backups");
@@ -543,7 +543,7 @@ fn restore_asks_when_open_account_has_edits() {
 #[test]
 fn save_first_saves_then_restores() {
     let (mut h, fs, l, original) = two_saves_then_backups("bar-restore-save-first");
-    press_last(&mut h, "Cancel");
+    press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
     more(&mut h, "Test Main · Personal", "Backups");
@@ -755,7 +755,7 @@ fn backups_list_has_one_row_per_distinct_state() {
 fn failed_save_first_leaves_no_restore_behind() {
     let (mut h, fs, l, original) = two_saves_then_backups("bar-save-first-fails");
     let game = game_file(&l, FileKind::EntrySwaps);
-    press_last(&mut h, "Cancel");
+    press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
     more(&mut h, "Test Main · Personal", "Backups");
@@ -1324,7 +1324,7 @@ fn return_check_waits_for_an_open_confirm() {
 #[test]
 fn discard_and_restore_keeps_edits_when_the_restore_fails() {
     let (mut h, fs, l, _) = two_saves_then_backups("bar-restore-fails-keeps");
-    press_last(&mut h, "Cancel");
+    press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
     more(&mut h, "Test Main · Personal", "Backups");

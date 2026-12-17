@@ -1237,7 +1237,7 @@ fn backups_dialog_words_a_long_list_once() {
     assert!(tops.windows(2).all(|w| (w[1] - w[0] - stride).abs() < 0.5), "{tops:?}");
     let file = points(&h, h.query_all_by_label_contains("entryswaps.dat (1 B)").next().unwrap().rect());
     assert!(file.bottom() <= tops[1] - 4.0 + 0.5 && file.top() > tops[0], "{file:?} {tops:?}");
-    assert!(shown(&h, "Cancel"));
+    assert!(shown(&h, "Close"));
 }
 
 /// A backup's name is in UTC (`…Z.dat`); it is listed in the device's local time, newest
@@ -1369,7 +1369,7 @@ fn backups_only_account_listed() {
     let row = h.get_by_role_and_label(Role::Button, &label);
     assert!(row.accesskit_node().is_disabled(), "the time is not a button to press");
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
-    press_last(&mut h, "Cancel");
+    press_last(&mut h, "Close");
     wait_idle(&mut h);
     assert_eq!(fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>(), before, "nothing written");
     assert!(!osrs_sync::Fs::is_dir(&*fs, &x.base(&l).unwrap()).unwrap(), "no game folder made");

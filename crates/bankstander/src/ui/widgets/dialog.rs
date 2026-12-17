@@ -107,9 +107,10 @@ pub fn choice_dialog(
 }
 
 /// A modal that only shows `body` (scrolled when taller than the screen allows), whose
-/// own buttons act; its one button, Cancel, closes it. `true` once closed or dismissed.
+/// own buttons act; its one button, Close (it asks nothing to cancel), closes it. `true`
+/// once closed or dismissed.
 pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
-    dialog_choice(ctx, id, title, &[], true, false, None, Backdrop::Cancels, scrolled(body)).is_some()
+    dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, scrolled(body)).is_some()
 }
 
 /// [`list_dialog`] for a long list of `count` rows of the same height `row_h`: `header`
@@ -139,7 +140,7 @@ pub fn rows_dialog(
             }
         });
     };
-    dialog_choice(ctx, id, title, &[], true, false, None, Backdrop::Cancels, body).is_some()
+    dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, body).is_some()
 }
 
 /// A dialog body that scrolls when taller than the room: `body` in a vertical

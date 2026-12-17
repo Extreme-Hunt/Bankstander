@@ -1531,7 +1531,7 @@ fn open_many_backups(h: &mut AppHarness) -> String {
 }
 
 /// The Backups list of the long-named u10 account, with many sets and its long folder
-/// path: it fits the width and scrolls, Cancel stays on screen, and the oldest set can
+/// path: it fits the width and scrolls, Close stays on screen, and the oldest set can
 /// be scrolled to and confirmed (the confirm fits too).
 #[test]
 fn backups_list_fits_and_scrolls() {
@@ -1542,16 +1542,16 @@ fn backups_list_fits_and_scrolls() {
         let scene = format!("backups at {size:?}");
         assert!(h.query_by_label(&format!("{dir}/")).is_some(), "{scene}: the folder");
         out.extend(overflows(&h, &scene));
-        out.extend(buttons_on_screen(&h, &scene, &["Cancel"]));
+        out.extend(buttons_on_screen(&h, &scene, &["Close"]));
         let screen = h.ctx.content_rect();
         let oldest = &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261101_235959Z.dat"));
         // Rows out of view aren't laid out (the list shows only what is in view).
         let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(points(&h, n.rect())));
         assert!(hidden, "{scene}: the list is longer than the screen");
         let mut r = bring_into_view(&mut h, oldest);
-        // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of Cancel.
+        // A row beside the dialog's edge is laid out but clipped: scroll until it is clear of Close.
         for _ in 0..10 {
-            let cancel = points(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect());
+            let cancel = points(&h, h.query_all_by_role_and_label(Role::Button, "Close").last().unwrap().rect());
             if r.bottom() <= cancel.top() {
                 break;
             }
@@ -1589,7 +1589,7 @@ fn dialog_stays_above_nav_bar() {
             out.push(format!("{size:?}: the dialog {frame:?} is outside the safe area {safe:?}"));
         }
         assert!(frame.height() > full.height() / 2.0, "{size:?}: a tall list ({frame:?})");
-        for l in ["Cancel", &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261128_235959Z.dat"))] {
+        for l in ["Close", &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261128_235959Z.dat"))] {
             let r = points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect());
             if r.bottom() > safe.bottom() {
                 out.push(format!("{size:?}: {l:?} at {r:?} is under the navigation bar"));

@@ -110,7 +110,9 @@ fn back_up_now_at_the_top_of_the_backups_list() {
     assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some(), "the list stayed open");
     assert_eq!(restore_rows(&h).len(), 2, "refreshed in place, the new set at the top");
     assert!(h.query_by_label("Backed up (3 files)").is_some(), "said under the button");
-    press_last(&mut h, "Cancel");
+    // A list asks nothing to cancel: it closes with Close (R3-UI-3).
+    assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_none());
+    press_last(&mut h, "Close");
     h.run_steps(2);
     assert!(h.query_by_label("Backed up (3 files)").is_none(), "no toast as well");
     // Refused while the game runs: said in the list, in the danger colour's line.
