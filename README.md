@@ -2,7 +2,8 @@
 
 An editor for the game's own settings files: menu entry swaps, shift-click swaps, bank
 tags and hidden ground items, for every Jagex account on the phone (Android, with root) and
-on the PC client. It edits the game's files and backs them up before every save. The
+on the PC client (the desktop app runs on Windows, Linux and macOS; see "Where the app
+finds the game"). It edits the game's files and backs them up before every save. The
 sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
 and a hidden snapshot `current/<place>-<id>/` (see `sync-folder.md`).
 
@@ -24,10 +25,26 @@ links into the Windows exe with MinGW's `windres`; `window.png` for the window a
 taskbar button; the SVG) and `crates/bankstander-android/res/` (the launcher's adaptive
 icon, with a one-colour layer for themed icons). `docs/icon/` shows where it came from.
 
-## Desktop (Windows)
+## Desktop
 
 Build with rustup's `cargo`: `rust-toolchain.toml` pins Rust 1.100.1 (bump it on
-purpose). On Windows the build uses the GNU toolchain with MSYS2's MINGW64 GCC as the
+purpose; rustup installs it on first use, with the Android target the file names).
+The same commands build, test and run on every desktop OS:
+
+```sh
+cargo test --workspace     # about a minute warm
+cargo run -p bankstander   # starts on the Accounts screen
+cargo run -p bankstander -- <folder>   # or open a folder of game files
+```
+
+Windows is the OS the app is used and tested on. The Linux and macOS builds are checked
+on Windows only (`cargo clippy --target x86_64-unknown-linux-gnu` and
+`--target aarch64-apple-darwin`, every target, warnings as errors, with stand-in C
+headers for `ring`); they have not been run on a real Linux or Mac yet.
+
+### Windows
+
+The build uses the GNU toolchain with MSYS2's MINGW64 GCC as the
 linker and C compiler; no Visual Studio or MSVC Build Tools are needed.
 
 One-time setup (the first two steps once per PC, the rest per user):
@@ -70,11 +87,29 @@ export PATH="/c/msys64/mingw64/bin:$PATH"
 release exe links the MinGW-w64 runtime and libgcc statically: it imports only Windows
 system DLLs (`objdump -p target/release/bankstander.exe | grep "DLL Name"`).
 
-```sh
-cargo test --workspace     # about a minute warm
-cargo run -p bankstander   # starts on the Accounts screen
-cargo run -p bankstander -- <folder>   # or open a folder of game files
-```
+### Linux
+
+1. Install rustup (https://rustup.rs) and a C compiler (the `ring` crate compiles C):
+   on Debian or Ubuntu `sudo apt install build-essential`, on Fedora
+   `sudo dnf install gcc`.
+2. `cargo run -p bankstander` from the repo root.
+
+At run time the app needs a Vulkan or OpenGL driver (wgpu draws the window), an X11 or
+Wayland session (libX11 / libxkbcommon or libwayland-client are loaded when the app
+starts) and, for the folder pickers, the desktop's file chooser portal
+(xdg-desktop-portal, standard on GNOME and KDE), else `zenity`. The official client runs
+under Wine or Proton on Linux; see "Where the app finds the game".
+
+### macOS
+
+1. Install the Xcode Command Line Tools (`xcode-select --install`: the linker and a C
+   compiler) and rustup (https://rustup.rs).
+2. `cargo run -p bankstander` from the repo root.
+
+Where the official macOS client keeps its accounts is not confirmed; if Auto finds no
+game folder, choose it under Settings › Game folder.
+
+### The gate
 
 There is no CI (the repo has no remote): `scripts/check.sh` is the gate. It runs clippy
 (warnings are errors), the tests, the root-script tests when the staged change touches
@@ -245,6 +280,18 @@ A card's menu (the three dots):
 - At start, while the RuneScape fonts aren't built and the offer was never answered, a
   toast offers to build the fonts and game menus (about 3 MB download): **Build** or
   **Not now**; either answer is kept.
+- **Game folder** (desktop): where the PC client keeps its accounts, the
+  `Old School Runescape` folder holding `users/<id>/`. **Auto** (the default) uses the
+  first folder it finds (see "Where the app finds the game") and says which, or "Auto:
+  no game folder found"; others it found are named under it. **Choose game folder…** picks
+  one instead: the client's folder, its `users/` folder or an account folder in it, or
+  the folder holding `Jagex/`. It must hold an account folder with a game file (log in
+  once with the client first), else it is refused with why and nothing changes. The
+  choice is kept in `settings.txt` as `pc.game_folder.<os>` (`windows`, `linux`,
+  `macos`), so PCs of different kinds sharing a backups folder each keep their own. A
+  chosen folder that is gone or no longer holds an account is said in red and is not
+  replaced by Auto's: the PC accounts are not listed until you choose again or **Use
+  Auto**. Refresh on Accounts looks for the folder again.
 - **Backups folder** and **Open folder…** (desktop): where the backups live, and an
   advanced way to edit any folder holding files with the game's names (its backups go to
   `osrs_backups/<folder name>/` of the backups folder). A PC client account's own folder
@@ -261,6 +308,35 @@ tests, all run by one filter: `cargo test -p bankstander screenshots -- --ignore
 write `*.png` into `.superpowers/shots/<group>/` (made if missing; two of them need the
 cached item list). The root `.gitignore` ignores `.superpowers/`: the PNGs show game art,
 so they are never committed.
+
+### Where the app finds the game
+
+The PC client keeps one folder per account, `users/<id>/`, in its folder
+`Jagex/Old School Runescape` (the letter case is not relied on). Settings › Game folder
+"Auto" looks for it here, the first found is used, and only a folder holding `users/`
+counts:
+
+- **Windows**: `%LOCALAPPDATA%\Jagex\Old School Runescape` (else the profile's
+  `AppData\Local`). Confirmed on this PC.
+- **Linux**: the client runs under Wine, so the folder is in a Wine prefix, at
+  `drive_c/users/<name>/AppData/Local/Jagex/Old School Runescape`. In order:
+  `$WINEPREFIX`; Steam's Proton prefix of Old School RuneScape (app 1343370,
+  `steamapps/compatdata/1343370/pfx`) in `~/.local/share/Steam`, `~/.steam/steam`,
+  `~/.steam/root`, `$XDG_DATA_HOME/Steam`, the Flatpak (`~/.var/app/com.valvesoftware.Steam`)
+  and Snap Steam, and every Steam library their `libraryfolders.vdf` names; `~/.wine`
+  and the prefixes in it; Lutris's `~/Games` (two folders deep); Bolt's
+  `~/.var/app/com.adamcake.Bolt` and `~/.local/share/bolt-launcher`. Each search looks
+  at no more than 300 folders. The Steam and Wine paths follow the usual prefix layout;
+  Lutris and Bolt are guesses, not checked on a real install.
+- **macOS**: not confirmed. `~/Library/Application Support/Jagex/Old School Runescape`,
+  then the same under `~`, `~/Library/Caches` and `~/Library/Preferences`.
+
+Wherever the client is, Settings › Game folder can point at it. Desktop accounts are
+`pc-<id>` on every OS. The app refuses to write while the client runs: on Windows it asks
+`tasklist` for `osclient.exe`; on Linux it reads `/proc` (a process named
+`osclient.exe`, or running it under Wine); on macOS it lists the programs with `ps`
+(`osclient`, `osclient.exe` or `Old School RuneScape`, a guess until checked on a Mac).
+If that check fails it counts as running.
 
 ### Where things are kept
 
@@ -303,7 +379,8 @@ pc.ui_scale=125
 - The `edit_version` lines are one list both devices add to: a save adds this device's
   answers to the file's and never drops the other device's.
 
-The app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
+The backups folder on the desktop is the one you choose (the app suggests none); the
+app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
 `$XDG_DATA_HOME/bankstander` (else `~/.local/share/bankstander`) on Linux and
 `~/Library/Application Support/bankstander` on macOS. In it:
 
@@ -344,7 +421,18 @@ folder) and the drafts are kept apart from it (see "Where things are kept" above
 
 ### One-time toolchain setup (user-level, no admin)
 
-Nothing here changes system settings; everything lives under `%LOCALAPPDATA%`.
+The steps below are Windows' (Git Bash). On Linux or macOS the same five steps apply,
+with the platform's downloads (`commandlinetools-linux-…` / `commandlinetools-mac-…`,
+`sdkmanager` without `.bat`, a JDK 17 from the package manager or Temurin) and these
+places, which `scripts/android-env.sh` looks in: the SDK in `~/Android/Sdk` (Linux) or
+`~/Library/Android/sdk` (macOS), unless `ANDROID_HOME` or `ANDROID_SDK_ROOT` says
+otherwise; the JDK from `JAVA_HOME`, else `/usr/lib/jvm/*17*` (Linux) or
+`/usr/libexec/java_home -v 17` and `/Library/Java/JavaVirtualMachines` (macOS); the
+signing folder in the app's own folder (`~/.local/share/bankstander/signing`, or under
+`$XDG_DATA_HOME`; `~/Library/Application Support/bankstander/signing`).
+`scripts/build-apk.sh` also needs `unzip`. Not yet tried on Linux or macOS.
+
+Nothing here changes system settings; on Windows everything lives under `%LOCALAPPDATA%`.
 You need a JDK because `crates/bankstander/build.rs` compiles a small Java helper,
 `java/dev/bankstander/app/AndroidUi.java` (the phone's own text field laid over the
 app's text fields for typing in place, the add dialog, the keyboard's height and the
@@ -398,15 +486,18 @@ instead (below).
 Git Bash, from the repo root:
 
 ```sh
-export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop"); once per shell
+export PATH="/c/msys64/mingw64/bin:$PATH"   # MSYS2's GCC first (see "Desktop › Windows"); once per shell
 source scripts/android-env.sh               # the Android env; once per shell
 scripts/build-apk.sh                        # the gate (check.sh --strict), then the signed release APK
 ```
 
 `scripts/android-env.sh` sets `ANDROID_HOME`, `ANDROID_NDK_ROOT`, `JAVA_HOME` (a JDK:
-build.rs runs javac; a JRE there is replaced), `ANDROID_USER_HOME` and the release
-keystore and its password from `%LOCALAPPDATA%\bankstander\signing\`, each unless already
-set, and unsets `ANDROID_SDK_HOME`. With no NDK it sets nothing and says so.
+build.rs runs javac; a JRE there is replaced), `ANDROID_USER_HOME` (Windows only) and
+the release keystore and its password from the signing folder
+(`%LOCALAPPDATA%\bankstander\signing\` on Windows; see the setup above for Linux and
+macOS), each unless already set, and unsets `ANDROID_SDK_HOME`. With no NDK it sets
+nothing and says so. It picks its defaults by `uname -s` (`OSRS_HOST_OS` stands in for
+it).
 `scripts/build-apk.sh` first runs `scripts/check.sh --strict` and stops if it fails;
 `--skip-check` leaves that out, only right after a green strict run of the same tree. It
 then sources the env, builds the `bankstander-android` crate (not
@@ -432,8 +523,8 @@ told apart and `adb install -r` takes it as an update. Then:
 /c/Android/platform-tools/adb.exe install -r -d target/release/apk/bankstander.apk   # back to an older version
 ```
 
-The app writes its log (Info and above, never text you typed) to `log.txt`: on Windows
-`%LOCALAPPDATA%\bankstander\log.txt`, on the phone beside the drafts
+The app writes its log (Info and above, never text you typed) to `log.txt`: on the
+desktop in the app's own folder (Windows `%LOCALAPPDATA%\bankstander\log.txt`), on the phone beside the drafts
 (`/data/user/0/dev.bankstander.app/no_backup/log.txt`, which Clear cache keeps). At 1 MB it becomes `log.old.txt` and
 a new file starts. **Copy log** (Settings › Results) puts the log's last 200 lines on the
 clipboard, so a log reaches any messenger without adb. On the phone logcat still has the
@@ -447,7 +538,9 @@ this finishes: <job>" and the window closes when it is done.
 - No screen reader on the phone: accesskit's Android adapter needs Java classes
   cargo-apk can't package, so TalkBack sees only the native text fields and the add
   dialog. The accessible names in the UI serve the desktop screen readers (Narrator,
-  NVDA), which the Windows build supports through AccessKit.
+  NVDA; Orca on Linux and VoiceOver on macOS through AccessKit too, untried).
+- Linux and macOS: built and checked on Windows only (see "Desktop"); the macOS game
+  folder and process name are unconfirmed.
 - The Android-only code (`android.rs`, `AndroidUi.java`, `RootFs` over `su`) is built
   only by the APK build; desktop tests cover its pure parts (scripts, parsing).
 - No cloud backup: the backups folder is plain files, so for an off-device copy point a
@@ -462,8 +555,9 @@ this finishes: <job>" and the window closes when it is done.
 `THIRD-PARTY-NOTICES.txt` holds every notice the app must carry: the code derived
 from other projects, the embedded fonts (Noto Sans and Noto Emoji, OFL 1.1, and
 emoji-icon-font, MIT; egui's own default fonts are not built in), the MinGW-w64 runtime that the
-GNU toolchain links into the Windows app, and the licences of all the Rust crates it
-is built from. The app embeds it and shows it under **Licences**
+GNU toolchain links into the Windows app, and the licences of all the Rust crates the
+Windows, Linux, macOS and Android builds are made from (`about.toml` and `deny.toml`
+list those targets). The app embeds it and shows it under **Licences**
 beside the build label at the foot of Settings (on the phone too). After a
 dependency change, regenerate it from the repo root (cargo-about 0.9;
 `about.toml` and the template `about.hbs` hold the settings and the hand-written
@@ -471,7 +565,7 @@ part):
 
 ```sh
 cargo about generate about.hbs | tr -d '\r' > THIRD-PARTY-NOTICES.txt
-cargo deny check    # deny.toml: licences mirror about.toml; chrono's "unmaintained" is accepted
+cargo deny check    # deny.toml: licences mirror about.toml; chrono's and zbus's "unmaintained" are accepted
 ```
 
 - Cache formats (`osrs-js5`, `osrs-menus`' archive and definition loaders,
