@@ -457,6 +457,8 @@ struct Shared {
     start: Option<PathBuf>,
     /// How long the files of the last write are kept for the next ([`KEEP_SHELL`]).
     keep: Duration,
+    /// The time `keep` is measured by (tests move it on by hand).
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
 }
 
 #[derive(Default)]
@@ -530,8 +532,9 @@ impl Shared {
                 p.due = None;
                 p.busy = true;
                 drop(p);
+                let now = (self.clock)();
                 let fs = match kept.take() {
-                    Some((dir, fs, _)) if dir == target.dir() => fs,
+                    Some((dir, fs, used)) if dir == target.dir() && now < used + self.keep => fs,
                     _ => target.writer_fs(),
                 };
                 let result = write_once(&*fs, &target, &set, &fill).map(|doc| {
@@ -549,7 +552,13 @@ impl Shared {
                         }
                     }
                 }
-                kept = Some((target.dir().to_path_buf(), fs, Instant::now()));
+                // Kept only after a write that worked: a failed one may have left its
+                // shell broken.
+                if result.is_ok() {
+                    kept = Some((target.dir().to_path_buf(), fs, (self.clock)()));
+                } else {
+                    drop(fs);
+                }
                 p = self.lock();
                 p.busy = false;
                 p.tries += 1;
@@ -564,10 +573,14 @@ impl Shared {
                         }
                         fill_in(&mut p.fill, &fill);
                         p.cleanup.extend(cleanup);
-                        if let Some(r) = &p.repaint {
-                            r.request();
-                        }
                     }
+                }
+                // A failed write asks for a frame (EC-5), outside the lock (egui takes
+                // its own), before a flush waiting on it is let go.
+                if let Some(r) = p.failure.is_some().then(|| p.repaint.clone()).flatten() {
+                    drop(p);
+                    r.request();
+                    p = self.lock();
                 }
                 self.cv.notify_all();
                 if p.stop && p.failure.is_some() {
@@ -578,17 +591,18 @@ impl Shared {
             if p.stop {
                 break;
             }
-            let idle_end = kept.as_ref().map(|(_, _, used)| *used + self.keep);
-            if idle_end.is_some_and(|end| end <= Instant::now()) {
+            let idle_left = kept.as_ref().map(|(_, _, used)| (*used + self.keep).saturating_duration_since((self.clock)()));
+            if idle_left.is_some_and(|left| left.is_zero()) {
                 // Let go outside the lock: ending a root shell may take a moment.
                 drop(p);
                 kept = None;
                 p = self.lock();
                 continue;
             }
-            let wake = [p.due.filter(|_| p.has_work()), idle_end].into_iter().flatten().min();
+            let due_left = p.due.filter(|_| p.has_work()).map(|d| d.saturating_duration_since(Instant::now()));
+            let wake = [due_left, idle_left].into_iter().flatten().min();
             p = match wake {
-                Some(at) => self.cv.wait_timeout(p, at.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0,
+                Some(left) => self.cv.wait_timeout(p, left).unwrap_or_else(|e| e.into_inner()).0,
                 None => self.cv.wait(p).unwrap_or_else(|e| e.into_inner()),
             };
         }
@@ -611,12 +625,12 @@ impl Writer {
     /// A writer that writes `wait` after the last change. On the phone (`start`: its
     /// start-up copy, kept from what is read and written) it never makes the exit wait.
     pub(crate) fn spawn(wait: Duration, start: Option<PathBuf>) -> Writer {
-        Writer::spawn_keeping(wait, start, KEEP_SHELL)
+        Writer::spawn_keeping(wait, start, KEEP_SHELL, Arc::new(Instant::now))
     }
 
-    /// [`Writer::spawn`], keeping the files of a write for `keep` after it.
-    fn spawn_keeping(wait: Duration, start: Option<PathBuf>, keep: Duration) -> Writer {
-        let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait, start, keep });
+    /// [`Writer::spawn`], keeping the files of a write for `keep` after it, by `clock`.
+    fn spawn_keeping(wait: Duration, start: Option<PathBuf>, keep: Duration, clock: Arc<dyn Fn() -> Instant + Send + Sync>) -> Writer {
+        let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait, start, keep, clock });
         let theirs = shared.clone();
         let thread = std::thread::Builder::new().name("settings-writer".into()).spawn(move || theirs.run()).ok();
         if thread.is_none() {
@@ -1002,7 +1016,11 @@ mod tests {
             Target::Sync { fs, .. } => fs.made_for_test(),
             Target::Local(_) => unreachable!(),
         };
-        let w = Writer::spawn_keeping(Duration::ZERO, None, Duration::from_millis(300));
+        // A clock the test moves on by hand: no real waiting.
+        let (t0, later) = (Instant::now(), Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        let l = later.clone();
+        let clock = Arc::new(move || t0 + Duration::from_secs(l.load(std::sync::atomic::Ordering::SeqCst)));
+        let w = Writer::spawn_keeping(Duration::ZERO, None, Duration::from_secs(30), clock);
         w.request(target.clone(), vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), None);
         w.flush();
         fs.put(&file, format!("{}other.key=1\n", text(&fs, &file)).as_bytes());
@@ -1011,10 +1029,32 @@ mod tests {
         assert_eq!(made(), 1, "one shell for both writes");
         let t = text(&fs, &file);
         assert!(t.contains("other.key=1\n") && t.contains("pc.seeds=false\n") && t.contains("pc.herbs=false\n"), "read afresh: {t}");
-        std::thread::sleep(Duration::from_millis(700));
+        later.store(31, std::sync::atomic::Ordering::SeqCst);
         w.request(target, vec![("pc.grimy".into(), vec!["false".into()])], &Doc::default(), None);
         w.flush();
         assert_eq!(made(), 2, "idle: the shell was let go, a new one made");
+    }
+
+    /// A failed write's files are not kept: the next try makes new ones (on the phone a
+    /// fresh root shell), in case the failure left the shell broken.
+    #[test]
+    fn a_failed_write_keeps_no_shell() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let made = match &target {
+            Target::Sync { fs, .. } => fs.made_for_test(),
+            Target::Local(_) => unreachable!(),
+        };
+        fs.put(&file, b"x=1\n");
+        fs.fail_reads_under(&file);
+        let w = Writer::spawn(Duration::ZERO, None);
+        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), None);
+        w.flush();
+        assert!(w.take_failure().is_some());
+        fs.clear_failures();
+        w.flush();
+        assert!(text(&fs, &file).contains("pc.seeds=false\n"));
+        assert_eq!(made(), 2, "a new one after the failure");
     }
 
     /// A3: on the phone changes wait longer before they are written (the pause and the
