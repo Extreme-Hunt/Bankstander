@@ -114,7 +114,20 @@ pub struct CacheInfo {
     pub build: Option<u32>,
 }
 
-/// The newest `oldschool`/`live` cache in OpenRS2's `caches.json`.
+/// Whether OpenRS2 says cache `c` is incomplete: groups or indexes it could not get
+/// (`valid_groups` < `groups`, `valid_indexes` < `indexes`), a damaged disk store or a
+/// hidden cache. Missing map keys (`valid_keys` < `keys`) don't count: the archives read
+/// here (config, sprites, fonts) have none. A field it doesn't list says nothing.
+fn incomplete(c: &serde_json::Value) -> bool {
+    let short = |valid: &str, all: &str| matches!((c[valid].as_u64(), c[all].as_u64()), (Some(v), Some(a)) if v < a);
+    short("valid_groups", "groups")
+        || short("valid_indexes", "indexes")
+        || c["disk_store_valid"] == false
+        || c["hidden"] == true
+}
+
+/// The newest complete `oldschool`/`live` cache in OpenRS2's `caches.json` (see
+/// [`incomplete`]); only when none is complete, the newest one.
 pub fn latest_cache(caches_json: &str) -> Result<CacheInfo, Js5Error> {
     let v: serde_json::Value =
         serde_json::from_str(caches_json).map_err(|e| format_err(format!("caches.json: {e}")))?;
@@ -125,7 +138,7 @@ pub fn latest_cache(caches_json: &str) -> Result<CacheInfo, Js5Error> {
         .filter_map(|c| {
             let id = u32::try_from(c["id"].as_u64()?).ok()?;
             let build = c["builds"][0]["major"].as_u64().and_then(|b| u32::try_from(b).ok());
-            Some((time_key(c["timestamp"].as_str()?), CacheInfo { id, build }))
+            Some(((!incomplete(c), time_key(c["timestamp"].as_str()?)), CacheInfo { id, build }))
         })
         .max_by(|a, b| a.0.cmp(&b.0).then(a.1.id.cmp(&b.1.id)))
         .map(|(_, c)| c)
@@ -194,6 +207,33 @@ mod tests {
         assert_eq!(latest_cache_id(json).unwrap(), 12);
         assert!(latest_cache_id("[]").is_err(), "no oldschool/live cache");
         assert!(latest_cache_id("{").is_err(), "not JSON");
+    }
+
+    /// A list shaped as OpenRS2's (fields as `caches.json` lists them, Dec 2026).
+    const CACHES: &str = include_str!("../tests/fixtures/caches.json");
+
+    /// The newest complete oldschool/live cache is chosen: one with groups or indexes
+    /// missing, a damaged disk store, or hidden is passed over (map keys don't count: the
+    /// archives used here have none).
+    #[test]
+    fn latest_cache_prefers_the_newest_complete_one() {
+        assert_eq!(latest_cache(CACHES).unwrap(), CacheInfo { id: 2807, build: Some(243) });
+    }
+
+    /// With no complete cache listed, the newest is still used (its groups may be there);
+    /// a list without the completeness fields counts as complete.
+    #[test]
+    fn latest_cache_falls_back_to_the_newest_incomplete_one() {
+        let json = r#"[
+            {"id": 7, "game": "oldschool", "environment": "live", "timestamp": "2026-11-01T00:00:00Z", "valid_groups": 9, "groups": 10},
+            {"id": 8, "game": "oldschool", "environment": "live", "timestamp": "2026-11-02T00:00:00Z", "valid_groups": 8, "groups": 10}
+        ]"#;
+        assert_eq!(latest_cache_id(json).unwrap(), 8);
+        let mixed = r#"[
+            {"id": 7, "game": "oldschool", "environment": "live", "timestamp": "2026-11-01T00:00:00Z"},
+            {"id": 8, "game": "oldschool", "environment": "live", "timestamp": "2026-11-02T00:00:00Z", "valid_groups": 8, "groups": 10}
+        ]"#;
+        assert_eq!(latest_cache_id(mixed).unwrap(), 7, "no fields: complete as far as is known");
     }
 
     #[test]
