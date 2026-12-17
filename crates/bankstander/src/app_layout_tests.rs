@@ -1643,3 +1643,70 @@ fn android_interface_size_at_125_fits_a_phone() {
     ground_scenes(&mut h, &mut out);
     assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
 }
+
+/// Review PNGs for the review-2 UI fixes (`.superpowers/shots/review2-task7/`,
+/// git-ignored), on the phone (412x915 at x2.625, also at Interface size 125 %) and a
+/// 1920x1080 desktop (at 1.0 and 1.25 px per point): Settings' Display section, the Copy
+/// dialog's file ticks, the first start's build offer and an option row's menu. In the
+/// RuneScape fonts when `BANKSTANDER_FONTS` is set.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn review2_task7_screenshots() {
+    let dir = crate::test_support::review_png_dir("review2-task7");
+    let runs = [("412x915", (412.0, 915.0), 2.625, None), ("412x915-125", (412.0, 915.0), 2.625, Some(125)), ("1920x1080", (1920.0, 1080.0), 1.0, None), ("1920x1080-ppp125", (1536.0, 864.0), 1.25, Some(100))];
+    for (name, size, ppp, pct) in runs {
+        let phone = size.0 < 600.0;
+        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = shot_at(&format!("review2-t7-{name}"), size, ppp);
+        let ctx = h.ctx.clone();
+        let a = h.state_mut().as_mut().unwrap();
+        a.display.ui_scale = pct.or(Some(100));
+        // The offer is made only while no RuneScape font is built: Noto Sans meanwhile.
+        let rs = std::mem::take(&mut a.fonts);
+        a.install_fonts(&ctx, crate::fonts::RsFonts::default());
+        a.offer_build();
+        h.run_steps(3);
+        let shot = |h: &mut AppHarness, what: &str| {
+            h.remove_cursor();
+            h.run_steps(3);
+            let path = dir.join(format!("{what}-{name}.png"));
+            h.render().expect("wgpu render").save(&path).unwrap();
+            eprintln!("wrote {}", path.display());
+        };
+        shot(&mut h, "accounts-build-offer");
+        press_at(&h, h.get_by_label("Not now").rect(), PointerButton::Primary);
+        h.run_steps(2);
+        h.state_mut().as_mut().unwrap().install_fonts(&ctx, rs);
+        h.run_steps(2);
+        let (fs, l) = super::accounts_tests::accounts_fs();
+        copy_fs(&mut h, fs, l, false);
+        open_copy_dialog(&mut h);
+        shot(&mut h, "copy-dialog");
+        press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
+        h.run_steps(3);
+        screen_tab(&mut h, "Settings", Screen::Settings);
+        h.get_by_label("Interface size").scroll_to_me();
+        h.run_steps(3);
+        shot(&mut h, "settings-display");
+        h.get_by_label("Label length").scroll_to_me();
+        h.run_steps(3);
+        shot(&mut h, "settings-holds");
+        h.state_mut().as_mut().unwrap().ws = Some(phone_workspace());
+        h.state_mut().as_mut().unwrap().session_changed();
+        screen_tab(&mut h, "Swaps", Screen::Swaps);
+        let i = swaps(&h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
+        super::swaps_tests::search(&mut h, "Battlestaff");
+        if phone {
+            super::swaps_tests::edit_line(&mut h, i);
+        } else {
+            let row = h.query_all_by(|n| n.label().is_some_and(|l| super::swaps_tests::is_row_of(&l, "Battlestaff"))).next().map(|n| points(&h, n.rect()).center());
+            tap(&mut h, row.expect("a Battlestaff row"), PointerButton::Primary);
+        }
+        h.run_steps(8);
+        let o = swaps(&h).lines[i].options[2].clone();
+        let handle = points(&h, h.query_all_by_role_and_label(Role::Button, &format!("Move {o}")).last().expect("the handle").rect()).center();
+        tap(&mut h, handle, PointerButton::Secondary);
+        h.run_steps(2);
+        shot(&mut h, "swaps-option-menu");
+    }
+}

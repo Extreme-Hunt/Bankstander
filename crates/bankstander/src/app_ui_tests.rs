@@ -1139,11 +1139,12 @@ fn screenshots() {
 /// repo), building them there first if it has none.
 fn with_rs_fonts(h: &mut AppHarness) {
     let dir = PathBuf::from(std::env::var_os("BANKSTANDER_FONTS").expect("set BANKSTANDER_FONTS to a scratch dir"));
-    if crate::fonts::load(&dir).count() < 4 || crate::fonts::outdated(&crate::fonts::load(&dir)) {
+    // The three faces the text uses (Quill 8 is no longer built).
+    if !crate::fonts::load(&dir).usable() || crate::fonts::outdated(&crate::fonts::load(&dir)) {
         crate::fonts::refresh(&dir, osrs_fonts::fetch_fonts).expect("building the fonts");
     }
     let rs = crate::fonts::load(&dir);
-    assert_eq!(rs.count(), 4);
+    assert!(rs.usable(), "the RuneScape fonts in {}", dir.display());
     theme::install_fonts(&h.ctx, &rs, crate::ui::theme::FontChoice::RuneScape);
     let ppp = h.ctx.pixels_per_point();
     let a = h.state_mut().as_mut().unwrap();
