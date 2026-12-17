@@ -165,9 +165,10 @@ fn download_item_db(cache_dir: &Path) -> Result<ItemDb, String> {
 ///
 /// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
 /// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
-/// so points at the zoom in use; times the zoom gives points at the system's scale.
-/// Re-check this on an egui upgrade: no test here runs egui-winit (see
-/// docs/device-checklist.md, the desktop checks).
+/// read before the pass applies a new zoom, so points at the previous pass's zoom; times
+/// that zoom gives points at the system's scale (`layout::note_monitor` keeps it).
+/// Re-check this on an egui upgrade: no test here runs egui-winit (the tests model it,
+/// see `lagging_monitor_step`; docs/device-checklist.md, the desktop checks).
 struct Display {
     /// The installed RuneScape fonts (any may be missing).
     fonts: crate::fonts::RsFonts,
@@ -213,10 +214,10 @@ impl Display {
         if let Some(pct) = self.settings.ui_scale.or(self.auto_scale) {
             return fit(pct);
         }
-        // egui-winit gives sizes in points at the zoom in use: undo the zoom only.
+        // The window's width is in points at the zoom in use: undo the zoom only.
         let unzoomed = |pts: f32| pts * ctx.zoom_factor();
-        if let Some(m) = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0) {
-            return *self.auto_scale.insert(layout::auto_scale(unzoomed(m.x)));
+        if let Some(m) = layout::monitor_width(ctx) {
+            return *self.auto_scale.insert(layout::auto_scale(m));
         }
         let (pass, w) = (ctx.cumulative_pass_nr(), unzoomed(width));
         match self.auto_seen {
@@ -958,6 +959,7 @@ impl App {
         self.came_back(ui.ctx());
         #[cfg(target_os = "android")]
         self.remember_last_account();
+        layout::note_monitor(ui.ctx());
         self.display.apply_zoom(ui.ctx(), ui.max_rect().width());
         // Crisp RuneScape text depends on the screen's scale (not on Interface size,
         // which scales it as it is): re-pick the sizes when it changes.

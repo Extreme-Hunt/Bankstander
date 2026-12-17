@@ -163,19 +163,55 @@ pub fn ui_scales_for(width: f32) -> Vec<u16> {
 }
 
 /// The "Interface size" steps offered now (see [`ui_scales_for`]): on the phone of the
-/// screen's width (turned to landscape, more), on the desktop of the monitor's (a
-/// narrow window keeps its size), all of them while no monitor size is known. Widths
-/// are in points at 100 %: egui-winit gives them at the zoom in use.
+/// screen's width (turned to landscape, more), on the desktop of the monitor's (see
+/// [`monitor_width`]; a narrow window keeps its size), all of them while no monitor
+/// size is known. The screen's width is in points at the zoom in use (egui rescales it
+/// on the pass that changes the zoom).
 pub fn offered_scales(ctx: &egui::Context) -> Vec<u16> {
-    let width = if crate::ui::widgets::android_like() {
-        Some(ctx.viewport_rect().width())
-    } else {
-        ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0)
-    };
+    let width = if crate::ui::widgets::android_like() { Some(ctx.viewport_rect().width() * ctx.zoom_factor()) } else { monitor_width(ctx) };
     match width {
-        Some(w) => ui_scales_for(w * ctx.zoom_factor()),
+        Some(w) => ui_scales_for(w),
         None => UI_SCALES.to_vec(),
     }
+}
+
+/// What [`note_monitor`] saw on the last pass: its zoom, and the monitor's width in
+/// points at 100 %.
+#[derive(Clone, Copy)]
+struct MonitorSeen {
+    zoom: f32,
+    width: Option<f32>,
+}
+
+fn monitor_seen_id() -> egui::Id {
+    egui::Id::new("layout-monitor-width")
+}
+
+/// Notes the monitor's width in points at 100 %; call once at the start of each pass.
+///
+/// egui-winit gives the monitor's size in points at the zoom of the pass *before* (it
+/// reads `zoom_factor` before the pass applies a new one, and egui rescales only the
+/// screen rect), so on the pass after a zoom change the size times the zoom in use is
+/// wrong by new/old: a size picked from it would change the zoom again, for ever. The
+/// width is taken only on passes whose zoom is the last pass's (the first pass's too:
+/// nothing has changed it yet) and kept between; a monitor first seen on a pass after a
+/// change is unzoomed with the last pass's zoom. Re-check on an egui upgrade (the
+/// `lagging_monitor_step` test models it).
+pub fn note_monitor(ctx: &egui::Context) {
+    let zoom = ctx.zoom_factor();
+    let seen: Option<MonitorSeen> = ctx.data(|d| d.get_temp(monitor_seen_id()));
+    let given = ctx.input(|i| i.viewport().monitor_size).map(|m| m.x).filter(|&w| w > 0.0);
+    let width = match seen {
+        Some(s) if s.zoom != zoom => s.width.or(given.map(|w| w * s.zoom)),
+        _ => given.map(|w| w * zoom),
+    };
+    ctx.data_mut(|d| d.insert_temp(monitor_seen_id(), MonitorSeen { zoom, width }));
+}
+
+/// The monitor's width in points at 100 % (the system's scale only), as [`note_monitor`]
+/// last noted it; `None` while no monitor size is known.
+pub fn monitor_width(ctx: &egui::Context) -> Option<f32> {
+    ctx.data(|d| d.get_temp::<MonitorSeen>(monitor_seen_id())).and_then(|s| s.width)
 }
 
 /// The step used for the pick `pct` where `offered` are offered: the largest offered

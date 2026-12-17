@@ -1669,8 +1669,9 @@ fn offered_sizes(h: &AppHarness) -> Vec<String> {
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Interface size "))).filter_map(|n| n.accesskit_node().label()).collect()
 }
 
-/// Sets the monitor's width to `w` points at 100 %, given (as egui-winit does) in points
-/// at the zoom in use: call again after a zoom.
+/// Sets the monitor's width to `w` points at 100 %, given in points at the zoom of the
+/// last pass as egui-winit does, for the passes until the next zoom change: call again
+/// after one (for the pass right after a change, see `lagging_monitor_step`).
 fn set_monitor(h: &mut AppHarness, w: f32) {
     let z = h.ctx.zoom_factor();
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(w / z, 1080.0 / z));
@@ -1744,6 +1745,35 @@ fn a_size_too_big_for_the_screen_falls_back_and_is_kept() {
     assert_eq!(app(&h).display.settings.ui_scale, Some(150));
     assert!(toggled(&h.get_by_label("Interface size 150%")));
     assert!(!display_file(&h).contains("ui_scale"), "nothing saved: {}", display_file(&h));
+}
+
+/// One pass with the monitor `w` points wide at 100 % given as egui-winit gives it: in
+/// points at the zoom of the pass before (it is read before the pass applies a new zoom).
+fn lagging_monitor_step(h: &mut AppHarness, w: f32) {
+    let z = h.ctx.zoom_factor();
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(w / z, 1080.0 / z));
+    h.step();
+}
+
+/// A desktop pick the monitor has no room for settles on the step under it: 200 % on a
+/// 540 pt monitor (whose size egui-winit gives at the last pass's zoom) is 150 % within
+/// two passes and stays there, with no zoom change asking for more passes.
+#[test]
+fn a_size_too_big_for_the_monitor_settles() {
+    let mut h = bank_tests::bank_harness("zoom-settles-540", vec2(1000.0, 800.0));
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(200);
+    for _ in 0..2 {
+        lagging_monitor_step(&mut h, 540.0);
+    }
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        lagging_monitor_step(&mut h, 540.0);
+        seen.push(h.ctx.zoom_factor());
+    }
+    assert!(seen.iter().all(|&z| z == 1.5), "settled at 150 %: {seen:?}");
+    lagging_monitor_step(&mut h, 540.0);
+    assert!(!h.ctx.has_requested_repaint(), "no more passes asked for");
+    assert_eq!(app(&h).display.settings.ui_scale, Some(200), "the pick is kept");
 }
 
 /// Ctrl+= and Ctrl+- step through the steps offered only: on a 600 pt monitor 150 % is
