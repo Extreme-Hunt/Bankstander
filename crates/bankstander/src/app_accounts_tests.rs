@@ -363,7 +363,7 @@ fn names_load_in_background_and_refresh() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Open … 5555 · Personal").is_some());
     assert!(!shown(&h, NONE));
-    assert!(shown(&h, "Missing shift-click swaps file"), "its card says what is missing");
+    assert!(shown(&h, "Missing entryswapsalt.dat"), "its card says what is missing");
     // The name is cached: a status read (as after a save or push) doesn't read it again.
     fs.put(&game_file(&l, &main, FileKind::Preferences2), &prefs_named("Test Main"));
     h.state_mut().as_mut().unwrap().ctl.refresh_status();

@@ -129,7 +129,7 @@ fn available_options_append() {
     let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect()).center()).max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     // Text the game's files can't hold is refused at once, and says why.
     retype(&mut h, field, "Wield\u{2192}");
-    assert!(h.query_by_label("\u{201c}\u{2192}\u{201d} can't be used: the game's files only hold Windows-1252 text.").is_some());
+    assert!(h.query_by_label("\u{201c}\u{2192}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only).").is_some());
     assert!(h.get_by_role_and_label(Role::Button, "Add").accesskit_node().is_disabled());
     retype(&mut h, field, "Rub");
     tap_on(&mut h, "Add", PointerButton::Primary);

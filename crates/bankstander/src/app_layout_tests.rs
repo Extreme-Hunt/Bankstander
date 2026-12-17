@@ -400,7 +400,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     a.ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
-    for line in ["Files unreadable", "Missing shift-click swaps file", "Backups only", "Not found in the game on this device", "Game running: close it to save", "Last saved 7 Dec · backed up"] {
+    for line in ["Files unreadable", "Missing entryswapsalt.dat", "Backups only", "Not found in the game on this device", "Game running: close it to save", "Last saved 7 Dec · backed up"] {
         bring_into_view(h, line);
         out.extend(overflows(h, &format!("card line {line:?}")));
     }

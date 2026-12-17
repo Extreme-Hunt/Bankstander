@@ -1178,7 +1178,7 @@ fn a_refused_new_tag_name_keeps_the_panel_and_the_text() {
     h.run_steps(2);
     assert_eq!(tags(&h).len(), 6, "not added");
     assert!(dirty(&h).is_empty());
-    assert!(h.query_by_label_contains("Windows-1252").is_some(), "the reason is shown");
+    assert!(h.query_by_label_contains("can't be used: the game can't store this character").is_some(), "the reason is shown");
     assert_eq!(h.get_all_by_label("New tag").count(), 2, "panel still open (strip button and panel title)");
     assert_eq!(h.get_all_by_role(Role::TextInput).count(), 2, "name and search fields");
     assert_eq!(h.get_all_by_role(Role::TextInput).next().unwrap().value().as_deref(), Some("herbs \u{1f33f}"), "text kept");

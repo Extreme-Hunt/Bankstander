@@ -61,6 +61,12 @@ pub enum Op {
 
 impl Op {
     fn apply(self, s: &mut BankState) -> Result<(), String> {
+        // A character the game can't store, said as Swaps and Ground items say it.
+        if let Op::AddTag(name, _) | Op::Rename(_, name) = &self {
+            if let Some(note) = crate::swaps_state::unencodable_note(name) {
+                return Err(note);
+            }
+        }
         match self {
             Op::MoveTag(from, to) => s.move_tag(from, to),
             Op::AddTag(name, icon) => return s.add_tag(name, icon),
@@ -720,7 +726,7 @@ mod tests {
         assert!(s.dirty().is_empty() && v.error.is_none());
         v.commit(&mut s, Op::Rename(0, "farm \u{1f331}".into()), &label);
         assert!(s.dirty().is_empty(), "unencodable name");
-        assert!(v.error.as_deref().unwrap().contains("Windows-1252"), "{:?}", v.error);
+        assert_eq!(v.error, crate::swaps_state::unencodable_note("farm \u{1f331}"), "the same words as Swaps");
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
         v.commit(&mut s, Op::Rename(0, "farming  ".into()), &label);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);

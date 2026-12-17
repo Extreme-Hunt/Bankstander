@@ -27,14 +27,18 @@ const NO_SESSION: &str = "No account open";
 pub(crate) const ADD_TITLE: &str = "Hide items";
 pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";
 
-/// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or can't be
-/// written as Windows-1252; `p` is left as it was then.
+/// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or has a
+/// character the game can't store (see `swaps_state::unencodable_note`); `p` is left as
+/// it was then.
 pub fn add_ground_item(p: &mut Prefs, name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Type a name first.".into());
     }
     if p.hidden_ground_items().iter().any(|n| n == name) {
         return Err(format!("{name} is already hidden."));
+    }
+    if let Some(note) = crate::swaps_state::unencodable_note(name) {
+        return Err(note);
     }
     // A fresh account has no hidden-items section yet; the first name adds it.
     let tail = p.tail.clone();
@@ -326,7 +330,7 @@ mod tests {
         let mut p = prefs();
         let before = p.clone();
         let e = add_ground_item(&mut p, "Bone \u{1f356}").unwrap_err();
-        assert!(e.contains("Windows-1252"), "{e}");
+        assert_eq!(Some(e), crate::swaps_state::unencodable_note("Bone \u{1f356}"), "the same words as Swaps");
         assert!(add_ground_item(&mut p, "a\0b").is_err());
         assert_eq!(p, before, "refused: unchanged");
         assert!(add_ground_item(&mut p, "Caf\u{e9} *").is_ok(), "cp1252 letters and wildcards are fine");

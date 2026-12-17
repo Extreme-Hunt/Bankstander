@@ -425,11 +425,12 @@ pub fn toggle_dash(f: &mut SwapFile, line: usize, opt: usize) {
     drop_duplicate(f, line);
 }
 
-/// Why `text` can't be a swap's name or option: it has a character the game's files
-/// can't hold (they are Windows-1252). `None` if it can.
+/// Why `text` can't be a swap's name or option, a bank tag or a hidden ground item: it
+/// has a character the game's files can't hold (they are Windows-1252, which the user
+/// needn't know). `None` if it can.
 pub fn unencodable_note(text: &str) -> Option<String> {
     let c = osrs_formats::first_unencodable(text)?;
-    Some(format!("\u{201c}{c}\u{201d} can't be used: the game's files only hold Windows-1252 text."))
+    Some(format!("\u{201c}{c}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only)."))
 }
 
 /// Appends an option, ignoring blanks, commas, text the file can't hold and options the
@@ -563,8 +564,16 @@ mod tests {
         add_short_line(&mut f, "Zaff \u{1f600}", vec!["Trade".into()]);
         add_short_line(&mut f, "Zaff", vec!["\u{416}".into()]);
         assert_eq!(csv(&f), "1\nZaff,Trade\n");
-        assert_eq!(unencodable_note("Wield\u{2192}").unwrap(), "\u{201c}\u{2192}\u{201d} can't be used: the game's files only hold Windows-1252 text.");
+        assert!(unencodable_note("Wield\u{2192}").is_some());
         assert_eq!(unencodable_note("Caf\u{e9}"), None, "Windows-1252 letters are fine");
+    }
+
+    /// The refusal says what can be typed, in words, without naming a code page.
+    #[test]
+    fn unencodable_note_names_no_code_page() {
+        let note = unencodable_note("Wield\u{2192}").unwrap();
+        assert!(!note.contains("Windows-1252"), "{note}");
+        assert_eq!(note, "\u{201c}\u{2192}\u{201d} can't be used: the game can't store this character (letters, digits and common punctuation only).");
     }
 
     #[test]

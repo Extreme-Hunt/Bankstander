@@ -60,15 +60,6 @@ const NO_PC_CLIENT: &str = "No PC client found on this computer. To edit a folde
 /// At the top of Accounts when `su` is missing, refused or fails (Android).
 const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
 
-/// A game file in words, as a card's "Missing …" line names it.
-fn file_words(k: FileKind) -> &'static str {
-    match k {
-        FileKind::EntrySwaps => "swaps file",
-        FileKind::EntrySwapsAlt => "shift-click swaps file",
-        FileKind::Preferences2 => "settings file",
-    }
-}
-
 /// A card's "Last saved 21:40 · backed up" for a save (its newest backup set) `at`, in
 /// zone `tz`: the time when it was today (as of `now`), else the day ("12 Dec").
 fn last_saved<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
@@ -381,7 +372,7 @@ impl AccountsScreen {
         if rows.iter().any(|r| r.info.is_err()) {
             return Some(("Files unreadable".into(), FAIL));
         }
-        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| file_words(r.kind)).collect();
+        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| r.kind.file_name()).collect();
         (!missing.is_empty()).then(|| (format!("Missing {}", missing.join(", ")), theme::MUTED))
     }
 
