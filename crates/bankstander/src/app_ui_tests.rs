@@ -749,21 +749,22 @@ pub(super) fn sample_menus(cache_id: u32) -> osrs_menus::MenuIndex {
     osrs_menus::MenuIndex::from_parts(cache_id, Some(243), [("Ardougne cloak 3".into(), cloak)], [("Banker".into(), banker)])
 }
 
-fn caches_2778() -> Result<String, osrs_menus::MenuError> {
-    Ok(r#"[{"id": 2778, "game": "oldschool", "environment": "live", "builds": [{"major": 243}], "timestamp": "2026-12-01T10:15:04Z"}]"#.into())
+fn caches_2778(_: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
+    let json = r#"[{"id": 2778, "game": "oldschool", "environment": "live", "builds": [{"major": 243}], "timestamp": "2026-12-01T10:15:04Z"}]"#;
+    Ok(osrs_menus::CachesJson::Changed { json: json.into(), validators: Default::default() })
 }
 
 /// The same, once the refresh test opens its gate: until then the job is running.
-fn held_caches_2778() -> Result<String, osrs_menus::MenuError> {
+fn held_caches_2778(since: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
     REFRESH_GATE.pass();
-    caches_2778()
+    caches_2778(since)
 }
 static REFRESH_GATE: crate::test_support::Gate = crate::test_support::Gate::new();
 
 /// The same, for the start-up check test.
-fn held_check_caches_2778() -> Result<String, osrs_menus::MenuError> {
+fn held_check_caches_2778(since: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
     CHECK_GATE.pass();
-    caches_2778()
+    caches_2778(since)
 }
 static CHECK_GATE: crate::test_support::Gate = crate::test_support::Gate::new();
 
@@ -983,7 +984,7 @@ fn menus_job_that_panics_or_vanishes_is_reported() {
     let mut h = harness("menus-panic", vec2(1000.0, 1400.0));
     to_settings(&mut h);
     h.state_mut().as_mut().unwrap().menus.source =
-        crate::menus::Source { caches_json: || panic!("boom in menus"), build: |_| unreachable!() };
+        crate::menus::Source { caches_json: |_| panic!("boom in menus"), build: |_| unreachable!() };
     h.run_steps(1);
     press_label(&mut h, "Refresh menus");
     wait_menus(&mut h);
@@ -1013,7 +1014,7 @@ fn start_up_check_is_quiet_when_the_menus_are_current() {
     assert!(h.query_by_label(STATUS_2778).is_some());
 }
 
-fn offline() -> Result<String, osrs_menus::MenuError> {
+fn offline(_: &osrs_menus::Validators) -> Result<osrs_menus::CachesJson, osrs_menus::MenuError> {
     Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into()))
 }
 
@@ -1042,7 +1043,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     to_settings(&mut h);
     let ctx = h.ctx.clone();
     let a = h.state_mut().as_mut().unwrap();
-    a.menus.source = crate::menus::Source { caches_json: || panic!("no check without menus"), build: |_| unreachable!() };
+    a.menus.source = crate::menus::Source { caches_json: |_| panic!("no check without menus"), build: |_| unreachable!() };
     a.refresh_menus(&ctx, false);
     assert!(!app(&h).menus_busy(), "no job");
     h.run_steps(2);

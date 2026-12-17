@@ -25,6 +25,8 @@ pub use itemdef::{decode_item, ItemDef, Param, WORN_PARAMS};
 pub use npcdef::{decode_npc, NpcDef};
 pub use objdef::{decode_object, ObjectDef};
 
+pub use osrs_js5::{CachesJson, Validators};
+
 /// A failed download or malformed data: the shared JS5 error.
 pub type MenuError = osrs_js5::Js5Error;
 
@@ -342,9 +344,10 @@ fn decode_all<T>(
     Ok((defs, failed))
 }
 
-/// OpenRS2's `caches.json`.
-pub fn fetch_caches_json() -> Result<String, MenuError> {
-    OpenRs2::new().caches_json()
+/// OpenRS2's `caches.json`, unless it is still the one `since` came with (see
+/// [`OpenRs2::caches_json_since`]).
+pub fn fetch_caches_json(since: &Validators) -> Result<CachesJson, MenuError> {
+    OpenRs2::new().caches_json_since(since)
 }
 
 /// Builds the index from the newest live cache listed in `caches_json`.
@@ -643,7 +646,7 @@ mod tests {
     #[test]
     #[ignore = "downloads from archive.openrs2.org"]
     fn live_index_has_cloak_and_banker() {
-        let ix = fetch_index_with(&fetch_caches_json().unwrap()).unwrap();
+        let ix = fetch_index_with(&OpenRs2::new().caches_json().unwrap()).unwrap();
         let cloak = ix.item("Ardougne cloak 3").unwrap();
         let banker = ix.npc("Banker").unwrap();
         eprintln!(

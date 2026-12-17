@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use osrs_menus::{MenuError, MenuIndex};
+use osrs_menus::{CachesJson, MenuError, MenuIndex, Validators};
 use osrs_sync::{Report, ReportLine};
 
 use crate::app::count_label;
@@ -21,7 +21,8 @@ pub fn menus_dir(cache_dir: &Path) -> PathBuf {
 /// their own).
 #[derive(Clone, Copy)]
 pub struct Source {
-    pub caches_json: fn() -> Result<String, MenuError>,
+    /// `caches.json`, unless it is still the one these validators came with.
+    pub caches_json: fn(&Validators) -> Result<CachesJson, MenuError>,
     pub build: fn(&str) -> Result<MenuIndex, MenuError>,
 }
 
@@ -40,23 +41,53 @@ pub enum Refreshed {
     Built(MenuIndex),
 }
 
-/// The start-up check asks OpenRS2 at most this often (its cache list is ~1.4 MB).
+/// The start-up check asks OpenRS2 at most this often (its cache list is ~1.4 MB), and
+/// then conditionally (see [`Validators`]).
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The file that keeps the last check: `<seconds since 1970> <newest cache id>`.
+/// The file that keeps the last check: `<seconds since 1970> <newest cache id>`, then
+/// the list's validators, if it had any: `etag <value>`, `last-modified <value>`.
 const CHECKED_FILE: &str = "menus-checked.txt";
 
-/// The last check: when it was, and the newest cache it found.
-fn last_check(dir: &Path) -> Option<(SystemTime, u32)> {
-    let text = std::fs::read_to_string(dir.join(CHECKED_FILE)).ok()?;
-    let (secs, id) = text.trim().split_once(' ')?;
-    Some((UNIX_EPOCH + Duration::from_secs(secs.parse().ok()?), id.parse().ok()?))
+/// The last check: when it was, the newest cache it found, and what identified the list.
+#[derive(Debug)]
+struct LastCheck {
+    at: SystemTime,
+    newest: u32,
+    validators: Validators,
 }
 
-/// Keeps a check's time and finding (best effort: without it the next start checks again).
-fn note_check(dir: &Path, now: SystemTime, newest: u32) {
+/// The last check, if [`CHECKED_FILE`] is there and understood.
+fn last_check(dir: &Path) -> Option<LastCheck> {
+    let text = std::fs::read_to_string(dir.join(CHECKED_FILE)).ok()?;
+    let mut lines = text.lines();
+    let (secs, id) = lines.next()?.trim().split_once(' ')?;
+    let mut validators = Validators::default();
+    for line in lines.filter(|l| !l.is_empty()) {
+        match line.split_once(' ')? {
+            ("etag", v) => validators.etag = Some(v.to_string()),
+            ("last-modified", v) => validators.last_modified = Some(v.to_string()),
+            _ => return None,
+        }
+    }
+    Some(LastCheck { at: UNIX_EPOCH + Duration::from_secs(secs.parse().ok()?), newest: id.parse().ok()?, validators })
+}
+
+/// Keeps a check's time, finding and the list's validators (one atomic write, best
+/// effort: without it the next start checks again, in full).
+fn note_check(dir: &Path, now: SystemTime, newest: u32, validators: &Validators) {
     let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    if let Err(e) = osrs_sync::write_atomic(&dir.join(CHECKED_FILE), format!("{secs} {newest}\n").as_bytes()) {
+    let mut text = format!("{secs} {newest}\n");
+    // Validators come from `osrs_js5` as one header line each; a line break would make
+    // the file unreadable, so such a value is not kept (the next check is a full one).
+    let one_line = |v: &&String| !v.contains(['\n', '\r']);
+    if let Some(v) = validators.etag.as_ref().filter(one_line) {
+        text.push_str(&format!("etag {v}\n"));
+    }
+    if let Some(v) = validators.last_modified.as_ref().filter(one_line) {
+        text.push_str(&format!("last-modified {v}\n"));
+    }
+    if let Err(e) = osrs_sync::write_atomic(&dir.join(CHECKED_FILE), text.as_bytes()) {
         log::warn!("noting the menus check: {e}");
     }
 }
@@ -89,22 +120,34 @@ pub struct MenusJob {
 
 /// The start-up check, on a background thread: is a newer cache than `saved`'s out?
 /// Within [`CHECK_EVERY`] of the last check (kept in `dir`) the answer is that check's,
-/// with nothing downloaded; otherwise `caches_json` is fetched. Nothing is built.
+/// with nothing downloaded; otherwise `caches_json` is asked, with the last list's
+/// validators: "not modified" is the last check's finding again. Nothing is built.
 pub fn check(
     dir: &Path,
     saved: &MenuIndex,
     now: SystemTime,
-    caches_json: impl FnOnce() -> Result<String, MenuError>,
+    caches_json: impl FnOnce(&Validators) -> Result<CachesJson, MenuError>,
 ) -> Result<Refreshed, Failed> {
+    let last = last_check(dir);
     // A check from the future (the clock was turned back) is not trusted.
-    let recent = last_check(dir).filter(|(at, _)| now.duration_since(*at).is_ok_and(|age| age < CHECK_EVERY));
+    let recent = last.as_ref().filter(|c| now.duration_since(c.at).is_ok_and(|age| age < CHECK_EVERY)).map(|c| c.newest);
     let newest = match recent {
-        Some((_, id)) => id,
+        Some(id) => id,
         None => {
-            let failed = |e: MenuError| Failed::check(format!("Could not check for a newer cache: {e}"));
-            let id = caches_json().and_then(|json| osrs_menus::newest_cache_id(&json)).map_err(failed)?;
-            note_check(dir, now, id);
-            id
+            let failed = |e: String| Failed::check(format!("Could not check for a newer cache: {e}"));
+            let since = last.as_ref().map(|c| c.validators.clone()).unwrap_or_default();
+            match caches_json(&since).map_err(|e| failed(e.to_string()))? {
+                CachesJson::NotModified => {
+                    let c = last.ok_or_else(|| failed("the server said nothing changed, with nothing checked before".into()))?;
+                    note_check(dir, now, c.newest, &c.validators);
+                    c.newest
+                }
+                CachesJson::Changed { json, validators } => {
+                    let id = osrs_menus::newest_cache_id(&json).map_err(|e| failed(e.to_string()))?;
+                    note_check(dir, now, id, &validators);
+                    id
+                }
+            }
         }
     };
     // The saved cache was the newest when it was built, so any other newest is newer.
@@ -121,13 +164,18 @@ pub fn save_index(dir: &Path, index: &MenuIndex) -> std::io::Result<()> {
 pub fn rebuild(
     dir: &Path,
     now: SystemTime,
-    caches_json: impl FnOnce() -> Result<String, MenuError>,
+    caches_json: impl FnOnce(&Validators) -> Result<CachesJson, MenuError>,
     build: impl FnOnce(&str) -> Result<MenuIndex, MenuError>,
 ) -> Result<Refreshed, Failed> {
-    let json = caches_json().map_err(|e| Failed::check(format!("Could not check for a newer cache: {e}")))?;
+    let failed = |e: String| Failed::check(format!("Could not check for a newer cache: {e}"));
+    // Asked without validators: the build needs the list itself.
+    let (json, validators) = match caches_json(&Validators::default()).map_err(|e| failed(e.to_string()))? {
+        CachesJson::Changed { json, validators } => (json, validators),
+        CachesJson::NotModified => return Err(failed("the server said nothing changed to a request for the whole list".into())),
+    };
     let index = build(&json).map_err(|e| Failed::other(format!("Could not build the menus: {e}")))?;
     save_index(dir, &index).map_err(|e| Failed::other(format!("Could not save the menus: {e}")))?;
-    note_check(dir, now, index.cache_id);
+    note_check(dir, now, index.cache_id, &validators);
     Ok(Refreshed::Built(index))
 }
 
@@ -209,6 +257,15 @@ mod tests {
         format!(r#"[{{"id": {id}, "game": "oldschool", "environment": "live", "builds": [{{"major": 243}}], "timestamp": "2026-12-01T10:15:04Z"}}]"#)
     }
 
+    /// The whole list, as a server without validators (OpenRS2 today) sends it.
+    fn changed(id: u32) -> Result<CachesJson, MenuError> {
+        Ok(CachesJson::Changed { json: caches(id), validators: Validators::default() })
+    }
+
+    fn etag(v: &str) -> Validators {
+        Validators { etag: Some(v.into()), last_modified: Some("Wed, 16 Dec 2026 11:45:05 GMT".into()) }
+    }
+
     fn hours(n: u64) -> Duration {
         Duration::from_secs(n * 60 * 60)
     }
@@ -217,9 +274,9 @@ mod tests {
     fn check_offers_a_newer_cache_and_never_builds() {
         let dir = scratch("check");
         let now = SystemTime::now();
-        assert_eq!(check(&dir, &index(2778), now, || Ok(caches(2778))), Ok(Refreshed::UpToDate));
+        assert_eq!(check(&dir, &index(2778), now, |_: &Validators| changed(2778)), Ok(Refreshed::UpToDate));
         let dir2 = scratch("check-newer");
-        assert_eq!(check(&dir2, &index(2777), now, || Ok(caches(2778))), Ok(Refreshed::Available(2778)));
+        assert_eq!(check(&dir2, &index(2777), now, |_: &Validators| changed(2778)), Ok(Refreshed::Available(2778)));
         assert!(osrs_menus::load_index(&dir2).is_none(), "nothing built");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dir2);
@@ -231,16 +288,92 @@ mod tests {
     fn check_asks_at_most_once_a_day() {
         let dir = scratch("daily");
         let t = SystemTime::now();
-        let never = || -> Result<String, MenuError> { panic!("asked again within the day") };
-        assert_eq!(check(&dir, &index(2777), t, || Ok(caches(2778))), Ok(Refreshed::Available(2778)));
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the day") };
+        assert_eq!(check(&dir, &index(2777), t, |_: &Validators| changed(2778)), Ok(Refreshed::Available(2778)));
         assert_eq!(check(&dir, &index(2777), t + hours(23), never), Ok(Refreshed::Available(2778)), "remembered");
         assert_eq!(check(&dir, &index(2778), t + hours(1), never), Ok(Refreshed::UpToDate), "once built");
-        assert_eq!(check(&dir, &index(2778), t + hours(25), || Ok(caches(2779))), Ok(Refreshed::Available(2779)));
+        assert_eq!(check(&dir, &index(2778), t + hours(25), |_: &Validators| changed(2779)), Ok(Refreshed::Available(2779)));
         // A day later than that, and offline: the failure is a check failure.
-        let e = check(&dir, &index(2778), t + hours(50), || Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
+        let e = check(&dir, &index(2778), t + hours(50), |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into()))).unwrap_err();
         assert!(e.at_check && e.message.starts_with("Could not check for a newer cache") && e.message.contains("timed out"), "{e:?}");
         // A check noted in the future (the clock went back) is not trusted.
-        assert_eq!(check(&dir, &index(2778), t, || Ok(caches(2780))), Ok(Refreshed::Available(2780)));
+        assert_eq!(check(&dir, &index(2778), t, |_: &Validators| changed(2780)), Ok(Refreshed::Available(2780)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a day the list is asked for with the last list's validators; a 304 counts
+    /// as a check that found nothing newer than the last one (and is noted as a check).
+    #[test]
+    fn a_not_modified_list_is_a_check_with_the_last_finding() {
+        let dir = scratch("conditional");
+        let t = SystemTime::now();
+        let first = |since: &Validators| {
+            assert!(since.is_empty(), "nothing to ask with yet: {since:?}");
+            Ok(CachesJson::Changed { json: caches(2778), validators: etag("\"v1\"") })
+        };
+        assert_eq!(check(&dir, &index(2777), t, first), Ok(Refreshed::Available(2778)));
+        let same = |since: &Validators| {
+            assert_eq!(since, &etag("\"v1\""), "asked with the last list's validators");
+            Ok(CachesJson::NotModified)
+        };
+        assert_eq!(check(&dir, &index(2777), t + hours(25), same), Ok(Refreshed::Available(2778)));
+        assert_eq!(check(&dir, &index(2778), t + hours(25), |_: &Validators| Ok(CachesJson::NotModified)), Ok(Refreshed::UpToDate));
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("asked again within the day") };
+        assert_eq!(check(&dir, &index(2777), t + hours(26), never), Ok(Refreshed::Available(2778)), "the 304 was noted");
+        // A newer list replaces the validators; one without any leaves none to ask with.
+        let newer = |_: &Validators| Ok(CachesJson::Changed { json: caches(2779), validators: etag("\"v2\"") });
+        assert_eq!(check(&dir, &index(2778), t + hours(50), newer), Ok(Refreshed::Available(2779)));
+        let asked = |since: &Validators| {
+            assert_eq!(since, &etag("\"v2\""));
+            changed(2780)
+        };
+        assert_eq!(check(&dir, &index(2778), t + hours(75), asked), Ok(Refreshed::Available(2780)));
+        let bare = |since: &Validators| {
+            assert!(since.is_empty(), "{since:?}");
+            changed(2780)
+        };
+        assert_eq!(check(&dir, &index(2780), t + hours(100), bare), Ok(Refreshed::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The validators are kept with the last check in the menus folder (atomic write); a
+    /// file from before them is still read, and one that can't be is a check to make.
+    #[test]
+    fn the_last_check_keeps_the_validators() {
+        let dir = scratch("validators");
+        let t = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let list = |_: &Validators| Ok(CachesJson::Changed { json: caches(2778), validators: etag("W/\"v1\"") });
+        assert_eq!(check(&dir, &index(2777), t, list), Ok(Refreshed::Available(2778)));
+        let text = std::fs::read_to_string(dir.join(CHECKED_FILE)).unwrap();
+        assert_eq!(text, "1800000000 2778\netag W/\"v1\"\nlast-modified Wed, 16 Dec 2026 11:45:05 GMT\n");
+        // Before validators: the time and id only.
+        std::fs::write(dir.join(CHECKED_FILE), "1800000000 2777\n").unwrap();
+        let old = last_check(&dir).unwrap();
+        assert_eq!((old.newest, old.validators), (2777, Validators::default()));
+        std::fs::write(dir.join(CHECKED_FILE), "1800000000 2777\nbogus\n").unwrap();
+        assert!(last_check(&dir).is_none(), "not understood");
+        // A 304 to a first check (no last finding to keep) is a failed check.
+        let dir2 = scratch("validators-first");
+        let e = check(&dir2, &index(2777), t, |_: &Validators| Ok(CachesJson::NotModified)).unwrap_err();
+        assert!(e.at_check && e.message.starts_with("Could not check for a newer cache"), "{e:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// "Refresh menus" always gets the whole list (it builds from it) and keeps its
+    /// validators for the next check.
+    #[test]
+    fn rebuild_keeps_the_lists_validators() {
+        let dir = scratch("rebuild-validators");
+        let now = SystemTime::now();
+        let list = |since: &Validators| {
+            assert!(since.is_empty(), "a rebuild asks for the whole list: {since:?}");
+            Ok(CachesJson::Changed { json: caches(2778), validators: etag("\"v1\"") })
+        };
+        assert_eq!(rebuild(&dir, now, list, |_| Ok(index(2778))), Ok(Refreshed::Built(index(2778))));
+        assert_eq!(last_check(&dir).unwrap().validators, etag("\"v1\""));
+        let e = rebuild(&dir, now, |_: &Validators| Ok(CachesJson::NotModified), |_| unreachable!()).unwrap_err();
+        assert!(e.at_check, "{e:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -248,13 +381,13 @@ mod tests {
     fn rebuild_builds_saves_and_counts_as_a_check() {
         let dir = scratch("rebuild");
         let now = SystemTime::now();
-        let r = rebuild(&dir, now, || Ok(caches(2778)), |json| {
+        let r = rebuild(&dir, now, |_: &Validators| changed(2778), |json| {
             assert!(json.contains("2778"), "built from the list just fetched");
             Ok(index(2778))
         });
         assert_eq!(r, Ok(Refreshed::Built(index(2778))));
         assert_eq!(osrs_menus::load_index(&dir), Some(index(2778)));
-        let never = || -> Result<String, MenuError> { panic!("checked again") };
+        let never = |_: &Validators| -> Result<CachesJson, MenuError> { panic!("checked again") };
         assert_eq!(check(&dir, &index(2778), now + hours(2), never), Ok(Refreshed::UpToDate));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -265,16 +398,16 @@ mod tests {
         save_index(&dir, &index(2777)).unwrap();
         let before = std::fs::read(dir.join("menus.json")).unwrap();
         let now = SystemTime::now();
-        let e = rebuild(&dir, now, || Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
+        let e = rebuild(&dir, now, |_: &Validators| Err(MenuError::Http("archive.openrs2.org: timed out".into())), |_| unreachable!()).unwrap_err();
         assert!(e.at_check);
         let e = e.message;
         assert!(e.starts_with("Could not check for a newer cache") && e.contains("timed out"), "{e}");
-        let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
+        let e = rebuild(&dir, now, |_: &Validators| changed(2778), |_| Err(MenuError::Format("item 3 is truncated".into()))).unwrap_err().message;
         assert!(e.starts_with("Could not build the menus") && e.contains("item 3"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         // A save that fails (the atomic write's temp path is a directory) is a failure too.
         std::fs::create_dir(dir.join("menus.json.osrs-tmp")).unwrap();
-        let e = rebuild(&dir, now, || Ok(caches(2778)), |_| Ok(index(2778))).unwrap_err().message;
+        let e = rebuild(&dir, now, |_: &Validators| changed(2778), |_| Ok(index(2778))).unwrap_err().message;
         assert!(e.starts_with("Could not save the menus"), "{e}");
         assert_eq!(std::fs::read(dir.join("menus.json")).unwrap(), before, "file untouched");
         let _ = std::fs::remove_dir_all(&dir);
