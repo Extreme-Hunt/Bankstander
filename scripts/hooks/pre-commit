@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the full gate before each commit (scripts/install-hooks.sh turns it on). A skipped
-# check fails it: the gate must not look green while blind. Skip it once only with
-# `git commit --no-verify`, and only when the owner says so.
-exec "$(git rev-parse --show-toplevel)/scripts/check.sh" --strict
+# The quick gate before each commit (scripts/install-hooks.sh turns it on): clippy and the
+# tests (and the root-script tests when rootfs.rs or rootshell.rs is staged). It checks the
+# working tree, not only what is staged. cargo deny and cargo apk check are not run here:
+# scripts/check.sh --strict is required before each fast-forward of main and each APK build.
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh" --quick

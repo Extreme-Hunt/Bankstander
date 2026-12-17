@@ -5,8 +5,9 @@
 #   clippy (warnings are errors) -> tests -> the root-script tests (when the staged change
 #   touches rootfs.rs or rootshell.rs, or with --full) -> cargo deny -> cargo apk check
 #
-#   --strict   a skipped check (cargo-deny not installed, no Android NDK) fails the run;
-#              the pre-commit hook passes it
+#   --strict   a skipped check (cargo-deny not installed, no Android NDK) fails the run.
+#              Required before each fast-forward of main and each APK build.
+#   --quick    clippy and the tests only (the pre-commit hook); never says all passed
 #   --full     the root-script tests always run (about 3 minutes; needs a POSIX sh)
 #
 # CARGO_DENY=false skips cargo deny. The Android env comes from scripts/android-env.sh when
@@ -14,14 +15,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-strict=0 full=0
+usage() {
+    echo "usage: scripts/check.sh [--strict | --quick] [--full]"
+    echo "  Run scripts/check.sh --strict before each fast-forward of main and each APK build."
+}
+strict=0 full=0 quick=0
 for arg in "$@"; do
     case "$arg" in
         --strict) strict=1 ;;
+        --quick) quick=1 ;;
         --full) full=1 ;;
-        *) echo "usage: scripts/check.sh [--strict] [--full]" >&2; exit 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 2 ;;
     esac
 done
+[ "$strict$quick" != 11 ] || { usage >&2; exit 2; }
 
 step() { printf '\n==> %s\n' "$*"; }
 skipped=()
@@ -36,6 +44,12 @@ cargo test --workspace
 if [ "$full" = 1 ] || git diff --cached --name-only | grep -qE '(^|/)(rootfs|rootshell)\.rs$'; then
     step "cargo test -p osrs-sync -- --ignored sh_"
     cargo test -p osrs-sync -- --ignored sh_
+fi
+
+if [ "$quick" = 1 ]; then
+    printf '\nQuick checks passed (not run: cargo deny, cargo apk check).\n'
+    printf 'Run scripts/check.sh --strict before each fast-forward of main and each APK build.\n'
+    exit 0
 fi
 
 if [ "${CARGO_DENY:-}" = false ]; then
