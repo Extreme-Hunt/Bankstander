@@ -1669,12 +1669,18 @@ fn offered_sizes(h: &AppHarness) -> Vec<String> {
     h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Interface size "))).filter_map(|n| n.accesskit_node().label()).collect()
 }
 
-/// Sets the monitor's width to `w` points at 100 %, given in points at the zoom of the
-/// last pass as egui-winit does, for the passes until the next zoom change: call again
-/// after one (for the pass right after a change, see `lagging_monitor_step`).
-fn set_monitor(h: &mut AppHarness, w: f32) {
-    let z = h.ctx.zoom_factor();
-    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(w / z, 1080.0 / z));
+/// `n` passes on a monitor `w` points wide at 100 % (at the system's scale), each given
+/// as egui-winit gives it (see [`lagging_monitor_step`]).
+fn monitor_steps(h: &mut AppHarness, w: f32, n: usize) {
+    for _ in 0..n {
+        lagging_monitor_step(h, w);
+    }
+}
+
+/// Ctrl+`key`, then three passes on a monitor `w` points wide at 100 %.
+fn ctrl_on_monitor(h: &mut AppHarness, key: egui::Key, w: f32) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+    monitor_steps(h, w, 3);
 }
 
 /// Interface size offers the steps that leave the screen at least 320 pt wide
@@ -1698,10 +1704,10 @@ fn settings_offer_interface_size_steps_that_fit_the_screen() {
             assert!(h.query_by_label(keys).is_none(), "phone {w}: no keys");
         }
         let mut h = harness(&format!("zoom-steps-desktop-{w}"), vec2(412.0, 1600.0));
-        set_monitor(&mut h, w);
+        monitor_steps(&mut h, w, 1);
         bank_tests::wait_sync_idle(&mut h);
         h.state_mut().as_mut().unwrap().screen = Screen::Settings;
-        h.run_steps(2);
+        monitor_steps(&mut h, w, 2);
         assert_eq!(offered_sizes(&h), want, "desktop, a {w} pt monitor");
         assert!(h.query_by_label(keys).is_some(), "desktop {w}: the keys");
     }
@@ -1747,8 +1753,10 @@ fn a_size_too_big_for_the_screen_falls_back_and_is_kept() {
     assert!(!display_file(&h).contains("ui_scale"), "nothing saved: {}", display_file(&h));
 }
 
-/// One pass with the monitor `w` points wide at 100 % given as egui-winit gives it: in
-/// points at the zoom of the pass before (it is read before the pass applies a new zoom).
+/// One pass (one frame: the app asks for no second pass) with the monitor `w` points
+/// wide at 100 % given as egui-winit gives it: in points at the zoom of the frame before
+/// (it is read before the frame's first pass applies a new zoom). Multi-pass frames are
+/// modelled in `layout`'s `two_pass_frame`.
 fn lagging_monitor_step(h: &mut AppHarness, w: f32) {
     let z = h.ctx.zoom_factor();
     h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(w / z, 1080.0 / z));
@@ -1804,21 +1812,18 @@ fn the_fallback_step_can_be_picked() {
 #[test]
 fn interface_size_keys_step_through_the_offered_steps() {
     let mut h = harness("zoom-keys-600", vec2(600.0, 800.0));
-    set_monitor(&mut h, 600.0);
-    h.run_steps(2);
+    monitor_steps(&mut h, 600.0, 2);
     for (key, want) in [(egui::Key::Equals, 1.25), (egui::Key::Equals, 1.5), (egui::Key::Equals, 1.5), (egui::Key::Minus, 1.25)] {
-        set_monitor(&mut h, 600.0);
-        ctrl(&mut h, key);
+        ctrl_on_monitor(&mut h, key, 600.0);
         assert_eq!(h.ctx.zoom_factor(), want, "after Ctrl+{key:?}");
+        assert_eq!(app(&h).display.settings.ui_scale, Some((want * 100.0) as u16));
     }
     let mut h = harness("zoom-narrow-window", vec2(1000.0, 800.0));
-    set_monitor(&mut h, 1920.0);
     h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(200);
-    h.run_steps(3);
+    monitor_steps(&mut h, 1920.0, 3);
     assert_eq!(h.ctx.zoom_factor(), 2.0);
-    set_monitor(&mut h, 1920.0);
     h.set_size(vec2(160.0, 400.0));
-    h.run_steps(3);
+    monitor_steps(&mut h, 1920.0, 3);
     assert_eq!(h.ctx.zoom_factor(), 2.0, "a 320 px window on a 1920 monitor keeps 200 %");
 }
 
@@ -1952,17 +1957,16 @@ fn resizing_across_the_wide_threshold_keeps_the_zoom() {
 #[test]
 fn default_size_follows_the_monitor_not_the_first_window() {
     let mut h = bank_tests::bank_harness("default-from-monitor", vec2(1000.0, 720.0));
-    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(2560.0, 1080.0));
-    h.run_steps(4);
+    monitor_steps(&mut h, 2560.0, 4);
     assert_eq!(h.ctx.zoom_factor(), 1.25, "a 2560 px monitor");
     let z = h.ctx.zoom_factor();
     h.set_size(vec2(2560.0 / z, 1080.0 / z));
-    h.run_steps(3);
+    monitor_steps(&mut h, 2560.0, 3);
     assert_eq!(h.ctx.zoom_factor(), 1.25, "kept");
+    assert_eq!(crate::ui::layout::monitor_width(&h.ctx), Some(2560.0), "noted at 100 %, after the zoom too");
     // A 1920 px monitor: 100 %, also with a wide window.
     let mut h = bank_tests::bank_harness("default-from-small-monitor", vec2(2400.0, 1000.0));
-    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(1920.0, 1080.0));
-    h.run_steps(4);
+    monitor_steps(&mut h, 1920.0, 4);
     assert_eq!(h.ctx.zoom_factor(), 1.0, "a 1920 px monitor");
 }
 
@@ -1975,9 +1979,10 @@ fn default_size_counts_the_monitor_at_the_system_scale() {
         let tag = format!("default-monitor-{px}-{scale}");
         let b = egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_pixels_per_point(scale);
         let mut h = with_app(b, &tag);
-        // egui-winit gives the monitor in points at the zoom in use (1 at start).
-        h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().monitor_size = Some(vec2(px / scale, 1080.0));
-        h.run_steps(4);
+        // egui-winit gives the monitor in points (its pixels over the system scale) at
+        // the frame before's zoom.
+        monitor_steps(&mut h, px / scale, 4);
+        assert_eq!(crate::ui::layout::monitor_width(&h.ctx), Some(px / scale), "{tag}: noted at 100 %");
         assert_eq!(h.ctx.zoom_factor(), want, "{tag}");
     }
 }
