@@ -56,6 +56,11 @@ pub(crate) fn read_moved(dir: &Path, old_dir: &Path, name: &str) -> Option<Strin
     String::from_utf8(bytes).ok()
 }
 
+/// The `old_dir` of [`read_moved`] for a test that reads its settings back: a folder that
+/// can't exist (inside a file). `""` would read the folder the tests run in.
+#[cfg(test)]
+pub(crate) const NO_OLD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/no-old-settings");
+
 /// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
 pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
 
@@ -330,6 +335,15 @@ impl Drop for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test's "no old folder" is one that can't exist, so a stray `display.txt` or
+    /// `versions.txt` in the folder the tests run in is never read into a test.
+    #[test]
+    fn the_tests_old_dir_cannot_exist() {
+        let old = Path::new(NO_OLD_DIR);
+        assert!(old.is_absolute(), "{old:?} is relative to where the tests run");
+        assert!(!old.join(FILE).exists() && !old.join("versions.txt").exists());
+    }
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join("bankstander-settings").join(format!("{tag}-{}", std::process::id()));

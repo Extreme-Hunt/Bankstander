@@ -85,7 +85,7 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
     let dir = crate::settings::dir_for(&app(&h).cache_dir);
-    assert!(crate::versions::Accepted::load(&dir, std::path::Path::new("")).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
+    assert!(crate::versions::Accepted::load(&dir, std::path::Path::new(crate::settings::NO_OLD_DIR)).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
     assert!(try_edit(&mut h));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_now(&mut a.ws);

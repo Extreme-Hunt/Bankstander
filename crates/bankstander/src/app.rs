@@ -531,7 +531,7 @@ impl App {
     #[cfg(test)]
     pub(crate) fn saved_display(&self) -> DisplaySettings {
         self.settings_writer.flush();
-        SettingsFile::load(&settings::dir_for(&self.cache_dir), Path::new("")).display
+        SettingsFile::load(&settings::dir_for(&self.cache_dir), Path::new(settings::NO_OLD_DIR)).display
     }
 
     /// Is a menus read, check or build running?
