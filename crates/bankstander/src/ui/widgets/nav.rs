@@ -37,24 +37,13 @@ fn bottom_chrome_id() -> Id {
 #[cfg_attr(not(test), allow(unused_variables))]
 pub(crate) fn note_chrome(ui: &Ui) {
     #[cfg(test)]
-    {
-        let pass = ui.ctx().cumulative_pass_nr();
-        let id = ui.unique_id();
-        ui.ctx().data_mut(|d| {
-            let (at, ids) = d.get_temp_mut_or_default::<(u64, Vec<Id>)>(Id::new("widgets-chrome"));
-            if *at != pass {
-                *at = pass;
-                ids.clear();
-            }
-            ids.push(id);
-        });
-    }
+    file_for_test(ui.ctx(), "widgets-chrome", ui.unique_id());
 }
 
 /// Tests: the `Ui`s [`note_chrome`] filed in the last pass that filed any.
 #[cfg(test)]
 pub(crate) fn chrome_for_test(ctx: &egui::Context) -> Vec<Id> {
-    ctx.data(|d| d.get_temp::<(u64, Vec<Id>)>(Id::new("widgets-chrome"))).map(|(_, n)| n).unwrap_or_default()
+    filed_for_test(ctx, "widgets-chrome")
 }
 
 /// The navigation, an action bar or the job strip drawn this frame reaches up to `top`.

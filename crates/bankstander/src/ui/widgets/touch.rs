@@ -71,23 +71,34 @@ pub fn row_touch() -> f32 {
 #[cfg_attr(not(test), allow(unused_variables))]
 pub(crate) fn note_row_slot(ui: &Ui, name: &str, slot: Rect) {
     #[cfg(test)]
-    {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.ctx().data_mut(|d| {
-            let (at, slots) = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(Id::new("widgets-row-slots"));
-            if *at != pass {
-                *at = pass;
-                slots.clear();
-            }
-            slots.push((name.to_owned(), slot));
-        });
-    }
+    file_for_test(ui.ctx(), "widgets-row-slots", (name.to_owned(), slot));
 }
 
 /// Tests: the slots [`note_row_slot`] filed in the last pass that filed any, by name.
 #[cfg(test)]
 pub(crate) fn row_slots_for_test(ctx: &egui::Context) -> Vec<(String, Rect)> {
-    ctx.data(|d| d.get_temp::<(u64, Vec<(String, Rect)>)>(Id::new("widgets-row-slots"))).map(|(_, n)| n).unwrap_or_default()
+    filed_for_test(ctx, "widgets-row-slots")
+}
+
+/// Tests: files `item` under `key` in egui's memory, for this pass: the first item a pass
+/// files starts the list again. Read back with [`filed_for_test`].
+#[cfg(test)]
+pub(super) fn file_for_test<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &'static str, item: T) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let (at, items) = d.get_temp_mut_or_default::<(u64, Vec<T>)>(Id::new(key));
+        if *at != pass {
+            *at = pass;
+            items.clear();
+        }
+        items.push(item);
+    });
+}
+
+/// Tests: what [`file_for_test`] filed under `key` in the last pass that filed any.
+#[cfg(test)]
+pub(super) fn filed_for_test<T: Clone + Send + Sync + 'static>(ctx: &egui::Context, key: &'static str) -> Vec<T> {
+    ctx.data(|d| d.get_temp::<(u64, Vec<T>)>(Id::new(key))).map(|(_, items)| items).unwrap_or_default()
 }
 
 /// The least height of a list row that is a tap target (a ground or picker row): the
@@ -123,34 +134,19 @@ pub fn touch_rect(visual: Rect, room: Rect) -> Rect {
     Rect::from_center_size(visual.center(), visual.size().max(egui::Vec2::splat(min_touch()))).intersect(room)
 }
 
-#[cfg(test)]
-fn painted_id() -> Id {
-    Id::new("widgets-painted")
-}
-
 /// Tests: files the painted box of the compact control read out as `name` (see
 /// [`painted_for_test`]). Does nothing outside tests.
 #[cfg_attr(not(test), allow(unused_variables))]
 pub(crate) fn note_painted(ui: &Ui, name: &str, visual: Rect) {
     #[cfg(test)]
-    {
-        let pass = ui.ctx().cumulative_pass_nr();
-        ui.ctx().data_mut(|d| {
-            let (at, boxes) = d.get_temp_mut_or_default::<(u64, Vec<(String, Rect)>)>(painted_id());
-            if *at != pass {
-                *at = pass;
-                boxes.clear();
-            }
-            boxes.push((name.to_owned(), visual));
-        });
-    }
+    file_for_test(ui.ctx(), "widgets-painted", (name.to_owned(), visual));
 }
 
 /// Tests: the painted boxes of the compact controls of the last pass that drew any, each
 /// with its accessible name.
 #[cfg(test)]
 pub(crate) fn painted_for_test(ctx: &egui::Context) -> Vec<(String, Rect)> {
-    ctx.data(|d| d.get_temp::<(u64, Vec<(String, Rect)>)>(painted_id())).map(|(_, b)| b).unwrap_or_default()
+    filed_for_test(ctx, "widgets-painted")
 }
 
 /// Is the pointer here a finger? On the phone always (so the first touch counts too),
