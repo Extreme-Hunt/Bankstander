@@ -106,14 +106,8 @@ pub fn choice_dialog(
     dialog_choice(ctx, id, title, actions, can_confirm, false, red, backdrop, scrolled(body))
 }
 
-/// A modal that only shows `body` (scrolled when taller than the screen allows), whose
-/// own buttons act; its one button, Close (it asks nothing to cancel), closes it. `true`
-/// once closed or dismissed.
-pub fn list_dialog(ctx: &egui::Context, id: &str, title: &str, body: impl FnOnce(&mut Ui)) -> bool {
-    dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, scrolled(body)).is_some()
-}
-
-/// [`list_dialog`] for a long list of `count` rows of the same height `row_h`: `header`
+/// A modal that only shows a long list of `count` rows of the same height `row_h`, whose
+/// own buttons act; its one button, Close (it asks nothing to cancel), closes it. `header`
 /// stays above, and only the rows in view are laid out (`ScrollArea::show_rows`), so a
 /// list of thousands costs no more per frame than a screenful. `row` shows row `i` and
 /// must take exactly `row_h` (worked out with the dialog's `Ui`) of height (the gap between rows is added). `true` once
@@ -141,6 +135,68 @@ pub fn rows_dialog(
         });
     };
     dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, body).is_some()
+}
+
+/// A modal that only shows a long text, its one button Close (like [`rows_dialog`]): `header` above, then `paras` (paragraphs of small
+/// wrapped text, in `ink`) scrolled, of which only those in view are laid out: each one's
+/// height at the width is measured once (again when the width or the text size changes)
+/// and kept, so a text of thousands of paragraphs costs no more per frame than a
+/// screenful. `true` once closed or dismissed.
+pub fn paragraphs_dialog(ctx: &egui::Context, id: &str, title: &str, header: impl FnOnce(&mut Ui), paras: &[String], ink: Color32) -> bool {
+    let tops_id = Id::new(id).with("paragraph-tops");
+    let body = move |ui: &mut Ui, width: f32, max_h: f32| {
+        ui.set_max_width(width);
+        let top = ui.cursor().top();
+        header(ui);
+        let used = ui.cursor().top() - top;
+        egui::ScrollArea::vertical().max_height((max_h - used).max(48.0)).show_viewport(ui, |ui, view| {
+            ui.set_max_width(width);
+            let w = ui.available_width();
+            let font = egui::TextStyle::Small.resolve(ui.style());
+            let gap = ui.spacing().item_spacing.y;
+            let tops = paragraph_tops(ui, tops_id, paras, &font, w, gap);
+            ui.set_height(tops.last().copied().unwrap_or(0.0));
+            // The paragraphs that reach into the view: from the last one starting above it
+            // to the last one starting in it.
+            let first = tops.partition_point(|&t| t <= view.min.y).saturating_sub(1);
+            let end = tops.partition_point(|&t| t < view.max.y).min(paras.len());
+            if first >= end {
+                return;
+            }
+            let at = ui.max_rect().top();
+            let rect = Rect::from_x_y_ranges(ui.max_rect().x_range(), at + tops[first]..=at + tops[end]);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                for p in &paras[first..end] {
+                    ui.label(egui::RichText::new(p).small().color(ink));
+                }
+            });
+        });
+    };
+    dialog_choice_named(ctx, id, title, &[], "Close", true, false, None, Backdrop::Cancels, body).is_some()
+}
+
+/// The tops of `paras` (and, last, the end of the last) laid out `w` wide in `font`, `gap`
+/// apart, kept under `id` for that width, font and count.
+fn paragraph_tops(ui: &Ui, id: Id, paras: &[String], font: &egui::FontId, w: f32, gap: f32) -> std::sync::Arc<Vec<f32>> {
+    type Kept = (f32, egui::FontId, usize, std::sync::Arc<Vec<f32>>);
+    let kept: Option<Kept> = ui.data(|d| d.get_temp(id));
+    if let Some((kw, kf, n, tops)) = kept {
+        if kw == w && kf == *font && n == paras.len() {
+            return tops;
+        }
+    }
+    let mut tops = Vec::with_capacity(paras.len() + 1);
+    let mut y = 0.0;
+    ui.fonts_mut(|f| {
+        for p in paras {
+            tops.push(y);
+            y += f.layout(p.clone(), font.clone(), Color32::WHITE, w).size().y + gap;
+        }
+    });
+    tops.push(y);
+    let tops = std::sync::Arc::new(tops);
+    ui.data_mut(|d| d.insert_temp::<Kept>(id, (w, font.clone(), paras.len(), tops.clone())));
+    tops
 }
 
 /// A dialog body that scrolls when taller than the room: `body` in a vertical

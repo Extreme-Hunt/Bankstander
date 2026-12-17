@@ -1365,8 +1365,28 @@ fn settings_licences_shows_the_notices() {
         h.query_by_label("Item data: OSRS Wiki (CC BY-NC-SA 3.0). Item icons and herb labels: RuneLite.").is_some(),
         "where the item data comes from"
     );
-    assert!(h.query_by_label_contains("- eframe 0.35.0").is_some(), "and the crates");
     assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Cancel").is_none(), "no Cancel");
+    // Only the paragraphs in view are laid out (P3-1: there are over a thousand).
+    let paras = crate::notices::paragraphs();
+    let set: std::collections::HashSet<&str> = paras.iter().map(String::as_str).collect();
+    let shown = |h: &AppHarness| h.query_all_by(|n| n.label().or_else(|| n.value()).is_some_and(|l| set.contains(l.as_str()))).count();
+    let last = |h: &AppHarness| h.query_all_by_label(paras.last().unwrap()).next().is_some();
+    assert!((1..=40).contains(&shown(&h)), "{} of {} paragraphs laid out", shown(&h), paras.len());
+    // Scrolled to the end: the last paragraph, the crates' lists on the way.
+    let at = points(&h, h.get_by_label(notice).rect()).center();
+    let mut crates = false;
+    for _ in 0..400 {
+        h.hover_at(at);
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Default::default() });
+        h.run_steps(2);
+        crates |= h.query_by_label_contains("- eframe 0.35.0").is_some();
+        if last(&h) {
+            break;
+        }
+    }
+    assert!(crates, "and the crates");
+    assert!(last(&h), "the end is reached");
+    assert!(shown(&h) <= 40, "still a screenful: {}", shown(&h));
     bank_tests::tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(notice).is_none(), "closed");

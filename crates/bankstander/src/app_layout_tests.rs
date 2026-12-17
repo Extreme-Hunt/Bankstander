@@ -1815,7 +1815,7 @@ fn settings_rows_screenshots() {
 /// git-ignored; R3-UI-4's evidence): at Interface size 125 % (360x800 dp at x2.625 is
 /// 288x640 pt at x3.28), at 110 % (327x727 pt) and at 100 %: Accounts, the change sheet,
 /// the Copy dialog and its confirm, Swaps and its edit mode, Bank and its add dialog,
-/// Ground items and its add dialog, Settings. At 288 pt the open account's card cuts its
+/// Ground items and its add dialog, Settings and Licences. At 288 pt the open account's card cuts its
 /// name to a letter and the session bar's account chip to one.
 #[test]
 #[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
@@ -1881,5 +1881,13 @@ fn compact_288_screenshots() {
     h.get_by_label("Interface size").scroll_to_me();
     h.run_steps(3);
     shot(&mut h, "settings-display");
+    h.get_by_label("Licences").scroll_to_me();
+    h.run_steps(3);
+    tap_on(&mut h, "Licences", PointerButton::Primary);
+    h.run_steps(3);
+    shot(&mut h, "licences");
+    let mid = h.ctx.content_rect().center();
+    wheel(&mut h, mid, -30000.0);
+    shot(&mut h, "licences-scrolled");
     }
 }

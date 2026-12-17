@@ -191,12 +191,11 @@ impl SettingsScreen {
         if !self.licences {
             return;
         }
-        let closed = widgets::list_dialog(ctx, "settings-licences", "Licences", |ui| {
+        // Over a thousand paragraphs: only those in view are laid out (P3-1).
+        let header = |ui: &mut egui::Ui| {
             ui.label(RichText::new(ITEM_DATA_LINE).small().color(theme::TEXT));
-            for p in crate::notices::paragraphs() {
-                ui.label(RichText::new(p).small().color(theme::TEXT));
-            }
-        });
+        };
+        let closed = widgets::paragraphs_dialog(ctx, "settings-licences", "Licences", header, crate::notices::paragraphs(), theme::TEXT);
         if closed {
             self.licences = false;
         }

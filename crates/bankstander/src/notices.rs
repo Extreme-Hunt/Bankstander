@@ -9,7 +9,9 @@ pub const TEXT: &str = include_str!("../../../THIRD-PARTY-NOTICES.txt");
 
 /// [`TEXT`] in paragraphs for a narrow screen: a paragraph's hard-wrapped lines are
 /// joined so the text wraps to the width, while lists ("- ...") and indented lines keep
-/// their lines. Each is drawn on its own, so only the ones in view cost anything.
+/// their lines. There are over a thousand: the Licences dialog
+/// (`widgets::paragraphs_dialog`) measures them once per width and lays out only those in
+/// view.
 pub fn paragraphs() -> &'static [String] {
     static PARAS: OnceLock<Vec<String>> = OnceLock::new();
     PARAS.get_or_init(|| split(TEXT))
