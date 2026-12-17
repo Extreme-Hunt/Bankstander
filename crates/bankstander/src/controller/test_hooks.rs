@@ -148,6 +148,11 @@ impl Controller {
         }
     }
 
+    /// The title of run `n` in Results (0 is the newest).
+    pub(crate) fn run_title_for_test(&self, n: usize) -> String {
+        self.results.runs[n].title.clone()
+    }
+
     /// "Keep backups" as last read.
     pub(crate) fn keep_for_test(&self) -> Option<Keep> {
         self.keep

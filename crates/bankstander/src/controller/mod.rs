@@ -370,9 +370,9 @@ pub(crate) struct Controller {
     /// The file versions bankstander doesn't know that the user said to edit anyway
     /// ("Continue"), kept beside the display settings.
     accepted: crate::versions::Accepted,
-    /// The versions answered "Not now" in this run: not asked about again until "Edit
-    /// anyway…".
-    declined: Vec<VersionAsk>,
+    /// The versions answered "Not now" in this run, per format: not asked about again
+    /// until "Edit anyway…".
+    declined: Vec<(crate::versions::Format, String)>,
 }
 
 impl Controller {

@@ -606,7 +606,7 @@ mod tests {
         put("entryswaps_20261207_100001Z.dat", b"same");
         put("entryswaps_20261207_100002Z.dat", b"one");
         put("entryswaps_20261207_100002Z_2.dat", b"two");
-        let rows = collapse_same_state(&fs, osrs_sync::list_backups(&fs, &l, &a));
+        let rows = collapse_same_state(&fs, osrs_sync::list_backups_strict(&fs, &l, &a).unwrap());
         let got: Vec<(String, u32)> = rows.iter().map(|s| (osrs_sync::shown_time(s.at), s.round)).collect();
         assert_eq!(got.len(), 4, "{got:?}");
         assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":00")).collect::<Vec<_>>().len(), 1, "{got:?}");

@@ -12,7 +12,8 @@ pub use osrs_sync::{Format, Versions};
 const FILE: &str = "versions.txt";
 
 /// The versions the user said to edit anyway, per format (see `osrs_sync::Versions`),
-/// as kept in [`FILE`].
+/// as kept in [`FILE`]: only their load and save. What they let be edited is osrs-sync's
+/// rule (`Versions::check`), which the session asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Accepted {
     versions: Versions,
@@ -21,17 +22,14 @@ pub struct Accepted {
 }
 
 impl Accepted {
-    pub fn contains(&self, f: Format, version: &str) -> bool {
-        self.versions.contains(f, version)
-    }
-
-    pub fn insert(&mut self, f: Format, version: &str) {
-        self.versions.insert(f, version);
-    }
-
     /// The answers, as osrs-sync checks a file against them.
     pub fn versions(&self) -> &Versions {
         &self.versions
+    }
+
+    /// The answers, to add one to.
+    pub fn versions_mut(&mut self) -> &mut Versions {
+        &mut self.versions
     }
 
     /// The saved answers in `dir`; a missing or unreadable file is none. A line this
@@ -46,7 +44,7 @@ impl Accepted {
                 (!v.is_empty()).then(|| (f, v.to_string()))
             });
             match parsed {
-                Some((f, v)) => a.insert(f, &v),
+                Some((f, v)) => a.versions.insert(f, &v),
                 None => a.other.push(line.to_string()),
             }
         }
@@ -73,12 +71,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(Accepted::load(&dir), Accepted::default(), "missing");
         let mut a = Accepted::default();
-        assert!(!a.contains(Format::Swaps, "2"));
-        a.insert(Format::Swaps, "2");
-        a.insert(Format::Prefs, "6");
-        a.insert(Format::Prefs, "6");
-        assert!(a.contains(Format::Swaps, "2") && a.contains(Format::Prefs, "6"));
-        assert!(!a.contains(Format::Prefs, "2"), "per file kind");
+        assert!(!a.versions().contains(Format::Swaps, "2"));
+        a.versions_mut().insert(Format::Swaps, "2");
+        a.versions_mut().insert(Format::Prefs, "6");
+        a.versions_mut().insert(Format::Prefs, "6");
+        assert!(a.versions().contains(Format::Swaps, "2") && a.versions().contains(Format::Prefs, "6"));
+        assert!(!a.versions().contains(Format::Prefs, "2"), "per file kind");
         a.save(&dir).unwrap();
         assert_eq!(Accepted::load(&dir), a);
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=2\npreferences2=6\n");
@@ -87,9 +85,9 @@ mod tests {
         // A line of a later build's (another format) is not used, and kept when saved.
         std::fs::write(dir.join(FILE), "entryswaps=02\nbank=3\n").unwrap();
         let mut later = Accepted::load(&dir);
-        assert!(later.contains(Format::Swaps, "2"), "02 is 2");
-        assert!(!later.contains(Format::Prefs, "3"));
-        later.insert(Format::Prefs, "6");
+        assert!(later.versions().contains(Format::Swaps, "2"), "02 is 2");
+        assert!(!later.versions().contains(Format::Prefs, "3"));
+        later.versions_mut().insert(Format::Prefs, "6");
         later.save(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=02\npreferences2=6\nbank=3\n");
         std::fs::write(dir.join(FILE), [0xff, 0xfe]).unwrap();

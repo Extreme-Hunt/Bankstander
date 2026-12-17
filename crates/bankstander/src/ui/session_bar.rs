@@ -507,7 +507,7 @@ mod tests {
         t.push(toast("Not saved", ToastKind::Failed));
         t.push(toast("Not saved", ToastKind::Failed));
         assert_eq!(texts(&t), ["Not saved", "Not saved"]);
-        let ask = crate::controller::VersionAsk { format: crate::versions::Format::Swaps, version: "2".into() };
+        let ask = crate::controller::VersionAsk { kind: osrs_sync::FileKind::EntrySwaps, format: crate::versions::Format::Swaps, version: "2".into(), account: "Test Main · Personal".into() };
         let ro = || Toast::new("Read only: entryswaps.dat is version 2.".into(), ToastKind::Ok, vec![("Edit anyway…", ToastAction::EditAnyway(ask.clone()))]);
         t.push(ro());
         t.push(ro());

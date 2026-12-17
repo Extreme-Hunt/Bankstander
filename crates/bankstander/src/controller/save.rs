@@ -28,9 +28,14 @@ impl Controller {
         self.check_disk_for(ws, if before_save { Check::Save(None) } else { Check::Return });
     }
 
-    /// [`Self::check_disk`], for a save that `Check::Save` may say what follows of.
+    /// [`Self::check_disk`], for a save that `Check::Save` may say what follows of. A
+    /// save to a target the game writes (see `SaveTarget::needs_game_closed`) checks
+    /// that the game is closed first: while it runs, nothing is read or merged, and the
+    /// save is refused as the save itself would refuse it.
     pub(super) fn check_disk_for(&mut self, ws: &Option<Workspace>, check: Check) {
-        let Some(mut w) = ws.clone() else { return };
+        // The session without its undo history (the job doesn't need it); put back in
+        // place, the new session takes it over (see `replace`).
+        let Some(mut w) = snapshot(ws) else { return };
         // A check for coming back waits for a running job, and for a dialog
         // (its answer starts a job of its own).
         let wait = match check {
@@ -48,6 +53,13 @@ impl Controller {
         let (drafts, clock) = (self.drafts.clone(), self.clock.clone());
         let read = move |fs: &dyn Fs| {
             let revision = w.session.revision();
+            if let Check::Save(then) = &check {
+                if w.session.source.needs_game_closed(&w.layout) {
+                    if let Err(r) = osrs_sync::check_closed(fs) {
+                        return refused_save(fs, &w, title, clock.now(), then.clone(), r);
+                    }
+                }
+            }
             let dirty = w.session.dirty();
             let (edited, reloaded): (Vec<FileKind>, Vec<FileKind>) =
                 w.session.changed_on_disk(fs, &w.layout).into_iter().partition(|k| dirty.contains(k));
@@ -107,7 +119,7 @@ impl Controller {
             self.save_then(ws, resolve.then);
             return;
         }
-        let Some(mut w) = ws.clone() else { return };
+        let Some(mut w) = snapshot(ws) else { return };
         let (use_game, keep, check) = (resolve.use_game, resolve.keep, Check::Save(resolve.then));
         self.start("Saving…", move |fs| {
             let revision = w.session.revision();
@@ -200,6 +212,21 @@ impl Controller {
             self.discard_confirm(&w);
         }
     }
+}
+
+/// The open workspace for a job that reads it again: its session's snapshot (no undo
+/// history; see `Session::snapshot`).
+fn snapshot(ws: &Option<Workspace>) -> Option<Workspace> {
+    ws.as_ref().map(|w| Workspace { session: w.session.snapshot(), layout: w.layout.clone() })
+}
+
+/// The save of `w` refused before it read anything (`r`: the game runs, or no root), as
+/// [`save_job`] gives a refused save: nothing written, nothing merged.
+fn refused_save(fs: &dyn Fs, w: &Workspace, title: String, at: chrono::DateTime<chrono::Utc>, then: Option<Then>, r: Refused) -> Job {
+    let run = Run { title, at: stamp(), base: w.layout.sync_dir.clone(), result: Err(Refusal::from(r)) };
+    let source = w.session.source.clone();
+    let job = Job::Saved(Saved { run, reloaded: None, copied: None, revision: w.session.revision(), source, at, then, written: Vec::new() });
+    with_status(fs, &w.layout, job, &saved_accounts(w), false)
 }
 
 /// Saves `w` at `at` (see `save_run`), with what an account read finds about its account

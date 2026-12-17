@@ -32,10 +32,10 @@ impl Format {
         }
     }
 
-    /// How the question names a file of it.
+    /// Its files' names, as the question says what "Continue" holds for.
     pub fn name(self) -> &'static str {
         match self {
-            Format::Swaps => "menu swap file",
+            Format::Swaps => "entryswaps.dat and entryswapsalt.dat",
             Format::Prefs => "preferences2.dat",
         }
     }

@@ -279,6 +279,52 @@ fn game_running_toast_stays_with_retry() {
     assert!(h.query_by_label("Not saved: the game is running").is_none(), "the toast went");
 }
 
+/// Save while the game runs is refused before the disk check: nothing is merged or
+/// asked about, and the session is as it was.
+#[test]
+fn save_refuses_before_merging_while_the_game_runs() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-save-running-first", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz new,Drop,Use")));
+    let revision = app(&h).ws.as_ref().unwrap().session.revision();
+    // The game changed the same line otherwise: a merge would clash, and ask.
+    let path = game_file(&l, FileKind::EntrySwaps);
+    let mut game = osrs_formats::SwapFile::parse(&fs.get(&path).unwrap()).unwrap();
+    game.upsert(osrs_formats::SwapLine::from_csv("Zz new,Take"));
+    fs.put(&path, &game.to_bytes().unwrap());
+    fs.set_running(true);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(!modal_open(&h), "nothing asked");
+    assert!(h.query_by_label_contains("since you opened it").is_none(), "no conflict dialog");
+    assert!(app(&h).ctl.run_title_for_test(0).starts_with("Save to "), "{}", app(&h).ctl.run_title_for_test(0));
+    assert_eq!(app(&h).ctl.run_lines_for_test(0), ["Refused: The game is running; close it first"]);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.revision(), revision, "nothing merged into it");
+}
+
+/// A quiet check on coming back that reads another file again keeps the undo steps of
+/// the file edited: Undo still takes the edit back.
+#[test]
+fn a_disk_check_keeps_undo() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-check-keeps-undo", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let prefs = game_file(&l, FileKind::Preferences2);
+    let mut played = osrs_formats::Prefs::parse(&fs.get(&prefs).unwrap()).unwrap();
+    played.hidden_ground_items_mut().push("Played item".into());
+    fs.put(&prefs, &played.to_bytes().unwrap());
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.check_disk(&mut a.ws, false);
+    wait_idle(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    assert!(s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Played item"), "reloaded");
+    assert_eq!(s.undo(), Some(FileKind::EntrySwaps), "the edit can still be undone");
+    assert_eq!(s.changes(), 0, "undone");
+}
+
 /// The strip shows on every screen and in every mode of one, on the phone, in landscape
 /// (the action in the top bar) and on the desktop (the bank's inspector, no action bar).
 #[test]
@@ -569,6 +615,23 @@ fn toast_restore_of_a_pruned_backup_says_so() {
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label("That backup is no longer kept").is_some());
+    assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no confirm");
+}
+
+/// A save toast's Restore whose backup listing fails says it couldn't read the backups,
+/// never that the backup is no longer kept.
+#[test]
+fn restore_toast_after_a_failed_listing_says_could_not_read() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-toast-unreadable", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit_and_save(&mut h);
+    fs.fail_reads_under(&l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/"));
+    press_button(&mut h, "Restore");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("no longer kept").is_none(), "not said to be gone");
+    assert!(h.query_by_label_contains("Could not read the backups").is_some(), "said why");
     assert!(h.query_by_label_contains("Restore Test Main").is_none(), "no confirm");
 }
 

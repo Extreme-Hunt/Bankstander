@@ -6,23 +6,34 @@
 use super::*;
 use crate::versions::Format;
 
-/// The question about the open session's files of `format` read in `version`.
+/// The question about the open session's `kind` file, of `format`, read in `version`;
+/// `account` names the open session as the session bar does. The answer holds for the
+/// format and version (see [`VersionAsk::answer`]), whichever file and account asked.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct VersionAsk {
+    pub(crate) kind: FileKind,
     pub(crate) format: Format,
     pub(crate) version: String,
+    pub(crate) account: String,
 }
 
 impl VersionAsk {
     pub(crate) const TITLE: &'static str = "Unknown file version";
 
-    /// The question's lines.
+    /// The question's lines: which file, and what each answer does.
     pub(crate) fn lines(&self) -> Vec<String> {
+        let (file, v) = (self.kind.file_name(), &self.version);
         vec![
-            format!("This {} is version {}; Bankstander knows version {}.", self.format.name(), self.version, self.format.known()),
-            "It reads cleanly. Edit it anyway?".into(),
-            "A backup is made before every save.".into(),
+            format!("{file} in {} is version {v}; Bankstander knows version {}.", self.account, self.format.known()),
+            "It reads cleanly. A backup is made before every save.".into(),
+            format!("Continue: every account's {} in version {v} can be edited, now and later.", self.format.name()),
+            "Not now: read only until you choose Edit anyway…".into(),
         ]
+    }
+
+    /// What an answer holds for: the format and the version.
+    pub(crate) fn answer(&self) -> (Format, String) {
+        (self.format, self.version.clone())
     }
 }
 
@@ -39,8 +50,8 @@ impl Controller {
     pub(crate) fn version_ask(&self, ws: &Option<Workspace>) -> Option<VersionAsk> {
         let s = &ws.as_ref()?.session;
         FileKind::ALL.into_iter().find_map(|k| {
-            let ask = VersionAsk { format: Format::of(k), version: s.read_only(k)? };
-            (!self.declined.contains(&ask)).then_some(ask)
+            let ask = VersionAsk { kind: k, format: Format::of(k), version: s.read_only(k)?, account: self.open_label(ws) };
+            (!self.declined.contains(&ask.answer())).then_some(ask)
         })
     }
 
@@ -48,14 +59,15 @@ impl Controller {
     /// version, now and in later runs, and the open session's files of it can be edited;
     /// "Not now" leaves them read only, and isn't asked again in this run.
     pub(crate) fn version_answered(&mut self, ws: &mut Option<Workspace>, ask: VersionAsk, edit: bool) {
+        let answer = ask.answer();
         if !edit {
-            if !self.declined.contains(&ask) {
-                self.declined.push(ask);
+            if !self.declined.contains(&answer) {
+                self.declined.push(answer);
             }
             return;
         }
-        self.declined.retain(|d| *d != ask);
-        self.accepted.insert(ask.format, &ask.version);
+        self.declined.retain(|d| *d != answer);
+        self.accepted.versions_mut().insert(ask.format, &ask.version);
         if let Err(e) = self.accepted.save(&self.fonts_dir) {
             log::warn!("saving the file versions to edit failed: {e}");
             // It holds for this run; the next asks again, and says why now.
@@ -63,7 +75,7 @@ impl Controller {
             self.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
         }
         if let Some(w) = ws {
-            w.session.set_accepted(&self.accepted);
+            w.session.set_versions(self.accepted.versions());
         }
     }
 
@@ -76,7 +88,7 @@ impl Controller {
 
     /// "Edit anyway…" on a read-only strip: the question is asked again.
     pub(crate) fn ask_version_again(&mut self, ask: &VersionAsk) {
-        self.declined.retain(|d| d != ask);
+        self.declined.retain(|d| *d != ask.answer());
     }
 
     /// What the strip of a screen showing `kinds` says when one of them is read only.
@@ -86,7 +98,7 @@ impl Controller {
             let version = s.read_only(k)?;
             let format = Format::of(k);
             let text = format!("Read only: {} is version {version}; Bankstander knows version {}.", k.file_name(), format.known());
-            Some(ReadOnly { text, ask: VersionAsk { format, version } })
+            Some(ReadOnly { text, ask: VersionAsk { kind: k, format, version, account: self.open_label(ws) } })
         })
     }
 

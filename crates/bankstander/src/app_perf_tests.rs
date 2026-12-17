@@ -130,9 +130,10 @@ fn copy_cost() {
 // 3 jobs, 86 commands; copy 4 jobs, 175 commands. A game check empties the job's memory
 // (nothing read before it may feed a backup), which costs a save 3 re-reads (26 before)
 // and a copy 10 (70 before). A copy reads each game file it would write over for its
-// version (one more read than the name check alone).
+// version (one more read than the name check alone). A save checks the game before its
+// disk check too (nothing is merged while it runs): one command more (29 before).
 const REFRESH_CMDS: usize = 18;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 29;
+const SAVE_CMDS: usize = 30;
 const COPY_JOBS: usize = 2;
 const COPY_CMDS: usize = 81;

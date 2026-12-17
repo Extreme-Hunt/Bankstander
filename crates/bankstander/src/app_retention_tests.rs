@@ -255,6 +255,23 @@ fn a_failed_listing_changes_nothing() {
     assert_eq!(kept(&fs, &swaps), 8);
 }
 
+/// Backups… whose listing fails is a failed run that says so, never an empty list.
+#[test]
+fn a_failed_backup_listing_is_reported_not_empty() {
+    let (fs, l) = accounts_fs();
+    let main = AccountId::fixture(Place::U0);
+    seed(&fs, &l, &main, FileKind::EntrySwaps, 3);
+    let mut h = super::accounts_tests::phone_on("keep-backups-unreadable", fs.clone(), l.clone());
+    fs.fail_reads_under(&norm(&l.backup_dir_for(&main)));
+    super::accounts_tests::more(&mut h, "Test Main · Personal", "Backups");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    let lines = newest_run(&h);
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].starts_with("Could not read the backups"), "{lines:#?}");
+    assert!(!shown(&h, "No backups found."), "not an empty list");
+}
+
 /// Bringing back a removed account that has more backups than N asks first, for that
 /// account only. Cancel leaves it removed with every backup; "Delete old backups" brings
 /// it back and deletes them. Under Forever it comes back at once.

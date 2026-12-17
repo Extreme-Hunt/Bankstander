@@ -54,12 +54,22 @@ impl Controller {
             Job::Saved(saved) => self.on_saved(ws, out, saved),
             Job::Opened { ws: new, revision, title, edit } => self.on_opened(ws, out, *new, revision, title, edit),
             Job::Fonts(run, built) => self.on_fonts(out, run, built),
-            Job::BackupsListed { account, folder, sets } => {
+            Job::BackupsListed { account, folder, sets: Ok(sets) } => {
                 self.prompts.backups = Some(BackupsDialog::new(account, folder, sets));
                 false
             }
+            Job::BackupsListed { account, sets: Err(why), .. } => {
+                let title = format!("Backups of {}", self.accounts.label(&account));
+                self.finish_run(failed_run(&title, why));
+                false
+            }
             Job::Restored { run, account, at, reloaded, revision } => self.on_restored(ws, out, run, account, at, reloaded, revision),
-            Job::SaveBackupListed { account, backups, sets } => self.on_save_backup_listed(ws, out, account, backups, sets),
+            Job::SaveBackupListed { account, backups, sets: Ok(sets) } => self.on_save_backup_listed(ws, out, account, backups, sets),
+            Job::SaveBackupListed { account, sets: Err(why), .. } => {
+                let title = format!("Restore {}", self.accounts.label(&account));
+                self.finish_run(failed_run(&title, why));
+                false
+            }
             Job::Removed(run, a, removed) => self.on_removed(ws, out, run, a, removed),
             Job::RetentionAsk { keep, doomed, back } => {
                 self.prompts.retention = Some(RetentionAsk { keep, doomed, back });
@@ -75,7 +85,7 @@ impl Controller {
             }
             Job::CopyChecked { dialog, found } => self.on_copy_checked(ws, dialog, found),
             Job::DraftChecked { stored, ws: mut read } => {
-                read.session.set_accepted(&self.accepted);
+                read.session.set_versions(self.accepted.versions());
                 let found = drafts::check(&stored.draft, &read.session);
                 self.prompts.draft = Some(DraftAsk { stored, ws: read, found });
                 // The accounts are read once the question is answered.
@@ -369,8 +379,8 @@ impl Controller {
         true
     }
 
-    /// A save's own backups (`backups`) found among `account`'s sets: the confirm to
-    /// restore them, or a toast that they are gone.
+    /// A save's own backups (`backups`) found among `account`'s sets, listed in full: the
+    /// confirm to restore them, or a toast that they are gone.
     pub(super) fn on_save_backup_listed(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, account: AccountId, backups: Vec<PathBuf>, sets: Vec<BackupSet>) -> bool {
         // Each backup from whichever set holds it (one "already there" is older than
         // those the save made), as one set named by the newest of them.
@@ -508,16 +518,20 @@ impl Controller {
     /// (an open dialog, typing in progress) when it is the same source and reads the
     /// same; otherwise they start afresh (`out.opened`). A reading of the open source in
     /// which every read failed is not used: the open session stays, and the returned
-    /// line says so.
+    /// line says so. `new`, the open session read again in a job (a disk check), takes its
+    /// undo history (see `Session::keep_history_from`).
     pub(super) fn replace(&self, ws: &mut Option<Workspace>, mut new: Workspace, out: &mut Outcome) -> Option<String> {
         // The versions the user said to edit anyway hold for every session put in place.
-        new.session.set_accepted(&self.accepted);
+        new.session.set_versions(self.accepted.versions());
         if let Some(w) = ws.as_ref().filter(|w| w.session.source == new.session.source && new.session.nothing_read()) {
             let why = FileKind::ALL.into_iter().find_map(|k| new.session.locked_reason(k)).unwrap_or_default();
             let name = self.describe(&w.session.source, &w.layout, true);
             return Some(format!("{name}: its files could not be read again, so what is open is kept ({why})"));
         }
         let same = ws.as_ref().is_some_and(|w| w.session.same_as(&new.session));
+        if let Some(w) = ws.as_ref() {
+            new.session.keep_history_from(&w.session);
+        }
         *ws = Some(new);
         out.opened |= !same;
         None

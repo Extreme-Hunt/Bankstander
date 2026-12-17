@@ -178,8 +178,8 @@ fn version_question_and_read_only_strip_have_no_old_words() {
     fs.put(&format!("{}/preferences2.dat", main.base(&l).unwrap().to_string_lossy().replace('\\', "/")), &v6);
     let mut h = phone_on("wording-versions", fs, l);
     open_game(&mut h, "Test Main · Personal");
-    assert!(h.query_by_label("This preferences2.dat is version 6; Bankstander knows version 5.").is_some(), "asked");
-    assert!(h.query_by_label("A backup is made before every save.").is_some());
+    assert!(h.query_by_label("preferences2.dat in Test Main · Personal is version 6; Bankstander knows version 5.").is_some(), "asked");
+    assert!(h.query_by_label("It reads cleanly. A backup is made before every save.").is_some());
     old_words(&h, "version question", &mut out);
     press_button(&mut h, "Not now");
     h.run_steps(2);

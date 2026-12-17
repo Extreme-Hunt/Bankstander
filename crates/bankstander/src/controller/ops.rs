@@ -213,7 +213,8 @@ impl Controller {
         let folder = if self.phone { format!("{}/", dir.to_string_lossy().replace('\\', "/")) } else { format!("{}/", dir.display()) };
         let label = format!("Reading the backups of {}…", self.accounts.label(&a));
         self.start(&label, move |fs| {
-            let sets = collapse_same_state(fs, osrs_sync::list_backups(fs, &l, &a));
+            // Strict: a listing that fails is said, never shown as no backups.
+            let sets = osrs_sync::list_backups_strict(fs, &l, &a).map(|s| collapse_same_state(fs, s));
             Job::BackupsListed { account: a, folder, sets }
         });
     }
@@ -224,7 +225,8 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         let label = format!("Reading the backups of {}…", self.accounts.label(&a));
         self.start(&label, move |fs| {
-            let sets = osrs_sync::list_backups(fs, &l, &a);
+            // Strict: a listing that fails is not "no longer kept".
+            let sets = osrs_sync::list_backups_strict(fs, &l, &a);
             Job::SaveBackupListed { account: a, backups, sets }
         });
     }

@@ -17,7 +17,7 @@ use std::sync::Arc;
 /// a save writes them, so a save of it changes only what was edited).
 const SWAPS_V2: &[u8] = b"2\nAltar,Pray-at\nBanker,Bank,Talk-to\n";
 
-const ASK_LINE: &str = "This menu swap file is version 2; Bankstander knows version 1.";
+const ASK_LINE: &str = "entryswaps.dat in Test Main · Personal is version 2; Bankstander knows version 1.";
 const STRIP: &str = "Read only: entryswaps.dat is version 2; Bankstander knows version 1.";
 
 fn main_account() -> AccountId {
@@ -37,8 +37,11 @@ fn opened_v2(tag: &str) -> (AppHarness, Arc<MemFs>, Layout) {
     (h, fs, l)
 }
 
+/// The question about entryswaps.dat in version 2 is open (for any account or folder).
 fn asked(h: &AppHarness) -> bool {
-    h.query_by_label(ASK_LINE).is_some()
+    // Only the question's first line names the file this way ("<file> in <account> is
+    // version 2; …"); the tests' files are in version 2.
+    h.query_by_label_contains("entryswaps.dat in ").is_some()
 }
 
 fn session(h: &AppHarness) -> &Session {
@@ -74,14 +77,15 @@ fn results(h: &AppHarness) -> Vec<String> {
 fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     let (mut h, fs, l) = opened_v2("versions-continue");
     assert!(asked(&h), "the question is asked");
-    assert!(h.query_by_label("It reads cleanly. Edit it anyway?").is_some());
+    assert!(h.query_by_label(ASK_LINE).is_some(), "naming the file and the account");
+    assert!(h.query_by_label("It reads cleanly. A backup is made before every save.").is_some());
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), Some("2".into()));
     press_button(&mut h, "Continue");
     h.run_steps(2);
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
     let dir = crate::fonts::fonts_dir(&app(&h).cache_dir);
-    assert!(crate::versions::Accepted::load(&dir).contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
+    assert!(crate::versions::Accepted::load(&dir).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
     assert!(try_edit(&mut h));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_now(&mut a.ws);
@@ -302,6 +306,56 @@ fn another_version_on_disk_is_never_merged_or_written_over() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&path).unwrap(), b"3\nAltar,Pray-at\n".to_vec());
     assert!(session(&h).dirty().is_empty(), "the edits went");
+}
+
+/// The conflict dialog is open for a file that couldn't be read to merge; meanwhile the
+/// game rewrote it, cleanly, in another version. "Keep my edits" then never writes the
+/// edits (version 1) over it: the save says why, and the file stays as the game wrote it.
+#[test]
+fn keep_my_edits_after_a_version_change_is_refused() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("versions-keep-after-change", fs.clone(), l.clone());
+    open_game(&mut h, "Test Main · Personal");
+    let w = h.state_mut().as_mut().unwrap().ws.as_mut().unwrap();
+    crate::test_support::edit_swaps(&mut w.session, false, |f| f.upsert(osrs_formats::SwapLine::from_csv("Zz new,Drop,Use")));
+    let path = game_path(&l, &main_account(), FileKind::EntrySwaps);
+    fs.put(&path, b"");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.save_now(&mut a.ws);
+    wait_idle(&mut h);
+    assert!(h.query_by_label("The game's version can't be read to merge with yours.").is_some(), "the conflict is open");
+    fs.put(&path, SWAPS_V2);
+    press_button(&mut h, "Keep my edits");
+    wait_idle(&mut h);
+    let lines = app(&h).ctl.run_lines_for_test(0);
+    assert!(lines.iter().any(|t| t.contains("version 2")), "{lines:#?}");
+    assert_eq!(fs.get(&path).unwrap(), SWAPS_V2.to_vec(), "never written over");
+}
+
+/// The question names the file and the account, and says what each answer does:
+/// Continue holds for every account's files of that format in that version, from now on;
+/// Not now leaves them read only until Edit anyway….
+#[test]
+fn version_question_says_what_each_answer_does() {
+    use crate::controller::VersionAsk;
+    use crate::versions::Format;
+    let ask = VersionAsk { kind: FileKind::EntrySwaps, format: Format::Swaps, version: "2".into(), account: "Test Main · Personal".into() };
+    let lines = ask.lines();
+    assert_eq!(
+        lines,
+        [
+            "entryswaps.dat in Test Main · Personal is version 2; Bankstander knows version 1.",
+            "It reads cleanly. A backup is made before every save.",
+            "Continue: every account's entryswaps.dat and entryswapsalt.dat in version 2 can be edited, now and later.",
+            "Not now: read only until you choose Edit anyway…",
+        ]
+    );
+    let text = lines.join("\n");
+    assert!(text.contains("every account's entryswaps.dat and entryswapsalt.dat in version 2"));
+    assert!(text.contains("read only until you choose Edit anyway"));
+    let prefs = VersionAsk { kind: FileKind::Preferences2, format: Format::Prefs, version: "6".into(), account: "Test Alt · Work".into() };
+    assert_eq!(prefs.lines()[0], "preferences2.dat in Test Alt · Work is version 6; Bankstander knows version 5.");
+    assert_eq!(prefs.lines()[2], "Continue: every account's preferences2.dat in version 6 can be edited, now and later.");
 }
 
 /// The game rewrote the edited file in another version that doesn't read cleanly (a

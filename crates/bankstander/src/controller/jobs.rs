@@ -179,15 +179,16 @@ pub(crate) enum Job {
     /// What deleting an account would remove, found afresh (or why it is refused), with
     /// the files of each folder listed for the delete dialog: game folder, copy, backups.
     DeleteAsk { account: AccountId, plan: Result<(DeletePlan, [Option<DeletePart>; 3]), Refused> },
-    /// An account's backup sets, listed afresh for the Backups list.
-    BackupsListed { account: AccountId, folder: String, sets: Vec<BackupSet> },
+    /// An account's backup sets, listed afresh for the Backups list, or why they couldn't
+    /// be (see `osrs_sync::list_backups_strict`).
+    BackupsListed { account: AccountId, folder: String, sets: Result<Vec<BackupSet>, String> },
     /// A restore of a backup (made `at`, as shown) into this account's game files: its
     /// run, and the open session of the account read again (`reloaded`, when the restore
     /// went through) if it is still at `revision`, the one it was at when the restore began.
     Restored { run: Run, account: AccountId, at: String, reloaded: Option<Box<Workspace>>, revision: u64 },
     /// The backups of a save's account, listed to find `backups`, the ones the save made
-    /// of the game files it wrote over (its restore point).
-    SaveBackupListed { account: AccountId, backups: Vec<PathBuf>, sets: Vec<BackupSet> },
+    /// of the game files it wrote over (its restore point), or why they couldn't be.
+    SaveBackupListed { account: AccountId, backups: Vec<PathBuf>, sets: Result<Vec<BackupSet>, String> },
     /// Removing this account from the app (or bringing it back): its run, and whether
     /// it is now removed (the removal was written).
     Removed(Run, AccountId, bool),
@@ -308,8 +309,8 @@ pub(super) fn fail_in(run: &mut Run, text: String) {
     }
 }
 
-/// A run that failed without a report of its own (the job panicked or vanished).
-/// `label` is the job's busy label, e.g. "Saving…".
+/// A run that failed without a report of its own (the job panicked or vanished, or a
+/// backup listing failed). `label` is the job's busy label, e.g. "Saving…", or a title.
 pub(super) fn failed_run(label: &str, text: String) -> Run {
     let mut report = Report::default();
     report.fail(text);

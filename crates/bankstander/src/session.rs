@@ -14,10 +14,9 @@ use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use osrs_formats::{FormatError, Prefs, SwapFile};
-use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Layout, Refused, Report, SaveTarget};
+use osrs_sync::{same_version, save_profile, version_of, FileKind, Fs, Layout, Refused, Report, SaveTarget, Unusable, Versions};
 
 use crate::swaps_state::sort_lines;
-use crate::versions::{Accepted, Format};
 
 /// What kind of edit can't be written, without quoting it (the text may be private):
 /// for the log.
@@ -240,7 +239,11 @@ pub struct Session {
     snack: Option<Snack>,
     /// The versions the user said to edit anyway: a file in another version the formats
     /// crate doesn't know is read only (see [`Session::read_only`]).
-    accepted: Accepted,
+    versions: Versions,
+    /// The revision whose undo history this session may take over (see
+    /// [`Session::keep_history_from`]): its own, or for a snapshot the session's it was
+    /// taken of.
+    history_of: u64,
     /// A read-only file an edit was tried on (see [`Session::tried_read_only`]), until taken.
     tried: Option<FileKind>,
 }
@@ -305,6 +308,16 @@ fn parse<T>(read: &Result<Option<Vec<u8>>, String>, f: fn(&[u8]) -> Result<T, Fo
     }
 }
 
+/// A swap file as read (see `parse`). One that doesn't parse because it is empty or its
+/// first line is no version number is locked with the reason the sync gives
+/// (`osrs_sync::looks_damaged_at_rest`), not as an unknown version "".
+fn parse_swaps(read: &Result<Option<Vec<u8>>, String>, kind: FileKind) -> Parsed<SwapFile> {
+    match (parse(read, parse_sorted), read) {
+        (Parsed::Locked(e), Ok(Some(b))) => Parsed::Locked(osrs_sync::looks_damaged_at_rest(kind, b).unwrap_or(e)),
+        (p, _) => p,
+    }
+}
+
 /// A swap file as the editor shows it: lines A-Z (spec addendum 4). This order is the
 /// baseline, so loading an unsorted file doesn't mark it changed.
 fn parse_sorted(b: &[u8]) -> Result<SwapFile, FormatError> {
@@ -349,21 +362,23 @@ impl Session {
             })
             .collect();
         let unread = reads.iter().filter(|(_, r)| r.is_err()).map(|(k, _)| *k).collect();
+        let revision = next_revision();
         let mut s = Session {
-            swaps: parse(&reads[&FileKind::EntrySwaps], parse_sorted),
-            swaps_alt: parse(&reads[&FileKind::EntrySwapsAlt], parse_sorted),
+            swaps: parse_swaps(&reads[&FileKind::EntrySwaps], FileKind::EntrySwaps),
+            swaps_alt: parse_swaps(&reads[&FileKind::EntrySwapsAlt], FileKind::EntrySwapsAlt),
             prefs: parse(&reads[&FileKind::Preferences2], Prefs::parse_any_version),
             source,
             original,
             baseline: HashMap::new(),
             dirty: OnceLock::new(),
-            revision: next_revision(),
+            revision,
             unread,
             counts: HashMap::new(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             snack: None,
-            accepted: Accepted::default(),
+            versions: Versions::default(),
+            history_of: revision,
             tried: None,
         };
         s.baseline = FileKind::ALL
@@ -377,7 +392,9 @@ impl Session {
     }
 
     /// This session without its undo and redo steps (each a whole model): what a draft
-    /// keeps of it. The same revision, files, edits and counts.
+    /// keeps of it, and what a disk check reads against. The same revision, files, edits
+    /// and counts; put back in place of this session, it takes this one's history (see
+    /// [`Self::keep_history_from`]).
     pub fn snapshot(&self) -> Session {
         Session {
             source: self.source.clone(),
@@ -393,7 +410,8 @@ impl Session {
             undo: VecDeque::new(),
             redo: Vec::new(),
             snack: None,
-            accepted: self.accepted.clone(),
+            versions: self.versions.clone(),
+            history_of: self.revision,
             tried: None,
         }
     }
@@ -544,8 +562,14 @@ impl Session {
             self.unread.remove(&k);
         }
         match k {
-            FileKind::EntrySwaps => self.swaps = parse(&r, parse_sorted),
-            FileKind::EntrySwapsAlt => self.swaps_alt = parse(&r, parse_sorted),
+            FileKind::EntrySwaps | FileKind::EntrySwapsAlt => {
+                let p = parse_swaps(&r, k);
+                if k == FileKind::EntrySwaps {
+                    self.swaps = p;
+                } else {
+                    self.swaps_alt = p;
+                }
+            }
             FileKind::Preferences2 => self.prefs = parse(&r, Prefs::parse_any_version),
         }
         match self.encoded(k) {
@@ -587,9 +611,10 @@ impl Session {
     /// edited as parsed, is read only, or `disk` doesn't parse or is another version.
     pub fn merge_with_disk(&mut self, kind: FileKind, disk: &[u8]) -> Option<Merge> {
         let base = self.baseline.get(&kind)?;
-        // One version on all three sides (see `version_clash`), and one that may be edited.
+        // One version on all three sides (see `version_clash`), and one that may be edited
+        // (osrs-sync's rule, `Versions::check`).
         let one = same_version(&version_of(kind, base), &version_of(kind, disk)) && self.version(kind).is_some_and(|v| same_version(&v, &version_of(kind, base)));
-        if !one || self.read_only(kind).is_some() {
+        if !one || self.read_only(kind).is_some() || self.versions.check(kind, disk).is_err() {
             return None;
         }
         // Everything that can fail comes before the model is replaced.
@@ -682,7 +707,7 @@ impl Session {
             // that may be edited.
             let v = version_of(kind, b);
             let other = self.version(kind).is_some_and(|now| !same_version(&now, &v));
-            if self.locked_reason(kind).is_some() || self.read_only(kind).is_some() || other || !self.editable(kind, &v) {
+            if self.locked_reason(kind).is_some() || self.read_only(kind).is_some() || other || !self.editable(kind, b) {
                 bad.push(kind);
                 continue;
             }
@@ -904,23 +929,47 @@ impl Session {
         p.to_bytes()
     }
 
-    /// The version `kind` was read in, when the formats crate doesn't know it (the file
-    /// reads cleanly with the known layout; see `SwapFile::parse_any_version`).
-    pub fn unknown_version(&self, kind: FileKind) -> Option<String> {
-        self.version(kind).filter(|v| !same_version(v, &Format::of(kind).known()))
-    }
-
-    /// The unknown version of `kind` (see [`Self::unknown_version`]) while it is not
-    /// accepted: the file is read only. Nothing edits it, a draft doesn't go into it and
-    /// a save leaves it as it is.
+    /// The version of `kind` as read, when it reads cleanly but osrs-sync's rule
+    /// (`Versions::check` over the bytes read) doesn't let it be written: the file is read
+    /// only until that version is accepted. Nothing edits it, a draft doesn't go into it
+    /// and a save leaves it as it is.
     pub fn read_only(&self, kind: FileKind) -> Option<String> {
-        self.unknown_version(kind).filter(|v| !self.accepted.contains(Format::of(kind), v))
+        match self.versions.check(kind, self.original.get(&kind)?) {
+            Err(Unusable { clean: true, version }) => Some(version),
+            _ => None,
+        }
     }
 
     /// The versions the user said to edit anyway (see `versions`); the files read in one
     /// of them are no longer read only. Not an edit.
-    pub fn set_accepted(&mut self, accepted: &Accepted) {
-        self.accepted = accepted.clone();
+    pub fn set_versions(&mut self, v: &Versions) {
+        self.versions = v.clone();
+    }
+
+    /// `old`'s undo and redo steps, when this session is `old` read again in a job (its
+    /// snapshot, with some files read again or merged): those of the files that read as
+    /// `old` read them. A step of a file read again would put back an older reading, so
+    /// it goes; in the steps kept, the counts of those files are this session's. Any other
+    /// session (a fresh read, `old` edited since) takes nothing.
+    pub fn keep_history_from(&mut self, old: &Session) {
+        if self.history_of != old.revision || self.source != old.source {
+            return;
+        }
+        let same = |k: &FileKind| self.original.get(k) == old.original.get(k) && self.baseline.get(k) == old.baseline.get(k);
+        let kept: HashSet<FileKind> = FileKind::ALL.into_iter().filter(same).collect();
+        let counts = &self.counts;
+        let carry = |s: &Step| {
+            kept.contains(&s.model.kind()).then(|| {
+                let mut s = s.clone();
+                s.counts.retain(|a, _| kept.contains(&a.file()));
+                s.counts.extend(counts.iter().filter(|(a, _)| !kept.contains(&a.file())).map(|(a, n)| (*a, *n)));
+                s
+            })
+        };
+        let undo = old.undo.iter().filter_map(carry).collect();
+        let redo = old.redo.iter().filter_map(carry).collect();
+        self.undo = undo;
+        self.redo = redo;
     }
 
     /// The version of `kind`'s model, known or not (`None`: locked or missing).
@@ -932,19 +981,20 @@ impl Session {
         }
     }
 
-    /// Whether a `kind` file in version `v` may be edited: the known version, or one
-    /// accepted.
-    fn editable(&self, kind: FileKind, v: &str) -> bool {
-        same_version(v, &Format::of(kind).known()) || self.accepted.contains(Format::of(kind), v)
+    /// Whether `data`, a `kind` file, may be edited: osrs-sync's rule
+    /// (`Versions::check`) lets it be written.
+    fn editable(&self, kind: FileKind, data: &[u8]) -> bool {
+        self.versions.check(kind, data).is_ok()
     }
 
     /// `kind`'s version as read and the version of `disk`, the file on disk now, when they
     /// differ: edits made in one version are never merged with, or written over, another.
-    /// Every `disk` that isn't damaged has a version (see `osrs_sync::looks_damaged`):
-    /// one that doesn't read cleanly in it (a new layout) is another version too, never
-    /// merged with nor written over.
+    /// Every `disk` that isn't damaged has a version (see
+    /// `osrs_sync::looks_damaged_at_rest`: a save runs with the game closed, so a missing
+    /// final newline is no damage): one that doesn't read cleanly in it (a new layout) is
+    /// another version too, never merged with nor written over.
     pub fn version_clash(&self, kind: FileKind, disk: &[u8]) -> Option<(String, String)> {
-        if osrs_sync::looks_damaged(kind, disk).is_some() {
+        if osrs_sync::looks_damaged_at_rest(kind, disk).is_some() {
             return None;
         }
         let (mine, theirs) = (self.version(kind)?, version_of(kind, disk));
@@ -1037,7 +1087,7 @@ impl Session {
                 return Ok(rep);
             }
         };
-        let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now, self.accepted.versions())? };
+        let mut rep = if files.is_empty() { Report::default() } else { save_profile(fs, l, &self.source, &files, now, &self.versions)? };
         for kind in FileKind::ALL {
             let name = kind.file_name();
             let text = if files.iter().any(|(k, _)| *k == kind) {
@@ -2149,8 +2199,8 @@ mod tests {
 
     const SWAPS_V2: &[u8] = b"2\nBanker,Bank,Talk-to\nAltar,Pray-at\n";
 
-    fn accepted(pairs: &[(crate::versions::Format, &str)]) -> crate::versions::Accepted {
-        let mut a = crate::versions::Accepted::default();
+    fn accepted(pairs: &[(crate::versions::Format, &str)]) -> crate::versions::Versions {
+        let mut a = crate::versions::Versions::default();
         for (f, v) in pairs {
             a.insert(*f, v);
         }
@@ -2165,7 +2215,7 @@ mod tests {
         let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::Preferences2, &prefs_v6())]);
         let mut s = Session::load(&fs, &l, game());
         assert_eq!(s.swaps().ok().map(|f| f.lines.len()), Some(2), "everything is read");
-        assert_eq!((s.unknown_version(FileKind::EntrySwaps), s.read_only(FileKind::EntrySwaps)), (Some("2".into()), Some("2".into())));
+        assert_eq!(s.read_only(FileKind::EntrySwaps), Some("2".into()));
         assert_eq!(s.read_only(FileKind::Preferences2), Some("6".into()));
         assert_eq!(s.read_only(FileKind::EntrySwapsAlt), None, "missing");
         let before = s.revision();
@@ -2174,8 +2224,8 @@ mod tests {
             Ok(None)
         });
         assert_eq!((r, s.revision(), s.dirty()), (Ok(false), before, Vec::new()), "refused, nothing changed");
-        s.set_accepted(&accepted(&[(Format::Swaps, "2")]));
-        assert_eq!((s.unknown_version(FileKind::EntrySwaps), s.read_only(FileKind::EntrySwaps)), (Some("2".into()), None));
+        s.set_versions(&accepted(&[(Format::Swaps, "2")]));
+        assert_eq!(s.read_only(FileKind::EntrySwaps), None);
         assert_eq!(s.read_only(FileKind::Preferences2), Some("6".into()), "per file kind");
         crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
         assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
@@ -2193,7 +2243,7 @@ mod tests {
         use crate::versions::Format;
         let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::Preferences2, &prefs_v6())]);
         let mut s = Session::load(&fs, &l, game());
-        s.set_accepted(&accepted(&[(Format::Prefs, "6")]));
+        s.set_versions(&accepted(&[(Format::Prefs, "6")]));
         crate::test_support::edit_prefs(&mut s, Area::GroundItems, |p| p.hidden_ground_items_mut().push("Bones".into()));
         let rep = s.save(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
@@ -2203,9 +2253,9 @@ mod tests {
         let lines: Vec<String> = rep.lines.iter().map(|l| l.text.clone()).collect();
         assert!(lines.iter().any(|t| t == "Left as is (read only): entryswaps.dat is version 2"), "{lines:#?}");
         // Edited while accepted, then no longer accepted: the edit is not written.
-        s.set_accepted(&accepted(&[(Format::Swaps, "2")]));
+        s.set_versions(&accepted(&[(Format::Swaps, "2")]));
         crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
-        s.set_accepted(&accepted(&[]));
+        s.set_versions(&accepted(&[]));
         assert!(s.encode().unwrap().is_empty());
         s.save(&fs, &l, now()).unwrap();
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), SWAPS_V2);
@@ -2229,7 +2279,7 @@ mod tests {
         use crate::versions::Format;
         let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS_V2)]);
         let mut s = Session::load(&fs, &l, game());
-        s.set_accepted(&accepted(&[(Format::Swaps, "2"), (Format::Swaps, "3")]));
+        s.set_versions(&accepted(&[(Format::Swaps, "2"), (Format::Swaps, "3")]));
         crate::test_support::edit_swaps(&mut s, false, |f| f.upsert(new_line()));
         assert!(s.clone().merge_with_disk(FileKind::EntrySwaps, b"2\nBanker,Bank,Talk-to\nAltar,Pray-at\nZz game,Use\n").is_some_and(|m| m.clean()));
         assert_eq!(s.clone().merge_with_disk(FileKind::EntrySwaps, b"3\nBanker,Bank,Talk-to\nAltar,Pray-at\n"), None);
@@ -2239,7 +2289,7 @@ mod tests {
         // A known version edited, the game's now another.
         let (fs, l) = seeded(PREFS);
         let mut s = Session::load(&fs, &l, game());
-        s.set_accepted(&accepted(&[(Format::Prefs, "6")]));
+        s.set_versions(&accepted(&[(Format::Prefs, "6")]));
         edit_ground(&mut s, "Zz mine");
         assert_eq!(s.clone().merge_with_disk(FileKind::Preferences2, &prefs_v6()), None);
         assert_eq!(s.version_clash(FileKind::Preferences2, &prefs_v6()), Some(("5".into(), "6".into())));
@@ -2298,11 +2348,107 @@ mod tests {
         let mut s = Session::load(&fs, &l, game());
         let edited = b"2\nBanker,Bank,Talk-to\nAltar,Pray-at\nZz,Use\n";
         assert_eq!(s.apply_edits([(FileKind::EntrySwaps, &edited[..])]), vec![FileKind::EntrySwaps], "read only");
-        s.set_accepted(&accepted(&[(Format::Swaps, "2")]));
+        s.set_versions(&accepted(&[(Format::Swaps, "2")]));
         assert!(s.apply_edits([(FileKind::EntrySwaps, &edited[..])]).is_empty());
         assert_eq!(s.dirty(), vec![FileKind::EntrySwaps]);
         // A missing file may take a draft in a version accepted, not in one that isn't.
         assert_eq!(s.apply_edits([(FileKind::EntrySwapsAlt, &b"3\nA,x\n"[..])]), vec![FileKind::EntrySwapsAlt]);
         assert!(s.apply_edits([(FileKind::EntrySwapsAlt, &b"2\nA,x\n"[..])]).is_empty());
+    }
+
+    /// What the session lets be edited is what osrs-sync lets be written: a file is
+    /// editable (neither read only nor locked) exactly when `Versions::check` passes it.
+    #[test]
+    fn session_and_sync_agree_on_what_is_editable() {
+        use crate::versions::{Format, Versions};
+        let mut yes = Versions::default();
+        yes.insert(Format::Swaps, "2");
+        yes.insert(Format::Prefs, "6");
+        let none = Versions::default();
+        let prefs = |v: u8, extra: &[u8]| {
+            let mut b = PREFS.to_vec();
+            b[0] = v;
+            b.extend_from_slice(extra);
+            b
+        };
+        let swaps: Vec<(Vec<u8>, &Versions)> = vec![
+            (b"1\nAltar,Pray-at\n".to_vec(), &none),
+            (b"01\nAltar,Pray-at\n".to_vec(), &none),
+            (b"2\nAltar,Pray-at\n".to_vec(), &yes),
+            (b"2\nAltar,Pray-at\n".to_vec(), &none),
+            (b"3\r\nAltar,Pray-at\r\n".to_vec(), &yes),
+        ];
+        let prefs_cases: Vec<(Vec<u8>, &Versions)> =
+            vec![(prefs(5, &[]), &none), (prefs(6, &[]), &yes), (prefs(6, &[]), &none), (prefs(7, &[0, 1]), &yes)];
+        let cases = [FileKind::EntrySwaps, FileKind::EntrySwapsAlt]
+            .into_iter()
+            .flat_map(|k| swaps.iter().map(move |(b, v)| (k, b.clone(), *v)))
+            .chain(prefs_cases.iter().map(|(b, v)| (FileKind::Preferences2, b.clone(), *v)));
+        for (k, bytes, versions) in cases {
+            let (fs, l) = seeded_with(&[(k, &bytes)]);
+            let mut s = Session::load(&fs, &l, game());
+            s.set_versions(versions);
+            let editable = s.read_only(k).is_none() && s.locked_reason(k).is_none();
+            assert_eq!(editable, versions.check(k, &bytes).is_ok(), "{k:?} {:?} {versions:?}", String::from_utf8_lossy(&bytes[..2]));
+        }
+    }
+
+    /// An empty swap file is locked as empty, not as a version "".
+    #[test]
+    fn an_empty_swap_file_is_locked_as_empty() {
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, b"")]);
+        let s = Session::load(&fs, &l, game());
+        assert_eq!(s.locked_reason(FileKind::EntrySwaps), Some("it is empty"));
+    }
+
+    /// A swap file starting with a byte-order mark is locked as one whose first line is
+    /// not a version number, without the mark's mojibake.
+    #[test]
+    fn a_bom_swap_file_is_locked_as_not_a_version_number() {
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwapsAlt, b"\xef\xbb\xbf1\nAltar,Pray-at\n")]);
+        let mut s = Session::load(&fs, &l, game());
+        for _ in 0..2 {
+            let why = s.locked_reason(FileKind::EntrySwapsAlt).expect("locked").to_string();
+            assert!(why.contains("its first line is not a version number"), "{why}");
+            assert!(!why.contains('\u{ef}'), "{why}");
+            // Read again, the same.
+            s.reload_kinds(&fs, &l, &[FileKind::EntrySwapsAlt]);
+        }
+        // A file that only lacks its final newline is read, not locked.
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, b"1\nAltar,Pray-at")]);
+        assert_eq!(Session::load(&fs, &l, game()).locked_reason(FileKind::EntrySwaps), None);
+    }
+
+    /// A file on disk in another version that only lacks its final newline (saved by
+    /// hand; the save runs with the game closed) is a clash, never merged with nor
+    /// written over.
+    #[test]
+    fn a_clash_counts_a_file_without_a_final_newline() {
+        let (fs, l) = seeded_with(&[(FileKind::EntrySwaps, SWAPS)]);
+        let s = Session::load(&fs, &l, game());
+        assert_eq!(s.version_clash(FileKind::EntrySwaps, b"2\nAltar,Pray-at"), Some(("1".into(), "2".into())));
+        assert_eq!(s.version_clash(FileKind::EntrySwaps, b""), None, "empty is damage");
+    }
+
+    /// A session put in place of the one it was checked from (a disk check of its
+    /// snapshot) takes over its undo and redo, without the steps of the files read again.
+    #[test]
+    fn keep_history_from_moves_the_steps_of_unchanged_files() {
+        let (fs, l) = seeded(PREFS);
+        let mut old = Session::load(&fs, &l, game());
+        undoable_ground(&mut old, "Zz one");
+        crate::test_support::edit_swaps(&mut old, false, |f| f.upsert(new_line()));
+        let mut new = old.snapshot();
+        assert!(!new.can_undo(), "a snapshot has no history");
+        game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
+        new.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
+        new.keep_history_from(&old);
+        assert_eq!(new.undo(), Some(FileKind::EntrySwaps), "the swaps step came over");
+        assert_eq!(new.undo(), None, "the reloaded file's step did not");
+        assert_eq!(new.changes(), 0);
+        // A fresh read of the same files is another reading: nothing comes over.
+        let mut fresh = Session::load(&fs, &l, game());
+        fresh.keep_history_from(&old);
+        assert!(!fresh.can_undo());
     }
 }
