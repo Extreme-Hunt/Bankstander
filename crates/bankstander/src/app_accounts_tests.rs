@@ -128,6 +128,8 @@ pub(super) fn dismiss_toasts(h: &mut AppHarness) {
 }
 
 /// Taps `label`'s card, waits for its account to open (on Swaps), and goes back to Accounts.
+/// The settings change the open makes (the account opened last) is written before it
+/// returns, so a test's snapshot of the files afterwards never races that write.
 pub(super) fn open_game(h: &mut AppHarness, label: &str) {
     show(h, Screen::Accounts);
     dismiss_toasts(h);
@@ -135,6 +137,7 @@ pub(super) fn open_game(h: &mut AppHarness, label: &str) {
     wait_idle(h);
     assert_eq!(app(h).screen, Screen::Swaps, "opened: {label}");
     show(h, Screen::Accounts);
+    app(h).ctl.flush_settings();
 }
 
 /// Opens `a`'s old copy in `current/` (as a draft or "Open folder…" still can), and waits.
@@ -143,6 +146,8 @@ pub(super) fn open_copy_folder(h: &mut AppHarness, l: &Layout, a: &AccountId) {
     a2.ctl.open_for_test(&a2.ws, SaveTarget::current(l, a), l.clone());
     wait_idle(h);
     show(h, Screen::Accounts);
+    // As `open_game`: its settings change written before any snapshot of the files.
+    app(h).ctl.flush_settings();
 }
 
 /// Picks `entry` in the ⋯ menu of `label`'s card.
@@ -1319,8 +1324,6 @@ fn restore_asks_about_an_open_account_with_unsaved_edits() {
     let a = h.state_mut().as_mut().unwrap();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
     h.run_steps(2);
-    // Opening it saved it as the account opened last: written now, not during the check.
-    app(&h).ctl.flush_settings();
     let before = fs.paths().into_iter().map(|p| (fs.get(&p), p)).collect::<Vec<_>>();
     show_backups(&mut h, "Test Main · Personal");
     press_label(&mut h, &format!("Restore from {}", crate::test_support::backup_time("entryswaps_20261207_185204Z.dat")));
@@ -1499,7 +1502,8 @@ fn remove_hides_row_and_copy_targets() {
     make_copies(&mut h, &fs, &l);
     open_game(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_some());
-    let before = fs.paths();
+    let mut before = fs.paths();
+    before.retain(|p| !p.ends_with(osrs_sync::settings::FILE));
     remove(&mut h, "Test Main · Personal");
     assert_eq!(removed_file(&fs, &l).unwrap(), format!("{}\n", main.key()));
     assert_eq!(results(&mut h)[0], "Remove Test Main · Personal");
