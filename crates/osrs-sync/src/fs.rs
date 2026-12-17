@@ -234,16 +234,37 @@ fn symlink_refused(p: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to follow a symlink: {}", p.display()))
 }
 
-/// Writes `bytes` to the local file `path` whole (see [`LocalFs`]'s writes), making its
-/// folder first. The rename is kept only once the folder is synced (Unix, Android;
-/// Windows has no folder sync): the file is in place by then, so a failed folder sync is
-/// only logged. For the app's own files: drafts, settings, caches.
+/// Writes `bytes` to the local file `path` whole, as [`LocalFs`]'s writes do (see
+/// [`write_atomic_with`]), making its folder first. For the app's own files: drafts,
+/// settings, caches.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
-    write_atomic_with(path, |f| f.write_all(bytes))?;
+    write_atomic_with(path, |f| f.write_all(bytes))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread's writes reached [`sync_folder_of`].
+    static FOLDER_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Makes the rename of `path` durable: on Unix (Android included) its folder is synced,
+/// which is what commits a rename (ext4, f2fs: else a power loss can bring the old file
+/// back). The file is in place by then, so a failed folder sync is only logged.
+///
+/// Windows has nothing to do here: it has no documented folder sync (`FlushFileBuffers`
+/// is documented for files, and for a whole volume with admin rights;
+/// `MOVEFILE_WRITE_THROUGH` only covers a move across volumes). NTFS journals the rename
+/// itself, so after a power loss the file is the old one or the new one, never a part;
+/// only the last seconds' rename can be lost, and the `.osrs-tmp` it leaves is replaced
+/// by the next write.
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn sync_folder_of(path: &Path) {
+    #[cfg(test)]
+    FOLDER_SYNCS.with(|c| c.set(c.get() + 1));
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
@@ -251,12 +272,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
             log::warn!("{}", crate::report::log_safe(&format!("{name} written, but its folder could not be synced: {e}")));
         }
     }
-    Ok(())
 }
 
 /// Writes `p` so that it is either the old file or the whole new one, never a part: `fill`
 /// writes a fresh [`tmp_path`], which is synced to disk and then renamed over `p` (on
-/// Windows too). On any failure the temporary file is removed and `p` is untouched.
+/// Windows too), and the rename is made durable ([`sync_folder_of`]). On any failure the
+/// temporary file is removed and `p` is untouched.
 fn write_atomic_with(p: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
     not_a_symlink(p)?;
     let tmp = tmp_path(p);
@@ -272,8 +293,11 @@ fn write_atomic_with(p: &Path, fill: impl FnOnce(&mut std::fs::File) -> io::Resu
         drop(f);
         std::fs::rename(&tmp, p)
     })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    match result {
+        Ok(()) => sync_folder_of(p),
+        Err(_) => {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
     result
 }
@@ -901,6 +925,26 @@ mod tests {
         assert_eq!(std::fs::read(&f).unwrap(), b"two");
         let names: Vec<_> = std::fs::read_dir(f.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["0123456789abcdef.bin"], "no temporary file is left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every local write makes its rename durable (SC-6): `LocalFs::write` (backups,
+    /// `current/`, game files) as well as `write_atomic` (the app's own files) syncs the
+    /// file's folder once the rename is done, and a failed write never gets that far.
+    /// Only the call is counted here; on Windows it does nothing (see `sync_folder_of`).
+    #[test]
+    fn local_writes_sync_their_folder_after_the_rename() {
+        let dir = scratch("dirsync");
+        let f = dir.join("entryswaps.dat");
+        let synced = || FOLDER_SYNCS.with(|c| c.get());
+        let before = synced();
+        LocalFs.write(&f, b"one").unwrap();
+        assert_eq!(synced() - before, 1, "LocalFs::write");
+        write_atomic(&f, b"two").unwrap();
+        assert_eq!(synced() - before, 2, "write_atomic");
+        assert!(write_atomic_with(&f, |_| Err(io::Error::other("disk full"))).is_err());
+        assert_eq!(synced() - before, 2, "not after a failed write");
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
