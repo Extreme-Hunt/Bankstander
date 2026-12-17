@@ -331,14 +331,22 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
         Ok(false) => return,
         Err(e) => return failed(rep, &e),
     }
-    // A record that can't be read or understood is not written over with this run's
-    // lines alone: the other files' lines would be lost. It stays as it is, and the line
-    // says so.
+    // A record that can't be read is not written over with this run's lines alone: the
+    // other files' lines would be lost. A damaged one (read, but not understood) is moved
+    // aside once as `synced.txt.damaged` (a copy, written before the record is replaced;
+    // an older one there is replaced) and a fresh record started, so the account isn't
+    // left without one for good (SC-3); one line says so.
     let mut record = match crate::synced::read_strict(fs, l, a) {
         Ok(r) => r,
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             let path = crate::synced::record_path(l, a);
-            return rep.fail_record(format!("Could not record the sync state of {}: {} can't be read; kept as is", a.key(), shown(&path)));
+            let aside = crate::synced::damaged_path(l, a);
+            if fs.read(&path).and_then(|b| fs.write(&aside, &b)).is_err() {
+                return rep.fail_record(format!("Could not record the sync state of {}: {} can't be read and could not be moved aside; kept as is", a.key(), shown(&path)));
+            }
+            let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            rep.fail_record(format!("{}: {} was damaged: moved aside as {name}; a new record is started", a.key(), shown(&path)));
+            crate::synced::Record::new()
         }
         Err(e) => return failed(rep, &e),
     };
@@ -2873,20 +2881,34 @@ pub(crate) mod tests {
         // Unreadable counts as none too.
         fs.fail_reads_under(&record);
         assert!(copy_conflicts(&fs, &l, &b(), &[a()], &FileKind::ALL, &crate::Versions::default()).unwrap().conflicts.is_empty());
-        // A pull or push keeps it as it is (its other lines may be someone's), and says
-        // so in a failed line that doesn't fail the run.
+        // SC-3: the first run that records moves it aside, once, as synced.txt.damaged
+        // (its lines may still be read by hand), starts a fresh record with its own lines
+        // and says so in one line that doesn't fail the run; the next run has no word to say.
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         let record = norm(&crate::synced::record_path(&l, &a()));
+        let aside = format!("{record}.damaged");
         fs.put(&record, b"garbage");
         let pushed = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
-        let pulled = pull_all(&fs, &l, now()).unwrap();
-        for rep in [pushed, pulled] {
-            assert_eq!((rep.failures, rep.record_failures), (1, 1), "{:#?}", rep.lines);
-            assert!(fail_texts(&rep).iter().any(|t| t.contains("synced.txt can't be read; kept as is")), "{:#?}", rep.lines);
-        }
-        assert_eq!(fs.get(&record).unwrap(), b"garbage");
+        assert_eq!((pushed.failures, pushed.record_failures), (1, 1), "{:#?}", pushed.lines);
+        let said = fail_texts(&pushed);
+        assert!(said.iter().any(|t| t.ends_with("synced.txt was damaged: moved aside as synced.txt.damaged; a new record is started")), "{said:#?}");
+        assert_eq!(fs.get(&aside).unwrap(), b"garbage", "kept aside");
+        assert!(crate::synced::read_strict(&fs, &l, &a()).is_ok_and(|r| !r.is_empty()), "a fresh record with this run's lines");
         assert_eq!(fs.get(&game_file(&l, &a(), FileKind::EntrySwaps)).unwrap(), bytes("cur", &a(), FileKind::EntrySwaps), "the files went");
+        let pulled = pull_all(&fs, &l, now()).unwrap();
+        assert_eq!(pulled.failures, 0, "said once: {:#?}", pulled.lines);
+        // Damaged again later: the older copy aside is replaced by the newer.
+        fs.put(&record, b"junk 2");
+        let pulled = pull_all(&fs, &l, now()).unwrap();
+        assert_eq!(pulled.record_failures, 1, "{:#?}", pulled.lines);
+        assert_eq!(fs.get(&aside).unwrap(), b"junk 2");
+        // One that can't be moved aside stays as it is, and says so.
+        fs.put(&record, b"junk 3");
+        fs.fail_writes_under(&aside);
+        let pulled = pull_all(&fs, &l, now()).unwrap();
+        assert!(fail_texts(&pulled).iter().any(|t| t.contains("synced.txt can't be read and could not be moved aside")), "{:#?}", pulled.lines);
+        assert_eq!(fs.get(&record).unwrap(), b"junk 3");
     }
 
     /// A file that can't be read is listed as not checked, never taken for unchanged; the
