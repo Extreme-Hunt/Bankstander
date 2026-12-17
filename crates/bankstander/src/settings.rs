@@ -8,6 +8,11 @@
 //! build doesn't read (a later build's key) is kept and written back after the known
 //! keys.
 //!
+//! A later build's new value of a key this build knows (`ui_scale=175`, a new `font=`) is
+//! not kept: it reads as a bad value, so the key is at its default here, and the next
+//! save writes that default over it. Keeping the raw line would clash with the known keys,
+//! which are always written.
+//!
 //! Nothing here draws: the types are plain data, which the UI shows and edits.
 
 use std::io;
