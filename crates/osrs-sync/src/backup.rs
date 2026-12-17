@@ -110,8 +110,8 @@ pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: DateTime<Utc>) -> 
 /// [`BackupTo::free`]). No set is made when the newest set in `dir` holds the same files
 /// (the same kinds, the same bytes): that set's files are returned, not `made`. Never overwrites a backup. Empty when `base` holds none of the files. A game
 /// file that can't be read (other than missing), or a backup that can't be written, is an
-/// error, and the files this set made so far are removed: the caller then writes nothing
-/// to the game.
+/// error, and the files this set made so far are removed, the one whose write failed too
+/// (it may have landed): the caller then writes nothing to the game.
 pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<Utc>) -> io::Result<Vec<Backed>> {
     let mut files: Vec<(FileKind, PathBuf, Vec<u8>)> = Vec::new();
     for kind in FileKind::ALL {
@@ -141,7 +141,11 @@ pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<
         let dest = dir.join(backup_name(&path, now, to.round));
         let wrote = match fs.info(&dest) {
             Ok(Some(_)) => Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("backup {} already exists", dest.display()))),
-            Ok(None) => fs.write(&dest, &data),
+            Ok(None) => fs.write(&dest, &data).inspect_err(|_| {
+                // It was missing just before: a write that failed after its file landed
+                // (a root write timing out after its rename) leaves no part of the set.
+                let _ = fs.remove_file(&dest);
+            }),
             Err(e) => Err(e),
         };
         if let Err(e) = wrote {
@@ -790,5 +794,70 @@ mod tests {
         fs.fail_writes_under(&norm(&second));
         assert!(take_snapshot(&fs, base, dir, now()).is_err());
         assert_eq!(fs.paths().iter().filter(|p| p.starts_with("/bk/")).count(), 0, "{:?}", fs.paths());
+    }
+
+    /// A `MemFs` whose write of `landed` puts the file in place and then fails, as a root
+    /// write that times out after its `mv` does.
+    struct LandsThenFails {
+        fs: MemFs,
+        landed: PathBuf,
+    }
+
+    impl Fs for LandsThenFails {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> {
+            self.fs.read(p)
+        }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+            self.fs.write(p, d)?;
+            if p == self.landed {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "su: timed out"));
+            }
+            Ok(())
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<crate::FileInfo>> {
+            self.fs.info(p)
+        }
+        fn is_dir(&self, p: &Path) -> io::Result<bool> {
+            self.fs.is_dir(p)
+        }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.fs.create_dir_all(p)
+        }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
+            self.fs.fix_app_perms(p)
+        }
+        fn game_running(&self) -> io::Result<bool> {
+            self.fs.game_running()
+        }
+        fn stop_game(&self) -> io::Result<()> {
+            self.fs.stop_game()
+        }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
+            self.fs.list_dir(p)
+        }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.fs.remove_dir_all(p)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            self.fs.remove_file(p)
+        }
+    }
+
+    /// SC-7: a write that fails after its file landed leaves no part of the set either:
+    /// every destination the set wrote to, missing before, is removed.
+    #[test]
+    fn a_snapshot_whose_write_lands_then_fails_leaves_no_partial_set() {
+        let (base, dir) = (Path::new("/game"), Path::new("/bk"));
+        let mem = MemFs::new();
+        for kind in FileKind::ALL {
+            mem.put(&norm(&base.join(kind.file_name())), b"data");
+        }
+        let older = format!("/bk/{}", backup_name(&base.join(FileKind::ALL[0].file_name()), now() - chrono::Duration::days(1), 1));
+        mem.put(&older, b"old");
+        let landed = dir.join(backup_name(&base.join(FileKind::ALL[1].file_name()), now(), 1));
+        let fs = LandsThenFails { fs: mem, landed };
+        assert!(take_snapshot(&fs, base, dir, now()).is_err());
+        let left: Vec<String> = fs.fs.paths().into_iter().filter(|p| p.starts_with("/bk/")).collect();
+        assert_eq!(left, [older], "only the backup that was there before");
     }
 }
