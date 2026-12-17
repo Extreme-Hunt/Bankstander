@@ -13,20 +13,31 @@ source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROO
 export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
 cargo apk build -p bankstander-android --release
 
-so=target/aarch64-linux-android/release/libbankstander_android.so
+# Every native library packed in the APK, as packed (not the copy in target/).
+target="${CARGO_TARGET_DIR:-target}"
+apk="$target/release/apk/bankstander.apk"
 readelf=$(ls "$ANDROID_NDK_ROOT"/toolchains/llvm/prebuilt/*/bin/llvm-readelf* 2>/dev/null | head -n 1)
 [ -n "$readelf" ] || { echo "No llvm-readelf in $ANDROID_NDK_ROOT" >&2; exit 1; }
-loads=$("$readelf" -lW "$so" | grep -E '^ *LOAD ') || true
-[ -n "$loads" ] || { echo "No LOAD segments in $so" >&2; exit 1; }
-echo "$loads"
-while read -r align; do
-    if [ $((align)) -lt $((0x4000)) ]; then
-        echo "FAILED: a LOAD segment of $so is aligned to $align, below 0x4000 (16 KB pages)." >&2
-        exit 1
-    fi
-done < <(awk '{print $NF}' <<<"$loads")
+libs=$(mktemp -d)
+trap 'rm -rf "$libs"' EXIT
+# By exact name: Git Bash's unzip matches no wildcard here.
+unzip -Z1 "$apk" | grep '\.so$' | while IFS= read -r name; do unzip -q -o "$apk" "$name" -d "$libs"; done
+found=0
+while IFS= read -r so; do
+    found=1
+    loads=$("$readelf" -lW "$so" | grep -E '^ *LOAD ') || true
+    [ -n "$loads" ] || { echo "No LOAD segments in ${so#"$libs"/}" >&2; exit 1; }
+    echo "${so#"$libs"/}:"
+    echo "$loads"
+    while read -r align; do
+        if [ $((align)) -lt $((0x4000)) ]; then
+            echo "FAILED: a LOAD segment of ${so#"$libs"/} is aligned to $align, below 0x4000 (16 KB pages)." >&2
+            exit 1
+        fi
+    done < <(awk '{print $NF}' <<<"$loads")
+done < <(find "$libs" -name '*.so')
+[ "$found" = 1 ] || { echo "No native library in $apk" >&2; exit 1; }
 echo "LOAD alignment 0x4000 OK"
 
-apk=target/release/apk/bankstander.apk
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 echo "Built $apk: version $version, $(wc -c < "$apk") bytes"

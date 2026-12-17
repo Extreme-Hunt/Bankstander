@@ -128,8 +128,9 @@ pub const OVERLAY_SIZE: f32 = 12.0;
 /// "Font" is Noto Sans or the RuneScape fonts aren't built, and it is the per-glyph
 /// fallback under the RuneScape faces.
 const NOTO_SANS: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
-/// Symbols neither face has: the ⚙ and ⏷ of the chrome (emoji-icon-font, MIT) and emoji
-/// in names typed by the user (Noto Emoji, OFL 1.1), as egui's default fonts had them.
+/// Symbols neither face has: the ⚙ and ⏷ of the chrome (emoji-icon-font, MIT) and the
+/// emoji the UI draws (Noto Emoji, OFL 1.1). Both are subsets holding only the symbols
+/// the sources use (scripts/subset-fonts.sh), and egui's "◻" for any other character.
 const EMOJI_ICONS: &[u8] = include_bytes!("../../assets/fonts/emoji-icon-font.ttf");
 const NOTO_EMOJI: &[u8] = include_bytes!("../../assets/fonts/NotoEmoji-Regular.ttf");
 

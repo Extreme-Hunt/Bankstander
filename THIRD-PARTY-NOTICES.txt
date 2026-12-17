@@ -120,7 +120,8 @@ https://github.com/googlefonts/noto-emoji
 The app's plain font, Noto Sans Regular 2.015 (crates/bankstander/assets/fonts/
 NotoSans-Regular.ttf, from notofonts.github.io), and its emoji fallback, Noto
 Emoji 1.05 (NotoEmoji-Regular.ttf, as egui's epaint_default_fonts 0.35 ships
-it), are embedded in the app.
+it), are embedded in the app as subsets (scripts/subset-fonts.sh; the full files
+are in assets/fonts/full/).
 
 Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
 Copyright 2013 Google Inc. All Rights Reserved. (Noto Emoji)
@@ -224,7 +225,7 @@ https://jslegers.github.io/emoji-icon-font/
 ================================================================================
 
 The symbol fallback (crates/bankstander/assets/fonts/emoji-icon-font.ttf, as
-egui's epaint_default_fonts 0.35 ships it) is embedded in the app.
+egui's epaint_default_fonts 0.35 ships it) is embedded in the app as a subset.
 
 MIT License
 

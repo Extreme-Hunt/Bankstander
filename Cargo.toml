@@ -12,6 +12,7 @@ version = "0.1.1"
 [profile.release]
 lto = "thin"
 codegen-units = 1
-# Symbols too (the .so's exports stay): a tombstone is unsymbolized, but the panic hook
-# logs file and line, which need none.
+# Symbols too, for the APK's .so and the desktop release binary alike (the .so's exports
+# stay): a tombstone or desktop crash dump is unsymbolized, but the panic hook logs file
+# and line, which need none.
 strip = "symbols"

@@ -22,6 +22,7 @@ export ANDROID_NDK_ROOT="$_osrs_ndk"
 # it) is replaced too.
 if [ -z "${JAVA_HOME:-}" ] || ! ls "$JAVA_HOME"/bin/javac* >/dev/null 2>&1; then
     export JAVA_HOME="$_osrs_local/Programs/jdk-17.0.21.1+2"
+    [ -d "$JAVA_HOME" ] || echo "android-env.sh: no JDK at $JAVA_HOME; set JAVA_HOME to one" >&2
 fi
 export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$_osrs_local/Android/user-home}"
 unset ANDROID_SDK_HOME   # the old name of ANDROID_USER_HOME; set together, tools refuse
