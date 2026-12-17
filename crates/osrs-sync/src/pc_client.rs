@@ -33,7 +33,8 @@ const VDF_MAX: u64 = 64 * 1024;
 
 /// The mount points of network file systems in `mounts` (`/proc/self/mounts`).
 pub fn network_mounts(mounts: &str) -> Vec<PathBuf> {
-    const NET: [&str; 12] = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "davfs", "ncpfs", "lustre"];
+    // autofs: an automount point, which touching mounts (often over the network).
+    const NET: [&str; 13] = ["nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "afs", "ceph", "glusterfs", "davfs", "ncpfs", "lustre", "autofs"];
     const FUSE_NET: [&str; 5] = ["sshfs", "rclone", "s3fs", "davfs2", "gcsfuse"];
     // `/proc/self/mounts` writes a space in a path as `\040` (tab, newline, `\` likewise).
     let unescape = |p: &str| p.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\");
@@ -46,6 +47,46 @@ pub fn network_mounts(mounts: &str) -> Vec<PathBuf> {
             net.then(|| PathBuf::from(unescape(at)))
         })
         .collect()
+}
+
+/// Whether `p` lies in one of the network mounts `net`, its symlinks followed by
+/// `read_link` (the target of a link, `None` for anything else), never by touching what
+/// they point at. A path that takes more than 40 links is taken as inside (can't tell).
+pub fn reaches_into(p: &Path, net: &[PathBuf], read_link: &dyn Fn(&Path) -> Option<PathBuf>) -> bool {
+    use std::collections::VecDeque;
+    use std::path::Component;
+    let under = |c: &Path| net.iter().any(|m| c.starts_with(m));
+    let parts = |q: &Path| q.components().map(|c| PathBuf::from(c.as_os_str())).collect::<Vec<_>>();
+    let mut todo: VecDeque<PathBuf> = parts(p).into();
+    let mut cur = PathBuf::new();
+    let mut hops = 0;
+    while let Some(part) = todo.pop_front() {
+        match part.components().next() {
+            Some(Component::ParentDir) => {
+                cur.pop();
+                continue;
+            }
+            Some(Component::CurDir) | None => continue,
+            _ => cur.push(&part),
+        }
+        if under(&cur) {
+            return true;
+        }
+        if let Some(target) = read_link(&cur) {
+            hops += 1;
+            if hops > 40 {
+                return true;
+            }
+            cur.pop();
+            if target.has_root() {
+                cur = PathBuf::new();
+            }
+            for t in parts(&target).into_iter().rev() {
+                todo.push_front(t);
+            }
+        }
+    }
+    under(&cur)
 }
 
 /// Reads an environment variable.
@@ -277,7 +318,12 @@ pub fn find_clients_here() -> Vec<ClientFolder> {
             Ok(network_mounts(&text))
         })
         .unwrap_or_default();
-    let skip = |p: &Path| net.iter().any(|m| p.starts_with(m));
+    // Symlinks are read, never followed: what they point at may be the mount that blocks.
+    let link = |q: &Path| {
+        let is_link = std::fs::symlink_metadata(q).is_ok_and(|m| m.file_type().is_symlink());
+        is_link.then(|| std::fs::read_link(q).ok()).flatten()
+    };
+    let skip = |p: &Path| !net.is_empty() && reaches_into(p, &net, &link);
     find_clients(std::env::consts::OS, &|k| std::env::var_os(k), &crate::LocalFs, &skip)
 }
 
@@ -315,7 +361,8 @@ pub fn check_game_folder(fs: &dyn Fs, picked: &Path) -> Result<ClientFolder, Gam
     };
     match found.iter().position(has_files) {
         Some(i) => Ok(found.swap_remove(i)),
-        None => match found.into_iter().next() {
+        // Named after the client's own folder if one was found, else the first reading.
+        None => match found.iter().position(|c| named(&c.dir, "Old School Runescape")).map(|i| found.swap_remove(i)).or(found.into_iter().next()) {
             Some(c) => Err(GameFolderProblem::NoAccounts(c.users)),
             None => Err(GameFolderProblem::NoUsers(picked.to_path_buf())),
         },
@@ -492,6 +539,32 @@ mod tests {
         assert_eq!(got, [format!("/mnt/disk/SteamLibrary/{pfx}")]);
     }
 
+    /// Re-review New 3: autofs mount points count as network mounts (touching one mounts
+    /// it), and a path whose symlinks lead into a network mount is skipped too: the links
+    /// are followed by reading them, never by touching what they point at.
+    #[test]
+    fn links_into_a_network_mount_are_skipped() {
+        let net = network_mounts("/etc/auto.misc /misc autofs rw 0 0\nnas:/x /mnt/nas nfs rw 0 0\n");
+        assert_eq!(net, [PathBuf::from("/misc"), PathBuf::from("/mnt/nas")]);
+        let links = |p: &Path| -> Option<PathBuf> {
+            match p.to_string_lossy().replace('\\', "/").as_str() {
+                "/home/me/Games/nas" => Some(PathBuf::from("/mnt/nas/games")),
+                "/home/me/Games/rel" => Some(PathBuf::from("../../../mnt/nas")),
+                "/home/me/Games/local" => Some(PathBuf::from("/data/games")),
+                "/home/me/Games/loop" => Some(PathBuf::from("/home/me/Games/loop")),
+                _ => None,
+            }
+        };
+        let into = |p: &str| reaches_into(Path::new(p), &net, &links);
+        assert!(into("/mnt/nas/lib"), "under it");
+        assert!(into("/misc/x"), "under an autofs point");
+        assert!(into("/home/me/Games/nas/prefix"), "an absolute link into it");
+        assert!(into("/home/me/Games/rel/prefix"), "a relative link into it");
+        assert!(!into("/home/me/Games/local/prefix"), "a link elsewhere");
+        assert!(!into("/home/me/Games/plain"), "no link");
+        assert!(into("/home/me/Games/loop/x"), "a link loop: can't tell, skipped");
+    }
+
     #[test]
     fn names_match_without_case() {
         let fs = MemFs::new();
@@ -566,6 +639,12 @@ mod tests {
         let e = check_game_folder(&fs, Path::new("/c")).unwrap_err();
         assert!(matches!(&e, GameFolderProblem::NoAccounts(p) if norm(p) == "/c/users"), "{e:?}");
         assert!(e.to_string().contains("log in once"), "{e}");
+        // Re-review nit: it names the client's folder found, not the first reading (a
+        // user folder with a stray `users/` and the client, not logged in, under it).
+        fs.mkdir("/h/me/users/old");
+        fs.mkdir("/h/me/AppData/Local/Jagex/Old School Runescape/users");
+        let e = check_game_folder(&fs, Path::new("/h/me")).unwrap_err();
+        assert!(matches!(&e, GameFolderProblem::NoAccounts(p) if norm(p) == "/h/me/AppData/Local/Jagex/Old School Runescape/users"), "{e:?}");
         // Each game file counts.
         for kind in FileKind::ALL {
             let fs = MemFs::new();
