@@ -329,6 +329,9 @@ fn sorted_newest_first(dir: &Path, names: Vec<String>, kind: FileKind) -> Vec<Pa
 /// 01:00 UTC. On 25 October 02:00 to 03:00 local comes twice; on 29 March it never comes.
 #[cfg(test)]
 pub(crate) mod test_zone {
+    // Clippy 1.100 false positive on the `thread_local!` below, whose initializer is
+    // already `const { … }` (lint attributes on the macro call are ignored).
+    #![allow(clippy::missing_const_for_thread_local)]
     use chrono::{Duration, FixedOffset, LocalResult, NaiveDate, NaiveDateTime, TimeZone};
     use std::cell::Cell;
 

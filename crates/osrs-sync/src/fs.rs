@@ -1,3 +1,7 @@
+// Clippy 1.100 false positive: it flags this module's test `thread_local!`, whose
+// initializer is already `const { … }` (lint attributes on the macro call are ignored).
+#![cfg_attr(test, allow(clippy::missing_const_for_thread_local))]
+
 use std::io;
 use std::path::Path;
 use std::time::SystemTime;
