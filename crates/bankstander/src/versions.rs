@@ -3,23 +3,21 @@
 //! `Prefs::parse_any_version`) is read; it is edited only once the user said to edit
 //! that version anyway ("Continue"), an answer kept per file kind and version.
 
-use std::io;
-use std::path::Path;
+use osrs_sync::settings::Doc;
 
 pub use osrs_sync::{Format, Versions};
 
-/// Where the answers are kept: in the settings folder (`settings::dir_for`), beside the
-/// display settings.
-const FILE: &str = "versions.txt";
+/// Before a file kind's key (`entryswaps`, `preferences2`) in the settings file: one
+/// line per version said "Continue" to (`edit_version.entryswaps=2`). Shared by the phone
+/// and the PC: it is about the files, which they share.
+pub(crate) const KEY: &str = "edit_version.";
 
 /// The versions the user said to edit anyway, per format (see `osrs_sync::Versions`),
-/// as kept in [`FILE`]: only their load and save. What they let be edited is osrs-sync's
-/// rule (`Versions::check`), which the session asks.
+/// as kept in the settings file (`crate::settings`). What they let be edited is
+/// osrs-sync's rule (`Versions::check`), which the session asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Accepted {
     versions: Versions,
-    /// Lines this build doesn't read (a later build's formats): kept as they are.
-    other: Vec<String>,
 }
 
 impl Accepted {
@@ -33,31 +31,21 @@ impl Accepted {
         &mut self.versions
     }
 
-    /// The saved answers in `dir` (copied there once from `old_dir`, where earlier
-    /// versions kept them: see `settings::read_moved`); a missing or unreadable file is
-    /// none. A line this build doesn't read is kept for the next save, not used.
-    pub fn load(dir: &Path, old_dir: &Path) -> Accepted {
-        let Some(text) = crate::settings::read_moved(dir, old_dir, FILE) else { return Accepted::default() };
+    /// The answers kept in `d`. A format this build doesn't know (a later build's) is
+    /// not read; its lines stay in the file.
+    pub(crate) fn from_doc(d: &Doc) -> Accepted {
         let mut a = Accepted::default();
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let parsed = line.split_once('=').and_then(|(k, v)| {
-                let f = Format::ALL.into_iter().find(|f| f.key() == k.trim())?;
-                let v = v.trim();
-                (!v.is_empty()).then(|| (f, v.to_string()))
-            });
-            match parsed {
-                Some((f, v)) => a.versions.insert(f, &v),
-                None => a.other.push(line.to_string()),
+        for f in Format::ALL {
+            for v in d.values(&format!("{KEY}{}", f.key())) {
+                a.versions.insert(f, v);
             }
         }
         a
     }
 
-    /// Saves the answers in `dir`, whole (see `osrs_sync::write_atomic`).
-    pub fn save(&self, dir: &Path) -> io::Result<()> {
-        let mut text: String = self.versions.iter().map(|(f, v)| format!("{}={v}\n", f.key())).collect();
-        self.other.iter().for_each(|l| text.push_str(&format!("{l}\n")));
-        osrs_sync::write_atomic(&dir.join(FILE), text.as_bytes())
+    /// The change that saves the answers: each known format's versions.
+    pub(crate) fn edits(&self) -> crate::settings::Edits {
+        Format::ALL.into_iter().map(|f| (format!("{KEY}{}", f.key()), self.versions.iter().filter(|(g, _)| *g == f).map(|(_, v)| v.to_string()).collect())).collect()
     }
 }
 
@@ -65,14 +53,11 @@ impl Accepted {
 mod tests {
     use super::*;
 
-    /// "Continue" answers are kept beside the display settings: what is saved reads back;
-    /// a missing or unreadable file is none.
+    /// "Continue" answers are kept in the settings file: what is saved reads back; a line
+    /// of a later build's format is not read, and stays.
     #[test]
     fn accepted_round_trips() {
-        let dir = std::env::temp_dir().join(format!("bankstander-versions-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let old = dir.join("old");
-        assert_eq!(Accepted::load(&dir, &old), Accepted::default(), "missing");
+        assert_eq!(Accepted::from_doc(&Doc::default()), Accepted::default(), "none");
         let mut a = Accepted::default();
         assert!(!a.versions().contains(Format::Swaps, "2"));
         a.versions_mut().insert(Format::Swaps, "2");
@@ -80,21 +65,12 @@ mod tests {
         a.versions_mut().insert(Format::Prefs, "6");
         assert!(a.versions().contains(Format::Swaps, "2") && a.versions().contains(Format::Prefs, "6"));
         assert!(!a.versions().contains(Format::Prefs, "2"), "per file kind");
-        a.save(&dir).unwrap();
-        assert_eq!(Accepted::load(&dir, &old), a);
-        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=2\npreferences2=6\n");
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, [FILE], "no temporary file is left");
-        // A line of a later build's (another format) is not used, and kept when saved.
-        std::fs::write(dir.join(FILE), "entryswaps=02\nbank=3\n").unwrap();
-        let mut later = Accepted::load(&dir, &old);
-        assert!(later.versions().contains(Format::Swaps, "2"), "02 is 2");
-        assert!(!later.versions().contains(Format::Prefs, "3"));
-        later.versions_mut().insert(Format::Prefs, "6");
-        later.save(&dir).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), "entryswaps=02\npreferences2=6\nbank=3\n");
-        std::fs::write(dir.join(FILE), [0xff, 0xfe]).unwrap();
-        assert_eq!(Accepted::load(&dir, &old), Accepted::default(), "binary");
-        let _ = std::fs::remove_dir_all(&dir);
+        let mut d = Doc::parse("edit_version.bank=3\n");
+        for (k, v) in a.edits() {
+            d.set(&k, &v);
+        }
+        assert_eq!(Accepted::from_doc(&d), a);
+        assert_eq!(d.render().lines().skip(1).collect::<Vec<_>>(), ["edit_version.bank=3", "edit_version.entryswaps=2", "edit_version.preferences2=6"]);
+        assert!(Accepted::from_doc(&Doc::parse("edit_version.entryswaps=02\n")).versions().contains(Format::Swaps, "2"), "02 is 2");
     }
 }

@@ -555,8 +555,8 @@ impl Controller {
                     Some(note) => self.error = Some(note.shown),
                     // Open now as an Open makes it: the next start opens it.
                     None => {
-                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
-                            self.reopen.last = Some(a.clone());
+                        if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| w.session.source.clone()) {
+                            self.remember_last(&a);
                         }
                     }
                 }

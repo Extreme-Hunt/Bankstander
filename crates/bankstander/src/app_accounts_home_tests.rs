@@ -268,7 +268,8 @@ fn no_root_opens_nothing() {
     assert!(h.query_by_label_contains(NOTHING_OPENED).is_none(), "not said to be gone");
 }
 
-/// Opening an account live remembers it; the desktop keeps it in eframe's storage.
+/// Opening an account live remembers it, in the settings file (this device's key);
+/// eframe's storage, where earlier desktop versions kept it, no longer gets it.
 #[test]
 fn opening_live_remembers_the_account() {
     #[derive(Default)]
@@ -292,7 +293,32 @@ fn opening_live_remembers_the_account() {
     wait_idle(&mut h);
     let alt = AccountId::fixture(Place::U10);
     assert_eq!(app(&h).ctl.last_account(), Some(&alt));
+    let saved = osrs_sync::settings::Doc::parse(&app(&h).ctl.saved_settings_for_test());
+    assert_eq!(crate::settings::last_account(&saved), Some(alt.clone()));
     let mut storage = Mem::default();
     eframe::App::save(h.state_mut().as_mut().unwrap(), &mut storage);
-    assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), Some(alt.key()));
+    assert_eq!(eframe::Storage::get_string(&storage, LAST_ACCOUNT_KEY), None);
+}
+
+/// The settings come from the sync folder's file with the first account read (on the
+/// phone that read needs root, so the first frame has the defaults): the Display
+/// settings and the account opened last follow it, and a change is written back with
+/// the file's other lines (another device's, a later build's).
+#[test]
+fn settings_come_with_the_first_account_read() {
+    let (fs, l) = accounts_fs();
+    let file = l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/");
+    let alt = AccountId::fixture(Place::U10);
+    fs.put(&file, format!("phone.font=runescape\n{d}font=noto_sans\n{d}last_account={}\nlater.key=x\n", alt.key(), d = crate::settings::DEVICE).as_bytes());
+    let h = start_with_last("settings-first-read", fs.clone(), l, None);
+    assert_eq!(app(&h).display.settings.font, crate::settings::FontChoice::NotoSans, "put in use");
+    assert_eq!(app(&h).ws.as_ref().map(|w| w.session.source.clone()), Some(SaveTarget::Game(alt)), "the account opened last");
+    let mut h = h;
+    let s = crate::settings::DisplaySettings { seeds: false, ..app(&h).display.settings };
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().apply(&ctx, crate::controller::Outcome { display: Some(s), ..Default::default() });
+    let text = app(&h).saved_display_text();
+    for line in ["phone.font=runescape\n", "later.key=x\n", &format!("{}seeds=false\n", crate::settings::DEVICE), &format!("{}font=noto_sans\n", crate::settings::DEVICE)] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
 }

@@ -46,9 +46,15 @@ pub fn init(app: &AndroidApp) {
 }
 
 /// `AndroidUi.flushDraft`: an activity pauses or stops, so the app may lose its process;
-/// writes the draft of unsaved edits (on Java's main thread; the draft is small).
+/// starts writing the settings changes not written yet, and writes the draft of unsaved
+/// edits (on Java's main thread; the draft is small).
 extern "system" fn flush_draft(_env: JNIEnv, _class: JClass) {
     // A panic must not cross into Java.
+    // The settings changes not written yet go now, on the writer's own thread.
+    if let Err(p) = std::panic::catch_unwind(crate::settings::kick_installed) {
+        let m = crate::background::panic_message(p.as_ref());
+        log::error!("writing the settings {}", crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED));
+    }
     if let Err(p) = std::panic::catch_unwind(crate::drafts::flush_installed) {
         let m = crate::background::panic_message(p.as_ref());
         log::error!("writing the draft {}", crate::background::panic_for_log(&m, crate::background::PANIC_TEXT_LOGGED));

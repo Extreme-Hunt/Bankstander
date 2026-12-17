@@ -253,6 +253,9 @@ pub(crate) struct Outcome {
     pub refresh_menus: bool,
     /// The Display settings were changed.
     pub display: Option<crate::settings::DisplaySettings>,
+    /// The Display settings as the settings file was just read (with this run's changes
+    /// on top): put in use, not saved.
+    pub display_read: Option<crate::settings::DisplaySettings>,
     /// Toasts to show (a save, a restore or a copy finished).
     pub toasts: Vec<Toast>,
 }
@@ -352,7 +355,10 @@ pub(crate) struct Controller {
     /// Where "Refresh fonts" gets the faces: the game cache on OpenRS2 (tests swap in
     /// their own).
     pub(crate) fonts_fetch: fonts::Fetch,
-    /// The app's settings folder (`settings::dir_for`), where `versions.txt` is kept.
+    /// The settings (`crate::settings`): as the app uses them, and their saving.
+    prefs: crate::settings::Prefs,
+    /// The app's own settings folder: the desktop's settings while no sync folder is
+    /// chosen.
     settings_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
     toasts: Vec<Toast>,
@@ -379,7 +385,7 @@ pub(crate) struct Controller {
     /// What waits for no job to run and no dialog to be open.
     due: Deferred,
     /// The file versions bankstander doesn't know that the user said to edit anyway
-    /// ("Continue"), kept in the settings folder beside the display settings.
+    /// ("Continue"), kept in the settings file.
     accepted: crate::versions::Accepted,
     /// The versions answered "Not now" in this run, per format: not asked about again
     /// until "Edit anyway…".
@@ -387,19 +393,31 @@ pub(crate) struct Controller {
 }
 
 impl Controller {
-    /// `repaint` asks for a frame when a job finishes; `last_account` is the account opened
-    /// live last (the start opens it again).
+    /// `repaint` asks for a frame when a job finishes. The settings are read from
+    /// `settings` (the app's private paths) and the sync folder (see
+    /// `settings::Prefs::new`); `eframe_last` is the desktop's account opened last as
+    /// earlier versions kept it.
     pub(crate) fn new(
         fs: FsMaker,
         repaint: Repaint,
         #[cfg_attr(target_os = "android", allow(unused_variables))] sync_dir: Option<PathBuf>,
         fonts_dir: PathBuf,
-        settings_dir: PathBuf,
+        settings: crate::settings::LocalPaths,
+        eframe_last: Option<String>,
         drafts: Arc<Keeper>,
-        last_account: Option<AccountId>,
     ) -> Controller {
-        // Earlier versions kept the answers with the fonts.
-        let accepted = crate::versions::Accepted::load(&settings_dir, &fonts_dir);
+        #[cfg(target_os = "android")]
+        let sync = Some(Layout::android_default().sync_dir);
+        #[cfg(not(target_os = "android"))]
+        let sync = sync_dir.clone();
+        let settings_dir = settings.dir.clone();
+        let target = match sync {
+            Some(dir) => crate::settings::Target::Sync { fs: fs.clone(), dir },
+            None => crate::settings::Target::Local(settings_dir.clone()),
+        };
+        let prefs = crate::settings::Prefs::new(settings, eframe_last, &target, crate::settings::WRITE_AFTER);
+        let accepted = crate::versions::Accepted::from_doc(prefs.doc());
+        let last_account = crate::settings::last_account(prefs.doc());
         Controller {
             fs,
             repaint,
@@ -429,6 +447,7 @@ impl Controller {
             fonts_dir,
             fonts_fetch: osrs_fonts::fetch_fonts,
             settings_dir,
+            prefs,
             remove_undo: RemoveUndo::Idle,
             due: Deferred::default(),
             accepted,
@@ -451,6 +470,75 @@ impl Controller {
         #[cfg(target_os = "android")]
         let l = None;
         l
+    }
+
+    /// Where the settings are written: the sync folder, else (the desktop before one is
+    /// chosen) the app's own settings folder.
+    pub(crate) fn settings_target(&self) -> crate::settings::Target {
+        match self.layout().filter(Layout::has_sync_dir) {
+            Some(l) => crate::settings::Target::Sync { fs: self.fs.clone(), dir: l.sync_dir },
+            None => crate::settings::Target::Local(self.settings_dir.clone()),
+        }
+    }
+
+    /// The settings as the app uses them (see `settings::Prefs`).
+    pub(crate) fn settings(&self) -> &osrs_sync::settings::Doc {
+        self.prefs.doc()
+    }
+
+    /// Whether the settings were read from where they are kept (on the phone: once the
+    /// first account read is in).
+    pub(crate) fn settings_known(&self) -> bool {
+        self.prefs.known()
+    }
+
+    /// Changes the settings now, and saves them soon (off the UI thread).
+    pub(crate) fn save_settings(&mut self, edits: crate::settings::Edits) {
+        let target = self.settings_target();
+        self.prefs.set(target, edits);
+    }
+
+    /// Writes the settings changes not written yet, and waits for it (the window closes).
+    pub(crate) fn flush_settings(&self) {
+        self.prefs.writer().flush();
+    }
+
+    /// Makes the settings writer the one the Android lifecycle hook kicks.
+    pub(crate) fn install_settings_writer(&self) {
+        self.prefs.writer().install();
+    }
+
+    /// Whether the settings earlier versions kept in the app's private storage are in a
+    /// settings file now (and their files deleted).
+    pub(crate) fn local_settings_moved(&self) -> bool {
+        self.prefs.writer().cleaned()
+    }
+
+    /// Takes in the settings file as an account read found it: the file versions to edit,
+    /// the account opened last and (for the app) the Display settings follow it, with
+    /// this run's changes on top.
+    fn settings_read(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, doc: osrs_sync::settings::Doc, old_left: bool) {
+        let target = self.settings_target();
+        self.prefs.read(&target, doc, old_left);
+        let accepted = crate::versions::Accepted::from_doc(self.prefs.doc());
+        if accepted != self.accepted {
+            self.accepted = accepted;
+            if let Some(w) = ws {
+                w.session.set_versions(self.accepted.versions());
+            }
+        }
+        if let Some(a) = crate::settings::last_account(self.prefs.doc()) {
+            self.reopen.last = Some(a);
+        }
+        out.display_read = Some(crate::settings::DisplaySettings::from_doc(self.prefs.doc()));
+    }
+
+    /// Keeps `a` as the account opened live last: the next start opens it again.
+    fn remember_last(&mut self, a: &AccountId) {
+        if self.reopen.last.as_ref() != Some(a) {
+            self.save_settings(crate::settings::last_account_edit(a));
+            self.reopen.last = Some(a.clone());
+        }
     }
 
     /// The layout for copies and opening, asking for the desktop sync folder if it isn't
@@ -519,6 +607,7 @@ impl Controller {
     }
 
     /// The account opened live last, which the next start opens again.
+    #[cfg(test)]
     pub(crate) fn last_account(&self) -> Option<&AccountId> {
         self.reopen.last.as_ref()
     }
@@ -648,6 +737,8 @@ impl Controller {
         let l = self.layout();
         let has_sync_dir = l.is_some();
         let l = l.unwrap_or_else(|| Layout::windows_default(PathBuf::new()));
+        // Old settings files are looked for on the first read of a folder only.
+        let first = !self.prefs.read_before(&self.settings_target());
         self.names_next &= !names;
         let phone = self.phone;
         let label = if names { "Reading accounts…" } else { "Reading status…" };
@@ -670,6 +761,7 @@ impl Controller {
                     problems: Vec::new(),
                     running: false,
                     pc_client: true,
+                    settings: None,
                 });
             }
             // Removed accounts are left out of every list, and read again with them.
@@ -705,9 +797,12 @@ impl Controller {
                 osrs_sync::read_names(fs, &l, &all)
             });
             let keep = has_sync_dir.then(|| retention::read(fs, &l));
+            // Read with the removed accounts and "Keep backups" (remembered: one read).
+            let settings = has_sync_dir.then(|| osrs_sync::settings::read(fs, &l)).and_then(|r| r.map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
+            let settings = settings.map(|d| (d, first && osrs_sync::settings::old_files_left(fs, &l.sync_dir)));
             let running = matches!(fs.game_running(), Ok(true));
             let pc_client = l.pc_users.as_deref().is_some_and(|p| !matches!(fs.is_dir(p), Ok(false)));
-            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client })
+            Job::Status(StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root: true, keep, problems, running, pc_client, settings })
         });
     }
 

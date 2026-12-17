@@ -38,6 +38,11 @@ impl Controller {
     /// after them; the handlers of those that don't (or that go on with another job) say
     /// so.
     pub(super) fn poll_job(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        // A settings change that couldn't be written says so (once per failed write).
+        if let Some(e) = self.prefs.writer().take_failure() {
+            let text = format!("Kept until the app closes: {} could not be saved ({e})", osrs_sync::settings::FILE);
+            self.toasts.push(Toast::new(text, ToastKind::Failed, Vec::new()));
+        }
         let job = match self.jobs.job.as_ref().map(|(_, rx)| rx.try_recv()) {
             Some(Ok(job)) => job,
             // The thread ended without sending: never leave the screen busy.
@@ -58,7 +63,7 @@ impl Controller {
             self.apply_patch(p);
         }
         let refresh = match job {
-            Job::Status(data) => self.on_status(ws, data),
+            Job::Status(data) => self.on_status(ws, out, data),
             Job::Ran(run, reread) => self.on_ran(ws, out, run, reread),
             Job::Copied { run, reread, n } => self.on_copied(ws, out, run, reread, n),
             Job::Deleted(run, a) => self.on_deleted(ws, out, run, a),
@@ -134,8 +139,11 @@ impl Controller {
 
     /// What an account read found (`Job::Status`); the start's reopen, and a remove's
     /// Undo's, follow it.
-    pub(super) fn on_status(&mut self, ws: &mut Option<Workspace>, data: StatusData) -> bool {
+    pub(super) fn on_status(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome, mut data: StatusData) -> bool {
         let root = data.root;
+        if let Some((doc, old_left)) = data.settings.take() {
+            self.settings_read(ws, out, doc, old_left);
+        }
         self.apply_status(data);
         if std::mem::take(&mut self.reopen.due) {
             self.reopen_last(ws, root);
@@ -151,7 +159,7 @@ impl Controller {
     /// Takes in what an account read found. Every field is named, so a new one can't be
     /// left out.
     pub(super) fn apply_status(&mut self, data: StatusData) {
-        let StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client } = data;
+        let StatusData { found, rows, copies, backups, last_backup, removed, removed_found, names, root, keep, problems, running, pc_client, settings: _ } = data;
         self.accounts.no_root = !root;
         self.accounts.game_running = running;
         self.accounts.pc_client = pc_client;
@@ -339,8 +347,8 @@ impl Controller {
                 out.edit |= edit && note.is_none();
                 if note.is_none() {
                     self.reopen.note = None;
-                    if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| &w.session.source) {
-                        self.reopen.last = Some(a.clone());
+                    if let Some(SaveTarget::Game(a)) = ws.as_ref().map(|w| w.session.source.clone()) {
+                        self.remember_last(&a);
                     }
                 }
                 if let Some(note) = note {

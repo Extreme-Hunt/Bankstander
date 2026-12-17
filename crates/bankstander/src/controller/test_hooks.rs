@@ -103,6 +103,15 @@ impl Controller {
         self.sync_dir.as_deref()
     }
 
+    /// The settings file where the settings are written, once the writer has written
+    /// every change asked for (empty: none).
+    pub(crate) fn saved_settings_for_test(&self) -> String {
+        self.flush_settings();
+        let target = self.settings_target();
+        let fs = target.fs();
+        fs.read(&target.dir().join(osrs_sync::settings::FILE)).map(|b| String::from_utf8(b).unwrap()).unwrap_or_default()
+    }
+
     /// The account opened live last, as if remembered from an earlier run.
     pub(crate) fn set_last_account_for_test(&mut self, a: Option<AccountId>) {
         self.reopen.last = a;

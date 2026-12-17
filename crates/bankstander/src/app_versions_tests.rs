@@ -84,8 +84,8 @@ fn continue_is_kept_and_the_file_is_saved_in_its_version() {
     h.run_steps(2);
     assert!(!asked(&h));
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None);
-    let dir = crate::settings::dir_for(&app(&h).cache_dir);
-    assert!(crate::versions::Accepted::load(&dir, std::path::Path::new(crate::settings::NO_OLD_DIR)).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
+    let saved = osrs_sync::settings::Doc::parse(&app(&h).ctl.saved_settings_for_test());
+    assert!(crate::versions::Accepted::from_doc(&saved).versions().contains(crate::versions::Format::Swaps, "2"), "kept for later runs");
     assert!(try_edit(&mut h));
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_now(&mut a.ws);
@@ -158,16 +158,13 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
 /// "Continue" whose answer can't be saved holds for this run, and says so.
 #[test]
 fn continue_not_saved_says_so() {
-    let (mut h, _fs, _l) = opened_v2("versions-not-saved");
-    let dir = crate::settings::dir_for(&app(&h).cache_dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
-    std::fs::write(&dir, b"a file where the folder goes").unwrap();
+    let (mut h, fs, l) = opened_v2("versions-not-saved");
+    fs.fail_writes_under(&l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/"));
     press_button(&mut h, "Continue");
+    app(&h).ctl.flush_settings();
     h.run_steps(2);
-    assert!(h.query_by_label_contains("Kept until the app closes: versions.txt could not be saved").is_some(), "said");
+    assert!(h.query_by_label_contains("Kept until the app closes: settings.txt could not be saved").is_some(), "said");
     assert_eq!(session(&h).read_only(FileKind::EntrySwaps), None, "edited in this run");
-    let _ = std::fs::remove_file(&dir);
 }
 
 /// The toast's "Edit anyway…" (the lowest of the two on screen; the strip's is at the top).

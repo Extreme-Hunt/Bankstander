@@ -62,6 +62,12 @@ impl FsMaker {
         }
     }
 
+    /// Hands every job (and the settings writer) `fs` instead of the platform's.
+    #[cfg(test)]
+    pub(crate) fn use_for_test(&mut self, fs: Arc<osrs_sync::MemFs>) {
+        self.shared = Some(fs);
+    }
+
     /// One job's files, remembering what the job read (`CachedFs`: on the phone each
     /// file operation is a root command, and a job checks the same files many times).
     pub(crate) fn make(&self) -> Box<dyn Fs + Send> {
@@ -138,6 +144,9 @@ pub(crate) struct StatusData {
     pub(crate) running: bool,
     /// The PC client's users folder is there (a failed check counts as there).
     pub(crate) pc_client: bool,
+    /// The sync folder's settings file as read (`None`: not read, or no sync folder),
+    /// and whether old settings files are still beside it (checked on its first read).
+    pub(crate) settings: Option<(osrs_sync::settings::Doc, bool)>,
 }
 
 /// A save, the session read back from disk if every write succeeded, the copy run

@@ -1,32 +1,45 @@
-//! The app's own settings, kept in its private storage (never in the cache folder, which
-//! may be cleared): the Display settings in `display.txt` ([`SettingsFile`]), and beside
-//! them the "Continue" answers for unknown file versions (`versions::Accepted`).
+//! The app's own settings: the Display settings, the file versions to edit anyway
+//! (`versions`) and the account opened live last. They are kept with every other user
+//! setting in the sync folder's `settings.txt` (`osrs_sync::settings`, whose `Doc` reads
+//! and writes it the same tolerant way in every build), so they survive a cleared cache
+//! and a reinstall. The ones that differ per device (the Display settings and the
+//! account opened last) have [`DEVICE`] before their key: the sync folder is shared by
+//! the phone and the PC.
 //!
-//! `display.txt` holds one `key=value` per line. Every build reads it the same tolerant
-//! way, so builds of different ages can share one file: a key sets only itself, a bad
-//! value leaves that key at its default, a missing key is its default, and a line this
-//! build doesn't read (a later build's key) is kept and written back after the known
-//! keys.
+//! [`Prefs`] holds them as the app uses them: as last read, with this run's own changes
+//! on top, which the [`Writer`] writes on its own thread. On the desktop before a sync
+//! folder is chosen they are kept in the app's own settings folder ([`dir_for`]), and
+//! move into the sync folder's file once one is. Earlier versions kept them in the app's
+//! private storage ([`Local`]): those files fill the keys the file lacks, and are deleted
+//! once that is written.
 //!
-//! A later build's new value of a key this build knows (`ui_scale=175`, a new `font=`) is
-//! not kept: it reads as a bad value, so the key is at its default here, and the next
-//! save writes that default over it. Keeping the raw line would clash with the known keys,
-//! which are always written.
+//! A later build's new value of a key this build knows (`ui_scale=175`, a new `font=`)
+//! reads as that key's default here; only a change of that setting writes over it.
 //!
 //! Nothing here draws: the types are plain data, which the UI shows and edits.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
-/// The Display settings' file, in [`dir_for`].
-const FILE: &str = "display.txt";
+use osrs_sync::settings::Doc;
+use osrs_sync::{AccountId, Fs};
 
-/// Where the settings are kept, in the app's private storage, beside the drafts (see
+use crate::controller::FsMaker;
+
+/// Before the key of a setting that is this device kind's own.
+pub(crate) const DEVICE: &str = if cfg!(target_os = "android") { "phone." } else { "pc." };
+
+/// The account opened live last (this device's).
+const LAST_ACCOUNT: &str = "last_account";
+
+/// The app's own settings folder, in its private storage, beside the drafts (see
 /// `drafts::dir_for`): beside the app's own `…/cache` folder (desktop:
-/// `%LOCALAPPDATA%\bankstander\settings`), or inside any other cache folder (the
-/// desktop's fallback in the temp folder). On Android it is `<app data>/no_backup/settings`:
-/// never cleared like the cache, and left out of Auto Backup and device transfer.
+/// `%LOCALAPPDATA%\bankstander\settings`), or inside any other cache folder (the desktop's
+/// fallback in the temp folder); on Android `<app data>/no_backup/settings`. It holds the
+/// desktop's settings while no sync folder is chosen, and earlier versions' files.
 pub(crate) fn dir_for(cache_dir: &Path) -> PathBuf {
     dir_on(cache_dir, cfg!(target_os = "android"))
 }
@@ -39,32 +52,6 @@ fn dir_on(cache_dir: &Path, android: bool) -> PathBuf {
         (false, _) => cache_dir.join("settings"),
     }
 }
-
-/// The text of settings file `name` in `dir`. Earlier versions kept it in `old_dir` (the
-/// cache's `fonts` folder): while `dir` has none, that one is copied over once (the old
-/// file is left, for older builds, and no longer used). `None`: in neither, or unreadable.
-pub(crate) fn read_moved(dir: &Path, old_dir: &Path, name: &str) -> Option<String> {
-    let path = dir.join(name);
-    match std::fs::read(&path) {
-        Ok(bytes) => return String::from_utf8(bytes).ok(),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            log::warn!("reading {name} failed: {e}");
-            return None;
-        }
-        Err(_) => {}
-    }
-    let bytes = std::fs::read(old_dir.join(name)).ok()?;
-    match osrs_sync::write_atomic(&path, &bytes) {
-        Ok(()) => log::info!("{name} moved to the settings folder"),
-        Err(e) => log::warn!("moving {name} to the settings folder failed: {e}"),
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// The `old_dir` of [`read_moved`] for a test that reads its settings back: a folder that
-/// can't exist (inside a file). `""` would read the folder the tests run in.
-#[cfg(test)]
-pub(crate) const NO_OLD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml/no-old-settings");
 
 /// "Interface size" steps, in percent (whole and quarter steps keep the pixel fonts crisp).
 pub const UI_SCALES: [u16; 4] = [100, 125, 150, 200];
@@ -151,86 +138,48 @@ impl Default for DisplaySettings {
     }
 }
 
-/// `display.txt` as read: the settings, and the lines this build doesn't read, which a
-/// save writes back as they were.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct SettingsFile {
-    pub display: DisplaySettings,
-    other: Vec<String>,
+/// A change to the settings: keys and their new values (none takes the key out).
+pub(crate) type Edits = Vec<(String, Vec<String>)>;
+
+/// This device's key `name`.
+fn key(name: &str) -> String {
+    format!("{DEVICE}{name}")
 }
 
-impl SettingsFile {
-    /// The file in `dir` (see [`read_moved`] for `old_dir`); a missing or unreadable file
-    /// is the defaults.
-    pub(crate) fn load(dir: &Path, old_dir: &Path) -> SettingsFile {
-        read_moved(dir, old_dir, FILE).map(|t| parse(&t)).unwrap_or_default()
+/// The Display settings' keys (after [`DEVICE`]), as `display.txt` named them.
+const DISPLAY_KEYS: [&str; 10] = ["seeds", "herbs", "grimy", "plants", "length", "bank_drag_hold", "swaps_drag_hold", "ui_scale", "font", "build_offered"];
+
+impl DisplaySettings {
+    /// This device's Display settings in `d`: a missing key, or one with a bad value, is
+    /// that key's default; the others are read as they are.
+    pub(crate) fn from_doc(d: &Doc) -> DisplaySettings {
+        let mut s = DisplaySettings::default();
+        for name in DISPLAY_KEYS {
+            if let Some(v) = d.get(&key(name)) {
+                s.read(name, v);
+            }
+        }
+        s
     }
 
-    /// Saves the file in `dir`, whole (see `osrs_sync::write_atomic`).
-    pub(crate) fn save(&self, dir: &Path) -> io::Result<()> {
-        osrs_sync::write_atomic(&dir.join(FILE), render(self).as_bytes())
-    }
-
-    /// This file with the settings `d` (its other lines kept).
-    pub(crate) fn with(&self, d: DisplaySettings) -> SettingsFile {
-        SettingsFile { display: d, other: self.other.clone() }
-    }
-}
-
-fn render(f: &SettingsFile) -> String {
-    let s = &f.display;
-    let length = if s.length == LabelLength::Short { "short" } else { "medium" };
-    let mut text = format!(
-        "seeds={}\nherbs={}\ngrimy={}\nplants={}\nlength={length}\nbank_drag_hold={}\nswaps_drag_hold={}\n",
-        s.seeds,
-        s.herbs,
-        s.grimy,
-        s.plants,
-        s.bank_drag_hold.ms(),
-        s.swaps_drag_hold.ms()
-    );
-    if let Some(pct) = s.ui_scale {
-        text.push_str(&format!("ui_scale={pct}\n"));
-    }
-    if s.font == FontChoice::NotoSans {
-        text.push_str("font=noto_sans\n");
-    }
-    if s.build_offered {
-        text.push_str("build_offered=true\n");
-    }
-    for l in &f.other {
-        text.push_str(l);
-        text.push('\n');
-    }
-    text
-}
-
-/// Reads `display.txt` key by key (see the module doc): never fails.
-fn parse(text: &str) -> SettingsFile {
-    let mut f = SettingsFile::default();
-    let s = &mut f.display;
-    for line in text.lines().filter(|l| !l.trim().is_empty()) {
-        let Some((k, v)) = line.split_once('=') else {
-            f.other.push(line.to_string());
-            continue;
-        };
-        let v = v.trim();
+    /// Sets the setting `name` from `v`, if `v` is a value of it.
+    fn read(&mut self, name: &str, v: &str) {
         let flag = |to: &mut bool| {
             if let Ok(b) = v.parse() {
                 *to = b;
             }
         };
-        match k.trim() {
-            "seeds" => flag(&mut s.seeds),
-            "herbs" => flag(&mut s.herbs),
-            "grimy" => flag(&mut s.grimy),
-            "plants" => flag(&mut s.plants),
+        match name {
+            "seeds" => flag(&mut self.seeds),
+            "herbs" => flag(&mut self.herbs),
+            "grimy" => flag(&mut self.grimy),
+            "plants" => flag(&mut self.plants),
             "length" => match v {
-                "short" => s.length = LabelLength::Short,
-                "medium" => s.length = LabelLength::Medium,
+                "short" => self.length = LabelLength::Short,
+                "medium" => self.length = LabelLength::Medium,
                 _ => {}
             },
-            key @ ("bank_drag_hold" | "swaps_drag_hold") => {
+            "bank_drag_hold" | "swaps_drag_hold" => {
                 // Milliseconds (past the range: the most there is); an earlier build
                 // saved Off, Short or Long.
                 let ms = match v {
@@ -240,115 +189,473 @@ fn parse(text: &str) -> SettingsFile {
                     n => n.parse::<u32>().ok().map(|n| n.min(u32::from(DragHold::MAX_MS)) as u16),
                 };
                 if let Some(h) = ms.and_then(DragHold::from_ms) {
-                    *(if key == "bank_drag_hold" { &mut s.bank_drag_hold } else { &mut s.swaps_drag_hold }) = h;
+                    *(if name == "bank_drag_hold" { &mut self.bank_drag_hold } else { &mut self.swaps_drag_hold }) = h;
                 }
             }
             "font" => match v {
-                "runescape" => s.font = FontChoice::RuneScape,
-                "noto_sans" => s.font = FontChoice::NotoSans,
+                "runescape" => self.font = FontChoice::RuneScape,
+                "noto_sans" => self.font = FontChoice::NotoSans,
                 _ => {}
             },
-            "build_offered" => flag(&mut s.build_offered),
-            "ui_scale" => s.ui_scale = v.parse::<u16>().ok().filter(|p| UI_SCALES.contains(p)),
-            _ => f.other.push(line.to_string()),
+            "build_offered" => flag(&mut self.build_offered),
+            "ui_scale" => self.ui_scale = v.parse::<u16>().ok().filter(|p| UI_SCALES.contains(p)),
+            _ => {}
         }
     }
-    f
+
+    /// The change that saves these settings: every key, `ui_scale` only once picked.
+    pub(crate) fn edits(&self) -> Edits {
+        let length = if self.length == LabelLength::Short { "short" } else { "medium" };
+        let font = if self.font == FontChoice::NotoSans { "noto_sans" } else { "runescape" };
+        let values = [
+            self.seeds.to_string(),
+            self.herbs.to_string(),
+            self.grimy.to_string(),
+            self.plants.to_string(),
+            length.to_string(),
+            self.bank_drag_hold.ms().to_string(),
+            self.swaps_drag_hold.ms().to_string(),
+            self.ui_scale.map(|p| p.to_string()).unwrap_or_default(),
+            font.to_string(),
+            self.build_offered.to_string(),
+        ];
+        DISPLAY_KEYS.iter().zip(values).map(|(name, v)| (key(name), if v.is_empty() { Vec::new() } else { vec![v] })).collect()
+    }
 }
 
-/// Writes the settings file on its own thread, so a change never waits for the disk on
-/// the UI thread. Only the latest file asked for is written; dropping the writer
-/// writes what is pending first.
+/// The account opened live last, as kept in `d` (this device's).
+pub(crate) fn last_account(d: &Doc) -> Option<AccountId> {
+    d.get(&key(LAST_ACCOUNT)).and_then(AccountId::from_key)
+}
+
+/// The change that keeps `a` as the account opened live last.
+pub(crate) fn last_account_edit(a: &AccountId) -> Edits {
+    vec![(key(LAST_ACCOUNT), vec![a.key()])]
+}
+
+/// Where the app keeps settings in its private storage: earlier versions' files, and
+/// the desktop's while no sync folder is chosen.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalPaths {
+    /// The app's settings folder ([`dir_for`]): `display.txt`, `versions.txt`, and the
+    /// desktop's `settings.txt` while no sync folder is chosen.
+    pub(crate) dir: PathBuf,
+    /// The cache's `fonts` folder, where still earlier versions kept the first two.
+    pub(crate) fonts_dir: PathBuf,
+    /// Android's `no_backup/last_account.txt`, beside the drafts folder.
+    pub(crate) last_account: PathBuf,
+}
+
+impl LocalPaths {
+    /// The paths of the app whose cache folder is `cache_dir`.
+    pub(crate) fn of(cache_dir: &Path) -> LocalPaths {
+        let drafts = crate::drafts::dir_for(cache_dir);
+        LocalPaths { dir: dir_for(cache_dir), fonts_dir: crate::fonts::fonts_dir(cache_dir), last_account: drafts.parent().unwrap_or(&drafts).join("last_account.txt") }
+    }
+
+    /// The desktop's settings file while no sync folder is chosen.
+    pub(crate) fn store(&self) -> PathBuf {
+        self.dir.join(osrs_sync::settings::FILE)
+    }
+}
+
+/// Settings kept in the app's private storage, as the keys of the sync folder's file, and
+/// their files, which go once those keys are written there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Local {
+    pub(crate) doc: Doc,
+    pub(crate) files: Vec<PathBuf>,
+}
+
+/// The text of the file `p`, if it is there and readable (one that can't be read is
+/// left, and read again at the next start).
+fn local_text(p: &Path) -> Option<String> {
+    std::fs::read(p).ok().map(|b| osrs_sync::settings::text_of(&b))
+}
+
+/// Adds `v` to the values of `k` in `d`.
+fn push(d: &mut Doc, k: &str, v: &str) {
+    let mut values: Vec<String> = d.values(k).into_iter().map(str::to_string).collect();
+    values.push(v.to_string());
+    d.set(k, &values);
+}
+
+impl Local {
+    /// What `paths` hold: the desktop's no-folder `settings.txt` (`with_store`), then
+    /// earlier versions' `display.txt` (each line this device's key), `versions.txt`
+    /// (each an `edit_version.` key) and `last_account.txt`, in the settings folder, else
+    /// in the fonts folder; and `eframe_last`, the desktop's account opened last as eframe
+    /// kept it. Every copy found is listed for deleting, read or not.
+    pub(crate) fn read(paths: &LocalPaths, with_store: bool, eframe_last: Option<&str>) -> Local {
+        let mut local = Local::default();
+        if with_store {
+            if let Some(t) = local_text(&paths.store()) {
+                local.doc = Doc::parse(&t);
+                local.files.push(paths.store());
+            }
+        }
+        let mut old = Doc::default();
+        for (name, prefix) in [("display.txt", DEVICE), ("versions.txt", crate::versions::KEY)] {
+            let mut done = false;
+            for dir in [&paths.dir, &paths.fonts_dir] {
+                let p = dir.join(name);
+                let Some(text) = local_text(&p) else { continue };
+                local.files.push(p);
+                if std::mem::replace(&mut done, true) {
+                    continue;
+                }
+                for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+                    if !v.trim().is_empty() {
+                        push(&mut old, &format!("{prefix}{}", k.trim()), v.trim());
+                    }
+                }
+            }
+        }
+        if let Some(text) = local_text(&paths.last_account) {
+            local.files.push(paths.last_account.clone());
+            old.set(&key(LAST_ACCOUNT), &[text.trim()]);
+        }
+        if let Some(a) = eframe_last.filter(|a| !a.trim().is_empty()) {
+            if !old.has(&key(LAST_ACCOUNT)) {
+                old.set(&key(LAST_ACCOUNT), &[a.trim()]);
+            }
+        }
+        local.doc.fill_from(&old);
+        local
+    }
+
+    fn is_empty(&self) -> bool {
+        self.doc.is_empty() && self.files.is_empty()
+    }
+}
+
+/// Where settings are written: the sync folder, through the jobs' files (`FsMaker`:
+/// root on the phone), or the desktop's own settings folder before one is chosen.
+#[derive(Clone)]
+pub(crate) enum Target {
+    Sync { fs: FsMaker, dir: PathBuf },
+    Local(PathBuf),
+}
+
+impl Target {
+    pub(crate) fn dir(&self) -> &Path {
+        match self {
+            Target::Sync { dir, .. } | Target::Local(dir) => dir,
+        }
+    }
+
+    pub(crate) fn fs(&self) -> Box<dyn Fs + Send> {
+        match self {
+            Target::Sync { fs, .. } => fs.make(),
+            Target::Local(_) => Box::new(osrs_sync::LocalFs),
+        }
+    }
+}
+
+/// How long the writer waits after a change before it writes: changes made meanwhile
+/// (a number typed digit by digit) are written together, once.
+pub(crate) const WRITE_AFTER: Duration = Duration::from_secs(1);
+
+/// Writes settings changes on its own thread, so a change never waits for the disk (or
+/// root) on the UI thread. Each write is `osrs_sync::settings::update_in`: a strict read
+/// first (a file that can't be read is never written over), then the changes, then one
+/// atomic write. A failed write keeps its changes for the next try (the next change, or a
+/// flush), never retried in a loop. Dropping the writer writes what is pending first.
 pub(crate) struct Writer {
-    shared: Arc<(Mutex<Pending>, Condvar)>,
+    shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct Shared {
+    pending: Mutex<Pending>,
+    cv: Condvar,
+    wait: Duration,
 }
 
 #[derive(Default)]
 struct Pending {
-    next: Option<SettingsFile>,
-    /// A file is being written.
+    target: Option<Target>,
+    /// The keys to set (the latest values of each).
+    set: BTreeMap<String, Vec<String>>,
+    /// The keys to give the file if it lacks them.
+    fill: Doc,
+    /// The app's private files to delete once written.
+    cleanup: Vec<PathBuf>,
+    /// The sync folder still has old settings files to delete (even with nothing to set).
+    tidy: bool,
+    /// When to write.
+    due: Option<Instant>,
     busy: bool,
     stop: bool,
+    /// Writes tried so far.
+    tries: u64,
+    /// Why the last write failed, until the app takes it.
+    failure: Option<String>,
+    /// A write that deleted the app's private files has gone through.
+    cleaned: bool,
+}
+
+impl Pending {
+    fn has_work(&self) -> bool {
+        !self.set.is_empty() || !self.fill.is_empty() || !self.cleanup.is_empty() || self.tidy
+    }
+
+    fn ready(&self) -> bool {
+        self.has_work() && self.target.is_some() && (self.stop || self.due.is_some_and(|d| d <= Instant::now()))
+    }
+}
+
+/// One write: `fill` the keys the file lacks, then `set`.
+fn write_once(target: &Target, set: &BTreeMap<String, Vec<String>>, fill: &Doc) -> io::Result<()> {
+    let fs = target.fs();
+    osrs_sync::settings::update_in(&*fs, target.dir(), |d| {
+        d.fill_from(fill);
+        for (k, v) in set {
+            d.set(k, v);
+        }
+    })
+    .map(|_| ())
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn run(&self) {
+        let mut p = self.lock();
+        loop {
+            if p.ready() {
+                let target = p.target.clone().expect("ready");
+                let (set, fill, cleanup, tidy) = (std::mem::take(&mut p.set), std::mem::take(&mut p.fill), std::mem::take(&mut p.cleanup), std::mem::take(&mut p.tidy));
+                p.due = None;
+                p.busy = true;
+                drop(p);
+                let result = write_once(&target, &set, &fill);
+                if result.is_ok() {
+                    for f in &cleanup {
+                        let name = f.file_name().unwrap_or_default().to_string_lossy();
+                        match std::fs::remove_file(f) {
+                            Ok(()) => log::info!("{name} is in the settings file now: deleted"),
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                            Err(e) => log::warn!("deleting the old {name} failed: {e}"),
+                        }
+                    }
+                }
+                p = self.lock();
+                p.busy = false;
+                p.tries += 1;
+                match result {
+                    Ok(()) => {
+                        p.failure = None;
+                        p.cleaned |= !cleanup.is_empty();
+                    }
+                    Err(e) => {
+                        log::warn!("saving the settings failed: {e}");
+                        p.failure = Some(e.to_string());
+                        // Kept for the next try; a change made meanwhile wins.
+                        for (k, v) in set {
+                            p.set.entry(k).or_insert(v);
+                        }
+                        p.fill.fill_from(&fill);
+                        p.cleanup.extend(cleanup);
+                        p.tidy |= tidy;
+                    }
+                }
+                self.cv.notify_all();
+                if p.stop && p.failure.is_some() {
+                    break;
+                }
+                continue;
+            }
+            if p.stop {
+                break;
+            }
+            p = match p.due.filter(|_| p.has_work()) {
+                Some(due) => self.cv.wait_timeout(p, due.saturating_duration_since(Instant::now())).unwrap_or_else(|e| e.into_inner()).0,
+                None => self.cv.wait(p).unwrap_or_else(|e| e.into_inner()),
+            };
+        }
+    }
+
+    /// Makes what is pending due now.
+    fn kick(&self) {
+        self.lock().due = Some(Instant::now());
+        self.cv.notify_all();
+    }
 }
 
 impl Writer {
-    /// A writer of the settings file in `dir`.
-    pub(crate) fn spawn(dir: PathBuf) -> Writer {
-        let shared = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
+    /// A writer that writes `wait` after the last change.
+    pub(crate) fn spawn(wait: Duration) -> Writer {
+        let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait });
         let theirs = shared.clone();
-        let thread = std::thread::Builder::new()
-            .name("settings-writer".into())
-            .spawn(move || {
-                let (lock, cv) = &*theirs;
-                let mut p = lock.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    if let Some(f) = p.next.take() {
-                        p.busy = true;
-                        drop(p);
-                        if let Err(e) = f.save(&dir) {
-                            log::warn!("saving the display settings failed: {e}");
-                        }
-                        p = lock.lock().unwrap_or_else(|e| e.into_inner());
-                        p.busy = false;
-                        cv.notify_all();
-                    } else if p.stop {
-                        break;
-                    } else {
-                        p = cv.wait(p).unwrap_or_else(|e| e.into_inner());
-                    }
-                }
-            })
-            .ok();
+        let thread = std::thread::Builder::new().name("settings-writer".into()).spawn(move || theirs.run()).ok();
         if thread.is_none() {
             log::warn!("the settings writer could not start: settings are not saved");
         }
         Writer { shared, thread }
     }
 
-    /// Saves `f` soon, on the writer's thread (replacing any file not written yet).
-    pub(crate) fn save(&self, f: SettingsFile) {
-        let (lock, cv) = &*self.shared;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).next = Some(f);
-        cv.notify_all();
+    /// Writes into `target` soon: `set` (each key's latest values win), `fill` (keys
+    /// the file lacks), then deletes `cleanup`; `tidy` writes even with nothing else, to
+    /// delete the sync folder's old files. What is pending moves to `target`.
+    pub(crate) fn request(&self, target: Target, set: Edits, fill: &Doc, cleanup: Vec<PathBuf>, tidy: bool) {
+        let mut p = self.shared.lock();
+        p.target = Some(target);
+        p.set.extend(set);
+        p.fill.fill_from(fill);
+        p.cleanup.extend(cleanup);
+        p.tidy |= tidy;
+        p.due = Some(Instant::now() + self.shared.wait);
+        self.shared.cv.notify_all();
     }
 
-    /// Waits until every file asked for is written.
+    /// Writes what is pending now and waits until that write was tried (with nothing
+    /// pending, at once).
     pub(crate) fn flush(&self) {
         if self.thread.is_none() {
             return;
         }
-        let (lock, cv) = &*self.shared;
-        let mut p = lock.lock().unwrap_or_else(|e| e.into_inner());
-        while p.next.is_some() || p.busy {
-            p = cv.wait(p).unwrap_or_else(|e| e.into_inner());
+        let mut p = self.shared.lock();
+        let tried = p.tries + u64::from(p.busy);
+        p.due = Some(Instant::now());
+        self.shared.cv.notify_all();
+        while p.busy || (p.has_work() && p.target.is_some() && p.tries <= tried) {
+            p = self.shared.cv.wait(p).unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    /// Why the last write failed, once.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        self.shared.lock().failure.take()
+    }
+
+    /// Whether the app's private settings files were written into a settings file (and
+    /// deleted).
+    pub(crate) fn cleaned(&self) -> bool {
+        self.shared.lock().cleaned
+    }
+
+    /// Makes this the writer the Android lifecycle hook kicks ([`kick_installed`]).
+    pub(crate) fn install(&self) {
+        *INSTALLED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&self.shared));
     }
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        let (lock, cv) = &*self.shared;
-        lock.lock().unwrap_or_else(|e| e.into_inner()).stop = true;
-        cv.notify_all();
+        self.shared.lock().stop = true;
+        self.shared.cv.notify_all();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
     }
 }
 
+static INSTALLED: Mutex<Option<std::sync::Weak<Shared>>> = Mutex::new(None);
+
+/// Makes the installed writer ([`Writer::install`]) write its pending changes now,
+/// without waiting: the activity pauses or stops, and Java's main thread must not wait
+/// for a root write.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn kick_installed() {
+    let shared = INSTALLED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(std::sync::Weak::upgrade);
+    if let Some(s) = shared {
+        s.kick();
+    }
+}
+
+/// The settings as the app uses them, and their saving.
+pub(crate) struct Prefs {
+    /// As last read, with this run's changes on top.
+    doc: Doc,
+    /// This run's changes (each key's latest values), put on top of every read.
+    mine: BTreeMap<String, Vec<String>>,
+    paths: LocalPaths,
+    /// The desktop's account opened last, as eframe kept it (earlier versions).
+    eframe_last: Option<String>,
+    /// The folder whose settings file was read last, with the app's private settings put
+    /// in it (`None`: none yet; on the phone until the first account read).
+    read_from: Option<PathBuf>,
+    writer: Writer,
+}
+
+impl Prefs {
+    /// The settings at start, written to `target` `wait` after a change. Its file is read
+    /// now, unless it is the sync folder on the phone (root, which the first frame never
+    /// waits for: the first account read brings it, see [`Prefs::read`]); until then, or
+    /// if it can't be read, the app's private settings, else the defaults.
+    pub(crate) fn new(paths: LocalPaths, eframe_last: Option<String>, target: &Target, wait: Duration) -> Prefs {
+        let mut prefs = Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths, eframe_last, read_from: None, writer: Writer::spawn(wait) };
+        let now = !cfg!(target_os = "android") || matches!(target, Target::Local(_));
+        match now.then(|| osrs_sync::settings::read_in(&*target.fs(), target.dir())) {
+            Some(Ok(doc)) => prefs.read(target, doc, false),
+            failed => {
+                if let Some(Err(e)) = failed {
+                    log::warn!("reading the settings failed: {e}");
+                }
+                prefs.doc = Local::read(&prefs.paths, true, prefs.eframe_last.as_deref()).doc;
+            }
+        }
+        prefs
+    }
+
+    /// The settings as the app uses them.
+    pub(crate) fn doc(&self) -> &Doc {
+        &self.doc
+    }
+
+    /// Whether the settings were read from where they are written (the build offer
+    /// waits for it, so an answered one is never made again).
+    pub(crate) fn known(&self) -> bool {
+        self.read_from.is_some()
+    }
+
+    /// Whether `target`'s settings file was read before.
+    pub(crate) fn read_before(&self, target: &Target) -> bool {
+        self.read_from.as_deref() == Some(target.dir())
+    }
+
+    /// Takes in `file`, the settings file of `target` as just read (`old_left`: the sync
+    /// folder still has old settings files). This run's changes stay on top. The first
+    /// read of a folder puts in it the settings the app keeps privately (the keys its file
+    /// lacks), and this run's changes, and deletes those files once that is written.
+    pub(crate) fn read(&mut self, target: &Target, file: Doc, old_left: bool) {
+        let mut doc = file;
+        if !self.read_before(target) {
+            let local = Local::read(&self.paths, !matches!(target, Target::Local(_)), self.eframe_last.as_deref());
+            doc.fill_from(&local.doc);
+            if !local.is_empty() || old_left || !self.mine.is_empty() {
+                let mine = self.mine.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                self.writer.request(target.clone(), mine, &local.doc, local.files, old_left);
+            }
+            self.read_from = Some(target.dir().to_path_buf());
+        }
+        for (k, v) in &self.mine {
+            doc.set(k, v);
+        }
+        self.doc = doc;
+    }
+
+    /// Changes the settings now, and saves the change in `target` soon.
+    pub(crate) fn set(&mut self, target: Target, edits: Edits) {
+        for (k, v) in &edits {
+            self.doc.set(k, v);
+            self.mine.insert(k.clone(), v.clone());
+        }
+        self.writer.request(target, edits, &Doc::default(), Vec::new(), false);
+    }
+
+    pub(crate) fn writer(&self) -> &Writer {
+        &self.writer
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A test's "no old folder" is one that can't exist, so a stray `display.txt` or
-    /// `versions.txt` in the folder the tests run in is never read into a test.
-    #[test]
-    fn the_tests_old_dir_cannot_exist() {
-        let old = Path::new(NO_OLD_DIR);
-        assert!(old.is_absolute(), "{old:?} is relative to where the tests run");
-        assert!(!old.join(FILE).exists() && !old.join("versions.txt").exists());
-    }
+    use osrs_sync::{Layout, MemFs};
 
     fn scratch(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join("bankstander-settings").join(format!("{tag}-{}", std::process::id()));
@@ -356,8 +663,26 @@ mod tests {
         d
     }
 
-    fn file_text(dir: &Path) -> String {
-        std::fs::read_to_string(dir.join(FILE)).unwrap()
+    /// The paths of an app whose cache folder is `<root>/cache`.
+    fn paths(root: &Path) -> LocalPaths {
+        LocalPaths::of(&root.join("cache"))
+    }
+
+    /// A sync folder in memory, written through `FsMaker` as the jobs write it.
+    fn sync_target(fs: &Arc<MemFs>) -> (Target, String) {
+        let l = Layout::android_default();
+        let mut maker = FsMaker::new(std::env::temp_dir());
+        maker.use_for_test(fs.clone());
+        let file = l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/");
+        (Target::Sync { fs: maker, dir: l.sync_dir }, file)
+    }
+
+    fn text(fs: &MemFs, file: &str) -> String {
+        String::from_utf8(fs.get(file).unwrap_or_default()).unwrap()
+    }
+
+    fn prefs_on(p: &LocalPaths) -> Prefs {
+        Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths: p.clone(), eframe_last: None, read_from: None, writer: Writer::spawn(Duration::from_secs(60)) }
     }
 
     /// The settings folder is in the app's private storage, beside the drafts: on Android
@@ -370,154 +695,177 @@ mod tests {
         assert_eq!(dir_on(Path::new("/tmp/t"), true), Path::new("/tmp/t/settings"));
     }
 
-    /// An upgrade finds `display.txt` and `versions.txt` in `<cache>/fonts`: both are
-    /// copied to the settings folder once, the old files left; a cleared cache then keeps
-    /// them.
+    /// A bad value resets only its key; the others are read, a missing one is its default.
     #[test]
-    fn settings_move_out_of_the_cache_folder_once() {
-        let root = scratch("move");
-        let (cache, settings) = (root.join("cache"), root.join("settings"));
-        let old = crate::fonts::fonts_dir(&cache);
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join(FILE), "font=noto_sans\nui_scale=150\n").unwrap();
-        std::fs::write(old.join("versions.txt"), "entryswaps=2\n").unwrap();
-        let check = || {
-            let f = SettingsFile::load(&settings, &old);
-            assert_eq!((f.display.font, f.display.ui_scale), (FontChoice::NotoSans, Some(150)));
-            let accepted = crate::versions::Accepted::load(&settings, &old);
-            assert!(accepted.versions().contains(osrs_sync::Format::Swaps, "2"));
-        };
-        check();
-        assert!(settings.join(FILE).is_file() && settings.join("versions.txt").is_file(), "copied");
-        assert!(old.join(FILE).is_file() && old.join("versions.txt").is_file(), "the old files are left");
-        std::fs::remove_dir_all(&cache).unwrap();
-        check();
-        // Once the new file is there, it wins over the old one.
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join(FILE), "font=runescape\n").unwrap();
-        assert_eq!(SettingsFile::load(&settings, &old).display.font, FontChoice::NotoSans);
+    fn a_bad_value_resets_only_its_key() {
+        let d = Doc::parse(&format!("{DEVICE}seeds=maybe\n{DEVICE}herbs=false\n{DEVICE}font=comic\n{DEVICE}length=medium\n{DEVICE}bank_drag_hold=lots\n{DEVICE}swaps_drag_hold=0\n{DEVICE}ui_scale=175\n"));
+        let s = DisplaySettings::from_doc(&d);
+        assert!(s.seeds, "the default");
+        assert!(!s.herbs);
+        assert_eq!((s.font, s.length, s.bank_drag_hold, s.swaps_drag_hold, s.ui_scale), (FontChoice::RuneScape, LabelLength::Medium, DragHold::default(), DragHold::OFF, None));
+        // The other device's keys are not this one's.
+        let other = if DEVICE == "pc." { "phone." } else { "pc." };
+        assert_eq!(DisplaySettings::from_doc(&Doc::parse(&format!("{other}seeds=false\n"))), DisplaySettings::default());
+    }
+
+    /// Every setting reads back as saved; earlier builds' words and a hold past the range
+    /// still read; Interface size is saved only once picked.
+    #[test]
+    fn display_round_trips() {
+        let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
+        for (i, (bank_drag_hold, swaps_drag_hold)) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))).enumerate() {
+            let font = if i % 2 == 0 { FontChoice::NotoSans } else { FontChoice::RuneScape };
+            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: UI_SCALES.get(i % 5).copied(), font, build_offered: bank_drag_hold.ms() == 0 };
+            let mut d = Doc::default();
+            for (k, v) in s.edits() {
+                d.set(&k, &v);
+            }
+            assert_eq!(DisplaySettings::from_doc(&d), s);
+        }
+        for (word, ms) in [("off", 0), ("short", 250), ("long", 500), ("5000", 1000)] {
+            let s = DisplaySettings::from_doc(&Doc::parse(&format!("{DEVICE}bank_drag_hold={word}\n")));
+            assert_eq!(s.bank_drag_hold.ms(), ms, "{word}");
+        }
+        let unpicked = DisplaySettings::default().edits();
+        assert!(unpicked.iter().any(|(k, v)| k.ends_with("ui_scale") && v.is_empty()));
+    }
+
+    /// Earlier versions' files in the app's private storage: `display.txt` (also its older
+    /// copy with the fonts), `versions.txt` and `last_account.txt`, each read into its keys.
+    #[test]
+    fn each_old_local_file_is_read() {
+        let root = scratch("local");
+        let p = paths(&root);
+        std::fs::create_dir_all(&p.dir).unwrap();
+        std::fs::create_dir_all(&p.fonts_dir).unwrap();
+        assert_eq!(Local::read(&p, true, None), Local::default(), "none");
+        std::fs::write(p.fonts_dir.join("display.txt"), "font=runescape\nseeds=false\n").unwrap();
+        let l = Local::read(&p, true, None);
+        assert_eq!(l.doc.get(&key("seeds")), Some("false"), "the older copy, while it is the only one");
+        let bom = char::from_u32(0xfeff).unwrap();
+        std::fs::write(p.dir.join("display.txt"), format!("{bom}font=noto_sans\ntheme=dark\n")).unwrap();
+        std::fs::write(p.fonts_dir.join("versions.txt"), "entryswaps=2\nentryswaps=3\n").unwrap();
+        std::fs::create_dir_all(p.last_account.parent().unwrap()).unwrap();
+        std::fs::write(&p.last_account, "u0-5555555555555555555\n").unwrap();
+        let l = Local::read(&p, true, Some("pc-1"));
+        assert_eq!(DisplaySettings::from_doc(&l.doc).font, FontChoice::NotoSans, "the settings folder's copy wins");
+        assert_eq!(l.doc.get(&key("seeds")), None, "the older copy is not mixed in");
+        assert_eq!(l.doc.get(&key("theme")), Some("dark"), "a line this build doesn't read is kept");
+        assert_eq!(l.doc.values("edit_version.entryswaps"), ["2", "3"]);
+        assert_eq!(l.doc.get(&key("last_account")), Some("u0-5555555555555555555"));
+        assert_eq!(l.files.len(), 4, "{:?}", l.files);
+        std::fs::remove_file(&p.last_account).unwrap();
+        assert_eq!(Local::read(&p, true, Some("pc-1")).doc.get(&key("last_account")), Some("pc-1"), "eframe's");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A newer build's file: an unknown key, a scale step this build lacks, a known key
-    /// after them. Every other key is read, and the unknown line is written back.
+    /// Changes wait before they are written (here 10 s), together; a flush writes at once.
+    /// Keys this build doesn't read are kept.
     #[test]
-    fn display_settings_keep_unknown_lines_and_other_keys() {
-        let dir = scratch("unknown");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(FILE), "font=noto_sans\nui_scale=175\ntheme=dark\nbank_drag_hold=600\n").unwrap();
-        let f = SettingsFile::load(&dir, &dir.join("old"));
-        assert_eq!(f.display.font, FontChoice::NotoSans);
-        assert_eq!(f.display.ui_scale, None);
-        assert_eq!(f.display.bank_drag_hold.ms(), 600);
-        f.with(DisplaySettings { seeds: false, ..f.display }).save(&dir).unwrap();
-        let text = file_text(&dir);
-        assert!(text.contains("\ntheme=dark\n") && text.contains("seeds=false\n"), "{text}");
-        let again = SettingsFile::load(&dir, &dir.join("old"));
-        assert!(!again.display.seeds);
-        again.save(&dir).unwrap();
-        assert_eq!(file_text(&dir).matches("theme=dark").count(), 1, "written back once");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_bad_value_resets_only_its_key() {
-        let s = parse("seeds=maybe\nherbs=false\n").display;
-        assert!(s.seeds, "the default");
-        assert!(!s.herbs);
-        let s = parse("font=comic\nlength=medium\nbank_drag_hold=lots\nswaps_drag_hold=0\n").display;
-        assert_eq!((s.font, s.length, s.bank_drag_hold, s.swaps_drag_hold), (FontChoice::RuneScape, LabelLength::Medium, DragHold::default(), DragHold::OFF));
-    }
-
-    /// Saves leave the UI thread; the last one asked for is what ends up on disk.
-    #[test]
-    fn settings_writes_leave_the_ui_thread_and_last_wins() {
-        let dir = scratch("writer");
-        let w = Writer::spawn(dir.clone());
-        let file = |pct| SettingsFile::default().with(DisplaySettings { ui_scale: Some(pct), ..DisplaySettings::default() });
-        let (a, b, c) = (file(100), file(125), file(150));
-        w.save(a);
-        w.save(b);
-        w.save(c.clone());
+    fn writes_wait_and_keep_other_keys() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        fs.put(&file, b"later.key=1\nkeep_backups=last 9\n");
+        let w = Writer::spawn(Duration::from_secs(10));
+        w.request(target.clone(), vec![("pc.ui_scale".into(), vec!["125".into()])], &Doc::default(), Vec::new(), false);
+        w.request(target, vec![("pc.ui_scale".into(), vec!["150".into()])], &Doc::default(), Vec::new(), false);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(text(&fs, &file), "later.key=1\nkeep_backups=last 9\n", "not yet");
         w.flush();
-        assert_eq!(file_text(&dir), render(&c));
-        // Dropped: what is pending is written first.
-        let d = file(200);
-        w.save(d.clone());
+        let t = text(&fs, &file);
+        assert!(t.ends_with("\nlater.key=1\nkeep_backups=last 9\npc.ui_scale=150\n"), "{t}");
+    }
+
+    /// A file that can't be read is never written over: the change is kept, said once,
+    /// and written by the next try once the file can be read.
+    #[test]
+    fn nothing_is_written_before_the_file_is_read() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        fs.put(&file, b"removed_account=u0-1\n");
+        fs.fail_reads_under(&file);
+        let w = Writer::spawn(Duration::ZERO);
+        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), Vec::new(), false);
+        w.flush();
+        assert_eq!(text(&fs, &file), "removed_account=u0-1\n", "not written over");
+        assert!(w.take_failure().is_some(), "said");
+        assert_eq!(w.take_failure(), None, "once");
+        fs.clear_failures();
+        w.flush();
+        let t = text(&fs, &file);
+        assert!(t.contains("removed_account=u0-1\n") && t.contains("pc.font=noto_sans\n"), "{t}");
+    }
+
+    /// Dropped (the app closing), the writer writes what is pending first.
+    #[test]
+    fn dropping_the_writer_writes_what_is_pending() {
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let w = Writer::spawn(Duration::from_secs(60));
+        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), Vec::new(), false);
         drop(w);
-        assert_eq!(file_text(&dir), render(&d));
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(text(&fs, &file).ends_with("\npc.seeds=false\n"));
     }
 
+    /// On the first read of a sync folder, the app's private settings fill the keys its
+    /// file lacks (the file wins), with this run's changes on top; their files are
+    /// deleted only once that is written.
     #[test]
-    fn settings_roundtrip_and_corrupt_is_default() {
-        let dir = scratch("roundtrip");
-        let load = |d: &Path| SettingsFile::load(d, &d.join("old")).display;
-        let save = |d: &Path, s: &DisplaySettings| SettingsFile::default().with(*s).save(d);
-        assert_eq!(load(&dir), DisplaySettings::default(), "missing");
-        let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
-        for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
-            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None, font: FontChoice::RuneScape, build_offered: bank_drag_hold.ms() == 0 };
-            save(&dir, &s).unwrap();
-            assert_eq!(load(&dir), s, "each kept on its own");
+    fn private_settings_move_into_the_sync_folder_once() {
+        let root = scratch("move");
+        let p = paths(&root);
+        std::fs::create_dir_all(&p.dir).unwrap();
+        std::fs::write(p.dir.join("display.txt"), "font=noto_sans\nseeds=false\n").unwrap();
+        std::fs::write(p.dir.join("versions.txt"), "preferences2=6\n").unwrap();
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        fs.put(&file, format!("{DEVICE}seeds=true\n").as_bytes());
+        let mut prefs = prefs_on(&p);
+        prefs.set(target.clone(), vec![(key("herbs"), vec!["false".into()])]);
+        // The folder can't be written yet: the old files stay.
+        fs.fail_writes_under(&file);
+        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
+        let s = DisplaySettings::from_doc(prefs.doc());
+        assert_eq!((s.font, s.seeds, s.herbs), (FontChoice::NotoSans, true, false), "the file wins; this run's change on top");
+        prefs.writer().flush();
+        assert!(prefs.writer().take_failure().is_some());
+        assert!(p.dir.join("display.txt").is_file() && p.dir.join("versions.txt").is_file(), "kept until written");
+        fs.clear_failures();
+        prefs.writer().flush();
+        let t = text(&fs, &file);
+        for want in [format!("{DEVICE}seeds=true\n"), format!("{DEVICE}font=noto_sans\n"), format!("{DEVICE}herbs=false\n"), "edit_version.preferences2=6\n".to_string()] {
+            assert!(t.contains(&want), "{want} in {t}");
         }
-        // A file from before the hold settings: its own values, and both Short.
-        std::fs::write(dir.join(FILE), "seeds=false\nherbs=true\ngrimy=true\nplants=true\nlength=medium\n").unwrap();
-        let old = load(&dir);
-        assert_eq!((old.seeds, old.length, old.bank_drag_hold.ms(), old.swaps_drag_hold.ms()), (false, LabelLength::Medium, 250, 250));
-        // Saved in milliseconds.
-        save(&dir, &DisplaySettings { bank_drag_hold: DragHold::OFF, ..DisplaySettings::default() }).unwrap();
-        let text = file_text(&dir);
-        assert!(text.contains("bank_drag_hold=0\n") && text.contains("swaps_drag_hold=250\n"), "{text}");
-        // The words the previous build saved: Off, Short and Long.
-        for (word, ms) in [("off", 0), ("short", 250), ("long", 500)] {
-            std::fs::write(dir.join(FILE), format!("seeds=true\nherbs=true\ngrimy=true\nplants=true\nlength=short\nbank_drag_hold={word}\nswaps_drag_hold={word}\n")).unwrap();
-            let s = load(&dir);
-            assert_eq!((s.bank_drag_hold.ms(), s.swaps_drag_hold.ms()), (ms, ms), "{word}");
-        }
-        // Past the range (edited by hand): the most there is.
-        std::fs::write(dir.join(FILE), "seeds=true\nherbs=true\ngrimy=true\nplants=true\nlength=short\nbank_drag_hold=5000\n").unwrap();
-        assert_eq!(load(&dir).bank_drag_hold.ms(), 1000);
-        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, [FILE], "no temporary file is left");
-        // A bad value: that key's default, the others kept.
-        std::fs::write(dir.join(FILE), "seeds=maybe\ngrimy=false\n").unwrap();
-        assert_eq!(load(&dir), DisplaySettings { grimy: false, ..DisplaySettings::default() }, "corrupt");
-        std::fs::write(dir.join(FILE), [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(load(&dir), DisplaySettings::default(), "binary");
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!p.dir.join("display.txt").exists() && !p.dir.join("versions.txt").exists(), "deleted once written");
+        assert!(prefs.writer().cleaned());
+        // A later read of the same folder puts in nothing again.
+        std::fs::write(p.dir.join("display.txt"), "font=runescape\n").unwrap();
+        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
+        assert_eq!(DisplaySettings::from_doc(prefs.doc()).font, FontChoice::NotoSans);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// "Interface size": saved only once picked, one of the four steps; another number
-    /// (edited by hand, or a later build's step) is that key's default, the others kept.
+    /// The desktop before a sync folder is chosen: the settings are kept in the app's own
+    /// settings folder, read at start; once a folder is chosen they move into its file.
     #[test]
-    fn ui_scale_is_saved_once_picked() {
-        assert!(!render(&SettingsFile::default()).contains("ui_scale"), "never picked");
-        for pct in UI_SCALES {
-            let f = SettingsFile::default().with(DisplaySettings { ui_scale: Some(pct), ..DisplaySettings::default() });
-            assert_eq!(parse(&render(&f)).display, f.display);
-        }
-        let text = render(&SettingsFile::default()).replace("length=short\n", "length=medium\nui_scale=137\n");
-        let s = parse(&text).display;
-        assert_eq!((s.ui_scale, s.length), (None, LabelLength::Medium));
-    }
-
-    /// "Font": RuneScape unless Noto Sans was picked (an older file has none).
-    #[test]
-    fn font_choice_is_saved() {
-        let f = SettingsFile::default().with(DisplaySettings { font: FontChoice::NotoSans, ..DisplaySettings::default() });
-        assert!(render(&f).contains("font=noto_sans\n"));
-        assert_eq!(parse(&render(&f)).display, f.display);
-        assert_eq!(parse("font=runescape\n").display.font, FontChoice::RuneScape);
-        assert_eq!(parse("font=comic\n").display.font, FontChoice::RuneScape);
-    }
-
-    #[test]
-    fn old_display_file_keeps_choices() {
-        let s = parse("seeds=false\nherbs=true\ngrimy=false\nlength=medium\n").display;
-        assert!(!s.seeds && s.herbs && !s.grimy && s.plants);
-        assert_eq!(s.length, LabelLength::Medium);
-        let f = SettingsFile::default().with(DisplaySettings { plants: false, ..s });
-        assert!(!parse(&render(&f)).display.plants);
+    fn the_desktop_keeps_settings_until_a_folder_is_chosen() {
+        let root = scratch("no-folder");
+        let p = paths(&root);
+        let local = Target::Local(p.dir.clone());
+        let mut prefs = Prefs::new(p.clone(), None, &local, Duration::from_secs(60));
+        assert!(prefs.known(), "read at start");
+        prefs.set(local.clone(), vec![(key("font"), vec!["noto_sans".into()])]);
+        drop(prefs);
+        assert!(std::fs::read_to_string(p.store()).unwrap().contains(&format!("{DEVICE}font=noto_sans\n")));
+        let mut again = Prefs::new(p.clone(), None, &local, Duration::from_secs(60));
+        assert_eq!(DisplaySettings::from_doc(again.doc()).font, FontChoice::NotoSans, "kept for the next start");
+        // A folder is chosen: what was kept moves into its file.
+        let fs = Arc::new(MemFs::new());
+        let (sync, file) = sync_target(&fs);
+        again.read(&sync, Doc::default(), false);
+        again.writer().flush();
+        assert!(text(&fs, &file).contains(&format!("{DEVICE}font=noto_sans\n")));
+        assert!(!p.store().exists(), "and goes from the app's folder");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

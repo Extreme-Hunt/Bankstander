@@ -118,6 +118,12 @@ impl Doc {
     }
 }
 
+/// A settings file's text: lossy UTF-8, without a byte order mark (an editor's "UTF-8
+/// with BOM").
+pub fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim_start_matches('\u{feff}').to_string()
+}
+
 /// The settings file in `dir`, strictly: `None` when it is missing, an error when it
 /// can't be read (never "missing").
 pub fn read_file(fs: &dyn Fs, dir: &Path) -> io::Result<Option<Doc>> {
@@ -147,8 +153,7 @@ fn from_old_files(fs: &dyn Fs, dir: &Path) -> io::Result<(Doc, Vec<PathBuf>)> {
             Err(e) => return Err(e),
         };
         found_paths.push(path.clone());
-        let text = String::from_utf8_lossy(&bytes);
-        let text = text.trim_start_matches('\u{feff}');
+        let text = text_of(&bytes);
         if path.ends_with(OLD_RETENTION) {
             doc.set(crate::retention::KEY, &[text.trim()]);
         } else {

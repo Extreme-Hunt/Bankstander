@@ -195,6 +195,9 @@ fn restart_with(
     let mut d = Draft::parse(&std::fs::read(file_of(&h, &source)).unwrap()).unwrap();
     fix(&mut d);
     drop(h);
+    // The account the next start opens is the test's `last` only (not the one the first
+    // run opened, which its settings file keeps).
+    fs.remove(&l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/"));
     before_start(&fs, &l);
     let mut h = harness(tag, vec2(412.0, 915.0));
     let file = file_of(&h, &source);

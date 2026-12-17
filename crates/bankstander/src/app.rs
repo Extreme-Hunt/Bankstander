@@ -24,7 +24,7 @@ use crate::ui::picker::Items;
 use crate::ui::session_bar::{self, BarTap, Toasts};
 use crate::ui::swaps::SwapsView;
 use crate::session::Workspace;
-use crate::settings::{self, DisplaySettings, SettingsFile};
+use crate::settings::{self, DisplaySettings};
 use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
 use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen};
@@ -33,32 +33,9 @@ use crate::ui::{theme, widgets};
 /// Storage key of the desktop sync folder.
 const SYNC_DIR_KEY: &str = "sync_dir";
 
-/// Storage key of the account opened live last (its `AccountId::key()`), which the next
-/// start opens again (desktop; Android has no eframe storage, see [`last_account_file`]).
+/// eframe's storage key of the account opened live last, where earlier desktop versions
+/// kept it (the settings file keeps it now; see `settings`).
 const LAST_ACCOUNT_KEY: &str = "last_account";
-
-/// Android's record of the account opened live last: `last_account.txt` beside the
-/// drafts folder, in the app's private storage (eframe keeps nothing there).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn last_account_file(cache_dir: &Path) -> PathBuf {
-    let drafts = drafts::dir_for(cache_dir);
-    drafts.parent().unwrap_or(&drafts).join("last_account.txt")
-}
-
-/// The account in `file` (see [`last_account_file`]), if it holds one.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn read_last_account(file: &Path) -> Option<osrs_sync::AccountId> {
-    osrs_sync::AccountId::from_key(std::fs::read_to_string(file).ok()?.trim())
-}
-
-/// Writes `a` to `file` (see [`last_account_file`]).
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
-fn write_last_account(file: &Path, a: &osrs_sync::AccountId) -> std::io::Result<()> {
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, a.key())
-}
 
 /// Installs the fonts for `choice`, and tells the native dialog where the RuneScape fonts
 /// are when the text is in them (else it keeps the system font too).
@@ -330,11 +307,9 @@ pub struct App {
     insets_watch: insets::Watch,
     /// The fonts, the text sizes, the interface size and the Display settings.
     display: Display,
-    /// `display.txt` as last read or saved: its lines this build doesn't read are kept.
-    settings_file: SettingsFile,
-    /// Saves `display.txt` off the UI thread; dropped (the app closing), it writes what
-    /// is pending first.
-    settings_writer: settings::Writer,
+    /// The first start's build offer waits for the settings to be read (it is made
+    /// once, and answered for good: see [`App::offer_build`]).
+    offer_due: bool,
     /// The game's menus and their loading, checks and builds.
     menus: MenusState,
     /// How often Back sent the app to the background (see [`App::send_to_background`]).
@@ -356,47 +331,48 @@ pub struct App {
     /// Whether the window had the focus last frame (`None` before the first frame): it
     /// getting it back means the app came back to the foreground.
     focused: Option<bool>,
-    /// Android: the account last written to `last_account.txt`.
-    #[cfg(target_os = "android")]
-    last_written: Option<osrs_sync::AccountId>,
 }
 
 impl App {
     /// `start_dir`, if given, is opened at start (desktop: a folder from the command line).
     pub fn new(cc: &eframe::CreationContext<'_>, cache_dir: PathBuf, start_dir: Option<PathBuf>) -> App {
         let sync_dir = cc.storage.and_then(|s| s.get_string(SYNC_DIR_KEY)).map(|d| osrs_sync::sync_root_for(Path::new(&d)));
-        #[cfg(not(target_os = "android"))]
-        let last = cc.storage.and_then(|s| s.get_string(LAST_ACCOUNT_KEY)).and_then(|k| osrs_sync::AccountId::from_key(&k));
-        #[cfg(target_os = "android")]
-        let last = read_last_account(&last_account_file(&cache_dir));
-        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, last, osrs_items::fetch_icon);
+        let eframe_last = cc.storage.and_then(|s| s.get_string(LAST_ACCOUNT_KEY));
+        let mut app = App::styled(&cc.egui_ctx, cache_dir, sync_dir, eframe_last, osrs_items::fetch_icon);
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         app.rebuild_old_fonts(&cc.egui_ctx);
-        app.offer_build();
-        // The Android lifecycle hook and the restart path write this app's draft.
+        if app.ctl.settings_known() {
+            app.offer_build();
+        } else {
+            app.offer_due = true;
+        }
+        // The Android lifecycle hook and the restart path write this app's draft, and
+        // the hook writes the settings changes not written yet.
         drafts::install(app.drafts.clone());
+        app.ctl.install_settings_writer();
         app.begin(start_dir);
         app
     }
 
     /// Applies the theme and fonts and builds an idle app (nothing loading yet); icons
-    /// not cached are got with `fetch`. `last_account` is the account opened live last.
-    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, last_account: Option<osrs_sync::AccountId>, fetch: crate::icons::Fetch) -> App {
+    /// not cached are got with `fetch`. `eframe_last` is the desktop's account opened
+    /// last as earlier versions kept it.
+    fn styled(ctx: &egui::Context, cache_dir: PathBuf, sync_dir: Option<PathBuf>, eframe_last: Option<String>, fetch: crate::icons::Fetch) -> App {
         theme::apply(ctx);
         // "Interface size" has its own steps and keys (see `Display::zoom_keys`); egui's
         // 10 % zoom keys would apply on top of them.
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let fonts_dir = crate::fonts::fonts_dir(&cache_dir);
         let fonts = crate::fonts::load(&fonts_dir);
-        // Earlier versions kept the settings with the fonts.
-        let settings_dir = settings::dir_for(&cache_dir);
-        let settings_file = SettingsFile::load(&settings_dir, &fonts_dir);
-        install_rs(ctx, &fonts, settings_file.display.font, &fonts_dir);
         let drafts = Arc::new(Keeper::new(drafts::dir_for(&cache_dir)).with_old_dir(drafts::old_dir_for(&cache_dir)));
+        let paths = settings::LocalPaths::of(&cache_dir);
+        let ctl = Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir.clone(), paths, eframe_last, drafts.clone());
+        let display = DisplaySettings::from_doc(ctl.settings());
+        install_rs(ctx, &fonts, display.font, &fonts_dir);
         App {
             icons: Icons::new(&cache_dir, fetch),
-            ctl: Controller::new(FsMaker::new(cache_dir.clone()), Repaint::of(ctx), sync_dir, fonts_dir, settings_dir.clone(), drafts.clone(), last_account.clone()),
+            ctl,
             accounts: AccountsScreen,
             settings: SettingsScreen::new(crate::file_log::dir_for(&cache_dir)),
             drafts,
@@ -418,10 +394,9 @@ impl App {
             undo_due: None,
             sheet: false,
             focused: None,
-            #[cfg(target_os = "android")]
-            last_written: last_account,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
+            offer_due: false,
             display: Display {
                 fonts,
                 fonts_ppp: theme::native_ppp(ctx),
@@ -430,10 +405,8 @@ impl App {
                 auto_seen: None,
                 fonts_rx: None,
                 fonts_fetch: osrs_fonts::fetch_fonts,
-                settings: settings_file.display,
+                settings: display,
             },
-            settings_file,
-            settings_writer: settings::Writer::spawn(settings_dir),
             cache_dir,
         }
     }
@@ -527,19 +500,17 @@ impl App {
         self.display.fonts_ppp = theme::native_ppp(ctx);
     }
 
-    /// `display.txt` as saved, once the writer has written every change asked for (empty:
-    /// none saved).
+    /// The settings file as saved, once the writer has written every change asked for
+    /// (empty: none saved).
     #[cfg(test)]
     pub(crate) fn saved_display_text(&self) -> String {
-        self.settings_writer.flush();
-        std::fs::read_to_string(settings::dir_for(&self.cache_dir).join("display.txt")).unwrap_or_default()
+        self.ctl.saved_settings_for_test()
     }
 
     /// The Display settings as saved (see [`App::saved_display_text`]).
     #[cfg(test)]
     pub(crate) fn saved_display(&self) -> DisplaySettings {
-        self.settings_writer.flush();
-        SettingsFile::load(&settings::dir_for(&self.cache_dir), Path::new(settings::NO_OLD_DIR)).display
+        DisplaySettings::from_doc(&osrs_sync::settings::Doc::parse(&self.saved_display_text()))
     }
 
     /// Is a menus read, check or build running?
@@ -712,16 +683,17 @@ impl App {
         if let Some(rs) = out.fonts {
             self.install_fonts(ctx, rs);
         }
-        if let Some(s) = out.display {
-            let font = s.font != self.display.settings.font;
-            self.display.settings = s;
-            if font {
-                self.install_fonts(ctx, self.display.fonts.clone());
+        if let Some(s) = out.display_read {
+            self.show_display(ctx, s);
+            if std::mem::take(&mut self.offer_due) {
+                self.offer_build();
             }
+        }
+        if let Some(s) = out.display {
+            self.show_display(ctx, s);
             // Written on the writer's thread: a typed hold or a click never waits for the
-            // disk here.
-            self.settings_file = self.settings_file.with(s);
-            self.settings_writer.save(self.settings_file.clone());
+            // disk (or root) here.
+            self.ctl.save_settings(s.edits());
         }
         let stay = if out.opened { self.stay_on.take() } else { None };
         if out.opened {
@@ -768,6 +740,15 @@ impl App {
             } else if self.ctl.saved_since(&source, revision) {
                 self.toasts.push(Toast::new("Nothing to undo: saved since".into(), ToastKind::Ok, Vec::new()));
             }
+        }
+    }
+
+    /// Puts the Display settings `s` in use (the fonts again if the font changed).
+    fn show_display(&mut self, ctx: &egui::Context, s: DisplaySettings) {
+        let font = s.font != self.display.settings.font;
+        self.display.settings = s;
+        if font {
+            self.install_fonts(ctx, self.display.fonts.clone());
         }
     }
 
@@ -931,15 +912,16 @@ impl eframe::App for App {
         self.frame_ui(ui);
     }
 
-    /// Remembers the desktop sync folder and the account opened live last
-    /// (eframe persistence).
+    /// Remembers the desktop sync folder (eframe persistence: it is where the
+    /// settings file is). The account opened last, which earlier versions kept here, is
+    /// cleared once it is in the settings file.
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         #[cfg(not(target_os = "android"))]
         if let Some(d) = &self.ctl.sync_dir {
             storage.set_string(SYNC_DIR_KEY, d.to_string_lossy().into_owned());
         }
-        if let Some(a) = self.ctl.last_account() {
-            storage.set_string(LAST_ACCOUNT_KEY, a.key());
+        if self.ctl.local_settings_moved() {
+            storage.set_string(LAST_ACCOUNT_KEY, String::new());
         }
     }
 
@@ -949,7 +931,7 @@ impl eframe::App for App {
         if self.drafts.flush() {
             log::info!("draft written");
         }
-        self.settings_writer.flush();
+        self.ctl.flush_settings();
     }
 }
 
@@ -958,8 +940,6 @@ impl App {
     fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx());
         self.came_back(ui.ctx());
-        #[cfg(target_os = "android")]
-        self.remember_last_account();
         layout::note_monitor(ui.ctx());
         self.display.apply_zoom(ui.ctx(), ui.max_rect().width());
         // Crisp RuneScape text depends on the screen's scale (not on Interface size,
@@ -1036,20 +1016,6 @@ impl App {
         if self.focused.replace(now) == Some(false) && now {
             self.ctl.check_disk(&mut self.ws, false);
         }
-    }
-
-    /// Android: writes the account opened live last to `last_account.txt` when it changes.
-    #[cfg(target_os = "android")]
-    fn remember_last_account(&mut self) {
-        let Some(a) = self.ctl.last_account() else { return };
-        if self.last_written.as_ref() == Some(a) {
-            return;
-        }
-        let a = a.clone();
-        if let Err(e) = write_last_account(&last_account_file(&self.cache_dir), &a) {
-            log::warn!("remembering the last account failed: {e}");
-        }
-        self.last_written = Some(a);
     }
 
     /// The window's close while a job runs (desktop): the close is cancelled, the top bar
@@ -1417,24 +1383,6 @@ mod tests {
         assert!(e.contains("preferences2.dat") && e.contains("version"), "{e}");
         ws.session.set_prefs_for_test(Parsed::Missing);
         assert!(state_of(&ws.session).unwrap_err().contains("missing"));
-    }
-
-    /// Android's `last_account.txt`: beside the drafts folder; what is written reads back,
-    /// and a missing or garbled file is no account.
-    #[test]
-    fn last_account_file_round_trips() {
-        let dir = std::env::temp_dir().join(format!("bankstander-last-account-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache = dir.join("cache");
-        let file = last_account_file(&cache);
-        assert_eq!(file.parent(), drafts::dir_for(&cache).parent());
-        assert_eq!(read_last_account(&file), None, "none yet");
-        let a = AccountId::fixture(Place::U10);
-        write_last_account(&file, &a).unwrap();
-        assert_eq!(read_last_account(&file), Some(a));
-        std::fs::write(&file, "not an account").unwrap();
-        assert_eq!(read_last_account(&file), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
