@@ -927,13 +927,13 @@ impl eframe::App for App {
         }
     }
 
-    /// The desktop window closes: unsaved edits are drafted, and a settings change not
-    /// written yet is.
+    /// The window closes: unsaved edits are drafted, and a settings change not written
+    /// yet is (on the phone only started: exit never waits for root).
     fn on_exit(&mut self) {
         if self.drafts.flush() {
             log::info!("draft written");
         }
-        self.ctl.flush_settings();
+        self.ctl.finish_settings();
     }
 }
 

@@ -498,9 +498,16 @@ impl Controller {
         self.prefs.set(target, edits);
     }
 
-    /// Writes the settings changes not written yet, and waits for it (the window closes).
+    /// Writes the settings changes not written yet, and waits for it.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn flush_settings(&self) {
         self.prefs.writer().flush();
+    }
+
+    /// The app exits: writes the settings changes not written yet (the desktop waits for
+    /// it; the phone never waits for root, see `settings::Writer::finish`).
+    pub(crate) fn finish_settings(&self) {
+        self.prefs.writer().finish();
     }
 
     /// Makes the settings writer the one the Android lifecycle hook kicks.

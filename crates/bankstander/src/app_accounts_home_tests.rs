@@ -249,6 +249,7 @@ fn the_phone_starts_with_its_start_up_copy() {
     wait_idle(&mut h);
     let s = app(&h).display.settings;
     assert_eq!((s.font, s.ui_scale), (crate::settings::FontChoice::RuneScape, Some(125)), "the file wins");
+    app(&h).ctl.flush_settings();
     let copy = std::fs::read_to_string(&paths.start).unwrap();
     assert!(copy.contains(&format!("{d}font=runescape\n")) && copy.contains(&format!("{d}ui_scale=125\n")), "the copy follows: {copy}");
     assert!(!copy.contains("later.key"), "{copy}");
@@ -259,6 +260,37 @@ fn the_phone_starts_with_its_start_up_copy() {
     let text = app(&h).saved_display_text();
     assert!(text.contains(&format!("{d}seeds=false\n")) && text.contains(&format!("{d}ui_scale=125\n")), "{text}");
     assert!(!text.contains("noto_sans") && !text.contains("ui_scale=150"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The desktop's "Choose..." picks another Backups folder later in the run: this
+/// device's settings stay as they are (font, size, the edit-version answers) and go into
+/// the new folder's file, which lacked them.
+#[test]
+fn another_backups_folder_keeps_this_devices_settings() {
+    let root = std::env::temp_dir().join("bankstander-ui-tests").join(format!("another-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (a, b) = (root.join("a"), root.join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let d = crate::settings::DEVICE;
+    std::fs::write(a.join(osrs_sync::settings::FILE), format!("{d}font=noto_sans\n{d}ui_scale=150\nedit_version.entryswaps=3\n")).unwrap();
+    let cache = root.join("cache");
+    let make = |ctx: &egui::Context| App::styled(ctx, cache.clone(), Some(a.clone()), None, crate::icons::offline);
+    let mut h = with_app_made(Harness::builder().with_size(vec2(1200.0, 900.0)), make);
+    assert_eq!(app(&h).display.settings.font, crate::settings::FontChoice::NotoSans, "folder A's, read at start");
+    let ctl = &mut h.state_mut().as_mut().unwrap().ctl;
+    ctl.pick_sync_dir_for_test(b.clone());
+    ctl.choose_sync_dir();
+    wait_idle(&mut h);
+    let s = app(&h).display.settings;
+    assert_eq!((s.font, s.ui_scale), (crate::settings::FontChoice::NotoSans, Some(150)), "unchanged");
+    assert!(app(&h).ctl.accepted_for_test().contains(osrs_sync::Format::Swaps, "3"), "the answer is kept");
+    app(&h).ctl.flush_settings();
+    let text = std::fs::read_to_string(b.join(osrs_sync::settings::FILE)).unwrap_or_default();
+    for want in [format!("{d}font=noto_sans\n"), format!("{d}ui_scale=150\n"), "edit_version.entryswaps=3\n".into()] {
+        assert!(text.contains(&want), "{want} in folder B's file: {text}");
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 

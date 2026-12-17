@@ -68,6 +68,12 @@ impl FsMaker {
         self.shared = Some(fs);
     }
 
+    /// [`FsMaker::use_for_test`] with any `Fs` (one that holds its writes, say).
+    #[cfg(test)]
+    pub(crate) fn use_any_for_test(&mut self, fs: Arc<dyn Fs + Send + Sync>) {
+        self.shared = Some(fs);
+    }
+
     /// One job's files, remembering what the job read (`CachedFs`: on the phone each
     /// file operation is a root command, and a job checks the same files many times).
     pub(crate) fn make(&self) -> Box<dyn Fs + Send> {

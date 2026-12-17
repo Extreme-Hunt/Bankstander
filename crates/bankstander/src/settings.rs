@@ -243,6 +243,50 @@ pub(crate) fn last_account_edit(a: &AccountId) -> Edits {
     vec![(key(LAST_ACCOUNT), vec![a.key()])]
 }
 
+/// Whether `k`'s values are a list both devices add to (the edit-version answers): a
+/// write adds this device's values to the file's, never drops one.
+fn is_shared_list(k: &str) -> bool {
+    k.starts_with(crate::versions::KEY)
+}
+
+/// Sets `k` to `values` in `d`; a shared list ([`is_shared_list`]) keeps its values and
+/// gains the others.
+fn put<S: AsRef<str>>(d: &mut Doc, k: &str, values: &[S]) {
+    if !is_shared_list(k) {
+        d.set(k, values);
+        return;
+    }
+    let mut all: Vec<String> = d.values(k).into_iter().map(str::to_string).collect();
+    for v in values {
+        if !all.iter().any(|a| a == v.as_ref()) {
+            all.push(v.as_ref().to_string());
+        }
+    }
+    d.set(k, &all);
+}
+
+/// Gives `d` the keys of `fill` it lacks (`d` wins per key), and the values of the
+/// shared lists it lacks.
+fn fill_in(d: &mut Doc, fill: &Doc) {
+    for k in fill.keys() {
+        if is_shared_list(k) || !d.has(k) {
+            put(d, k, &fill.values(k));
+        }
+    }
+}
+
+/// This device's own settings in `d`: its keys and the edit-version answers (not the
+/// folder's shared ones: removed accounts, Keep backups).
+fn own_settings(d: &Doc) -> Doc {
+    let mut own = Doc::default();
+    for k in d.keys() {
+        if k.starts_with(DEVICE) || is_shared_list(k) {
+            own.set(k, &d.values(k));
+        }
+    }
+    own
+}
+
 /// The phone's start-up copy of its Display settings, in its private storage.
 pub(crate) const START_FILE: &str = "settings-start.txt";
 
@@ -334,6 +378,8 @@ impl LocalPaths {
 pub(crate) struct Local {
     pub(crate) doc: Doc,
     pub(crate) files: Vec<PathBuf>,
+    /// eframe's account opened last was read (it goes, as the files do, once written).
+    pub(crate) eframe: bool,
 }
 
 /// The text of the file `p`, if it is there and readable (one that can't be read is
@@ -385,6 +431,7 @@ impl Local {
             old.set(&key(LAST_ACCOUNT), &[text.trim()]);
         }
         if let Some(a) = eframe_last.filter(|a| !a.trim().is_empty()) {
+            local.eframe = true;
             if !old.has(&key(LAST_ACCOUNT)) {
                 old.set(&key(LAST_ACCOUNT), &[a.trim()]);
             }
@@ -393,9 +440,6 @@ impl Local {
         local
     }
 
-    fn is_empty(&self) -> bool {
-        self.doc.is_empty() && self.files.is_empty()
-    }
 }
 
 /// Where settings are written: the sync folder, through the jobs' files (`FsMaker`:
@@ -429,7 +473,8 @@ pub(crate) const WRITE_AFTER: Duration = Duration::from_secs(1);
 /// root) on the UI thread. Each write is `osrs_sync::settings::update_in`: a strict read
 /// first (a file that can't be read is never written over), then the changes, then one
 /// atomic write. A failed write keeps its changes for the next try (the next change, or a
-/// flush), never retried in a loop. Dropping the writer writes what is pending first.
+/// flush), never retried in a loop. Dropping the writer writes what is pending first: the
+/// desktop waits for it; the phone never waits for root at exit (see [`Writer::finish`]).
 pub(crate) struct Writer {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -439,7 +484,8 @@ struct Shared {
     pending: Mutex<Pending>,
     cv: Condvar,
     wait: Duration,
-    /// The phone's start-up copy, kept after each write to the sync folder.
+    /// The phone's start-up copy, kept after each read and write of the sync folder's
+    /// file. Only the phone has one, and only its writer never makes the exit wait.
     start: Option<PathBuf>,
 }
 
@@ -452,6 +498,10 @@ struct Pending {
     fill: Doc,
     /// The app's private files to delete once written.
     cleanup: Vec<PathBuf>,
+    /// eframe's account opened last is in what is written: it goes once written.
+    eframe: bool,
+    /// The file as read, to keep the start-up copy of.
+    copy: Option<Doc>,
     /// The sync folder still has old settings files to delete (even with nothing to set).
     tidy: bool,
     /// When to write.
@@ -462,13 +512,13 @@ struct Pending {
     tries: u64,
     /// Why the last write failed, until the app takes it.
     failure: Option<String>,
-    /// A write that deleted the app's private files has gone through.
+    /// A write that moved the app's private settings (files, eframe's) has gone through.
     cleaned: bool,
 }
 
 impl Pending {
     fn has_work(&self) -> bool {
-        !self.set.is_empty() || !self.fill.is_empty() || !self.cleanup.is_empty() || self.tidy
+        !self.set.is_empty() || !self.fill.is_empty() || !self.cleanup.is_empty() || self.eframe || self.tidy
     }
 
     fn ready(&self) -> bool {
@@ -480,9 +530,9 @@ impl Pending {
 fn write_once(target: &Target, set: &BTreeMap<String, Vec<String>>, fill: &Doc) -> io::Result<Doc> {
     let fs = target.fs();
     osrs_sync::settings::update_in(&*fs, target.dir(), |d| {
-        d.fill_from(fill);
+        fill_in(d, fill);
         for (k, v) in set {
-            d.set(k, v);
+            put(d, k, v);
         }
     })
 }
@@ -495,9 +545,21 @@ impl Shared {
     fn run(&self) {
         let mut p = self.lock();
         loop {
+            if let Some(doc) = p.copy.take() {
+                p.busy = true;
+                drop(p);
+                if let Some(start) = &self.start {
+                    keep_start_copy(start, &doc);
+                }
+                p = self.lock();
+                p.busy = false;
+                self.cv.notify_all();
+                continue;
+            }
             if p.ready() {
                 let target = p.target.clone().expect("ready");
                 let (set, fill, cleanup, tidy) = (std::mem::take(&mut p.set), std::mem::take(&mut p.fill), std::mem::take(&mut p.cleanup), std::mem::take(&mut p.tidy));
+                let eframe = std::mem::take(&mut p.eframe);
                 p.due = None;
                 p.busy = true;
                 drop(p);
@@ -522,7 +584,7 @@ impl Shared {
                 match result {
                     Ok(()) => {
                         p.failure = None;
-                        p.cleaned |= !cleanup.is_empty();
+                        p.cleaned |= !cleanup.is_empty() || eframe;
                     }
                     Err(e) => {
                         log::warn!("saving the settings failed: {e}");
@@ -531,8 +593,9 @@ impl Shared {
                         for (k, v) in set {
                             p.set.entry(k).or_insert(v);
                         }
-                        p.fill.fill_from(&fill);
+                        fill_in(&mut p.fill, &fill);
                         p.cleanup.extend(cleanup);
+                        p.eframe |= eframe;
                         p.tidy |= tidy;
                     }
                 }
@@ -560,8 +623,8 @@ impl Shared {
 }
 
 impl Writer {
-    /// A writer that writes `wait` after the last change, and keeps the start-up copy
-    /// `start` of what it writes to the sync folder.
+    /// A writer that writes `wait` after the last change. On the phone (`start`: its
+    /// start-up copy, kept from what is read and written) it never makes the exit wait.
     pub(crate) fn spawn(wait: Duration, start: Option<PathBuf>) -> Writer {
         let shared = Arc::new(Shared { pending: Mutex::new(Pending::default()), cv: Condvar::new(), wait, start });
         let theirs = shared.clone();
@@ -572,15 +635,17 @@ impl Writer {
         Writer { shared, thread }
     }
 
-    /// Writes into `target` soon: `set` (each key's latest values win), `fill` (keys
-    /// the file lacks), then deletes `cleanup`; `tidy` writes even with nothing else, to
+    /// Writes into `target` soon: `set` (each key's latest values win; a shared list
+    /// gains them), `fill` (keys the file lacks), then deletes `moved`'s files (its doc
+    /// is not written: that is `fill`'s part); `tidy` writes even with nothing else, to
     /// delete the sync folder's old files. What is pending moves to `target`.
-    pub(crate) fn request(&self, target: Target, set: Edits, fill: &Doc, cleanup: Vec<PathBuf>, tidy: bool) {
+    pub(crate) fn request(&self, target: Target, set: Edits, fill: &Doc, moved: Local, tidy: bool) {
         let mut p = self.shared.lock();
         p.target = Some(target);
         p.set.extend(set);
-        p.fill.fill_from(fill);
-        p.cleanup.extend(cleanup);
+        fill_in(&mut p.fill, fill);
+        p.cleanup.extend(moved.files);
+        p.eframe |= moved.eframe;
         p.tidy |= tidy;
         p.due = Some(Instant::now() + self.shared.wait);
         self.shared.cv.notify_all();
@@ -596,8 +661,27 @@ impl Writer {
         let tried = p.tries + u64::from(p.busy);
         p.due = Some(Instant::now());
         self.shared.cv.notify_all();
-        while p.busy || (p.has_work() && p.target.is_some() && p.tries <= tried) {
+        while p.busy || p.copy.is_some() || (p.has_work() && p.target.is_some() && p.tries <= tried) {
             p = self.shared.cv.wait(p).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// The app exits: writes what is pending now. The desktop waits for it; the phone
+    /// only starts it (Java's main thread must never wait for root), as the pause does.
+    pub(crate) fn finish(&self) {
+        if self.shared.start.is_some() {
+            self.shared.kick();
+        } else {
+            self.flush();
+        }
+    }
+
+    /// Keeps the start-up copy (on the phone) of `file`, the sync folder's file as just
+    /// read, on the writer's thread: the one thread that writes it.
+    fn keep_copy(&self, file: &Doc) {
+        if self.shared.start.is_some() {
+            self.shared.lock().copy = Some(file.clone());
+            self.shared.cv.notify_all();
         }
     }
 
@@ -619,11 +703,15 @@ impl Writer {
 }
 
 impl Drop for Writer {
+    /// Writes what is pending; the desktop waits for it, the phone never waits for root
+    /// (the thread finishes the write on its own).
     fn drop(&mut self) {
         self.shared.lock().stop = true;
         self.shared.cv.notify_all();
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            if self.shared.start.is_none() {
+                let _ = t.join();
+            }
         }
     }
 }
@@ -653,7 +741,7 @@ pub(crate) struct Prefs {
     /// The folder whose settings file was read last, with the app's private settings put
     /// in it (`None`: none yet; on the phone until the first account read).
     read_from: Option<PathBuf>,
-    /// The phone's start-up copy, kept after each read of the sync folder's file.
+    /// The phone's start-up copy, read at start (the writer keeps it).
     start: Option<PathBuf>,
     writer: Writer,
 }
@@ -670,8 +758,13 @@ impl Prefs {
         let start = (!now).then(|| paths.start.clone());
         let writer = Writer::spawn(wait, start.clone());
         let mut prefs = Prefs { doc: Doc::default(), mine: BTreeMap::new(), paths, eframe_last, read_from: None, start, writer };
-        match now.then(|| osrs_sync::settings::read_in(&*target.fs(), target.dir())) {
-            Some(Ok(doc)) => prefs.read(target, doc, false),
+        let read = now.then(|| {
+            let fs = target.fs();
+            let old_left = matches!(target, Target::Sync { .. }) && osrs_sync::settings::old_files_left(&*fs, target.dir());
+            osrs_sync::settings::read_in(&*fs, target.dir()).map(|doc| (doc, old_left))
+        });
+        match read {
+            Some(Ok((doc, old_left))) => prefs.read(target, doc, old_left),
             failed => {
                 if let Some(Err(e)) = failed {
                     log::warn!("reading the settings failed: {e}");
@@ -707,25 +800,29 @@ impl Prefs {
     /// Takes in `file`, the settings file of `target` as just read (`old_left`: the sync
     /// folder still has old settings files). This run's changes stay on top. The first
     /// read of a folder puts in it the settings the app keeps privately (the keys its file
-    /// lacks), and this run's changes, and deletes those files once that is written.
+    /// lacks), and this run's changes, and deletes those files once that is written; a
+    /// folder read after another one (the desktop chose another) also gets this device's
+    /// own settings from the one before (see [`own_settings`]), as keys its file lacks.
     pub(crate) fn read(&mut self, target: &Target, file: Doc, old_left: bool) {
         let mut doc = file;
         if !self.read_before(target) {
-            let local = Local::read(&self.paths, !matches!(target, Target::Local(_)), self.eframe_last.as_deref());
-            doc.fill_from(&local.doc);
-            if !local.is_empty() || old_left || !self.mine.is_empty() {
+            let mut local = Local::read(&self.paths, !matches!(target, Target::Local(_)), self.eframe_last.as_deref());
+            let mut fill = std::mem::take(&mut local.doc);
+            if self.read_from.is_some() {
+                fill_in(&mut fill, &own_settings(&self.doc));
+            }
+            fill_in(&mut doc, &fill);
+            if !fill.is_empty() || !local.files.is_empty() || old_left || !self.mine.is_empty() {
                 let mine = self.mine.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                self.writer.request(target.clone(), mine, &local.doc, local.files, old_left);
+                self.writer.request(target.clone(), mine, &fill, local, old_left);
             }
             self.read_from = Some(target.dir().to_path_buf());
         }
         for (k, v) in &self.mine {
-            doc.set(k, v);
+            put(&mut doc, k, v);
         }
+        self.writer.keep_copy(&doc);
         self.doc = doc;
-        if let Some(start) = &self.start {
-            keep_start_copy(start, &self.doc);
-        }
     }
 
     /// Changes the settings now, and saves the change in `target` soon.
@@ -734,7 +831,7 @@ impl Prefs {
             self.doc.set(k, v);
             self.mine.insert(k.clone(), v.clone());
         }
-        self.writer.request(target, edits, &Doc::default(), Vec::new(), false);
+        self.writer.request(target, edits, &Doc::default(), Local::default(), false);
     }
 
     pub(crate) fn writer(&self) -> &Writer {
@@ -857,8 +954,8 @@ mod tests {
         let (target, file) = sync_target(&fs);
         fs.put(&file, b"later.key=1\nkeep_backups=last 9\n");
         let w = Writer::spawn(Duration::from_secs(10), None);
-        w.request(target.clone(), vec![("pc.ui_scale".into(), vec!["125".into()])], &Doc::default(), Vec::new(), false);
-        w.request(target, vec![("pc.ui_scale".into(), vec!["150".into()])], &Doc::default(), Vec::new(), false);
+        w.request(target.clone(), vec![("pc.ui_scale".into(), vec!["125".into()])], &Doc::default(), Local::default(), false);
+        w.request(target, vec![("pc.ui_scale".into(), vec!["150".into()])], &Doc::default(), Local::default(), false);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(text(&fs, &file), "later.key=1\nkeep_backups=last 9\n", "not yet");
         w.flush();
@@ -875,7 +972,7 @@ mod tests {
         fs.put(&file, b"removed_account=u0-1\n");
         fs.fail_reads_under(&file);
         let w = Writer::spawn(Duration::ZERO, None);
-        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), Vec::new(), false);
+        w.request(target, vec![("pc.font".into(), vec!["noto_sans".into()])], &Doc::default(), Local::default(), false);
         w.flush();
         assert_eq!(text(&fs, &file), "removed_account=u0-1\n", "not written over");
         assert!(w.take_failure().is_some(), "said");
@@ -892,7 +989,7 @@ mod tests {
         let fs = Arc::new(MemFs::new());
         let (target, file) = sync_target(&fs);
         let w = Writer::spawn(Duration::from_secs(60), None);
-        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), Vec::new(), false);
+        w.request(target, vec![("pc.seeds".into(), vec!["false".into()])], &Doc::default(), Local::default(), false);
         drop(w);
         assert!(text(&fs, &file).ends_with("\npc.seeds=false\n"));
     }
@@ -991,6 +1088,7 @@ mod tests {
         assert!(!prefs.known());
         // The file says otherwise: it wins, and the copy follows it.
         prefs.read(&target, Doc::parse(&format!("{DEVICE}font=runescape\n{DEVICE}ui_scale=125\nphone.x=1\npc.y=2\n")), false);
+        prefs.writer().flush();
         let s = DisplaySettings::from_doc(prefs.doc());
         assert_eq!((s.font, s.ui_scale, s.seeds), (FontChoice::RuneScape, Some(125), true));
         let c = copy_text(&p);
@@ -1050,6 +1148,168 @@ mod tests {
         assert_eq!(DisplaySettings::from_doc(prefs.doc()).font, FontChoice::NotoSans);
         drop(prefs);
         assert!(!p.start.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A second sync folder in `fs` (the desktop's "Choose..." picked another).
+    fn other_target(fs: &Arc<MemFs>) -> (Target, String) {
+        let mut maker = FsMaker::new(std::env::temp_dir());
+        maker.use_for_test(fs.clone());
+        let dir = PathBuf::from("/other/sync");
+        (Target::Sync { fs: maker, dir: dir.clone() }, dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/"))
+    }
+
+    /// Another sync folder read later in the run keeps this device's settings (its keys
+    /// and the edit-version answers) as the keys its file lacks; its file wins per key,
+    /// and the shared keys (removed accounts, Keep backups) stay that folder's own.
+    #[test]
+    fn another_folder_keeps_this_devices_settings() {
+        let root = scratch("another-folder");
+        let p = paths(&root);
+        let fs = Arc::new(MemFs::new());
+        let (a, _) = sync_target(&fs);
+        let (b, b_file) = other_target(&fs);
+        let mut prefs = prefs_on(&p);
+        prefs.read(&a, Doc::parse(&format!("{DEVICE}font=noto_sans\n{DEVICE}ui_scale=150\n{DEVICE}seeds=false\nedit_version.entryswaps=3\nkeep_backups=last 9\nremoved_account=u0-1\n")), false);
+        fs.put(&b_file, format!("{DEVICE}seeds=true\n").as_bytes());
+        prefs.read(&b, Doc::parse(&text(&fs, &b_file)), false);
+        let s = DisplaySettings::from_doc(prefs.doc());
+        assert_eq!((s.font, s.ui_scale, s.seeds), (FontChoice::NotoSans, Some(150), true), "kept; the folder's file wins per key");
+        assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["3"]);
+        assert!(!prefs.doc().has("keep_backups") && !prefs.doc().has("removed_account"), "the folder's own");
+        prefs.writer().flush();
+        let t = text(&fs, &b_file);
+        for want in [format!("{DEVICE}font=noto_sans\n"), format!("{DEVICE}ui_scale=150\n"), format!("{DEVICE}seeds=true\n"), "edit_version.entryswaps=3\n".into()] {
+            assert!(t.contains(&want), "{want} in {t}");
+        }
+        assert!(!t.contains("keep_backups") && !t.contains("removed_account"), "{t}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The edit-version answers are one list both devices add to: a write adds this
+    /// device's answers to the file's (never drops one the other device added), and so
+    /// does the first read's fill from the app's private `versions.txt`.
+    #[test]
+    fn version_answers_are_merged() {
+        let root = scratch("versions-merge");
+        let p = paths(&root);
+        std::fs::create_dir_all(&p.dir).unwrap();
+        std::fs::write(p.dir.join("versions.txt"), "entryswaps=3\n").unwrap();
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        fs.put(&file, b"edit_version.entryswaps=4\n");
+        let mut prefs = prefs_on(&p);
+        prefs.read(&target, Doc::parse(&text(&fs, &file)), false);
+        assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["4", "3"], "both, in use");
+        prefs.writer().flush();
+        assert!(text(&fs, &file).contains("edit_version.entryswaps=4\nedit_version.entryswaps=3\n"), "{}", text(&fs, &file));
+        // The other device adds 9 meanwhile; this one adds 5 from what it knew.
+        osrs_sync::settings::update_in(&*target.fs(), target.dir(), |d| d.set("edit_version.entryswaps", &["4", "3", "9"])).unwrap();
+        prefs.set(target.clone(), vec![("edit_version.entryswaps".into(), vec!["4".into(), "3".into(), "5".into()])]);
+        prefs.writer().flush();
+        let d = Doc::parse(&text(&fs, &file));
+        assert_eq!(d.values("edit_version.entryswaps"), ["4", "3", "9", "5"]);
+        // And a read keeps both too.
+        prefs.read(&target, d, false);
+        assert_eq!(prefs.doc().values("edit_version.entryswaps"), ["4", "3", "9", "5"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The desktop's account opened last as eframe kept it (no private files) counts as
+    /// moved once written, so the app clears it and the next start writes nothing.
+    #[test]
+    fn the_eframe_account_moves_once() {
+        let root = scratch("eframe-moves");
+        let p = paths(&root);
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let mut prefs = Prefs { eframe_last: Some("u0-77".into()), ..prefs_on(&p) };
+        prefs.read(&target, Doc::default(), false);
+        prefs.writer().flush();
+        assert!(text(&fs, &file).contains(&format!("{DEVICE}last_account=u0-77\n")));
+        assert!(prefs.writer().cleaned(), "moved: eframe's copy can go");
+        // The next start, eframe's copy gone: nothing to write.
+        let mut next = prefs_on(&p);
+        next.read(&target, Doc::parse(&text(&fs, &file)), false);
+        next.writer().flush();
+        assert_eq!(next.writer.shared.lock().tries, 0, "no write");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A desktop that reads the sync folder's file at start also deletes the folder's
+    /// old settings files once that file is safely written.
+    #[test]
+    fn a_desktop_start_tidies_the_old_folder_files() {
+        let root = scratch("tidy-at-start");
+        let p = paths(&root);
+        let fs = Arc::new(MemFs::new());
+        let (target, file) = sync_target(&fs);
+        let old = |name: &str| target.dir().join(name).to_string_lossy().replace('\\', "/");
+        fs.put(&old("removed-accounts.txt"), b"u0-1\n");
+        fs.put(&old("backup-retention.txt"), b"last 9\n");
+        let prefs = Prefs::new(p.clone(), None, &target, Duration::from_secs(60));
+        prefs.writer().flush();
+        let t = text(&fs, &file);
+        assert!(t.contains("removed_account=u0-1\n") && t.contains("keep_backups=last 9\n"), "{t}");
+        assert!(fs.get(&old("removed-accounts.txt")).is_none() && fs.get(&old("backup-retention.txt")).is_none(), "gone once written");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Files whose writes wait until `gate` is let go (a root write that takes long).
+    struct Held {
+        inner: Arc<MemFs>,
+        gate: Arc<Mutex<()>>,
+    }
+
+    impl Fs for Held {
+        fn read(&self, p: &Path) -> io::Result<Vec<u8>> { self.inner.read(p) }
+        fn write(&self, p: &Path, d: &[u8]) -> io::Result<()> {
+            let _held = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+            self.inner.write(p, d)
+        }
+        fn info(&self, p: &Path) -> io::Result<Option<osrs_sync::FileInfo>> { self.inner.info(p) }
+        fn is_dir(&self, p: &Path) -> io::Result<bool> { self.inner.is_dir(p) }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> { self.inner.create_dir_all(p) }
+        fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> { self.inner.fix_app_perms(p) }
+        fn game_running(&self) -> io::Result<bool> { self.inner.game_running() }
+        fn stop_game(&self) -> io::Result<()> { self.inner.stop_game() }
+        fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.inner.list_dir(p) }
+        fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.inner.remove_dir_all(p) }
+        fn remove_file(&self, p: &Path) -> io::Result<()> { self.inner.remove_file(p) }
+    }
+
+    /// On the phone the app's exit never waits for a root write (Java's main thread
+    /// would): the exit only starts the write, as the pause does, and the writer is left
+    /// to finish it.
+    #[test]
+    fn the_phone_never_waits_for_root_at_exit() {
+        let root = scratch("exit-no-wait");
+        phone_start_for_test();
+        let mem = Arc::new(MemFs::new());
+        let gate = Arc::new(Mutex::new(()));
+        let mut maker = FsMaker::new(std::env::temp_dir());
+        maker.use_any_for_test(Arc::new(Held { inner: mem.clone(), gate: gate.clone() }));
+        let l = Layout::android_default();
+        let target = Target::Sync { fs: maker, dir: l.sync_dir.clone() };
+        let file = l.sync_dir.join(osrs_sync::settings::FILE).to_string_lossy().replace('\\', "/");
+        let mut prefs = Prefs::new(paths(&root), None, &target, Duration::from_secs(60));
+        let held = gate.lock().unwrap();
+        prefs.set(target.clone(), vec![(key("seeds"), vec!["false".into()])]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            prefs.writer().finish();
+            drop(prefs);
+            let _ = tx.send(());
+        });
+        let ended = rx.recv_timeout(Duration::from_secs(2));
+        drop(held);
+        assert!(ended.is_ok(), "the exit waited for the root write");
+        // The write still goes through once root answers.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !text(&mem, &file).contains(&format!("{DEVICE}seeds=false\n")) {
+            assert!(Instant::now() < deadline, "written in the end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 }

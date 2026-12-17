@@ -117,6 +117,11 @@ impl Controller {
         self.reopen.last = a;
     }
 
+    /// The edit-version answers in use.
+    pub(crate) fn accepted_for_test(&self) -> &osrs_sync::Versions {
+        self.accepted.versions()
+    }
+
     /// Shows the phone's controls (Android's) on desktop.
     pub(crate) fn set_phone_for_test(&mut self) {
         self.phone = true;
