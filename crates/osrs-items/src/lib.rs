@@ -14,6 +14,12 @@ const API_URL: &str = "https://oldschool.runescape.wiki/api.php";
 const ICON_BASE: &str = "https://static.runelite.net/cache/item/icon/";
 /// Rows requested per page; also the Bucket API's maximum `limit`.
 const PAGE_SIZE: usize = 5000;
+/// How far each page's offset moves on: pages overlap by `PAGE_SIZE - PAGE_STEP` rows,
+/// far more than the rows that share a sort key (at most 3 in December 2026), so rows
+/// the wiki orders differently between requests are all on some page.
+const PAGE_STEP: usize = 4900;
+/// A wiki page is about 0.7 MB; a body bigger than this is refused.
+const MAX_PAGE_BYTES: u64 = 8 << 20;
 /// A complete wiki list is ~16k items; fewer than this means paging was truncated.
 const MIN_PLAUSIBLE_ITEMS: usize = 10_000;
 /// A complete list is 4 pages; more than this means the wiki keeps sending full pages
@@ -207,6 +213,16 @@ struct Row {
     item_id: Vec<String>,
     item_name: Option<String>,
     page_name: Option<String>,
+    /// `<page>#<version>`: the sort key, nearly unique (see [`PAGE_STEP`]).
+    page_name_sub: Option<String>,
+}
+
+/// One page as [`fetch_pages`] needs it: its items, every row's sort key in order, and
+/// whether another page may follow.
+struct Parsed {
+    items: Vec<Item>,
+    keys: Vec<String>,
+    more: bool,
 }
 
 /// Parse one Bucket API response page into items; the bool says whether another
@@ -219,48 +235,100 @@ struct Row {
 /// forms are absent from the data. Non-numeric ids (`N/A`, `histNNN`) are skipped, as
 /// are rows without ids (non-item pages).
 pub fn parse_page(json: &str) -> Result<(Vec<Item>, bool), ItemsError> {
+    parse_rows(json).map(|p| (p.items, p.more))
+}
+
+/// [`parse_page`], with the rows' sort keys.
+fn parse_rows(json: &str) -> Result<Parsed, ItemsError> {
     let page: Page = serde_json::from_str(json).map_err(|e| ItemsError::Format(format!("bad wiki response: {e}")))?;
     if let Some(e) = page.error {
         return Err(ItemsError::Format(format!("wiki error: {e}")));
     }
     let more = page.bucket.len() >= PAGE_SIZE;
     let mut items = Vec::new();
-    for row in &page.bucket {
-        let Some(name) = row.item_name.as_ref().or(row.page_name.as_ref()) else { continue };
+    let mut keys = Vec::with_capacity(page.bucket.len());
+    for row in page.bucket {
+        keys.push(row.page_name_sub.or_else(|| row.page_name.clone()).unwrap_or_default());
+        let Some(name) = row.item_name.or(row.page_name) else { continue };
         let ids = row.item_id.iter().filter_map(|s| s.trim().parse::<i32>().ok());
         for (n, id) in ids.enumerate() {
             items.push(Item { id, name: name.clone(), variant: n > 0 });
         }
     }
-    Ok((items, more))
+    Ok(Parsed { items, keys, more })
+}
+
+/// The Bucket query for the page at `offset`: sorted by `page_name_sub`, the only sort
+/// key a query can have (a second `orderBy` is an error there).
+fn page_query(offset: usize) -> String {
+    format!(
+        "bucket('infobox_item').select('page_name','page_name_sub','item_id','item_name')\
+         .orderBy('page_name_sub','asc').limit({PAGE_SIZE}).offset({offset}).run()"
+    )
 }
 
 /// Fetch every item from the OSRS Wiki (untradeables included).
 ///
 /// Endpoint: `GET https://oldschool.runescape.wiki/api.php?action=bucket&format=json&query=Q`
-/// with `Q = bucket('infobox_item').select('page_name','item_id','item_name')
-/// .orderBy('page_name','asc').limit(5000).offset(N).run()`, paged by `N` until a page
-/// has fewer than 5000 rows. Sends [`USER_AGENT`] and sleeps briefly
-/// between pages. Duplicate ids across pages keep their first occurrence. Returns
-/// `Err` if the total is implausibly small (truncated paging).
+/// with `Q` from [`page_query`], paged as [`fetch_pages`] says. Sends [`USER_AGENT`] and
+/// sleeps briefly between pages. Returns `Err` if the total is implausibly small
+/// (truncated paging).
 pub fn fetch_all() -> Result<Vec<Item>, ItemsError> {
     let page = |offset: usize| {
-        let query = format!(
-            "bucket('infobox_item').select('page_name','item_id','item_name')\
-             .orderBy('page_name','asc').limit({PAGE_SIZE}).offset({offset}).run()"
-        );
-        agent()
+        let resp = agent()
             .get(API_URL)
             .timeout(PAGE_DEADLINE)
             .query("action", "bucket")
             .query("format", "json")
-            .query("query", &query)
+            .query("query", &page_query(offset))
             .call()
-            .map_err(request_error)?
-            .into_string()
-            .map_err(|e| ItemsError::Network(format!("read failed: {e}")))
+            .map_err(request_error)?;
+        page_body(resp)
     };
     fetch_pages(page, Duration::from_millis(500))
+}
+
+/// A wiki page's text, refused over [`MAX_PAGE_BYTES`] (see [`body_capped`]).
+fn page_body(resp: ureq::Response) -> Result<String, ItemsError> {
+    let bytes = body_capped(resp, MAX_PAGE_BYTES).map_err(|e| match e {
+        BodyError::Read(e) => ItemsError::Network(format!("read failed: {e}")),
+        BodyError::TooBig(e) => ItemsError::Format(e),
+    })?;
+    String::from_utf8(bytes).map_err(|_| ItemsError::Format("the wiki's answer is not UTF-8 text".into()))
+}
+
+/// Why [`body_capped`] gave no body.
+enum BodyError {
+    /// The read failed (a broken connection).
+    Read(String),
+    /// The body is over the cap.
+    TooBig(String),
+}
+
+/// `cap` for people: "8 MiB", "1024 KB", "10 bytes".
+fn limit(cap: u64) -> String {
+    match cap {
+        c if c >= 1 << 20 && c % (1 << 20) == 0 => format!("{} MiB", c >> 20),
+        c if c >= 1 << 10 => format!("{} KB", c >> 10),
+        c => format!("{c} bytes"),
+    }
+}
+
+/// The body of `resp`, if it is no more than `cap` bytes: refused at once when its
+/// Content-Length says more, else read up to one byte past the cap.
+fn body_capped(resp: ureq::Response, cap: u64) -> Result<Vec<u8>, BodyError> {
+    if let Some(n) = resp.header("Content-Length").and_then(|v| v.trim().parse::<u64>().ok()) {
+        if n > cap {
+            return Err(BodyError::TooBig(format!("the download is {n} bytes, over the {} limit", limit(cap))));
+        }
+    }
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), cap + 1), &mut buf)
+        .map_err(|e| BodyError::Read(e.to_string()))?;
+    if buf.len() as u64 > cap {
+        return Err(BodyError::TooBig(format!("the download is larger than {}", limit(cap))));
+    }
+    Ok(buf)
 }
 
 /// A failed request of [`fetch_all`] as an [`ItemsError`]: an HTTP error status (a 503,
@@ -273,24 +341,57 @@ fn request_error(e: ureq::Error) -> ItemsError {
 }
 
 /// The paging of [`fetch_all`]: `page(offset)` gets one page's body, and `pause` is
-/// waited between pages. Stops with an error after [`MAX_PAGES`] full pages.
+/// waited between pages. Pages overlap (see [`PAGE_STEP`]) and an id is kept once, at
+/// its first row. Each page must meet the one before (see [`pages_meet`]); when one
+/// doesn't, the list moved under the download, and it is fetched again from the start,
+/// once. Stops with an error after [`MAX_PAGES`] full pages.
 fn fetch_pages(mut page: impl FnMut(usize) -> Result<String, ItemsError>, pause: Duration) -> Result<Vec<Item>, ItemsError> {
-    let mut all: Vec<Item> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for n in 0..MAX_PAGES {
-        if n > 0 {
+    for attempt in 0..2 {
+        if attempt > 0 {
             std::thread::sleep(pause);
         }
-        let (items, more) = parse_page(&page(n * PAGE_SIZE)?)?;
-        all.extend(items.into_iter().filter(|i| seen.insert(i.id)));
-        if !more {
+        if let Some(all) = fetch_pass(&mut page, pause)? {
             check_plausible(all.len())?;
             return Ok(all);
         }
     }
+    Err(ItemsError::Format("the wiki's item list changed while it was read, twice; try again later".into()))
+}
+
+/// One pass of [`fetch_pages`]: the list, or `None` when two pages didn't meet.
+fn fetch_pass(page: &mut impl FnMut(usize) -> Result<String, ItemsError>, pause: Duration) -> Result<Option<Vec<Item>>, ItemsError> {
+    let mut all: Vec<Item> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut last_keys: Vec<String> = Vec::new();
+    for n in 0..MAX_PAGES {
+        if n > 0 {
+            std::thread::sleep(pause);
+        }
+        let p = parse_rows(&page(n * PAGE_STEP)?)?;
+        if n > 0 && !pages_meet(&last_keys, &p.keys) {
+            return Ok(None);
+        }
+        all.extend(p.items.into_iter().filter(|i| seen.insert(i.id)));
+        if !p.more {
+            return Ok(Some(all));
+        }
+        last_keys = p.keys;
+    }
     Err(ItemsError::Format(format!(
         "the wiki sent more than {MAX_PAGES} full pages, so the download stopped (a whole list is about 4)"
     )))
+}
+
+/// Whether page `next` (sort keys in order) picks up where `prev` left off with nothing
+/// skipped: its first key is on `prev`, neither `prev`'s first nor its last. Then `next`
+/// starts inside `prev` (on the overlap), every key between is wholly on one of them, and
+/// all of `prev`'s last key's rows, however the wiki ordered them this time, are on
+/// `next`. Keys are compared for equality only, so the wiki's collation doesn't matter.
+fn pages_meet(prev: &[String], next: &[String]) -> bool {
+    let (Some(first), Some(prev_first), Some(prev_last)) = (next.first(), prev.first(), prev.last()) else {
+        return false;
+    };
+    first != prev_first && first != prev_last && prev.contains(first)
 }
 
 /// RuneLite's picture of item `id`, drawn as the game draws it (36x32; stackables
@@ -334,13 +435,10 @@ fn icon_body(r: Result<ureq::Response, ureq::Error>) -> Result<Vec<u8>, IconErro
         Err(ureq::Error::Status(404, _)) => return Err(IconError::NotFound),
         Err(e) => return Err(IconError::Failed(format!("icon request failed: {e}"))),
     };
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), MAX_ICON_BYTES + 1), &mut buf)
-        .map_err(|e| IconError::Failed(format!("icon read failed: {e}")))?;
-    if buf.len() as u64 > MAX_ICON_BYTES {
-        return Err(IconError::Failed(format!("icon larger than {} KB", MAX_ICON_BYTES >> 10)));
-    }
-    Ok(buf)
+    body_capped(resp, MAX_ICON_BYTES).map_err(|e| match e {
+        BodyError::Read(e) => IconError::Failed(format!("icon read failed: {e}")),
+        BodyError::TooBig(e) => IconError::Failed(format!("icon refused: {e}")),
+    })
 }
 
 #[cfg(test)]
@@ -513,7 +611,8 @@ mod tests {
     }
 
     fn page_of(ids: std::ops::Range<usize>) -> String {
-        let rows: Vec<String> = ids.map(|i| format!(r#"{{"item_id":["{}"],"item_name":"Item {i}"}}"#, i + 1)).collect();
+        let rows: Vec<String> =
+            ids.map(|i| format!(r#"{{"page_name_sub":"Item {i:06}","item_id":["{}"],"item_name":"Item {i}"}}"#, i + 1)).collect();
         format!(r#"{{"bucket":[{}]}}"#, rows.join(","))
     }
 
@@ -522,21 +621,143 @@ mod tests {
         let mut asked = Vec::new();
         let page = |offset: usize| {
             asked.push(offset);
-            let n = if offset < 2 * PAGE_SIZE { PAGE_SIZE } else { 10 };
+            let n = if offset < 3 * PAGE_STEP { PAGE_SIZE } else { 200 };
             Ok(page_of(offset..offset + n))
         };
         let items = fetch_pages(page, Duration::ZERO).unwrap();
-        assert_eq!(asked, [0, PAGE_SIZE, 2 * PAGE_SIZE]);
-        assert_eq!(items.len(), 2 * PAGE_SIZE + 10);
-        // A wiki that ignores the offset sends the same full page for ever.
+        assert_eq!(asked, [0, PAGE_STEP, 2 * PAGE_STEP, 3 * PAGE_STEP]);
+        assert_eq!(items.len(), 3 * PAGE_STEP + 200);
+        // A wiki whose pages never end.
+        let mut pages = 0;
+        let endless = |offset: usize| {
+            pages += 1;
+            Ok(page_of(offset..offset + PAGE_SIZE))
+        };
+        let e = fetch_pages(endless, Duration::ZERO).unwrap_err();
+        assert_eq!(pages, MAX_PAGES);
+        assert!(e.to_string().contains("more than 20 full pages"), "{e}");
+        // A wiki that ignores the offset sends the same full page: its pages don't meet.
         let mut pages = 0;
         let same = |_| {
             pages += 1;
             Ok(page_of(0..PAGE_SIZE))
         };
         let e = fetch_pages(same, Duration::ZERO).unwrap_err();
-        assert_eq!(pages, MAX_PAGES);
-        assert!(e.to_string().contains("more than 20 full pages"), "{e}");
+        assert_eq!(pages, 4, "two tries of two pages");
+        assert!(e.to_string().contains("changed while it was read"), "{e}");
+    }
+
+    /// One wiki row: its unique-ish sort key (`page_name_sub`) and one id.
+    fn row(key: &str, id: usize) -> String {
+        format!(r#"{{"page_name_sub":"{key}","page_name":"{key}","item_id":["{id}"],"item_name":"Item {id}"}}"#)
+    }
+
+    /// A fake wiki over `rows` (sorted by key, ties in a run of equal keys): request `n`
+    /// serves `rows_for(n)` from `offset`, up to a page.
+    /// The offsets a fake wiki was asked for.
+    type Asked = std::rc::Rc<std::cell::RefCell<Vec<usize>>>;
+
+    fn wiki(mut rows_for: impl FnMut(usize) -> Vec<(String, usize)>) -> (impl FnMut(usize) -> Result<String, ItemsError>, Asked) {
+        let asked = Asked::default();
+        let log = asked.clone();
+        let mut n = 0;
+        let page = move |offset: usize| {
+            log.borrow_mut().push(offset);
+            let rows = rows_for(n);
+            n += 1;
+            let body: Vec<String> = rows.iter().skip(offset).take(PAGE_SIZE).map(|(k, id)| row(k, *id)).collect();
+            Ok(format!(r#"{{"bucket":[{}]}}"#, body.join(",")))
+        };
+        (page, asked)
+    }
+
+    /// 12 000 rows with a tie of two around each page boundary: `(key, id)`, ids 1..
+    fn tied_rows(swap: bool) -> Vec<(String, usize)> {
+        let mut rows: Vec<(String, usize)> = (0..12_000).map(|i| (format!("Item {i:05}"), i + 1)).collect();
+        // Rows 4999 and 5000 (and 9999, 10000) share a key; the wiki may order them either
+        // way on each request.
+        for at in [4999, 9999] {
+            rows[at + 1].0 = rows[at].0.clone();
+            if swap {
+                rows.swap(at, at + 1);
+            }
+        }
+        rows
+    }
+
+    /// Ties ordered differently on each request don't lose a row at a page boundary: pages
+    /// overlap, and an id is kept once.
+    #[test]
+    fn paging_keeps_rows_whose_ties_reorder_between_requests() {
+        let (page, asked) = wiki(|n| tied_rows(n % 2 == 1));
+        let items = fetch_pages(page, Duration::ZERO).unwrap();
+        let mut ids: Vec<i32> = items.iter().map(|i| i.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=12_000).collect::<Vec<i32>>(), "every row once");
+        assert_eq!(*asked.borrow(), [0, PAGE_STEP, 2 * PAGE_STEP], "pages overlap by {}", PAGE_SIZE - PAGE_STEP);
+    }
+
+    /// When the list moved under the download by more than the overlap (rows removed
+    /// before a boundary, so the next page starts past rows never read), the pages don't
+    /// meet: the list is fetched again, once.
+    #[test]
+    fn paging_fetches_again_when_the_list_moves_by_more_than_the_overlap() {
+        // 300 rows near the start go away after the first request.
+        let shrunk = |n: usize| {
+            let mut rows = tied_rows(false);
+            if n >= 1 {
+                rows.drain(1..301);
+            }
+            rows
+        };
+        let (page, asked) = wiki(shrunk);
+        let items = fetch_pages(page, Duration::ZERO).unwrap();
+        assert_eq!(items.len(), 11_700, "the second, steady pass");
+        assert_eq!(*asked.borrow(), [0, PAGE_STEP, 0, PAGE_STEP, 2 * PAGE_STEP], "stopped at the gap, then again from the start");
+        // Rows added instead only make the overlap bigger: nothing to fetch again.
+        let grown = |n: usize| {
+            let mut rows = tied_rows(false);
+            let added: Vec<(String, usize)> = (0..300 * n).map(|i| (format!("Item 00000 {i:05}"), 20_000 + i)).collect();
+            rows.splice(1..1, added);
+            rows
+        };
+        let (page, asked) = wiki(grown);
+        assert!(fetch_pages(page, Duration::ZERO).unwrap().len() >= 12_000);
+        assert_eq!(*asked.borrow(), [0, PAGE_STEP, 2 * PAGE_STEP]);
+
+        // A list that keeps losing rows: an error after the second try.
+        let moving = |n: usize| {
+            let mut rows = tied_rows(false);
+            rows.drain(1..1 + 300 * n);
+            rows
+        };
+        let (page, _) = wiki(moving);
+        let e = fetch_pages(page, Duration::ZERO).unwrap_err();
+        assert!(matches!(&e, ItemsError::Format(m) if m.contains("changed while it was read")), "{e:?}");
+    }
+
+    /// The query pages by `page_name_sub` (one row per item version), the Bucket API's
+    /// only sort key per query (a second orderBy is an error there).
+    #[test]
+    fn the_query_sorts_by_the_row_key() {
+        assert_eq!(
+            page_query(4900),
+            "bucket('infobox_item').select('page_name','page_name_sub','item_id','item_name')\
+             .orderBy('page_name_sub','asc').limit(5000).offset(4900).run()"
+        );
+    }
+
+    /// A wiki page over its cap is refused: at once when Content-Length says so, else
+    /// once one byte past it is read.
+    #[test]
+    fn a_page_over_the_cap_is_refused() {
+        let declared: ureq::Response = "HTTP/1.1 200 OK\r\nContent-Length: 9437184\r\n\r\n".parse().unwrap();
+        let e = page_body(declared).unwrap_err();
+        assert!(matches!(&e, ItemsError::Format(m) if m.contains("9437184 bytes") && m.contains("8 MiB")), "{e:?}");
+        let big = "x".repeat(MAX_PAGE_BYTES as usize + 1);
+        let e = page_body(ureq::Response::new(200, "OK", &big).unwrap()).unwrap_err();
+        assert!(matches!(&e, ItemsError::Format(m) if m.contains("larger than 8 MiB")), "{e:?}");
+        assert_eq!(page_body(ureq::Response::new(200, "OK", "{}").unwrap()).unwrap(), "{}");
     }
 
     /// A failed request stays a network error (Settings shows it as offline); a body that
@@ -648,6 +869,17 @@ mod tests {
 
     /// Time of one search over the real item list when this machine has one, else 16k
     /// made-up items (run with `cargo test --release -p osrs-items bench_ -- --ignored --nocapture`).
+    /// The live list, paged as the app pages it: whole, each id once.
+    #[test]
+    #[ignore = "downloads from the OSRS Wiki"]
+    fn live_list_is_whole() {
+        let items = fetch_all().unwrap();
+        let ids: std::collections::HashSet<i32> = items.iter().map(|i| i.id).collect();
+        eprintln!("{} items", items.len());
+        assert_eq!(ids.len(), items.len());
+        assert!(items.len() > 15_000, "{}", items.len());
+    }
+
     #[test]
     #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_search() {
