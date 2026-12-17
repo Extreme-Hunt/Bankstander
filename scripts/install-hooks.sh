@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-# Opt-in: makes `git commit` run scripts/check.sh first. Skip once with `git commit --no-verify`.
+# Makes `git commit` run scripts/check.sh --strict first: points git at the tracked hooks
+# in scripts/hooks. The path is relative, so each worktree runs its own copy. Skip once
+# with `git commit --no-verify`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-hook="$(git rev-parse --git-path hooks)/pre-commit"
-if [ -e "$hook" ] && ! grep -qxF '# Installed by scripts/install-hooks.sh' "$hook"; then
-    echo "$hook already exists and is not ours; not overwriting it." >&2
-    exit 1
+git config core.hooksPath scripts/hooks
+old="$(git rev-parse --git-common-dir)/hooks/pre-commit"
+if [ -e "$old" ]; then
+    echo "Note: $old is no longer run (core.hooksPath wins); delete it if it was ours."
 fi
-mkdir -p "$(dirname "$hook")"
-cat > "$hook" <<'H'
-#!/usr/bin/env bash
-# Installed by scripts/install-hooks.sh
-exec "$(git rev-parse --show-toplevel)/scripts/check.sh"
-H
-chmod +x "$hook"
-echo "Installed $hook"
+echo "git hooks: scripts/hooks (pre-commit runs scripts/check.sh --strict)"

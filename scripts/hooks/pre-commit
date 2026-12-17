@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs the full gate before each commit (scripts/install-hooks.sh turns it on). A skipped
+# check fails it: the gate must not look green while blind. Skip it once only with
+# `git commit --no-verify`, and only when the owner says so.
+exec "$(git rev-parse --show-toplevel)/scripts/check.sh" --strict
