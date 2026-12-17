@@ -123,17 +123,21 @@ pub(crate) struct DisplaySettings {
     /// chips). A file without them: the default.
     pub bank_drag_hold: DragHold,
     pub swaps_drag_hold: DragHold,
-    /// "Interface size" in percent (one of [`UI_SCALES`]; desktop), `None` until the user
+    /// "Interface size" in percent (one of [`UI_SCALES`]; on the phone one of
+    /// `layout::ANDROID_UI_SCALES`), `None` until the user
     /// picks one (until then the default decided at start from the monitor, see
     /// `layout::auto_scale`).
     pub ui_scale: Option<u16>,
     /// "Font": the RuneScape faces (the default) or Noto Sans.
     pub font: FontChoice,
+    /// The first start's offer to build the fonts and menus was answered (Build or Not
+    /// now): it is never made again.
+    pub build_offered: bool,
 }
 
 impl Default for DisplaySettings {
     fn default() -> Self {
-        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape }
+        DisplaySettings { seeds: true, herbs: true, grimy: true, plants: true, length: LabelLength::Short, bank_drag_hold: DragHold::default(), swaps_drag_hold: DragHold::default(), ui_scale: None, font: FontChoice::RuneScape, build_offered: false }
     }
 }
 
@@ -180,6 +184,9 @@ fn render(f: &SettingsFile) -> String {
     }
     if s.font == FontChoice::NotoSans {
         text.push_str("font=noto_sans\n");
+    }
+    if s.build_offered {
+        text.push_str("build_offered=true\n");
     }
     for l in &f.other {
         text.push_str(l);
@@ -231,6 +238,7 @@ fn parse(text: &str) -> SettingsFile {
                 "noto_sans" => s.font = FontChoice::NotoSans,
                 _ => {}
             },
+            "build_offered" => flag(&mut s.build_offered),
             "ui_scale" => s.ui_scale = v.parse::<u16>().ok().filter(|p| UI_SCALES.contains(p)),
             _ => f.other.push(line.to_string()),
         }
@@ -430,7 +438,7 @@ mod tests {
         assert_eq!(load(&dir), DisplaySettings::default(), "missing");
         let holds = [0, 1, 250, 999, 1000].map(|ms| DragHold::from_ms(ms).unwrap());
         for (bank_drag_hold, swaps_drag_hold) in holds.iter().flat_map(|&b| holds.iter().map(move |&w| (b, w))) {
-            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None, font: FontChoice::RuneScape };
+            let s = DisplaySettings { seeds: false, herbs: true, grimy: false, plants: false, length: LabelLength::Medium, bank_drag_hold, swaps_drag_hold, ui_scale: None, font: FontChoice::RuneScape, build_offered: bank_drag_hold.ms() == 0 };
             save(&dir, &s).unwrap();
             assert_eq!(load(&dir), s, "each kept on its own");
         }

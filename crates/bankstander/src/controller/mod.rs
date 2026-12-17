@@ -342,6 +342,9 @@ pub(crate) struct Controller {
     error: Option<String>,
     /// Where "Refresh fonts" saves the built fonts.
     fonts_dir: PathBuf,
+    /// Where "Refresh fonts" gets the faces: the game cache on OpenRS2 (tests swap in
+    /// their own).
+    pub(crate) fonts_fetch: fonts::Fetch,
     /// The app's settings folder (`settings::dir_for`), where `versions.txt` is kept.
     settings_dir: PathBuf,
     /// Failed toasts not handed to the app yet (see `poll`).
@@ -417,6 +420,7 @@ impl Controller {
             start_dir: None,
             reopen: StartReopen { last: last_account, ..StartReopen::default() },
             fonts_dir,
+            fonts_fetch: osrs_fonts::fetch_fonts,
             settings_dir,
             remove_undo: RemoveUndo::Idle,
             due: Deferred::default(),
@@ -544,8 +548,10 @@ impl Controller {
                 self.start_removal(ws, a, false, None)
             }
             ToastAction::EditAnyway(ask) => self.ask_version_again(&ask),
+            // The fonts' half of the first start's Build (the app builds the menus).
+            ToastAction::BuildGameData => self.refresh_fonts(),
             // The open session's: the app does it.
-            ToastAction::Undo(..) => {}
+            ToastAction::Undo(..) | ToastAction::BuildLater => {}
         }
     }
 
@@ -698,9 +704,9 @@ impl Controller {
     /// Downloads and builds the RuneScape fonts, then saves them. A failure is shown in
     /// Results and leaves the saved and installed fonts as they were.
     pub(crate) fn refresh_fonts(&mut self) {
-        let dir = self.fonts_dir.clone();
+        let (dir, fetch) = (self.fonts_dir.clone(), self.fonts_fetch);
         self.start("Downloading the RuneScape fonts…", move |_fs| {
-            fonts_job(dir.clone(), fonts::refresh(&dir, osrs_fonts::fetch_fonts))
+            fonts_job(dir.clone(), fonts::refresh(&dir, fetch))
         });
     }
 

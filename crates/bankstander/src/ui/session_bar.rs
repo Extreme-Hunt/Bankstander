@@ -318,7 +318,7 @@ impl Toasts {
         }
         let age = |s: &Shown| now - s.since.unwrap_or(now);
         let lasts = |s: &Shown| f64::from(s.toast.lasts);
-        self.shown.retain(|s| s.toast.kind == ToastKind::Failed || age(s) < lasts(s));
+        self.shown.retain(|s| s.toast.kind != ToastKind::Ok || age(s) < lasts(s));
         // Frames for the fade, and for the end of the wait before it.
         let next = self
             .shown
@@ -345,11 +345,12 @@ impl Toasts {
             let t = &s.toast;
             let opacity = match t.kind {
                 ToastKind::Ok => ((lasts(s) - age(s)) / FADE).clamp(0.0, 1.0) as f32,
-                ToastKind::Failed => 1.0,
+                ToastKind::Failed | ToastKind::Info => 1.0,
             };
             let edge = match t.kind {
                 ToastKind::Ok => theme::SUCCESS,
                 ToastKind::Failed => theme::DANGER,
+                ToastKind::Info => theme::GOLD,
             };
             let measured = if s.drawn { ctx.memory(|m| m.area_rect(toast_area(t))) } else { None };
             egui::Area::new(toast_area(t))

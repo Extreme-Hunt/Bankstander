@@ -61,6 +61,12 @@ impl Drop for PhoneTouch {
     }
 }
 
+/// Android, or a test drawing as on Android (see [`phone_touch_for_test`]): what differs
+/// by platform beyond the touch size (Interface size's steps, Settings' wording).
+pub(crate) fn android_like() -> bool {
+    cfg!(target_os = "android") || phone_touch()
+}
+
 /// The height of the hit slots in a wrapped row of chips or filter pills, and of a swap
 /// card's name band: [`theme::TOUCH_ROW`] on the phone, [`min_touch`] on the desktop. The
 /// slots fill the band and never overlap; isolated controls keep [`min_touch`].

@@ -622,6 +622,63 @@ fn font_choice_switches_every_text_and_is_saved() {
     assert_eq!(lead(&h, "label"), "rs_bold12", "back without a restart");
 }
 
+/// With the RuneScape faces in use at a scale where they can't be crisp (1.25 px per
+/// point), Font says Noto Sans is sharper there (U6); at 1 px per point it says nothing.
+#[test]
+fn font_hint_shows_when_runescape_is_soft() {
+    let hint = "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.";
+    for (ppp, shown) in [(1.25, true), (1.0, false), (2.0, false)] {
+        let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(ppp), &format!("font-hint-{ppp}"));
+        h.state_mut().as_mut().unwrap().display.ui_scale = Some(100);
+        to_settings(&mut h);
+        let f = || Some(osrs_fonts::testutil::sample_ttf());
+        let ctx = h.ctx.clone();
+        h.state_mut().as_mut().unwrap().install_fonts(&ctx, crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() });
+        h.run_steps(2);
+        assert_eq!(h.query_by_label(hint).is_some(), shown, "at {ppp} px per point");
+        if shown {
+            let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
+            click(&h, at, PointerButton::Primary);
+            h.run_steps(3);
+            assert!(h.query_by_label(hint).is_none(), "{ppp}: not when Noto Sans is chosen");
+        }
+    }
+}
+
+/// At start, with no RuneScape font built, one toast offers to build the fonts and menus
+/// (U11); either answer is kept, so a restart offers nothing. Build starts both.
+#[test]
+fn first_start_offers_to_build_fonts_once() {
+    let offer = "Build the RuneScape fonts and game menus from the game cache (about 3 MB download)?";
+    let mut h = harness("build-offer", vec2(1000.0, 720.0));
+    h.state_mut().as_mut().unwrap().offer_build();
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(offer).count(), 1, "one offer");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Build").is_some());
+    press_button(&mut h, "Not now");
+    h.run_steps(2);
+    assert!(h.query_by_label(offer).is_none(), "answered");
+    assert!(app(&h).saved_display().build_offered, "kept");
+    // A restart, on the same settings.
+    let cache = app(&h).cache_dir.clone();
+    let mut again = App::styled(&h.ctx, cache, None, None, crate::icons::offline);
+    again.offer_build();
+    assert!(again.toasts.texts_for_test().is_empty(), "offered once: {:?}", again.toasts.texts_for_test());
+    // Build: the fonts' refresh and the menus' build both start.
+    let mut h = harness("build-offer-build", vec2(1000.0, 720.0));
+    h.state_mut().as_mut().unwrap().offer_build();
+    h.run_steps(2);
+    bank_tests::wait_sync_idle(&mut h);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()));
+    a.menus_source = crate::menus::Source { caches_json: offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    press_button(&mut h, "Build");
+    h.run_steps(1);
+    assert!(app(&h).saved_display().build_offered, "kept");
+    assert!(app(&h).menus_busy(), "the menus' build started");
+    assert_eq!(app(&h).ctl.job_label_any(), Some("Downloading the RuneScape fonts…"), "the fonts' refresh started");
+}
+
 #[test]
 fn successful_font_refresh_installs_the_fonts() {
     let mut h = harness("fonts-ok", vec2(1000.0, 720.0));

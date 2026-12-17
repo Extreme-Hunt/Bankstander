@@ -61,13 +61,21 @@ const NO_PC_CLIENT: &str = "No PC client found on this computer. To edit a folde
 const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
 
 /// A card's "Last saved 21:40 · backed up" for a save (its newest backup set) `at`, in
-/// zone `tz`: the time when it was today (as of `now`), else the day ("12 Dec").
+/// zone `tz`: the time when it was today (as of `now`), else the day ("12 Dec"), with the
+/// year when it isn't this year's ("12 Dec 2025").
 fn last_saved<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
     let at = at.with_timezone(tz);
-    let when = if at.date_naive() == now.with_timezone(tz).date_naive() { at.format("%H:%M") } else { at.format("%-d %b") };
+    let today = now.with_timezone(tz).date_naive();
+    let when = if at.date_naive() == today {
+        at.format("%H:%M")
+    } else if chrono::Datelike::year(&at.date_naive()) == chrono::Datelike::year(&today) {
+        at.format("%-d %b")
+    } else {
+        at.format("%-d %b %Y")
+    };
     format!("Last saved {when} · backed up")
 }
 
@@ -433,5 +441,16 @@ mod last_saved_tests {
         // Today in the zone, not in UTC: 23:30 local on the 16th is the 17th's 00:30 there.
         let late = Utc.with_ymd_and_hms(2026, 12, 16, 23, 30, 0).unwrap();
         assert_eq!(last_saved(Utc.with_ymd_and_hms(2026, 12, 16, 22, 50, 0).unwrap(), late, &cet), "Last saved 16 Dec · backed up");
+    }
+
+    /// A save in another year says the year (U12).
+    #[test]
+    fn last_saved_shows_the_year_when_not_this_year() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 17, 12, 0, 0).unwrap();
+        assert_eq!(last_saved(Utc.with_ymd_and_hms(2025, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last saved 12 Dec 2025 · backed up");
+        // The year in the zone: 23:30 UTC on 31 Dec 2025 is already 2026 there.
+        let new_year = Utc.with_ymd_and_hms(2025, 12, 31, 23, 30, 0).unwrap();
+        assert_eq!(last_saved(new_year, now, &cet), "Last saved 1 Jan · backed up");
     }
 }

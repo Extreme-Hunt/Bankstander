@@ -1625,3 +1625,21 @@ fn back_cancels_the_restore_confirm() {
     assert_eq!(app(&h).screen, Screen::Accounts);
     assert_eq!(app(&h).backgrounded, 0, "one step per press");
 }
+
+/// Interface size 125 % on the phone (U2): 412 dp at 1.25 leaves 330 pt, and every screen
+/// and dialog still fits it (150 % would leave under 330, so the phone stops at 125).
+#[test]
+fn android_interface_size_at_125_fits_a_phone() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut out = Vec::new();
+    let mut h = phone_harness("fit-125-412x915", (412.0, 915.0));
+    h.state_mut().as_mut().unwrap().display.ui_scale = Some(125);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25, "the size in use");
+    accounts_scenes(&mut h, &mut out);
+    menus_scenes(&mut h, &mut out);
+    swaps_scenes(&mut h, &mut out);
+    bank_scenes(&mut h, &mut out);
+    ground_scenes(&mut h, &mut out);
+    assert!(out.is_empty(), "{} overflows:\n{}", out.len(), out.join("\n"));
+}

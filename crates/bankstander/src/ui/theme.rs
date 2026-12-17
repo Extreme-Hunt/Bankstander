@@ -238,6 +238,14 @@ pub fn slot_label_sizes(rs_on: bool, native_ppp: f32) -> Vec<f32> {
     }
 }
 
+/// Whether the RuneScape faces draw crisp at the scale in use: one font pixel of the body
+/// text is a whole number of screen pixels at the effective ppp (`native × zoom`). Sized
+/// crisp for `native_ppp` ([`rs_sizes`]), they stay crisp at 100 % and 200 % only.
+pub fn rs_crisp(ctx: &egui::Context) -> bool {
+    let px = rs_sizes(native_ppp(ctx)).body * ctx.pixels_per_point() / RS_EM_UNITS;
+    (px - px.round()).abs() < 0.01
+}
+
 /// The physical pixels per point of the screen, before Interface size (egui's zoom).
 pub fn native_ppp(ctx: &egui::Context) -> f32 {
     ctx.pixels_per_point() / ctx.zoom_factor()

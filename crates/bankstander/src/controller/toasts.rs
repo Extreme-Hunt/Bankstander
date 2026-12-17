@@ -22,6 +22,10 @@ pub(crate) enum ToastAction {
     PutBack(AccountId),
     /// "Edit anyway…" on a read-only file's toast: its question again.
     EditAnyway(super::VersionAsk),
+    /// "Build" on the first start's offer: Refresh fonts, and the menus' build.
+    BuildGameData,
+    /// "Not now" on that offer.
+    BuildLater,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,9 @@ pub(crate) enum ToastKind {
     Ok,
     /// Stays until dismissed.
     Failed,
+    /// A question (the first start's offer to build the fonts): stays until one of its
+    /// buttons answers it.
+    Info,
 }
 
 #[derive(Debug, Clone)]

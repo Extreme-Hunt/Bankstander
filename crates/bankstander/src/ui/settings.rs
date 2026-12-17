@@ -387,12 +387,14 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
     });
 }
 
-/// "{which}: hold before dragging (ms)": a number field (digits only, the phone's number
+/// "{which}: hold before dragging (ms)" ("(ms, touch screens)" on the desktop): a number field (digits only, the phone's number
 /// keyboard) put in use as it is typed if 0 to 1000 (otherwise a note says so and the
 /// setting is kept), a help line, and a "Reset to default" (disabled at the default)
 /// read out with the setting's name. What is typed is kept while it isn't the setting.
 fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold) {
-    let title = format!("{which}: hold before dragging (ms)");
+    // A mouse never waits (see `widgets::drag_gesture_held`): on the desktop it is for a
+    // touch screen, so it says so; a touch laptop still needs it.
+    let title = if widgets::android_like() { format!("{which}: hold before dragging (ms)") } else { format!("{which}: hold before dragging (ms, touch screens)") };
     let typed_id = egui::Id::new(("hold-setting-typed", which));
     ui.add_space(theme::SPACE_S);
     ui.label(RichText::new(&title).color(theme::TEXT));
@@ -420,18 +422,20 @@ fn hold_setting(ui: &mut egui::Ui, which: &str, help: &str, hold: &mut DragHold)
     });
 }
 
-/// "Interface size" (desktop): the zoom steps, the one in use selected (the default
-/// until one is picked, see `layout::auto_scale`). Android keeps the system's density.
-#[cfg(not(target_os = "android"))]
+/// "Interface size": the platform's zoom steps (`layout::ui_scales`), the one in use
+/// selected (on the desktop the default until one is picked, see `layout::auto_scale`;
+/// on the phone 100 %), zooming over the system's density.
 fn interface_size(ui: &mut egui::Ui, s: &mut DisplaySettings) {
     ui.label(RichText::new("Interface size").color(theme::TEXT));
     let mut pct = (ui.ctx().zoom_factor() * 100.0).round() as u16;
-    let steps = layout::UI_SCALES.map(|p| (p, format!("{p}%")));
+    let steps: Vec<(u16, String)> = layout::ui_scales().iter().map(|&p| (p, format!("{p}%"))).collect();
     let options: Vec<(u16, &str)> = steps.iter().map(|(p, l)| (*p, l.as_str())).collect();
     if widgets::segmented_named(ui, &mut pct, &options, |l| format!("Interface size {l}")) {
         s.ui_scale = Some(pct);
     }
-    widgets::muted(ui, "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).");
+    if !widgets::android_like() {
+        widgets::muted(ui, "Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).");
+    }
     ui.add_space(theme::SPACE_S);
 }
 
@@ -457,24 +461,26 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     widgets::segmented_named(ui, &mut s.font, &options, |l| format!("Font {l}"));
     if s.font == FontChoice::RuneScape && !rs_usable {
         widgets::muted(ui, "The RuneScape fonts aren't built yet: Noto Sans is used until they are.");
+    } else if s.font == FontChoice::RuneScape && !theme::rs_crisp(ui.ctx()) {
+        widgets::muted(ui, "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.");
     }
     ui.add_space(theme::SPACE_S);
 }
 
-/// "Display": the font, the interface size (desktop) and the herb labels on item slots.
+/// "Display": the font, the interface size and the herb labels on item slots.
 fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
             let mut s = display;
             font_choice(ui, &mut s, rs_usable);
-            #[cfg(not(target_os = "android"))]
             interface_size(ui, &mut s);
             widgets::muted(ui, "Labels on item slots for herbs, herb seeds and potted trees, like RuneLite's Item Identification.");
             widgets::checkbox(ui, &mut s.seeds, "Herb seeds");
             widgets::checkbox(ui, &mut s.herbs, "Herbs");
             widgets::checkbox(ui, &mut s.grimy, "Grimy herbs");
             widgets::checkbox(ui, &mut s.plants, "Tree seedlings and saplings");
-            widgets::segmented(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")]);
+            ui.label(RichText::new("Label length").color(theme::TEXT));
+            widgets::segmented_named(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")], |l| format!("Label length {l}"));
             hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
             hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
             if s != display {

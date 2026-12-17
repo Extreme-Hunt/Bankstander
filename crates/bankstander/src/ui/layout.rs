@@ -152,6 +152,18 @@ pub fn readable<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R
 
 /// "Interface size" steps (see `settings::UI_SCALES`).
 pub use crate::settings::UI_SCALES;
+/// The phone's "Interface size" steps: a 412 dp phone at 150 % would have under 330 pt.
+pub const ANDROID_UI_SCALES: [u16; 2] = [100, 125];
+
+/// The "Interface size" steps this platform offers: [`ANDROID_UI_SCALES`] on the phone,
+/// [`UI_SCALES`] on the desktop.
+pub fn ui_scales() -> &'static [u16] {
+    if crate::ui::widgets::android_like() {
+        &ANDROID_UI_SCALES
+    } else {
+        &UI_SCALES
+    }
+}
 /// From this monitor width in points at the system's scale (or, with no monitor size, the
 /// window's at start), the size never picked is 125 % (decided once: resizing never
 /// changes it).

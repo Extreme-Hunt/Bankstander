@@ -818,7 +818,7 @@ fn hold_then_drag_chip_reorders() {
     assert!(h.query_by_label("Choose Option").is_none(), "a drag is not a hold");
 }
 
-/// "Swaps: hold before dragging (ms)" at 0: a swipe on a chip drags it at once, and one
+/// "Swaps: hold before dragging (ms, touch screens)" at 0: a swipe on a chip drags it at once, and one
 /// that starts off the chips (on the line's name) still scrolls; with the bank's at 0
 /// instead, a swipe on a chip still scrolls.
 #[test]

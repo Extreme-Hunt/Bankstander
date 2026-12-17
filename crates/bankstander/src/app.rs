@@ -181,8 +181,7 @@ pub struct App {
     fonts: crate::fonts::RsFonts,
     /// The screen's scale the text sizes were picked for (see `theme::rs_sizes`).
     fonts_ppp: f32,
-    /// Desktop: the zoom factor "Interface size" last set (see [`App::apply_zoom`]).
-    #[cfg_attr(target_os = "android", allow(dead_code))]
+    /// The zoom factor "Interface size" last set (see [`App::apply_zoom`]).
     zoom_set: Option<f32>,
     /// Desktop: the interface size used while none is picked, decided once at start (see
     /// [`App::ui_scale`]); not saved.
@@ -253,6 +252,7 @@ impl App {
         app.load_db(&cc.egui_ctx, false);
         app.load_menus(&cc.egui_ctx);
         app.rebuild_old_fonts(&cc.egui_ctx);
+        app.offer_build();
         // The Android lifecycle hook and the restart path write this app's draft.
         drafts::install(app.drafts.clone());
         app.begin(start_dir);
@@ -323,6 +323,17 @@ impl App {
         }
     }
 
+    /// At start, with no RuneScape font built and the offer never answered: one toast
+    /// offers to build the fonts and menus ([Build] [Not now]). The item list downloads by
+    /// itself; these are only built when asked.
+    pub(crate) fn offer_build(&mut self) {
+        if self.fonts.usable() || self.display.build_offered {
+            return;
+        }
+        let text = "Build the RuneScape fonts and game menus from the game cache (about 3 MB download)?".to_string();
+        self.toasts.push(Toast::new(text, ToastKind::Info, vec![("Build", ToastAction::BuildGameData), ("Not now", ToastAction::BuildLater)]));
+    }
+
     /// Reads the saved menus in the background; once read, they are checked
     /// ([`App::refresh_menus`]).
     fn load_menus(&mut self, ctx: &egui::Context) {
@@ -365,7 +376,7 @@ impl App {
     /// Fonts saved by an older build of `osrs_fonts` stay in use, and are rebuilt once in
     /// the background ("Refresh fonts" without its busy line, Results run or error): the
     /// new ones are installed when saved; a failure (offline) is only logged, and the next
-    /// start tries again. Fonts never built are left to "Refresh fonts".
+    /// start tries again. Fonts never built are offered once ([`App::offer_build`]).
     fn rebuild_old_fonts(&mut self, ctx: &egui::Context) {
         if self.fonts_rx.is_some() || !crate::fonts::outdated(&self.fonts) {
             return;
@@ -646,7 +657,19 @@ impl App {
     }
 
     /// Does what a toast's button asks.
-    fn toast_action(&mut self, action: ToastAction) {
+    fn toast_action(&mut self, ctx: &egui::Context, action: ToastAction) {
+        // The first start's offer: either answer is kept; Build builds the menus here,
+        // and the controller refreshes the fonts once idle.
+        if matches!(action, ToastAction::BuildGameData | ToastAction::BuildLater) {
+            let display = DisplaySettings { build_offered: true, ..self.display };
+            self.apply(ctx, Outcome { display: Some(display), ..Outcome::default() });
+            if action == ToastAction::BuildLater {
+                return;
+            }
+            if !self.menus_busy() {
+                self.refresh_menus(ctx, true);
+            }
+        }
         // The snack's own edit only: if the open session moved on since (another edit, an
         // undo, a save, another account), the Undo does nothing.
         if let ToastAction::Undo(revision, source) = action {
@@ -822,7 +845,6 @@ impl App {
         self.came_back(ui.ctx());
         #[cfg(target_os = "android")]
         self.remember_last_account();
-        #[cfg(not(target_os = "android"))]
         self.apply_zoom(ui.ctx(), ui.max_rect().width());
         // Crisp RuneScape text depends on the screen's scale (not on Interface size,
         // which scales it as it is): re-pick the sizes when it changes.
@@ -877,7 +899,7 @@ impl App {
             }
         }
         if let Some(action) = self.toasts.ui(ui.ctx()) {
-            self.toast_action(action);
+            self.toast_action(ui.ctx(), action);
         }
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
@@ -904,7 +926,13 @@ impl App {
     /// so points at the zoom in use; times the zoom gives points at the system's scale.
     /// Re-check this on an egui upgrade: no test here runs egui-winit (see
     /// docs/device-checklist.md, the desktop checks).
+    ///
+    /// On the phone: the one picked, if it is one of `layout::ANDROID_UI_SCALES`, else
+    /// 100 % (no default by width: the phone's density already fits its screen).
     fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
+        if crate::ui::widgets::android_like() {
+            return self.display.ui_scale.filter(|p| layout::ANDROID_UI_SCALES.contains(p)).unwrap_or(100);
+        }
         if let Some(pct) = self.display.ui_scale.or(self.auto_scale) {
             return pct;
         }
@@ -922,11 +950,12 @@ impl App {
         100
     }
 
-    /// Desktop: zooms the app to its interface size when that changes (Android keeps the
+    /// Zooms the app to its interface size when that changes (on the phone over the
     /// system's density). Only a change is applied, so anything else that sets the zoom
     /// (a test's scale) stands until the size changes. The size classes follow by
-    /// themselves: they are measured in points, at the zoom in use.
-    #[cfg(not(target_os = "android"))]
+    /// themselves: they are measured in points, at the zoom in use. The system's font
+    /// size (Android's `fontScale`) is not read: following it would change the default
+    /// phone layout, and its larger steps leave too few points on a phone.
     fn apply_zoom(&mut self, ctx: &egui::Context, width: f32) {
         let z = f32::from(self.ui_scale(ctx, width)) / 100.0;
         if self.zoom_set != Some(z) {

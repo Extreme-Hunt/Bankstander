@@ -2399,9 +2399,11 @@ fn card_shows_last_saved() {
     fs.put(&backup_file(&l, &main, "entryswaps_20261205_100000.dat"), SWAPS_ALT);
     fs.put(&backup_file(&l, &main, "preferences2_20261207_120000.dat"), &prefs_named("Test Main"));
     let mut h = phone_on("acct-last-saved", fs.clone(), l.clone());
-    assert_eq!(last_saved_lines(&h), ["Last saved 7 Dec · backed up"], "only the account with backups");
+    // The backup is of 2026: from 2027 on the card says the year.
+    let day = if chrono::Datelike::year(&chrono::Local::now()) == 2026 { "Last saved 7 Dec · backed up" } else { "Last saved 7 Dec 2026 · backed up" };
+    assert_eq!(last_saved_lines(&h), [day], "only the account with backups");
     open_game(&mut h, "Test Main · Personal");
-    assert_eq!(last_saved_lines(&h), ["Last saved 7 Dec · backed up"], "the open card too");
+    assert_eq!(last_saved_lines(&h), [day], "the open card too");
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     crate::test_support::edit_swaps(s, false, |f| {
         f.lines.remove(0);

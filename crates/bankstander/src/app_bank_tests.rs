@@ -552,12 +552,12 @@ fn display_switches_save_and_apply() {
     h.run_steps(2);
     assert!(!app(&h).display.seeds);
     assert!(!app(&h).saved_display().seeds, "saved");
-    tap_on(&mut h, "Medium", PointerButton::Primary);
+    tap_on(&mut h, "Label length Medium", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(app(&h).saved_display().length, crate::settings::LabelLength::Medium);
 }
 
-/// "Bank: hold before dragging (ms)" and "Swaps: hold before dragging (ms)": number
+/// "Bank: hold before dragging (ms, touch screens)" and "Swaps: hold before dragging (ms, touch screens)": number
 /// fields, 250 at first, each saved and put in use on its own as it is typed; digits
 /// only, 0 to 1000 (anything else is refused with a note); "Reset to default" (disabled
 /// at the default) puts one back to 250.
@@ -576,7 +576,7 @@ fn drag_hold_settings_save_apply_and_reset() {
         ["Bank", "Swaps"]
             .iter()
             .map(|which| {
-                let title = points(h, h.get_by_label(&format!("{which}: hold before dragging (ms)")).rect());
+                let title = points(h, h.get_by_label(&format!("{which}: hold before dragging (ms, touch screens)")).rect());
                 let n = h
                     .query_all_by_role(Role::TextInput)
                     .filter(|n| points(h, n.rect()).top() >= title.bottom())
@@ -595,8 +595,8 @@ fn drag_hold_settings_save_apply_and_reset() {
     assert_eq!(holds(&h), (250, 250));
     assert_eq!(values(&h), ["250", "250"]);
     for which in ["Bank", "Swaps"] {
-        assert!(h.query_by_label(&format!("{which}: hold before dragging (ms)")).is_some(), "{which}");
-        let name = format!("Reset {which}: hold before dragging (ms) to default");
+        assert!(h.query_by_label(&format!("{which}: hold before dragging (ms, touch screens)")).is_some(), "{which}");
+        let name = format!("Reset {which}: hold before dragging (ms, touch screens) to default");
         assert!(h.get_by_role_and_label(Role::Button, &name).accesskit_node().is_disabled(), "{which}: at the default");
     }
     let help = "0 = drag at once; swipe on empty space to scroll.";
@@ -620,16 +620,16 @@ fn drag_hold_settings_save_apply_and_reset() {
     set(&mut h, 0, "1000");
     assert!(h.query_by_label(refused).is_none());
     assert_eq!(holds(&h), (1000, 500), "the most there is");
-    tap_on(&mut h, "Reset Bank: hold before dragging (ms) to default", PointerButton::Primary);
+    tap_on(&mut h, "Reset Bank: hold before dragging (ms, touch screens) to default", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(holds(&h), (250, 500), "reset the bank's only");
     assert_eq!(saved(&h), (250, 500));
     assert_eq!(values(&h), ["250", "500"]);
-    assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging (ms) to default").accesskit_node().is_disabled());
-    assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging (ms) to default").accesskit_node().is_disabled());
+    assert!(h.get_by_role_and_label(Role::Button, "Reset Bank: hold before dragging (ms, touch screens) to default").accesskit_node().is_disabled());
+    assert!(!h.get_by_role_and_label(Role::Button, "Reset Swaps: hold before dragging (ms, touch screens) to default").accesskit_node().is_disabled());
 }
 
-/// "Bank: hold before dragging (ms)" at 0: a swipe on an item drags it at once; the swaps
+/// "Bank: hold before dragging (ms, touch screens)" at 0: a swipe on an item drags it at once; the swaps
 /// chips still wait for their own (250 ms) hold.
 #[test]
 fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
@@ -1766,4 +1766,34 @@ fn tag_menu_moves_a_tag_down() {
     h.get_by_label("Move tag up farming").click();
     h.run_steps(2);
     assert_eq!(names(&h)[..3], ["farming ", "bird house", "fishing"]);
+}
+
+/// On the desktop the holds before dragging say they are for touch screens (U7: a mouse
+/// never waits); the phone's titles are as they were.
+#[test]
+fn hold_settings_say_touch_screens_on_desktop() {
+    for phone in [false, true] {
+        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = bank_harness(&format!("bank-hold-titles-{phone}"), vec2(1000.0, 1800.0));
+        wait_sync_idle(&mut h);
+        to_settings(&mut h);
+        for which in ["Bank", "Swaps"] {
+            let (desktop, android) = (format!("{which}: hold before dragging (ms, touch screens)"), format!("{which}: hold before dragging (ms)"));
+            assert_eq!(h.query_by_label(&desktop).is_some(), !phone, "phone {phone}: {desktop}");
+            assert_eq!(h.query_by_label(&android).is_some(), phone, "phone {phone}: {android}");
+        }
+    }
+}
+
+/// The herb labels' length switch has a title, and each segment says what it sets (U8).
+#[test]
+fn label_length_is_named() {
+    let mut h = bank_harness("bank-label-length", vec2(1000.0, 1800.0));
+    wait_sync_idle(&mut h);
+    to_settings(&mut h);
+    assert!(h.query_by_label("Label length").is_some(), "the title");
+    assert!(h.query_by_label("Label length Short").is_some());
+    tap_on(&mut h, "Label length Medium", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(app(&h).saved_display().length, crate::settings::LabelLength::Medium);
 }

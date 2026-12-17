@@ -1664,6 +1664,31 @@ fn settings_interface_size_sets_the_zoom() {
     assert!(toggled(&h.get_by_label("Interface size 150%")));
 }
 
+/// Interface size offers the platform's steps (U2): the phone 100 % and 125 % only (a
+/// 412 dp phone at 150 % would have under 330 pt), with no Ctrl keys to name; the
+/// desktop its four.
+#[test]
+fn settings_offer_interface_size_steps_for_the_platform() {
+    for phone in [true, false] {
+        let _phone = phone.then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = harness(&format!("zoom-steps-{phone}"), vec2(412.0, 1600.0));
+        bank_tests::wait_sync_idle(&mut h);
+        h.state_mut().as_mut().unwrap().screen = Screen::Settings;
+        h.run_steps(2);
+        let offered: Vec<String> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Interface size "))).filter_map(|n| n.accesskit_node().label()).collect();
+        let want: &[&str] = if phone { &["Interface size 100%", "Interface size 125%"] } else { &["Interface size 100%", "Interface size 125%", "Interface size 150%", "Interface size 200%"] };
+        assert_eq!(offered, want, "phone {phone}");
+        assert_eq!(h.query_by_label("Also Ctrl+= and Ctrl+- (Ctrl+0: 100%).").is_some(), !phone, "phone {phone}: the keys");
+        if phone {
+            let at = points(&h, h.get_by_label("Interface size 125%").rect()).center();
+            click(&h, at, PointerButton::Primary);
+            h.run_steps(3);
+            assert_eq!(h.ctx.zoom_factor(), 1.25, "the phone zooms too");
+            assert_eq!(app(&h).display.ui_scale, Some(125));
+        }
+    }
+}
+
 /// The physical pixel height of `text` laid out in `style`, as drawn this frame.
 fn drawn_height(h: &AppHarness, style: &egui::TextStyle, text: &str) -> f32 {
     let font = style.resolve(&h.ctx.global_style());
