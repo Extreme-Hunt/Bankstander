@@ -2456,4 +2456,30 @@ mod tests {
         fresh.keep_history_from(&old);
         assert!(!fresh.can_undo());
     }
+
+    /// A redo step comes over too, and its counts of the files read again are the new
+    /// session's: redone after the check, then edited again, the file read again counts
+    /// only the new edit, not the one dropped with its old reading.
+    #[test]
+    fn keep_history_from_carries_redo_with_the_new_counts() {
+        let (fs, l) = seeded(PREFS);
+        let mut old = Session::load(&fs, &l, game());
+        undoable_ground(&mut old, "Zz one");
+        crate::test_support::edit_swaps(&mut old, false, |f| f.upsert(new_line()));
+        assert_eq!(old.changes(), 2);
+        assert_eq!(old.undo(), Some(FileKind::EntrySwaps));
+        let mut new = old.snapshot();
+        game_changes_prefs(&fs, &l, |p| p.hidden_ground_items_mut().push("From the game".into()));
+        new.reload_kinds(&fs, &l, &[FileKind::Preferences2]);
+        new.keep_history_from(&old);
+        assert!(new.can_redo(), "the swaps redo came over");
+        assert_eq!(new.redo(), Some(FileKind::EntrySwaps));
+        assert_eq!(new.changes(), 1, "the swaps edit is back");
+        undoable_ground(&mut new, "Zz two");
+        assert_eq!(new.changes(), 2, "one swaps edit and the one new ground edit: {:?}", new.changes_by_area());
+        assert_eq!(new.undo(), Some(FileKind::Preferences2));
+        assert_eq!(new.undo(), Some(FileKind::EntrySwaps));
+        assert_eq!(new.undo(), None, "the reloaded file's old step did not come over");
+        assert_eq!(new.changes(), 0);
+    }
 }
