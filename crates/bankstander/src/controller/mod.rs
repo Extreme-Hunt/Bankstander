@@ -375,7 +375,9 @@ pub(crate) struct Controller {
     draft_queue: VecDeque<Stored>,
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     keep: Option<Keep>,
-    /// The folder to open once the start-up question is answered (desktop).
+    /// The folder to open once the start-up question is answered (desktop). Written on
+    /// Android too (`begin`, a draft's restore), but read only on the desktop.
+    #[cfg_attr(target_os = "android", allow(dead_code))]
     start_dir: Option<PathBuf>,
     /// The start's reopening of the account opened live last.
     reopen: StartReopen,

@@ -183,7 +183,9 @@ A card's menu (the three dots):
   game runs. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
   hour that comes twice when clocks go back keeps them in order. Only names in that form are
   listed (and counted by Keep backups): a file named otherwise is not a backup and is left
-  alone. Times are shown in local time.
+  alone. Backups named without the `Z` come from earlier builds, in local time: delete
+  them, or rename one with its time in UTC and a `Z` to list it again. Times are shown in
+  local time.
 - **Remove from list**: hides the account (listed in the backups folder's
   `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that

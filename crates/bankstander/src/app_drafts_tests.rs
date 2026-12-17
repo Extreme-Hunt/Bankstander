@@ -160,7 +160,8 @@ fn restart_with_draft_last(
 }
 
 /// The session `dirty` opens with an unsaved edit (and `edit` made to it), closed with its
-/// draft written (named `shown` instead, as an older version wrote it, when given), then a
+/// draft written (named `shown` instead, when given: a draft's name may differ from how the
+/// source is named now), then a
 /// new start (another harness) on the same files with that draft and `last` as the account
 /// opened live last time, waiting at the start-up question.
 fn restart_from(
@@ -638,8 +639,8 @@ fn draft_question_names_the_account() {
     assert!(h.query_by_label_contains("game folder").is_none());
 }
 
-/// A draft of an account's old copy in `current/` (as an older version wrote it) is
-/// restored into that account's game; its draft goes with the Save.
+/// A draft of an account's old copy in `current/` (a folder opened there with Open folder…)
+/// is restored into that account's game; its draft goes with the Save.
 #[test]
 fn old_copy_draft_restores_into_the_game() {
     let (mut h, fs, l, d) = restart_from("draft-old-copy", dirty_main_copy, |_| {}, |_, _| {}, None, Some("Test Main · Personal's copy"));
