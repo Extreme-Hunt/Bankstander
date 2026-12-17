@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds the release APK (target/release/apk/bankstander.apk) and checks that its native
-# library loads on 16 KB-page devices: every LOAD segment aligned to 0x4000 or more.
+# library loads on 16 KB-page devices: every LOAD segment aligned to 0x4000 or more. Then
+# keeps a copy, dist/bankstander-<version>-<commit>.apk (git-ignored), for a rollback.
 # Bump the patch version (Cargo.toml) for each APK put on the phone.
 #
 # It runs the gate, scripts/check.sh --strict, first. --skip-check leaves that out: only
@@ -27,6 +28,13 @@ fi
 source scripts/android-env.sh || { echo "Install the NDK, or set ANDROID_NDK_ROOT (see README, Android)." >&2; exit 1; }
 # Git Bash has it; a Linux or macOS machine may not (the APK is read with it below).
 command -v unzip >/dev/null 2>&1 || { echo "unzip is needed to check the APK; install it (e.g. apt install unzip)." >&2; exit 1; }
+
+# The pinned cargo-apk (see android-env.sh): another version may pass the flags below on
+# differently.
+cargo install --list | grep -qx 'cargo-apk v0\.10\.0:' || {
+    echo "cargo-apk 0.10.0 is needed: cargo install cargo-apk --version 0.10.0 --locked" >&2
+    exit 1
+}
 
 # cargo-apk builds its own CARGO_ENCODED_RUSTFLAGS from RUSTFLAGS and ignores the
 # rustflags of .cargo/config.toml, so the 16 KB page size is passed here too.
@@ -62,3 +70,15 @@ echo "LOAD alignment 0x4000 OK"
 
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 echo "Built $apk: version $version, $(wc -c < "$apk") bytes"
+
+# A copy to roll back to, named as the build label names it (commit, "-dirty" when the
+# tree differs from it). Another commit's APK of the same version means a forgotten bump.
+commit=$(git rev-parse --short HEAD)
+[ -z "$(git status --porcelain --untracked-files=normal -- crates Cargo.toml Cargo.lock THIRD-PARTY-NOTICES.txt)" ] || commit="$commit-dirty"
+mkdir -p dist
+for old in dist/bankstander-"$version"-*.apk; do
+    [ -e "$old" ] && [ "$old" != "dist/bankstander-$version-$commit.apk" ] || continue
+    echo "WARNING: $old is another build of version $version: bump the version in Cargo.toml before putting this one on the phone." >&2
+done
+cp "$apk" "dist/bankstander-$version-$commit.apk"
+echo "Kept dist/bankstander-$version-$commit.apk"

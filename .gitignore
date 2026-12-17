@@ -16,6 +16,8 @@ backup-retention.txt
 
 # Rust build output
 target/
+# APKs kept for a rollback (scripts/build-apk.sh)
+dist/
 
 # Keystore and password files stay outside the repo; this stops a stray copy being committed
 *.keystore

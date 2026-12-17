@@ -20,6 +20,10 @@
 # ~/.local/share/bankstander/signing (Linux). Back that folder up: a phone only takes an
 # update signed with the same key.
 #
+# cargo-apk is pinned to 0.10.0 (its newest release, 2023-11-30; the repo is not archived
+# or marked deprecated as of 2026-12-17, and xbuild is the way on if it ever is). Another
+# version is named here, with the install command; build-apk.sh refuses it.
+#
 # OSRS_HOST_OS (Windows, Darwin or Linux) stands in for `uname -s` (to try another OS's
 # defaults).
 
@@ -90,6 +94,11 @@ if [ "$_osrs_os" = windows ]; then
     export ANDROID_USER_HOME="${ANDROID_USER_HOME:-${LOCALAPPDATA:-}/Android/user-home}"
 fi
 unset ANDROID_SDK_HOME   # the old name of ANDROID_USER_HOME; set together, tools refuse
+
+# The packaging tool, as pinned (build-apk.sh checks the same).
+if ! cargo install --list 2>/dev/null | grep -qx 'cargo-apk v0\.10\.0:'; then
+    echo "android-env.sh: cargo-apk 0.10.0 is not installed; cargo install cargo-apk --version 0.10.0 --locked" >&2
+fi
 
 _osrs_signing="$_osrs_data/bankstander/signing"
 if [ -z "${CARGO_APK_RELEASE_KEYSTORE:-}" ] && [ -f "$_osrs_signing/release.keystore" ]; then
