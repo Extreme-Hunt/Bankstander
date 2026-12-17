@@ -898,6 +898,12 @@ impl App {
     /// same points (`width` is in points at the zoom in use) once it is the same on two
     /// frames in a row (a restored maximized window can report its restored size first).
     /// 100 % until then.
+    ///
+    /// Relies on egui-winit 0.35's convention: `update_viewport_info` sets `monitor_size`
+    /// to the monitor's pixels over `egui_winit::pixels_per_point` (zoom × native scale),
+    /// so points at the zoom in use; times the zoom gives points at the system's scale.
+    /// Re-check this on an egui upgrade: no test here runs egui-winit (see
+    /// docs/device-checklist.md, the desktop checks).
     fn ui_scale(&mut self, ctx: &egui::Context, width: f32) -> u16 {
         if let Some(pct) = self.display.ui_scale.or(self.auto_scale) {
             return pct;

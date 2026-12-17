@@ -1,0 +1,132 @@
+# Device checklist
+
+The checks no automated test here can make: the rooted phone (mksh, toybox, the root
+manager, the Android lifecycle) and the real Windows window. Carry them out once per
+release candidate, fill in the boxes, and record the outcome (see the end).
+
+Before you start:
+
+- Build the APK with `scripts/build-apk.sh` (it runs `scripts/check.sh --strict` first).
+- Write the root scripts with `cargo test -p osrs-sync -- --ignored dump_root_scripts`
+  (they land in `target/root-scripts/`).
+- Write the review PNGs with `cargo test -p bankstander -- --ignored screenshots shots`
+  (they land in `.superpowers/shots/`, git-ignored).
+
+| | |
+|---|---|
+| Device | |
+| Android version | |
+| Root manager and version | |
+| Date | |
+| APK `BUILD_LABEL` (Settings, bottom) | |
+| Desktop: Windows version, monitors | |
+
+Each item says what to do, then what you should see. Tick the box when it matches; when
+it doesn't, write what you saw under the item.
+
+## Phone
+
+1. **The APK starts with 16 KB pages.** Install the APK on a 16 KB-page device, or on a
+   phone with the developer option "16 KB page size" turned on, and start it. Then
+   install it on your own phone and start it there.
+   *Expected:* both start to the Accounts screen; no "not 16 KB compatible" warning.
+   - [ ] 16 KB-page device or option: ________
+   - [ ] Your own phone
+
+2. **The root scripts parse under mksh.**
+   `adb push target/root-scripts /data/local/tmp/osrs-scripts`, then
+   `adb shell 'for f in /data/local/tmp/osrs-scripts/*.sh; do sh -n "$f" || echo BAD "$f"; done'`.
+   *Expected:* it prints nothing.
+   - [ ] Nothing printed
+
+3. **stat speaks as the app expects.**
+   `adb shell su -c 'touch /data/local/tmp/e; stat -c %F /data/local/tmp/e; stat -c %F /data/local/tmp/none'`.
+   *Expected:* "regular file" or "regular empty file", then a line ending in
+   "No such file or directory" (in English).
+   - [ ] As expected. Exact lines: ________
+
+4. **The flush is found once per run.** `adb logcat | grep "root writes flush with"`,
+   then save one file in the app.
+   *Expected:* one line per app run (and again after Check again), "root writes flush
+   with …" naming a per-file method (an `fsync` or `dd`), not "sync (no per-file flush
+   found)". The same line appears in Settings › Results ›
+   Copy log.
+   - [ ] One line, method: ________
+
+5. **Drafts flush on pause.** Open an account, make an edit, press Home, then
+   `adb shell am kill dev.bankstander.app` and reopen the app.
+   *Expected:* the draft of the edit is offered.
+   - [ ] Offered
+
+6. **A hung root command times out.** Clear the app's root grant in the root manager,
+   start a job (Check again), and leave the root manager's prompt unanswered.
+   *Expected:* the job ends with the timeout text, and the app stays usable.
+   - [ ] Timeout text shown: ________
+
+7. **The listing works under mksh and toybox.** Open Accounts.
+   *Expected:* both profiles (u0 and u10) are listed, with their accounts' names.
+   - [ ] Both profiles listed
+
+8. **Keep my edits after playing.** Open an account, make an edit, play the game
+   (change a setting there too), quit it, come back and press Save; choose "Keep my
+   edits".
+   *Expected:* the toast "The game changed … too. Your edits are kept; the game's other
+   changes are kept as well.", and the game file holds both the game's change and your
+   edit.
+   - [ ] Merged toast; file correct
+
+9. **Save, Copy settings and Restore on the root listing.** Save one account. Copy its
+   settings to another (untick one of the files under Files). Restore a backup.
+   *Expected:* Settings › Results shows each run with the files it wrote; a backup was
+   taken before each write (Backups list); the unticked file was not copied.
+   - [ ] Save
+   - [ ] Copy settings, per-file ticks honoured
+   - [ ] Restore
+
+10. **Copy log.** Settings › Results › Copy log, then paste into a messenger or a notes
+    app.
+    *Expected:* the button says "Copied the last N lines." and the paste holds the log's
+    last lines, newest last.
+    - [ ] Pasted; note said: ________
+
+11. **The phone's log file.** After a run, `adb shell su -c 'ls -l /data/user/0/dev.bankstander.app/cache/log.txt'`
+    and `adb logcat | grep -i osrs`.
+    *Expected:* `log.txt` exists and grows; logcat still shows the app's lines.
+    - [ ] log.txt there
+    - [ ] logcat still works
+
+12. **Settings survive "Clear cache".** Set Interface size and the font in Settings,
+    then Android Settings › Apps › Bankstander › Storage › Clear cache, and reopen.
+    *Expected:* both settings are as you set them (they live in `no_backup/settings`,
+    not the cache).
+    - [ ] Kept
+
+13. **Interface size 125 % on the phone.** Settings › Display › Interface size 125 %,
+    then visit Accounts, Swaps (a line open), Bank, Ground items and Settings.
+    *Expected:* no clipped or overlapping controls; every button reachable.
+    - [ ] No clipping
+
+## Desktop (Windows)
+
+14. **Default interface size and resizing** (egui-winit's monitor size; see
+    `App::ui_scale`). With Interface size never picked (no `ui_scale=` line in
+    `%LOCALAPPDATA%\bankstander\settings\display.txt`):
+    - [ ] On a 2560 px wide monitor at Windows scale 100 %: the default is 125 %.
+    - [ ] The same monitor at 125 %: the default is 100 %.
+    - [ ] Start maximized: the default is the same as above (not decided from the
+      restored size).
+    - [ ] Drag the window's width across 2200 pt both ways: the size doesn't change, and
+      no black band appears.
+    - [ ] Maximize and restore: no black band; the size doesn't change.
+    - [ ] Move the window to a second monitor (another scale if you have one): it redraws
+      cleanly; the size doesn't change.
+
+15. **Look at the review PNGs** in `.superpowers/shots/` (written as in "Before you
+    start"). No test compares them: colours, fonts and icons are checked here only.
+    *Expected:* nothing clipped, text in the chosen font, icons in place, colours as in
+    the app.
+    - [ ] Looked at; anything odd: ________
+
+## Record the outcome
+
+Record the outcome in README › Known limits (device, Android, root manager, date).
