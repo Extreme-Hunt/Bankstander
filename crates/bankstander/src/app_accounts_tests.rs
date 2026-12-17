@@ -2739,10 +2739,13 @@ fn desktop_copies_a_phone_copy_to_the_pc() {
 #[test]
 fn phone_copies_a_pc_copy_to_its_accounts() {
     let (fs, l) = accounts_fs();
-    let pc = AccountId::fixture(Place::Pc);
+    let (pc, alt) = (AccountId::fixture(Place::Pc), AccountId::fixture(Place::U10));
     let copy = norm(&l.current_path(&pc, FileKind::EntrySwaps));
     fs.put(&copy, SWAPS_ALT);
+    fs.put(&format!("{}/synced.txt", norm(&l.current_copies(&pc))), b"the PC's record\n");
+    let was = fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)).unwrap();
     let mut h = phone_on("copy-from-pc-copy", fs.clone(), l.clone());
+    let before = copy_folder(&fs, &l, &pc);
     open_copy(&mut h, "Test Main · PC");
     wait_idle(&mut h);
     h.run_steps(2);
@@ -2751,9 +2754,50 @@ fn phone_copies_a_pc_copy_to_its_accounts() {
     copy_next(&mut h, &["Test Alt · Work"]);
     press_last(&mut h, "Copy");
     wait_idle(&mut h);
-    assert_eq!(fs.get(&game_file(&l, &AccountId::fixture(Place::U10), FileKind::EntrySwaps)).unwrap(), SWAPS_ALT);
-    assert_eq!(fs.get(&copy).unwrap(), SWAPS_ALT, "the PC's copy is untouched");
+    assert_eq!(fs.get(&game_file(&l, &alt, FileKind::EntrySwaps)).unwrap(), SWAPS_ALT);
+    let backups = backup_files(&fs, &l, &alt);
+    assert!(backups.iter().any(|b| b.contains("/entryswaps_") && fs.get(b).unwrap() == was), "backed up first: {backups:#?}");
+    assert_eq!(copy_folder(&fs, &l, &pc), before, "the PC's copy and its synced.txt are untouched");
     assert!(shown(&h, "Copied to 1 account"), "the toast");
+}
+
+/// Final review M-4: a copy-only card on a device with no accounts of its own (a desktop
+/// with no PC client found) offers no Copy settings: there is nothing to copy to.
+#[test]
+fn a_copy_with_no_account_here_offers_no_copy() {
+    let synced = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+    let (fs, l) = phone_copy_on_desktop(synced);
+    let l = Layout { pc_users: None, ..l };
+    let mut h = desktop_on("copy-from-copy-no-targets", vec2(1000.0, 900.0), fs, l);
+    dismiss_toasts(&mut h);
+    press_label(&mut h, "More for Test Main · Personal");
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Remove from list").is_some(), "the menu is open");
+    assert!(h.query_by_role_and_label(Role::Button, "Copy settings to accounts").is_none());
+}
+
+/// Task 8 Minor 3: the phone's copy open as a folder with unsaved edits: the confirm
+/// says they are not included, and offers to save them first.
+#[test]
+fn copy_from_a_copy_open_with_edits_says_they_are_not_included() {
+    let synced = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_000_000);
+    let (fs, l) = phone_copy_on_desktop(synced);
+    let phone = AccountId::fixture(Place::U0);
+    let mut h = desktop_on("copy-from-open-copy", vec2(1000.0, 900.0), fs.clone(), l.clone());
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.open_for_test(&a.ws, SaveTarget::current(&l, &phone), l.clone());
+    wait_idle(&mut h);
+    edit_open(&mut h);
+    open_copy(&mut h, "Test Main · Personal");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    copy_next(&mut h, &["Test Main · PC"]);
+    assert!(shown(&h, "Copy Test Main · Personal to Test Main · PC?"), "the confirm");
+    assert!(h.query_by_label_contains("are not included.").is_some(), "the unsaved edits are named");
+    press_last(&mut h, "Save and copy");
+    wait_idle(&mut h);
+    let got = fs.get(&game_file(&l, &AccountId::fixture(Place::Pc), FileKind::Preferences2)).unwrap();
+    assert!(hides_unsaved(&got), "saved into the copy, then copied");
 }
 
 /// Review PNGs of the Copy dialog of a copy (`.superpowers/shots/copy-from-copy/`,

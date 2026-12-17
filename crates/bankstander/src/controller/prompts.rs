@@ -437,8 +437,12 @@ impl Controller {
             .collect();
         lines.extend(self.unchecked_lines(found));
         let kinds = d.kinds();
-        // Only edits in the files copied matter.
-        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && Self::is_game_of(w, &d.from));
+        // Only edits in the files copied matter: of the source's game folder, or, copied
+        // from its copy, of that copy open as a folder (Task 8 Minor 3).
+        let of_source = |w: &Workspace| {
+            Self::is_game_of(w, &d.from) || (d.from_copy.is_some() && matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from)))
+        };
+        let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && of_source(w));
         let unsaved = unsaved.map(|w| self.describe(&w.session.source, &w.layout, true));
         if let Some(open) = &unsaved {
             lines.push(format!("Unsaved changes in {open} are not included."));

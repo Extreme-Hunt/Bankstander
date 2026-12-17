@@ -142,7 +142,7 @@ impl Controller {
         let ok = self.accepted.versions().clone();
         self.start(CHECKING_CLOSED, move |fs| {
             let closed = osrs_sync::check_closed(fs);
-            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &d.kinds(), &ok));
+            let found = (closed != Err(Refused::GameRunning)).then(|| osrs_sync::copy_conflicts(fs, &l, &d.from, &d.ticked(), &d.kinds(), &ok, d.from_copy.is_some()));
             Job::CopyClosed { closed, found, dialog: d }
         });
     }
@@ -207,8 +207,9 @@ impl Controller {
         let Some(l) = self.known_layout() else { return };
         let (to, kinds, ok) = (d.ticked(), d.kinds(), self.accepted.versions().clone());
         self.start(CHECKING, move |fs| {
-            // Against the source's game files: what the copy writes (see `sync_op`).
-            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds, &ok);
+            // Against what the copy writes: the source's game files, or its copy as it is
+            // when copied from it (see `sync_op`).
+            let found = osrs_sync::copy_conflicts(fs, &l, &d.from, &to, &kinds, &ok, d.from_copy.is_some());
             Job::CopyChecked { dialog: d, found }
         });
     }

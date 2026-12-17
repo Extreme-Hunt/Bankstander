@@ -684,20 +684,43 @@ fn first_start_offers_to_build_fonts_once() {
     h.state_mut().as_mut().unwrap().offer_build();
     h.run_steps(2);
     bank_tests::wait_sync_idle(&mut h);
+    // Both requests wait at a gate this test holds until it has seen them running, so
+    // neither can end (offline) within the step that checks they started.
+    static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    fn gate() {
+        while !OPEN.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    /// Opens the gate however the test ends, so no request waits on.
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            OPEN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let release = Release;
     let a = h.state_mut().as_mut().unwrap();
-    a.ctl.fonts_fetch = || Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()));
-    // Offline after a moment, as a real request is: an instant failure could be taken in
-    // within the same step, racing the check that the build started.
-    let slow_offline = |v: &osrs_menus::Validators| {
-        std::thread::sleep(std::time::Duration::from_secs(1));
+    a.ctl.fonts_fetch = || {
+        gate();
+        Err(osrs_fonts::FontError::Http("archive.openrs2.org: no network".into()))
+    };
+    let held_offline = |v: &osrs_menus::Validators| {
+        gate();
         offline(v)
     };
-    a.menus.source = crate::menus::Source { caches_json: slow_offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
+    a.menus.source = crate::menus::Source { caches_json: held_offline, build: |_| Err(osrs_menus::MenuError::Http("archive.openrs2.org: no network".into())) };
     press_button(&mut h, "Build");
     h.run_steps(1);
     assert!(app(&h).saved_display().build_offered, "kept");
     assert!(app(&h).menus_busy(), "the menus' build started");
     assert_eq!(app(&h).ctl.job_label_any(), Some("Downloading the RuneScape fonts…"), "the fonts' refresh started");
+    // Let go: both end, offline.
+    drop(release);
+    crate::test_support::wait_until("the fonts and menus requests end", || {
+        h.run_steps(1);
+        !app(&h).menus_busy() && app(&h).ctl.job_label_any().is_none()
+    });
 }
 
 /// Build pressed while a job runs: the fonts' refresh waits for it, and another toast's
