@@ -203,6 +203,33 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     );
 }
 
+/// Deleting old backups logs one line per account, not one per file or per set (task 1
+/// review: M5): with how many backups and files, the account's folder by its shortened key.
+#[test]
+fn deleting_old_backups_logs_one_line_per_account() {
+    crate::test_log::init();
+    let (fs, mut l) = accounts_fs();
+    // A sync folder of this test's own: its log lines told apart from other tests'.
+    l.sync_dir = PathBuf::from("/storage/emulated/0/Documents/bankstander-keeplog");
+    let main = AccountId::fixture(Place::U0);
+    seed(&fs, &l, &main, FileKind::EntrySwaps, 8);
+    seed(&fs, &l, &main, FileKind::Preferences2, 6);
+    seed(&fs, &l, &alt_u0(), FileKind::EntrySwaps, 7);
+    put_keep(&fs, &l, "last 20");
+    let mut h = phone_on("keep-log", fs.clone(), l.clone());
+    bring_into_view(&mut h, "Apply");
+    set_n(&mut h, "5");
+    apply(&mut h);
+    press_last(&mut h, "Delete old backups");
+    wait_idle(&mut h);
+    assert_eq!(saved_keep(&fs, &l).unwrap(), "last 5");
+    let lines: Vec<String> = crate::test_log::lines().into_iter().filter(|x| x.contains("bankstander-keeplog") && x.contains("deleted ")).collect();
+    assert_eq!(lines.len(), 2, "one per account: {lines:#?}");
+    assert_eq!(lines.iter().filter(|x| x.starts_with("deleted 3 old backups (6 files) in ")).count(), 1, "{lines:#?}");
+    assert_eq!(lines.iter().filter(|x| x.starts_with("deleted 2 old backups (2 files) in ")).count(), 1, "{lines:#?}");
+    assert!(lines.iter().all(|x| !x.contains(&main.id) && !x.contains(&alt_u0().id)), "ids shortened: {lines:#?}");
+}
+
 /// A removed account's backups are neither counted by the confirm nor deleted.
 #[test]
 fn a_removed_accounts_backups_are_left_alone() {
