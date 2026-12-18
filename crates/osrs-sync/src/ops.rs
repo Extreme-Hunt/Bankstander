@@ -55,9 +55,13 @@ impl std::fmt::Display for NotOpened {
 }
 
 /// Whether `dir` is a backups folder (`osrs_backups`, any case) or inside one, wherever
-/// it is: the sync folder's, or a copy of it elsewhere.
+/// it is: the sync folder's, or a copy of it elsewhere. Both as written and where it
+/// really is (`canonicalize`: links, `.`/`..`, a relative path, short names; else the
+/// absolute path, for one that isn't there), so `.` given from inside a set folder, or a
+/// link into one, is one too. The resolved path is only looked at, never kept.
 fn in_backups(dir: &Path) -> bool {
-    dir.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("osrs_backups"))
+    let named = |p: &Path| p.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("osrs_backups"));
+    named(dir) || std::fs::canonicalize(dir).or_else(|_| std::path::absolute(dir)).is_ok_and(|real| named(&real))
 }
 
 /// Whether `dir` is shaped like a game account folder: `users/<decimal id>` (any case).
