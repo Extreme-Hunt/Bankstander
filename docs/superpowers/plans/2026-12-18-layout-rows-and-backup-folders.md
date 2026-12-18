@@ -1,0 +1,35 @@
+# Bank layout row limit and backup folders
+
+> For agentic workers: use superpowers:subagent-driven-development. One implementer at a time.
+
+**Goal:** (1) bank tag layouts stay within the 10 rows the game supports; (2) each backup is one folder holding its files.
+
+**Spec:** user requests of 2026-12-18 (this plan is the spec; no separate design doc).
+
+## Global constraints
+- Never cargo fmt, never `--no-verify`; RED-first; kittest only, never launch the app; never commit Jagex data, account ids or screenshots.
+- Push/save never change an unknown or unaccepted file version; backups before writes; all writes atomic; root (Android) commands batched as today.
+- No migration code in the app for old backup names (user ruling, 2026-12-17): the app only knows the new layout. Existing backups are moved once by a script outside the app (Task 3, only with the user's OK).
+- `bash scripts/check.sh --strict` at the end of each task.
+
+## Evidence for the row limit
+User tests in the game (2026-12-18), bank 1149/1160: a game-made tag "pvm" with its lowest item in row 10 (row index 9) scrolls fully. Moving one item to row index 10 (in our editor) made the game show the tab titled "The Bank of Gielinor" and scroll only to row index 5. The farming tag with runes at row index 10 likewise stops scrolling at row index 7. A game-written older farming tag reached row index 9 at most. So: rows 0–9 (80 cells of 8 columns) are what the game supports.
+
+### Task 1: layout row limit (osrs-formats + editor bank view)
+- `osrs_formats::tags::LAYOUT_ROWS: i32 = 10` with the evidence above in its doc comment; a helper giving the items of a tag that lie at row >= LAYOUT_ROWS, and a pure function that moves those items into the first free cells (row-major, rows 0–9), keeping their order, moving as many as fit and reporting how many are left.
+- Bank grid: shows exactly LAYOUT_ROWS rows (no extra fill rows below); drops and moves can only land in rows 0–9; "Add items" places into the first free cell within rows 0–9 and, when all 80 cells are taken, refuses with a clear message (no item lost).
+- A tag read from a file that already reaches below row 10 shows above the grid: "N items are below row 10, where the game can't show them." with a "Move them up" button (one undo step, marks the tag edited); if not all fit: "…; M still don't fit: remove some items first." Items below row 10 stay visible somehow (e.g. listed under the grid) so they can be dragged up or removed.
+- Copy/Save unchanged (no silent rewriting of layouts).
+- Tests: formats unit tests; kittests for the 10-row grid, add when full, the warning + Move them up (incl. not enough room), drop limits.
+
+### Task 2: one folder per backup (osrs-sync + editor Backups UI)
+- Layout: `<backups>/<account>/<YYYY-MM-DD_HH-MM-SSZ>[_N]/<game file name>` (UTC; `_2`, `_3`… for the same second). A backup set is exactly one folder; its files keep the game's own file names.
+- Written atomically as a set: files go into a hidden temp folder in the account folder, which is renamed to its final name in one step (both LocalFs and the batched root shell); a leftover temp folder is ignored and cleaned up next time.
+- Everything that lists, dedupes ("Already backed up"), restores, prunes (retention incl. "newest backup holding each file kind"), previews ("you will lose backups"), shows ("Last backup", sizes) or deletes backups works per folder. Restore ticks per file inside the folder.
+- Old flat files (`<stem>_YYYYmmdd_HHMMSSZ[_N].dat`) are not read, listed, pruned or deleted by the app.
+- Perf budgets (root command counts) stay exact; update the numbers only where a folder genuinely needs a command, and say why.
+- README/docs describe the new layout.
+- Tests: sync unit tests (layout, same-second, atomic temp, retention/dedupe per folder, old flat files ignored), editor kittests for the Backups list and restore.
+
+### Task 3: move the user's existing backups (script, only with the user's OK)
+- A throwaway script (not committed to the app) that moves `<stem>_YYYYmmdd_HHMMSSZ[_N].dat` files into `<YYYY-MM-DD_HH-MM-SSZ>[_N]/<game file name>` folders, grouping files with the same timestamp+suffix, dry-run first.
