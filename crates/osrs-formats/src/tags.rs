@@ -22,6 +22,42 @@ pub struct BankTag {
     pub items: Vec<TagItem>,
 }
 
+/// Columns of a tag's layout in the bank.
+pub const LAYOUT_COLS: i32 = 8;
+
+/// Rows of a tag's layout the game shows: rows 0 to 9, 80 cells of [`LAYOUT_COLS`].
+///
+/// Tested in the game (2026-12-18, bank 1149/1160): a game-made tag with its lowest
+/// item in row 9 scrolls fully. One item moved to row 10 (in this editor) made the game
+/// show the tab titled "The Bank of Gielinor" and scroll only to row 5; a tag with items
+/// at row 10 likewise stopped scrolling at row 7. Older tags the game wrote reach row 9
+/// at most.
+pub const LAYOUT_ROWS: i32 = 10;
+
+impl BankTag {
+    /// The indices of the items at row [`LAYOUT_ROWS`] or below, where the game can't
+    /// show them, in item order.
+    pub fn below_layout(&self) -> Vec<usize> {
+        self.items.iter().enumerate().filter(|(_, it)| it.row >= LAYOUT_ROWS).map(|(i, _)| i).collect()
+    }
+
+    /// Moves the items below the layout (see [`Self::below_layout`]) into its first
+    /// free cells, row by row, in item order: as many as fit. A cell is taken by an item
+    /// in it; one outside the columns takes none. Returns how many are left below.
+    pub fn move_up(&mut self) -> usize {
+        let taken: std::collections::HashSet<(i32, i32)> = self.items.iter().map(|it| (it.col, it.row)).collect();
+        let mut free = (0..LAYOUT_ROWS * LAYOUT_COLS).map(|n| (n % LAYOUT_COLS, n / LAYOUT_COLS)).filter(|c| !taken.contains(c));
+        let mut left = 0;
+        for i in self.below_layout() {
+            match free.next() {
+                Some((col, row)) => (self.items[i].col, self.items[i].row) = (col, row),
+                None => left += 1,
+            }
+        }
+        left
+    }
+}
+
 const ORDER: u16 = 0x0565;
 const NAME: u16 = 0x057a;
 const ICON: u16 = 0x058e;
@@ -287,6 +323,53 @@ mod tests {
 
     fn u0() -> Prefs {
         Prefs::parse(include_bytes!("../tests/fixtures/prefs_u0.dat")).unwrap()
+    }
+
+    fn ti(id: i32, col: i32, row: i32) -> TagItem {
+        TagItem { id, col, row }
+    }
+
+    fn tag(items: Vec<TagItem>) -> BankTag {
+        BankTag { slot: Some(0), name: "t".into(), icon: 1, items }
+    }
+
+    #[test]
+    fn below_layout_lists_items_from_row_10_down_in_order() {
+        let t = tag(vec![ti(1, 0, 9), ti(2, 3, 10), ti(3, 0, 0), ti(4, 7, 250), ti(5, 2, i32::MAX)]);
+        assert_eq!(t.below_layout(), vec![1, 3, 4]);
+        assert!(tag(vec![ti(1, 7, 9)]).below_layout().is_empty(), "row 9 is the last the game shows");
+    }
+
+    #[test]
+    fn move_up_fills_the_first_free_cells_in_order() {
+        let mut t = tag(vec![ti(1, 0, 0), ti(2, 4, 12), ti(3, 2, 0), ti(4, 0, 10), ti(5, 5, 9)]);
+        assert_eq!(t.move_up(), 0);
+        assert_eq!(t.items, vec![ti(1, 0, 0), ti(2, 1, 0), ti(3, 2, 0), ti(4, 3, 0), ti(5, 5, 9)], "row by row, the items' order kept");
+        assert!(t.below_layout().is_empty());
+        let mut same = t.clone();
+        assert_eq!(same.move_up(), 0);
+        assert_eq!(same, t, "nothing below: nothing moves");
+    }
+
+    #[test]
+    fn move_up_moves_as_many_as_fit_and_says_how_many_are_left() {
+        // 78 of the 80 cells taken: two free, at (6, 9) and (7, 9).
+        let mut items: Vec<TagItem> = (0..78).map(|n| ti(100 + n, n % LAYOUT_COLS, n / LAYOUT_COLS)).collect();
+        items.extend([ti(1, 0, 10), ti(2, 1, 10), ti(3, 2, 11)]);
+        let mut t = tag(items);
+        assert_eq!(t.move_up(), 1);
+        assert_eq!(&t.items[78..], [ti(1, 6, 9), ti(2, 7, 9), ti(3, 2, 11)]);
+        assert_eq!(t.move_up(), 1, "full: nothing more moves");
+        assert_eq!(t.items[80], ti(3, 2, 11));
+    }
+
+    /// A cell outside the 8 columns takes no room: such an item is not the game's to
+    /// place, and its cell is not taken.
+    #[test]
+    fn move_up_counts_only_cells_inside_the_layout_as_taken() {
+        let mut t = tag(vec![ti(1, 9, 0), ti(2, -1, 0), ti(3, 0, 10)]);
+        assert_eq!(t.move_up(), 0);
+        assert_eq!(t.items[2], ti(3, 0, 0));
     }
     #[test]
     fn reads_six_tags_in_order() {

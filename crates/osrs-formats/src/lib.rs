@@ -8,7 +8,7 @@ pub mod tags;
 
 pub use prefs::{Prefs, Record, TailSection, Value, HIDDEN_GROUND_ITEMS};
 pub use swaps::{is_deposit, is_shop_buy, is_shop_sell, is_withdraw, Category, SwapFile, SwapLine};
-pub use tags::{read_tags, write_tags, BankTag, TagItem, MAX_TAGS};
+pub use tags::{read_tags, write_tags, BankTag, TagItem, LAYOUT_COLS, LAYOUT_ROWS, MAX_TAGS};
 
 /// A three-way merge's result (see `Prefs::merge`, `SwapFile::merge`): the file as on
 /// disk now with the user's changes applied, and what both sides changed differently
