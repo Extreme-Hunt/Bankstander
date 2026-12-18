@@ -270,6 +270,39 @@ pub fn undo_button(ui: &mut Ui, name: &str) -> Response {
     resp
 }
 
+/// How big a [`close_button`] is painted.
+const CLOSE_VISUAL: f32 = 20.0;
+
+/// How wide a [`close_button`]'s slot is, so a row can keep room for it.
+pub fn close_width() -> f32 {
+    min_touch()
+}
+
+/// A close button ("×") centred on `centre`, read out as `name`: a small painted cross
+/// ([`CLOSE_VISUAL`]) in a [`min_touch`] slot (painted: the fonts' "×" is thin). It takes
+/// no room in the layout, so the row it sits in keeps its own height; the caller leaves
+/// [`close_width`] free. Hover and press fill behind the cross; the focus ring shows for
+/// the keyboard.
+pub fn close_button(ui: &mut Ui, centre: egui::Pos2, name: &str) -> Response {
+    let slot = Rect::from_center_size(centre, egui::Vec2::splat(close_width()));
+    let rect = Rect::from_center_size(centre, egui::Vec2::splat(CLOSE_VISUAL));
+    let resp = ui.interact(slot, ui.id().with(("close", name)), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let p = paint_as_is(ui);
+    if resp.hovered() || resp.is_pointer_button_down_on() {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+    }
+    focus_ring(ui, &resp, rect);
+    let d = CLOSE_VISUAL * 0.25;
+    let stroke = Stroke::new(1.5, theme::TEXT);
+    p.line_segment([centre + vec2(-d, -d), centre + vec2(d, d)], stroke);
+    p.line_segment([centre + vec2(-d, d), centre + vec2(d, -d)], stroke);
+    resp
+}
+
 /// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the
 /// fonts have no "⋯".
 pub fn more_button(ui: &mut Ui, name: &str) -> Response {

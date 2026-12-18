@@ -249,6 +249,8 @@ fn toast_area(t: &Toast) -> Id {
     Id::new(("toast", t.id))
 }
 
+/// What a toast's close button is called to assistive tech.
+const CLOSE_NAME: &str = "Dismiss notification";
 const FADE: f64 = 0.5;
 /// Toasts kept at once (the oldest Ok one goes first, a Failed one only if all are).
 const MOST: usize = 3;
@@ -369,27 +371,37 @@ impl Toasts {
                         .shadow(ctx.global_style().visuals.window_shadow)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
-                            let dismiss = t.kind == ToastKind::Failed;
-                            // No row for no buttons: an empty one still takes a line.
-                            if t.actions.is_empty() && !dismiss {
-                                return;
-                            }
-                            ui.horizontal_wrapped(|ui| {
-                                for (name, action) in &t.actions {
-                                    // Undo is read out with what it undoes, apart from the bar's.
-                                    let named = match *name {
-                                        "Undo" => format!("Undo {}", t.text),
-                                        _ => name.to_string(),
-                                    };
-                                    if widgets::button_named(ui, name, &named).clicked() {
-                                        pressed = Some((i, Some(action.clone())));
+                            // The text and buttons on the left; every toast has a close
+                            // button at the top right, level with the first line, which
+                            // closes it and does nothing else. It takes no room, so a toast
+                            // is as high as its text and buttons.
+                            let first = ui.cursor().top() + ui.text_style_height(&egui::TextStyle::Body) / 2.0;
+                            let right = ui.max_rect().right();
+                            let text_w = ui.available_width() - widgets::close_width() - theme::SPACE_S;
+                            ui.vertical(|ui| {
+                                ui.set_width(text_w);
+                                ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
+                                // No row for no buttons: an empty one still takes a line.
+                                if t.actions.is_empty() {
+                                    return;
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    for (name, action) in &t.actions {
+                                        // Undo is read out with what it undoes, apart from the bar's.
+                                        let named = match *name {
+                                            "Undo" => format!("Undo {}", t.text),
+                                            _ => name.to_string(),
+                                        };
+                                        if widgets::button_named(ui, name, &named).clicked() {
+                                            pressed = Some((i, Some(action.clone())));
+                                        }
                                     }
-                                }
-                                if dismiss && widgets::button_named(ui, "×", "Dismiss").clicked() {
-                                    pressed = Some((i, None));
-                                }
+                                });
                             });
+                            let at = pos2(right - widgets::close_width() / 2.0, first);
+                            if widgets::close_button(ui, at, CLOSE_NAME).clicked() {
+                                pressed = Some((i, None));
+                            }
                         });
                 });
             if let Some(r) = measured {
@@ -402,6 +414,12 @@ impl Toasts {
         let (i, action) = pressed?;
         self.shown.remove(i);
         action
+    }
+
+    /// Takes down the Failed toasts (they stay until dismissed).
+    #[cfg(test)]
+    pub(crate) fn remove_failed_for_test(&mut self) {
+        self.shown.retain(|s| s.toast.kind != ToastKind::Failed);
     }
 
     /// The Areas of the toasts shown, oldest first.
@@ -563,6 +581,8 @@ mod tests {
     #[test]
     fn a_toast_ignores_an_old_runs_area_of_its_id() {
         let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        let _ = ctx.run_ui(Default::default(), |_| {});
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(412.0, 915.0));
         let mut time = 0.0;
         // A frame; whether `text` was painted in it.

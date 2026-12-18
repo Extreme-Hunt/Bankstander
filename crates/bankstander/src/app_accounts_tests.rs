@@ -119,12 +119,11 @@ pub(super) fn show(h: &mut AppHarness, screen: Screen) {
     h.run_steps(2);
 }
 
-/// Dismisses the toasts that stay (a refusal's): they could cover what a test taps next.
+/// Dismisses the toasts that stay (a refusal's): they could cover what a test taps next. Ok
+/// toasts (an Undo, say) are left: they have a close button too, but a test may still use them.
 pub(super) fn dismiss_toasts(h: &mut AppHarness) {
-    while h.query_by_role_and_label(Role::Button, "Dismiss").is_some() {
-        press_button(h, "Dismiss");
-        h.run_steps(1);
-    }
+    h.state_mut().as_mut().unwrap().toasts.remove_failed_for_test();
+    h.run_steps(1);
 }
 
 /// Taps `label`'s card, waits for its account to open (on Swaps), and goes back to Accounts.

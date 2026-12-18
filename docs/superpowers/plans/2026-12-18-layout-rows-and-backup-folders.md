@@ -34,3 +34,8 @@ User tests in the game (2026-12-18), bank 1149/1160: a game-made tag "pvm" with 
 
 ### Task 3: dropped (user ruling, 2026-12-18)
 - No migration script or code: the user moves his existing flat backups into set folders himself. The app ignores old flat files.
+
+### Task 4: close button on every toast (user request, 2026-12-18)
+- Every toast (Ok, Failed, Info, with or without an action) has a close "×" at its top right, accessible name "Dismiss notification". Tapping it (or Enter/Space when focused by keyboard) closes that toast at once and never runs its action; auto-hide timing and the other toasts are unchanged.
+- The cross is painted small (20 pt) in a `min_touch` hit slot that takes no layout room, so a toast keeps the height of its text and buttons.
+- Tests: kittests for close on each kind, the action not run, the others staying, the touch-sized slot and the keyboard.

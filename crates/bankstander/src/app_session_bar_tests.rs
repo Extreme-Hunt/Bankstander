@@ -1014,6 +1014,112 @@ fn toast_buttons_hold_still_when_an_older_toast_expires() {
     assert!(h.query_by_label("Saved").is_none(), "the Ok toast ran out");
 }
 
+const CLOSE: &str = "Dismiss notification";
+
+fn push_toast(h: &mut AppHarness, t: Toast) {
+    h.state_mut().as_mut().unwrap().toasts.push(t);
+    h.run_steps(3);
+}
+
+fn close_buttons(h: &AppHarness) -> usize {
+    h.query_all_by_role_and_label(Role::Button, CLOSE).count()
+}
+
+/// Every toast, an Ok one, a Failed one and one with an action, has a close button that
+/// closes it at once, long before an Ok toast would fade.
+#[test]
+fn every_toast_has_a_close_button_that_closes_it() {
+    for (kind, actions) in [
+        (ToastKind::Ok, vec![]),
+        (ToastKind::Failed, vec![]),
+        (ToastKind::Info, vec![("Details", crate::controller::ToastAction::ShowResults)]),
+    ] {
+        let mut h = harness("bar-toast-close", vec2(412.0, 915.0));
+        wait_idle(&mut h);
+        push_toast(&mut h, Toast::new("Hello there".into(), kind, actions));
+        assert!(h.query_by_label("Hello there").is_some());
+        assert_eq!(close_buttons(&h), 1, "{kind:?}");
+        press_button(&mut h, CLOSE);
+        h.run_steps(2);
+        assert!(h.query_by_label("Hello there").is_none(), "{kind:?}: closed at once");
+    }
+}
+
+/// The close button of a toast with an action does not run the action; the action's own
+/// button still does.
+#[test]
+fn closing_a_toast_does_not_run_its_action() {
+    let mk = || Toast::new("Not saved".into(), ToastKind::Failed, vec![("Details", crate::controller::ToastAction::ShowResults)]);
+    let mut h = harness("bar-toast-close-action", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    let before = app(&h).screen;
+    assert_ne!(before, Screen::Settings);
+    push_toast(&mut h, mk());
+    press_button(&mut h, CLOSE);
+    h.run_steps(2);
+    assert!(h.query_by_label("Not saved").is_none());
+    assert_eq!(app(&h).screen, before, "Details did not run");
+    push_toast(&mut h, mk());
+    press_button(&mut h, "Details");
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Settings, "the action's own button still works");
+}
+
+/// Closing one toast leaves the others (and their order) alone.
+#[test]
+fn closing_one_toast_leaves_the_others() {
+    let mut h = harness("bar-toast-close-stack", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    for t in ["first", "second", "third"] {
+        push_toast(&mut h, Toast::new(t.into(), ToastKind::Failed, Vec::new()));
+    }
+    assert_eq!(close_buttons(&h), 3);
+    // The buttons are in the toasts' drawing order: the newest (third) first.
+    let second = h.query_all_by_role_and_label(Role::Button, CLOSE).nth(1).unwrap();
+    let at = points(&h, second.rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(close_buttons(&h), 2);
+    assert!(h.query_by_label("first").is_some() && h.query_by_label("third").is_some());
+    assert!(h.query_by_label("second").is_none());
+}
+
+/// On the phone the close button's hit area is the app's touch size (its painted cross is
+/// smaller, `CLOSE_VISUAL`); the keyboard reaches it too.
+#[test]
+fn close_button_is_finger_sized_and_keyboard_reachable() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("bar-toast-close-touch", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    push_toast(&mut h, Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
+    let r = points(&h, h.get_by_role_and_label(Role::Button, CLOSE).rect());
+    assert!(r.width() >= crate::ui::theme::TOUCH - 0.5 && r.height() >= crate::ui::theme::TOUCH - 0.5, "slot {r:?}");
+    h.get_by_role_and_label(Role::Button, CLOSE).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.query_by_label("Saved").is_none(), "Enter closed it");
+}
+
+/// Review PNGs of a toast with an action and its close button (`.superpowers/shots/toast-close/`,
+/// git-ignored): the phone (412x915 at x2.625) and a 1920x1080 desktop.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn toast_close_screenshots() {
+    let dir = crate::test_support::review_png_dir("toast-close");
+    for (name, size, ppp) in [("412x915", (412.0, 915.0), 2.625), ("1920x1080", (1920.0, 1080.0), 1.0)] {
+        let _phone = (size.0 < 600.0).then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = super::layout_tests::shot_at(&format!("toast-close-{name}"), size, ppp);
+        wait_idle(&mut h);
+        push_toast(&mut h, Toast::new("Not saved: the game is running".into(), ToastKind::Failed, vec![("Retry", crate::controller::ToastAction::RetrySave)]));
+        h.remove_cursor();
+        h.run_steps(3);
+        let path = dir.join(format!("toast-{name}.png"));
+        h.render().expect("wgpu render").save(&path).unwrap();
+        eprintln!("wrote {}", path.display());
+    }
+}
+
 fn open_prefs(h: &AppHarness) -> Option<Vec<u8>> {
     app(h).ws.as_ref().unwrap().session.original(FileKind::Preferences2).map(<[u8]>::to_vec)
 }
