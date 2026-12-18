@@ -1934,7 +1934,7 @@ mod tests {
     /// (the first tag open). An item's name is "Item {id}".
     fn bank_op(s: &mut Session, op: crate::bank_state::Op) -> Result<crate::bank_state::BankState, String> {
         let st = crate::bank_state::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
-        crate::bank_state::commit(s, st, op, &|id| format!("Item {id}"))
+        crate::bank_state::commit(s, st, op, &|id| format!("Item {id}")).map_err(|e| e.to_string())
     }
 
     /// A bank tag edit as the Bank screen makes it (renames the first tag).

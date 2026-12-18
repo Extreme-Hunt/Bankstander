@@ -399,11 +399,11 @@ impl BankView {
             Err(e) => {
                 // A full tag: the add dialog closes, so the reason shows (on the phone the
                 // dialog is native and covers the grid).
-                if e == crate::bank_state::FULL {
+                if e == crate::bank_state::Refusal::Full {
                     self.add = AddDialog::default();
                     self.added.clear();
                 }
-                self.error = Some(e);
+                self.error = Some(e.to_string());
                 return;
             }
         };

@@ -159,6 +159,16 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
   with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
   still for a moment to drag it.
+- **Bank: 10 rows.** The game shows a bank tag's layout only in its first 10 rows of 8
+  (an item further down breaks the tag's scrolling in the game), so the Bank grid has
+  exactly 10 rows: moves, drops and added items land only there, and a full tag refuses
+  another item ("This tag is full: the game shows 10 rows of 8. Remove an item first.").
+  A tag that already has items below row 10 says so above the grid ("2 items are below
+  row 10, where the game can't show them.") and lists them under it, where they can be
+  dragged up, removed or duplicated; **Move them up** puts them into the first free cells
+  (one edit, one Undo), and says how many still don't fit when the tag is too full. A
+  listed item dragged onto an item of a full tag swaps with it, and the toast says that
+  item is now below row 10. Copy and Save never move items by themselves.
 - **Save.** Save writes the changed files into the game's own folder. It first backs up
   all of the account's game files (a snapshot, see Backups… below), in
   `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back

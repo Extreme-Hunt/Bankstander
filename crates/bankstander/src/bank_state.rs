@@ -17,6 +17,30 @@ pub const MAX_ROWS: i32 = 1000;
 /// Why an item can't be added to a tag whose cells are all taken.
 pub const FULL: &str = "This tag is full: the game shows 10 rows of 8. Remove an item first.";
 
+/// Why an edit of the tags was not made, as said to the user (`Display`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The open tag has no free cell in the game's rows ([`FULL`]).
+    Full,
+    /// Any other reason.
+    Other(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refusal::Full => FULL,
+            Refusal::Other(why) => why,
+        })
+    }
+}
+
+impl From<String> for Refusal {
+    fn from(why: String) -> Refusal {
+        Refusal::Other(why)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct BankState {
     /// In display order.
@@ -100,7 +124,9 @@ impl BankState {
 
     /// Moves item `item_idx` of the open tag to (`col`, `row`), in the game's rows; an
     /// item already in that cell takes the moved item's old cell, or the first free one
-    /// when the old cell is below the game's rows (if there is a free one).
+    /// when the old cell is below the game's rows. In a full tag there is none: the two
+    /// swap, and the item that was there goes below row 10 (nothing is lost, the count
+    /// below stays the same, and the Undo toast names the swap: see [`Op::snack`]).
     pub fn place(&mut self, item_idx: usize, col: i32, row: i32) {
         let free = self.first_free_cell();
         let Some(items) = self.open_items() else { return };
@@ -128,15 +154,15 @@ impl BankState {
     /// already in that cell moves to the first free cell (refused, [`FULL`], when there is
     /// none). A tag may hold the same id more than once: each copy is its own entry with
     /// its own cell.
-    pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), String> {
+    pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), Refusal> {
         let free = self.first_free_cell();
-        let Some(items) = self.open_items() else { return Err("No tag is open.".into()) };
+        let Some(items) = self.open_items() else { return Err("No tag is open.".to_string().into()) };
         if !in_layout(col, row) {
-            return Err(format!("Cell ({col}, {row}) is outside the grid."));
+            return Err(format!("Cell ({col}, {row}) is outside the grid.").into());
         }
         let cells = placements(items);
         if let Some(other) = cells.iter().position(|&c| c == (col, row)) {
-            let free = free.ok_or(FULL)?;
+            let free = free.ok_or(Refusal::Full)?;
             items[other].col = free.0;
             items[other].row = free.1;
         }
@@ -228,22 +254,22 @@ pub enum Op {
 }
 
 impl Op {
-    pub(crate) fn apply(self, s: &mut BankState) -> Result<(), String> {
+    pub(crate) fn apply(self, s: &mut BankState) -> Result<(), Refusal> {
         // A character the game can't store, said as Swaps and Ground items say it.
         if let Op::AddTag(name, _) | Op::Rename(_, name) = &self {
             if let Some(note) = crate::swaps_state::unencodable_note(name) {
-                return Err(note);
+                return Err(note.into());
             }
         }
         match self {
             Op::MoveTag(from, to) => s.move_tag(from, to),
-            Op::AddTag(name, icon) => return s.add_tag(name, icon),
+            Op::AddTag(name, icon) => return s.add_tag(name, icon).map_err(Refusal::from),
             Op::DeleteTag(i) => s.delete_tag(i),
             Op::Rename(i, name) => s.rename(i, name),
             Op::SetIcon(i, id) => s.set_icon(i, id),
             Op::Place(i, c, r) => s.place(i, c, r),
             Op::AddItem(id) => {
-                let (c, r) = s.first_free_cell().ok_or(FULL)?;
+                let (c, r) = s.first_free_cell().ok_or(Refusal::Full)?;
                 return s.add_item(id, c, r);
             }
             Op::AddItemAt(id, c, r) => return s.add_item(id, c, r),
@@ -258,19 +284,31 @@ impl Op {
     }
 
     /// The Undo toast's text for this op on `s` (before it is made): a remove or a move
-    /// names what went or moved; the other ops have none.
+    /// names what went or moved (a move up from below row 10 onto an item of a full tag
+    /// names the swap, as that item goes below row 10); Move up says how many it moves;
+    /// the other ops have none.
     pub(crate) fn snack(&self, s: &BankState, label: &dyn Fn(i32) -> String) -> Option<String> {
         let tag = |i: usize| s.tags.get(i).map(|t| t.name.trim_end().to_owned());
         let item = |i: usize| s.open_tag()?.items.get(i).map(|it| label(it.id));
         match *self {
             Op::RemoveItem(i) => item(i).map(|n| format!("Removed \"{n}\"")),
-            Op::Place(i, ..) => item(i).map(|n| format!("Moved \"{n}\"")),
+            Op::Place(i, c, r) => {
+                let n = item(i)?;
+                let cells = s.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+                let up = cells.get(i).is_some_and(|from| from.1 >= LAYOUT_ROWS) && s.first_free_cell().is_none();
+                match cells.iter().position(|&x| x == (c, r)).filter(|_| up).and_then(item) {
+                    Some(m) => Some(format!("Swapped \"{n}\" with \"{m}\", now below row 10")),
+                    None => Some(format!("Moved \"{n}\"")),
+                }
+            }
             Op::DeleteTag(i) => tag(i).map(|n| format!("Deleted tag \"{n}\"")),
             Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
             // A drop onto a cell, as a Place is: said, since an item there may move.
             Op::AddItemAt(id, ..) => Some(format!("Added \"{}\"", label(id))),
             Op::MoveUp => {
-                let n = s.below().len().min(s.room());
+                // Counted from what it does (`BankTag::move_up`, on the stored cells).
+                let mut t = s.open_tag()?.clone();
+                let n = t.below_layout().len() - t.move_up();
                 (n > 0).then(|| if n == 1 { "Moved 1 item up".to_owned() } else { format!("Moved {n} items up") })
             }
             Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
@@ -282,12 +320,12 @@ impl Op {
 /// prefs; only if both work and the file really changes is it written to the session,
 /// through [`Session::commit`]. `label`: an item's name, for the Undo toast. Returns the
 /// tags as changed, or why nothing was.
-pub(crate) fn commit(session: &mut Session, mut next: BankState, op: Op, label: &dyn Fn(i32) -> String) -> Result<BankState, String> {
+pub(crate) fn commit(session: &mut Session, mut next: BankState, op: Op, label: &dyn Fn(i32) -> String) -> Result<BankState, Refusal> {
     let snack = op.snack(&next, label);
     op.apply(&mut next)?;
     session.commit(Area::BankTags, |_, trial: &mut Prefs| match next.apply(trial) {
         Ok(()) => Ok(snack),
-        Err(e) => Err(format!("Not changed: {e}")),
+        Err(e) => Err(Refusal::Other(format!("Not changed: {e}"))),
     })?;
     Ok(next)
 }
@@ -470,10 +508,11 @@ mod tests {
         let mut s = one_tag(full());
         assert_eq!(s.first_free_cell(), None);
         let before = s.clone();
-        assert_eq!(Op::AddItem(5).apply(&mut s), Err(FULL.to_owned()));
-        assert_eq!(Op::AddItemAt(5, 2, 3).apply(&mut s), Err(FULL.to_owned()), "its item would have nowhere to go");
+        assert_eq!(Op::AddItem(5).apply(&mut s), Err(Refusal::Full));
+        assert_eq!(Op::AddItemAt(5, 2, 3).apply(&mut s), Err(Refusal::Full), "its item would have nowhere to go");
         assert_eq!(s, before);
         assert_eq!(FULL, "This tag is full: the game shows 10 rows of 8. Remove an item first.");
+        assert_eq!(Refusal::Full.to_string(), FULL, "said as it is");
     }
 
     /// An item dragged up from below row 10 onto a taken cell: the item there goes to the
@@ -487,8 +526,37 @@ mod tests {
         let mut items = full();
         items.push(ti(3, 4, 12));
         let mut s = one_tag(items);
+        let label = |id: i32| format!("Item {id}");
+        // Task 1 review M1: the toast names the swap, as the item there goes below row 10.
+        assert_eq!(Op::Place(80, 0, 0).snack(&s, &label).as_deref(), Some("Swapped \"Item 3\" with \"Item 100\", now below row 10"));
         s.place(80, 0, 0);
         assert_eq!((s.tags[0].items[0].clone(), s.tags[0].items[80].clone()), (ti(100, 4, 12), ti(3, 0, 0)));
+        // With a free cell, or onto a free cell, or between the game's rows: a plain move.
+        let s = one_tag(vec![ti(1, 0, 0), ti(2, 4, 12)]);
+        assert_eq!(Op::Place(1, 0, 0).snack(&s, &label).as_deref(), Some("Moved \"Item 2\""));
+        let mut items = full();
+        items.push(ti(3, 4, 12));
+        let s = one_tag(items);
+        assert_eq!(Op::Place(0, 1, 0).snack(&s, &label).as_deref(), Some("Moved \"Item 100\""), "a swap within the rows");
+    }
+
+    /// Task 1 review M2 (accepted for damaged files, pinned here): an item stored at a cell
+    /// that is not one (col 9, row -1) in a full tag is shown below row 10 and counted
+    /// there, but its stored row is not below row 10, so Move up leaves it, and says so
+    /// (no toast: nothing moved, M3).
+    #[test]
+    fn a_damaged_cell_in_a_full_tag_is_shown_below_but_not_moved_up() {
+        let mut items = full();
+        items.pop();
+        items.extend([ti(1, 9, -1), ti(2, 7, 9)]);
+        let mut s = one_tag(items);
+        assert_eq!(s.below(), vec![79], "shown and counted below row 10");
+        assert_eq!(placements(&s.tags[0].items)[79], (0, LAYOUT_ROWS));
+        assert_eq!(s.tags[0].below_layout(), Vec::<usize>::new(), "not stored below");
+        assert_eq!(Op::MoveUp.snack(&s, &|_| String::new()), None, "nothing moves, so no toast");
+        let before = s.clone();
+        Op::MoveUp.apply(&mut s).unwrap();
+        assert_eq!(s, before, "Move up leaves it");
     }
 
     #[test]
@@ -514,6 +582,16 @@ mod tests {
         assert_eq!(Op::MoveUp.snack(&s, &|_| String::new()).as_deref(), Some("Moved 1 item up"));
         Op::MoveUp.apply(&mut s).unwrap();
         assert_eq!(&s.tags[0].items[79..], [ti(1, 7, 9), ti(2, 1, 10)]);
+        // M3: counted from what Move up does: one item stored on a taken cell of the game's
+        // rows is placed (shown) in the free cell, so `room` says 0 there, yet the stored
+        // cells leave that cell free and Move up fills it.
+        let mut items: Vec<TagItem> = full().into_iter().take(79).collect();
+        items.extend([ti(1, 0, 0), ti(2, 1, 10)]);
+        let mut s = one_tag(items);
+        assert_eq!((s.below(), s.room()), (vec![80], 0));
+        assert_eq!(Op::MoveUp.snack(&s, &|_| String::new()).as_deref(), Some("Moved 1 item up"));
+        Op::MoveUp.apply(&mut s).unwrap();
+        assert_eq!(s.tags[0].items[80], ti(2, 7, 9));
     }
 
     #[test]

@@ -1900,6 +1900,12 @@ fn items_below_row_10_warn_and_move_up() {
     assert_eq!(tags(&h), before, "one undo step");
     assert!(dirty(&h).is_empty());
     assert!(h.query_by_label(WARN).is_some());
+    // Task 1 review M5: redo makes it again, whole.
+    h.key_press_modifiers(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(tags(&h)[0], want, "redone");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert!(h.query_by_label(WARN).is_none() && bank(&h).below_for_test().is_empty(), "the warning goes again");
 }
 
 /// Too little room: as many as fit move, and it says how many don't.
