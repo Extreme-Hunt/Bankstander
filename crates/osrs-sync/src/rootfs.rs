@@ -608,7 +608,8 @@ const EXISTS: &str = "OSRS_EXISTS";
 /// Renames folder `from` to `to` (`mv`, one rename on one filesystem): refused unless
 /// `from` is a folder and not a link, and with [`EXISTS`] when anything is at `to`
 /// (else `mv` would move `from` into a folder there). First `from` is marked complete
-/// (an empty [`crate::fs::SET_COMPLETE`], never through a link) and flushed, so the mark
+/// (an empty [`crate::fs::SET_COMPLETE`], never through a link: one there is refused with
+/// [`SYMLINK`], as every script refuses one) and flushed, so the mark
 /// is never durable before the files it vouches for. Then the folder of `to` is flushed
 /// ([`folder_flush`] with the shell's `flush`), so the rename is durable before it is
 /// reported done: a backup set is never only in its temporary folder once the game file
@@ -622,7 +623,7 @@ fn rename_dir_script(from: &Path, to: &Path, flush: Option<Flush>) -> String {
     format!(
         "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
          if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; \
-         [ -L {m} ] && exit 1; ( umask 077; : > {m} ) || exit 1; {{ {}; }} || exit 1; \
+         [ -L {m} ] && {{ echo {SYMLINK} >&2; exit 4; }}; ( umask 077; : > {m} ) || exit 1; {{ {}; }} || exit 1; \
          mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
         guard(from),
         guard(to),
@@ -3246,7 +3247,10 @@ mod tests {
         // folder flushed, then renamed: all in the one command.
         let mark = global.find("( umask 077; : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; { sync -- '/a/b/.x.osrs-tmp' 2>/dev/null || sync; } || exit 1; ").unwrap_or_else(|| panic!("{global}"));
         assert!(mark < mv, "{global}");
-        assert!(global.contains("[ -L '/a/b/.x.osrs-tmp/.complete' ] && exit 1; "), "{global}");
+        // A link at the mark refuses, saying why (the symlink marker), as every script does.
+        assert!(global.contains("[ -L '/a/b/.x.osrs-tmp/.complete' ] && { echo OSRS_SYMLINK >&2; exit 4; }; "), "{global}");
+        let refused = interpret_rename(false, b"", "OSRS_SYMLINK\n").unwrap_err();
+        assert!(refused.to_string().contains("symlink"), "{refused}");
         assert!(interpret_rename(true, b"OSRS_DIR_UNSYNCED\n", "").is_ok());
     }
 
