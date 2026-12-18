@@ -1433,7 +1433,7 @@ pub(crate) mod tests {
 
     pub(crate) fn game_and_backups(fs: &MemFs, l: &Layout, a: &AccountId) -> Vec<(String, Option<Vec<u8>>)> {
         let game = norm(&a.base(l).unwrap());
-        snapshot(fs).into_iter().filter(|(p, _)| p.starts_with(&format!("{game}/")) || p.starts_with(&backups(a))).collect()
+        snapshot(fs).into_iter().filter(|(p, _)| p.starts_with(&format!("{game}/")) || (p.starts_with(&backups(a)) && !is_mark(p))).collect()
     }
 
     /// C5: Push refuses a copy that is empty or a preferences file cut short. The file is
@@ -1821,8 +1821,14 @@ pub(crate) mod tests {
         assert_eq!(before, snapshot(&fs), "nothing written or backed up");
     }
 
+    /// The files under `prefix`, but for sets' completion marks.
     pub(crate) fn count_under(fs: &MemFs, prefix: &str) -> usize {
-        fs.paths().iter().filter(|p| p.starts_with(prefix)).count()
+        fs.paths().iter().filter(|p| p.starts_with(prefix) && !is_mark(p)).count()
+    }
+
+    /// Whether `p` is a backup set's completion mark (`fs::SET_COMPLETE`).
+    pub(crate) fn is_mark(p: &str) -> bool {
+        p.ends_with(&format!("/{}", crate::fs::SET_COMPLETE))
     }
 
     pub(crate) fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
@@ -2404,7 +2410,7 @@ pub(crate) mod tests {
         let rep = save_profile(&fs, &l, &SaveTarget::Game(c()), &[(k, b"1\nsaved\n".to_vec())], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(mem.get(&dst).unwrap(), b"1\nsaved\n");
-        let backed: Vec<Vec<u8>> = snapshot(&mem).into_iter().filter(|(p, _)| p.starts_with(&backups(&c()))).filter_map(|(_, d)| d).collect();
+        let backed: Vec<Vec<u8>> = snapshot(&mem).into_iter().filter(|(p, _)| p.starts_with(&backups(&c())) && !is_mark(p)).filter_map(|(_, d)| d).collect();
         assert!(backed.iter().any(|d| d == b"written on exit"), "the overwritten bytes are backed up");
         assert!(!backed.contains(&stale), "never the bytes read before the check");
         // Saving the stale bytes writes them: the game file no longer holds them.
@@ -3139,7 +3145,7 @@ pub(crate) mod tests {
         let new = bytes("new", &b(), k);
         let rep = save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, new.clone())], now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&b()))).collect();
+        let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&b())) && !is_mark(p)).collect();
         assert_eq!(made.len(), 3, "the game's three files, nothing of the copy: {made:?}");
         for p in &made {
             assert!(FileKind::ALL.iter().any(|k| fs.get(p).unwrap() == bytes("game", &b(), *k)), "{p}: a game file");
@@ -3602,7 +3608,7 @@ pub(crate) mod tests {
         fs.put(&game_file(&l, &a(), k), &bytes("played again", &a(), k));
         let rep = pull_account(&fs, &l, &a(), now() + chrono::Duration::seconds(2)).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&a()))).collect();
+        let made: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with(&backups(&a())) && !is_mark(p)).collect();
         assert_eq!(made.len(), 1, "only the edited copy: {made:?}");
         assert_eq!(fs.get(&made[0]).unwrap(), bytes("mine", &a(), k));
         assert_eq!(fs.get(&cur_file(&l, &a(), k)).unwrap(), bytes("played again", &a(), k), "then refreshed");

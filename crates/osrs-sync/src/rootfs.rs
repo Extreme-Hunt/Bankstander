@@ -607,7 +607,9 @@ const EXISTS: &str = "OSRS_EXISTS";
 
 /// Renames folder `from` to `to` (`mv`, one rename on one filesystem): refused unless
 /// `from` is a folder and not a link, and with [`EXISTS`] when anything is at `to`
-/// (else `mv` would move `from` into a folder there). Then the folder of `to` is flushed
+/// (else `mv` would move `from` into a folder there). First `from` is marked complete
+/// (an empty [`crate::fs::SET_COMPLETE`], never through a link) and flushed, so the mark
+/// is never durable before the files it vouches for. Then the folder of `to` is flushed
 /// ([`folder_flush`] with the shell's `flush`), so the rename is durable before it is
 /// reported done: a backup set is never only in its temporary folder once the game file
 /// it backs up is written over. A flush that fails after the rename says
@@ -616,11 +618,15 @@ fn rename_dir_script(from: &Path, to: &Path, flush: Option<Flush>) -> String {
     let (f, t) = (q(from), q(to));
     let to_s = path_str(to);
     let dir = to_s.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
+    let m = sh_quote(&format!("{}/{}", path_str(from), crate::fs::SET_COMPLETE));
     format!(
         "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
-         if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
+         if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; \
+         [ -L {m} ] && exit 1; ( umask 077; : > {m} ) || exit 1; {{ {}; }} || exit 1; \
+         mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
         guard(from),
         guard(to),
+        folder_flush(flush, &f),
         folder_flush(flush, &sh_quote(dir))
     )
 }
@@ -2205,6 +2211,7 @@ mod tests {
         assert!(fs.rename_dir(&p("file"), &p("other")).is_err(), "{shell}: a file is not a folder");
         fs.rename_dir(&p(".set it's.osrs-tmp"), &p("2026-12-18_18-15-47Z")).unwrap();
         assert_eq!(fs.read(&p("2026-12-18_18-15-47Z/entryswaps.dat")).unwrap(), b"1");
+        assert_eq!(fs.read(&p(&format!("2026-12-18_18-15-47Z/{}", crate::fs::SET_COMPLETE))).unwrap(), b"", "{shell}: marked complete");
         assert!(!fs.is_dir(&p(".set it's.osrs-tmp")).unwrap());
         let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{top}/taken")), sh_quote(&format!("{top}/link")), sh_quote(&format!("{top}/link")))).status().is_ok_and(|s| s.success());
         let paths = [p("taken"), p("2026-12-18_18-15-47Z"), p("file"), p("gone"), p("link")];
@@ -3235,6 +3242,11 @@ mod tests {
         let dd = rename_dir_script(from, to, Some(Flush::File(4)));
         assert!(dd.contains("{ sync -- '/a/b' 2>/dev/null || sync; }"), "dd can't flush a folder: {dd}");
         assert_eq!(rename_dir_script(from, to, None), global, "not known yet: sync");
+        // Marked complete (an empty `.complete`, never through a link), the temporary
+        // folder flushed, then renamed: all in the one command.
+        let mark = global.find("( umask 077; : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; { sync -- '/a/b/.x.osrs-tmp' 2>/dev/null || sync; } || exit 1; ").unwrap_or_else(|| panic!("{global}"));
+        assert!(mark < mv, "{global}");
+        assert!(global.contains("[ -L '/a/b/.x.osrs-tmp/.complete' ] && exit 1; "), "{global}");
         assert!(interpret_rename(true, b"OSRS_DIR_UNSYNCED\n", "").is_ok());
     }
 
@@ -3328,6 +3340,9 @@ mod tests {
             assert_eq!(fs.rename_dir(&to, &PathBuf::from(format!("{dir}/set"))).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
             assert!(fs.is_dir(&PathBuf::from(format!("{dir}/set/../set"))).unwrap(), "{shell}: nothing moved into it");
             assert!(fs.info(&PathBuf::from(format!("{dir}/set/moved"))).unwrap().is_none(), "{shell}");
+            // The rename marked it complete; with the mark gone it is empty.
+            assert!(fs.info(&PathBuf::from(format!("{dir}/set/{}", crate::fs::SET_COMPLETE))).unwrap().is_none(), "{shell}: a refused rename marks nothing");
+            assert!(fs.remove_files(&[to.join(crate::fs::SET_COMPLETE)])[0].is_ok(), "{shell}");
             let got = fs.remove_empty_dirs(&[to.clone(), PathBuf::from(format!("{dir}/set")), PathBuf::from(format!("{dir}/a.dat"))]);
             assert!(got[0].is_ok() && got[1].is_err() && got[2].is_err(), "{shell}: {got:?}");
             assert!(!fs.is_dir(&to).unwrap() && fs.is_dir(&PathBuf::from(format!("{dir}/set"))).unwrap(), "{shell}");

@@ -98,10 +98,12 @@ pub trait Fs {
         }
         Ok(out)
     }
-    /// Renames folder `from` to `to`, in the same folder, in one step: refused
-    /// (`AlreadyExists`) when anything is at `to`, an empty folder included, so nothing is
-    /// ever replaced. Only a backup set calls this, moving its hidden temporary folder to
-    /// its name (`backup::write_set`). An `Fs` that can't refuses (the default).
+    /// Marks folder `from` complete ([`SET_COMPLETE`], an empty file in it, made durable)
+    /// and renames it to `to`, in the same folder, in one step (on the phone one root
+    /// command for both): refused (`AlreadyExists`) when anything is at `to`, an empty
+    /// folder included, so nothing is ever replaced. Only backup sets call this, moving a
+    /// set's hidden temporary folder to its name (`backup::write_set`,
+    /// `backup::settle_stale_temps`). An `Fs` that can't refuses (the default).
     fn rename_dir(&self, from: &Path, _to: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't rename {}", from.display())))
     }
@@ -337,6 +339,12 @@ fn tasklist_path(system_root: Option<std::ffi::OsString>) -> io::Result<std::pat
     }
 }
 
+/// The empty file [`Fs::rename_dir`] puts in a backup set's temporary folder just before
+/// renaming it, in the same step: a leftover temporary folder holding it was a whole set
+/// (`backup::settle_stale_temps` finishes it), one without was interrupted (removed).
+/// It is no file of the set: listings, restores, sizes and the dedupe ignore it.
+pub const SET_COMPLETE: &str = ".complete";
+
 /// What a file being written is called until it is complete: `<name>.osrs-tmp` in the same
 /// folder, renamed over `<name>` at the end. No listing the app reads matches it (account
 /// folders are digits, copies and backups have fixed names, backup sets parsed folder
@@ -548,6 +556,10 @@ impl Fs for LocalFs {
         if !std::fs::symlink_metadata(from)?.is_dir() {
             return Err(not_a_folder(from));
         }
+        let mark = from.join(SET_COMPLETE);
+        not_a_symlink(&mark)?;
+        std::fs::File::create(&mark)?.sync_all()?;
+        sync_folder_of(&mark);
         let tries = if cfg!(windows) { 8 } else { 1 };
         retry_denied(tries, std::time::Duration::from_millis(125), || std::fs::rename(from, to))?;
         sync_folder_of(to);
@@ -959,6 +971,7 @@ mod mem {
             if !st.dirs.contains(&from) {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
             }
+            st.files.insert(format!("{from}/{SET_COMPLETE}"), Vec::new());
             let moved = |c: &str| under(std::slice::from_ref(&from), c).then(|| format!("{to}{}", &c[from.len()..]));
             let dirs: Vec<String> = st.dirs.iter().map(|d| moved(d).unwrap_or_else(|| d.clone())).collect();
             st.dirs = dirs.into_iter().collect();
@@ -1606,6 +1619,7 @@ mod tests {
         fs.write(&from.join("a.dat"), b"1").unwrap();
         fs.rename_dir(&from, &to).unwrap();
         assert_eq!(fs.read(&to.join("a.dat")).unwrap(), b"1");
+        assert_eq!(fs.read(&to.join(SET_COMPLETE)).unwrap(), b"", "marked complete before the rename");
         assert!(!fs.is_dir(&from).unwrap());
         // Taken: refused, both left as they are.
         fs.create_dir_all(&from).unwrap();

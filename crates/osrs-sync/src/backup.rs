@@ -13,12 +13,13 @@
 //!
 //! A set is written whole or not at all: its files go into a hidden temporary folder in
 //! the account's folder (`.<name>.osrs-tmp`), which is then renamed to its name in one
-//! step, which is flushed before it is reported done. One left by a crash is in no
-//! listing; once it is [`STALE_TMP_AGE`] old the next backup into that account finishes it
-//! when it holds game files (it may hold the only backup of a file written over after
-//! it) and removes it when it holds none.
+//! step, which first marks it complete ([`SET_COMPLETE`]) and is flushed before it is
+//! reported done. One left by a crash is in no listing; once it is [`STALE_TMP_AGE`] old
+//! the next backup into that account finishes it when it is marked complete (its rename
+//! was lost, and it may hold the only backup of a file written over after it) and
+//! removes it when it is not (an interrupted set never becomes one).
 
-use crate::fs::{Entry, EntryKind, Fs, TMP_SUFFIX};
+use crate::fs::{Entry, EntryKind, Fs, SET_COMPLETE, TMP_SUFFIX};
 use crate::layout::{AccountId, FileKind, Layout};
 use crate::report::log_safe;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -226,9 +227,11 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
         result = fs.rename_dir(&temp, &folder);
     }
     if let Err(e) = result {
-        // A set is whole or not there: what this one wrote goes, then its folder. (After a
-        // rename that landed and then failed, neither is there any more: the set stays
-        // whole under its name, an extra backup.)
+        // A set is whole or not there: what this one wrote goes (its completion mark too,
+        // after a rename refused), then its folder. (After a rename that landed and then
+        // failed, neither is there any more: the set stays whole under its name, an extra
+        // backup.)
+        written.push(temp.join(SET_COMPLETE));
         fs.remove_files(&written);
         fs.remove_empty_dirs(std::slice::from_ref(&temp));
         return Err(e);
@@ -238,13 +241,15 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
 
 /// Settles, in `dir` (listed as `listed`, with the names in `taken`), each temporary
 /// folder of a set a crash left there ([`temp_name`]) last modified at least
-/// [`STALE_TMP_AGE`] before `now`. One holding a game file is finished: such a file is
-/// complete (each is written whole before it has its name), and the folder may hold the
-/// only backup of a game file written over after it, so its other plain files (half
-/// written) are removed and it is renamed to its set's name, in the first round nothing
-/// has. One holding none is removed (its plain files, then the folder). One whose age
-/// can't be told is kept, and so is anything that can't be renamed or removed. Returns
-/// the names it gave. Only logged: they are in no listing the user sees until finished.
+/// [`STALE_TMP_AGE`] before `now`. One marked complete ([`SET_COMPLETE`], put there in
+/// the rename's own step, after every file of the set) is finished: the rename was lost
+/// (its flush failed, then the power), and it may hold the only backup of a game file
+/// written over after it, so its other plain files (half written) are removed and it is
+/// renamed to its set's name, in the first round nothing has. One without the mark was
+/// interrupted, some of its files written or none: removed (its plain files, then the
+/// folder), never a set. One whose age can't be told is kept, and so is anything that
+/// can't be renamed or removed. Returns the names it gave. Only logged: they are in no
+/// listing the user sees until finished.
 fn settle_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], taken: &std::collections::HashSet<String>, now: SystemTime) -> Vec<String> {
     let mut given: Vec<String> = Vec::new();
     for (e, kids) in listed {
@@ -258,8 +263,9 @@ fn settle_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], t
             continue;
         }
         let plain = |k: &&Entry| k.kind == EntryKind::File;
-        let complete = kids.iter().filter(plain).any(|k| kind_named(&k.name).is_some());
-        let rest: Vec<PathBuf> = kids.iter().filter(plain).filter(|k| !complete || kind_named(&k.name).is_none()).map(|k| path.join(&k.name)).collect();
+        let complete = kids.iter().filter(plain).any(|k| k.name == SET_COMPLETE);
+        let kept = |k: &&Entry| complete && (k.name == SET_COMPLETE || kind_named(&k.name).is_some());
+        let rest: Vec<PathBuf> = kids.iter().filter(plain).filter(|k| !kept(k)).map(|k| path.join(&k.name)).collect();
         fs.remove_files(&rest);
         let shown = |p: &Path| log_safe(&p.display().to_string());
         if complete {
@@ -554,6 +560,8 @@ mod tests {
         assert_eq!(fs.of("list_entries_deep"), 1, "{:?}", fs.calls());
         assert_eq!(fs.of("write"), 3, "{:?}", fs.calls());
         assert_eq!(fs.inner.list_dir("/bk".as_ref()).unwrap(), ["2026-12-02_19-54-32Z"]);
+        assert_eq!(fs.inner.get(&format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}")).unwrap(), b"", "marked complete");
+        assert_eq!(list_backups_in(&fs, "/bk".as_ref())[0].files.len(), 3, "the mark is no file of the set");
     }
 
     /// A set that fails partway leaves nothing: not its folder, not its temporary one.
@@ -662,27 +670,34 @@ mod tests {
     }
 
     /// A temporary folder a crash left is in no listing. Once it is old enough, the next
-    /// backup finishes one that holds game files (all complete: each is written whole
-    /// before it has its name), renaming it to its set's name (`_2` when that is taken)
-    /// after removing any half-written file in it, since it may hold the only backup of
-    /// a game file written over after it; one with none is removed. A fresh one, or one
-    /// of unknown age, is kept. Its name is never taken by a new set either.
+    /// backup finishes one marked complete ([`SET_COMPLETE`], written last, just before
+    /// the rename, in the same step): it may hold the only backup of a game file written
+    /// over after it, so its half-written files go and it is renamed to its set's name
+    /// (`_2` when that is taken). One without the mark is an interrupted set, some of its
+    /// files or none: removed whole, never a set. A fresh one, or one of unknown age, is
+    /// kept. Its name is never taken by a new set either.
     #[test]
-    fn a_leftover_temporary_folder_is_finished_or_removed() {
+    fn a_leftover_temporary_folder_is_finished_only_when_marked_complete() {
         use crate::accounts::tests::{a, layout};
         let fs = MemFs::new();
         let l = layout();
         let dir = norm(&l.backup_dir_for(&a()));
-        let (full, half, fresh, unknown) =
-            (".2026-12-01_10-00-00Z.osrs-tmp", ".2026-12-01_11-00-00Z.osrs-tmp", ".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp");
-        for t in [full, fresh, unknown] {
-            fs.put(&format!("{dir}/{t}/entryswaps.dat"), b"only copy");
+        let (done, some, half, fresh, unknown) = (
+            ".2026-12-01_10-00-00Z.osrs-tmp",
+            ".2026-12-01_11-00-00Z.osrs-tmp",
+            ".2026-12-01_12-00-00Z.osrs-tmp",
+            ".2026-12-02_19-50-00Z.osrs-tmp",
+            ".2026-12-02_19-51-00Z.osrs-tmp",
+        );
+        for t in [done, some, fresh, unknown] {
+            fs.put(&format!("{dir}/{t}/entryswaps.dat"), b"landed");
         }
-        for t in [full, half, fresh, unknown] {
+        for t in [done, some, half, fresh, unknown] {
             fs.put(&format!("{dir}/{t}/preferences2.dat.osrs-tmp.123"), b"half");
         }
+        fs.put(&format!("{dir}/{done}/{SET_COMPLETE}"), b"");
         fs.put(&format!("{dir}/2026-12-01_10-00-00Z/entryswaps.dat"), b"a set of that second");
-        for t in [full, half] {
+        for t in [done, some, half] {
             fs.set_modified(&format!("{dir}/{t}"), SystemTime::from(now()) - STALE_TMP_AGE);
         }
         fs.set_modified(&format!("{dir}/{fresh}"), SystemTime::from(now()) - Duration::from_secs(60));
@@ -694,14 +709,16 @@ mod tests {
         let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
         assert!(norm(&made[0].path).contains("/2026-12-02_19-54-32Z_2/"), "{made:?}");
         assert_eq!(listed(&fs), ["2026-12-02_19-54-32Z_2", "2026-12-01_10-00-00Z_2", "2026-12-01_10-00-00Z"]);
-        assert_eq!(fs.get(&format!("{dir}/2026-12-01_10-00-00Z_2/entryswaps.dat")).unwrap(), b"only copy", "finished, not deleted");
-        assert_eq!(fs.list_dir(&l.backup_dir_for(&a()).join("2026-12-01_10-00-00Z_2")).unwrap(), ["entryswaps.dat"], "its half-written file gone");
+        assert_eq!(fs.get(&format!("{dir}/2026-12-01_10-00-00Z_2/entryswaps.dat")).unwrap(), b"landed", "finished, not deleted");
+        let mut kept = fs.list_dir(&l.backup_dir_for(&a()).join("2026-12-01_10-00-00Z_2")).unwrap();
+        kept.sort();
+        assert_eq!(kept, [SET_COMPLETE, "entryswaps.dat"], "its half-written file gone");
         let mut left = fs.list_dir(&l.backup_dir_for(&a())).unwrap();
         left.sort();
         assert_eq!(
             left,
             [".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp", ".2026-12-02_19-54-32Z.osrs-tmp", "2026-12-01_10-00-00Z", "2026-12-01_10-00-00Z_2", "2026-12-02_19-54-32Z_2"],
-            "the one without game files removed, the fresh and the unknown kept"
+            "the unmarked ones removed whole (one with a file that landed too), the fresh and the unknown kept"
         );
     }
 
@@ -727,7 +744,7 @@ mod tests {
         let fs = LandsThenFails { fs: mem, rename_lands: true, ..LandsThenFails::default() };
         assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
         let names: Vec<String> = FileKind::ALL.iter().map(|k| format!("/bk/2026-12-02_19-54-32Z/{}", k.file_name())).collect();
-        let mut want = vec!["/bk/2026-12-02_19-54-32Z/".to_string()];
+        let mut want = vec!["/bk/2026-12-02_19-54-32Z/".to_string(), format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}")];
         want.extend(names);
         want.sort();
         assert_eq!(under_bk(&fs.fs), want);

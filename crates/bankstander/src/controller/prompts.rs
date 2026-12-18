@@ -247,21 +247,24 @@ pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) 
 /// The folder line of the Delete dialog for a folder of `names` (a folder's ending in
 /// `/`) that is too long to list: "<folder>: <n> backups, <oldest> … <newest>", a backup
 /// being a folder named as a set, then "and <m> other files, such as old-style backups"
-/// for the other names, which the delete removes too (the whole folder goes). None (no
-/// line) for no names; with no backup, just those.
+/// for the other files (not folders: a set's leftover temporary folder is not counted),
+/// which the delete removes too (the whole folder goes). None (no line) for no names;
+/// with no backup, just those files, or "no backups".
 pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> {
     if names.is_empty() {
         return None;
     }
     let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
     let times: Vec<_> = names.iter().filter_map(|n| osrs_sync::parse_backup_folder(n.strip_suffix('/')?)).map(|p| p.0).collect();
-    let others = names.len() - times.len();
+    // Files only: another folder (a set's leftover temporary one, say) is not counted.
+    let others = names.iter().filter(|n| !n.ends_with('/')).count();
     Some(match times.iter().min().zip(times.iter().max()) {
         Some((a, b)) => {
             let rest = if others > 0 { format!(" and {}{OTHERS}", plural(others, "other file")) } else { String::new() };
             format!("{folder}: {}, {} … {}{rest}", plural(times.len(), "backup"), osrs_sync::shown_time(*a), osrs_sync::shown_time(*b))
         }
-        None => format!("{folder}: {}{OTHERS}", plural(others, "file")),
+        None if others > 0 => format!("{folder}: {}{OTHERS}", plural(others, "file")),
+        None => format!("{folder}: no backups"),
     })
 }
 
@@ -787,11 +790,12 @@ mod tests {
     fn backups_summary_wording() {
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(backups_summary("f/", &[]), None);
-        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 files, such as old-style backups"));
-        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z/entryswaps.dat"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "an old flat file");
+        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/", ".2026-11-01_10-00-00Z.osrs-tmp/"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "files only");
+        assert_eq!(backups_summary("f/", &names(&["entryswaps_20261101_100000Z.dat"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "an old flat file");
+        assert_eq!(backups_summary("f/", &names(&["x/", ".2026-11-01_10-00-00Z.osrs-tmp/"])).as_deref(), Some("f/: no backups"), "folders only");
         let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(n.trim_end_matches('/')).unwrap().0);
         let (a, b, c) = ("2026-11-01_10-00-00Z/", "2026-12-05_10-00-00Z/", "2026-12-05_10-00-00Z_2/");
-        let got = backups_summary("f/", &names(&[b, "notes.txt", a, c])).unwrap();
+        let got = backups_summary("f/", &names(&[b, "notes.txt", a, ".2026-12-06_10-00-00Z.osrs-tmp/", c, "x/"])).unwrap();
         assert_eq!(got, format!("f/: 3 backups, {} … {} and 1 other file, such as old-style backups", t(a), t(b)));
         assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup, {} … {}", t(a), t(a)));
         assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "a file named as a set");

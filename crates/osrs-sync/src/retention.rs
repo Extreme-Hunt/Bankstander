@@ -203,7 +203,8 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 }
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
-/// refuses anything but a plain file, so a folder or a link is never deleted), then the
+/// refuses anything but a plain file, so a folder or a link is never deleted) and the
+/// completion marks of their sets, then the
 /// folder of each set of which every doomed file went (`Fs::remove_empty_dirs`: only an
 /// empty one), and says so in `rep`: a line per account with how many backups (sets)
 /// were deleted, counting only sets of which every doomed file went (one deleted in part
@@ -222,7 +223,13 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
         }
     }
     // All in one batch: on the phone a few bounded root commands, however many (P3-2).
-    let paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
+    // With them each set's completion mark (`fs::SET_COMPLETE`; an older set may have
+    // none), so its folder can go: what becomes of a mark is not said.
+    let mut paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
+    let mut marks: Vec<PathBuf> = go.iter().filter_map(|b| b.path.parent().map(|d| d.join(crate::fs::SET_COMPLETE))).collect();
+    marks.sort();
+    marks.dedup();
+    paths.extend(marks);
     for (b, r) in go.into_iter().zip(fs.remove_files(&paths)) {
         match r {
             Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
@@ -593,6 +600,10 @@ mod tests {
         }
         let set_dir = |b: &Backup| norm(b.path.parent().unwrap());
         fs.put(&format!("{}/notes.txt", set_dir(&swaps[1])), b"mine");
+        // Sets are marked complete (the newer ones too): the mark goes with its set.
+        for b in &swaps[..3] {
+            fs.put(&format!("{}/{}", set_dir(b), crate::fs::SET_COMPLETE), b"");
+        }
         let mut rep = Report::default();
         rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(swaps[6].path.clone())) });
         after(&fs, &l, &mut rep);
@@ -601,6 +612,7 @@ mod tests {
         assert_eq!(fs.get(&format!("{}/notes.txt", set_dir(&swaps[1]))).unwrap(), b"mine", "another file stays");
         assert!(others.iter().all(|o| fs.get(o).is_some_and(|d| d == b"keep me")), "old flat files and the rest stay");
         assert_eq!(list(&fs, &l, &[a()]).len(), 5);
+        assert!(fs.get(&format!("{}/{}", set_dir(&swaps[2]), crate::fs::SET_COMPLETE)).is_some(), "a kept set keeps its mark");
         assert_eq!(rep.prune_failures, 1, "{:?}", rep.lines);
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&format!("Could not delete the old backup folder {}: ", swaps[1].path.parent().unwrap().display()))), "{:?}", rep.lines);
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Pruned { account: a(), count: 2, oldest: at(1, 10), newest: at(2, 10) })), "{:?}", rep.lines);

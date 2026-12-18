@@ -242,9 +242,10 @@ A card's menu (the three dots):
   the same second gets `_2`, then `_3`), so the hour that comes twice when clocks go back
   keeps them in order. Its files keep the game's own names (`preferences2.dat`,
   `entryswaps.dat`, `entryswapsalt.dat`). A set is written into a hidden folder
-  (`.<name>.osrs-tmp`) and then renamed in one step, so it is there whole or not at all;
-  one left by a crash is never listed; a later backup of that account finishes it (renames
-  it to its set's name) when it holds game files, and removes it when it holds none.
+  (`.<name>.osrs-tmp`), marked complete (an empty `.complete` in it, which is no backup
+  file) and renamed in one step, so it is there whole or not at all; one left by a crash
+  is never listed; a later backup of that account finishes it (renames it to its set's
+  name) when it is marked complete, and removes it when it is not.
   Only folders named in that form are listed (and counted by Keep backups); anything else
   there is left alone, including the single-file backups of earlier builds
   (`entryswaps_20261025_013000Z.dat`): the app no longer reads them, so move them into

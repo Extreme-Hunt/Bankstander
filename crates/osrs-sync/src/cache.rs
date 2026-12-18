@@ -101,7 +101,8 @@ impl Memo {
         }
     }
 
-    /// Folder `from` is now `to` (in the same folder), with everything in it.
+    /// Folder `from` is now `to` (in the same folder), with everything in it and its
+    /// completion mark.
     fn renamed(&mut self, from: &Path, to: &Path) {
         fn moved<V>(map: &mut HashMap<PathBuf, V>, from: &Path, to: &Path) {
             let keys: Vec<PathBuf> = map.keys().filter(|k| k.starts_with(from)).cloned().collect();
@@ -111,6 +112,8 @@ impl Memo {
                 }
             }
         }
+        // The rename marked `from` complete first (see `Fs::rename_dir`).
+        self.wrote(&from.join(crate::fs::SET_COMPLETE), b"");
         self.forget_below(to);
         self.info.remove(to);
         self.read.remove(to);
@@ -572,7 +575,7 @@ mod tests {
         let want = |set: bool| {
             let mut w = vec![("a.dat".to_string(), vec![]), ("sub".to_string(), vec!["b.dat".to_string()])];
             if set {
-                w.push(("set".to_string(), vec!["c.dat".to_string()]));
+                w.push(("set".to_string(), vec!["c.dat".to_string(), crate::fs::SET_COMPLETE.to_string()]));
             }
             w.sort();
             w
@@ -580,7 +583,7 @@ mod tests {
         assert_eq!(names(&fs), want(true));
         assert_eq!(fs.list_dir(Path::new("/d")).unwrap().len(), 3);
         assert_eq!(c.total(), 0, "all from memory: {:?}", c.calls());
-        fs.remove_files(&[PathBuf::from("/d/set/c.dat")]);
+        fs.remove_files(&[PathBuf::from("/d/set/c.dat"), PathBuf::from(format!("/d/set/{}", crate::fs::SET_COMPLETE))]);
         assert_eq!(fs.remove_empty_dirs(&[PathBuf::from("/d/set")]).into_iter().filter(Result::is_ok).count(), 1);
         c.reset();
         assert!(!fs.is_dir(Path::new("/d/set")).unwrap());
