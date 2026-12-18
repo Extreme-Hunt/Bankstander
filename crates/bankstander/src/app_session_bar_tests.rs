@@ -2,7 +2,7 @@
 //! Save with no confirm on every screen; the change sheet, the job strip and toasts.
 //! Driven headless with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, copy_to, dismiss_toasts, more, phone_on, press_last, show, SWAPS_ALT};
+use super::accounts_tests::{accounts_fs, copy_to, dismiss_failed_toasts, more, phone_on, press_last, show, SWAPS_ALT};
 use std::sync::Arc;
 use super::*;
 use crate::session::Area;
@@ -1628,7 +1628,7 @@ fn a_partly_failed_save_is_not_taken_for_a_game_change() {
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("Saved to the game").is_none(), "it failed");
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     press_button(&mut h, "Save");
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("The game changed entryswaps.dat").is_none(), "its own write is not the game's");
@@ -2014,7 +2014,7 @@ fn ctrl_z_ignored_while_a_menu_is_open() {
     assert!(!egui::Popup::is_any_open(&h.ctx), "closed");
     // A card's ⋯ menu.
     show(&mut h, Screen::Accounts);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     assert!(egui::Popup::is_any_open(&h.ctx), "the ⋯ menu is open");

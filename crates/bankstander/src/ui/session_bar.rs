@@ -635,6 +635,64 @@ mod tests {
         assert!((moved - (newer.height() + theme::SPACE_S)).abs() < 0.5, "moved up by its height and the gap: {moved} vs {}", newer.height());
     }
 
+    /// Task 4 review Minors 1 and 3: on the phone the close button's touch slot reaches
+    /// past a one-line toast, above and below it, but by less than the gap the toasts keep
+    /// (to each other and to the bottom chrome), in either font; a tap on that strip
+    /// closes the toast and reaches nothing behind it (a button filling the screen).
+    #[test]
+    fn a_tap_on_the_close_slot_past_the_toast_closes_it_and_nothing_behind() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::Cell;
+        let _phone = widgets::phone_touch_for_test();
+        for font in [crate::ui::theme::FontChoice::RuneScape, crate::ui::theme::FontChoice::NotoSans] {
+            let behind = Cell::new(0);
+            let closed = Cell::new(false);
+            let mut toasts = Toasts::default();
+            toasts.push(toast("Saved", ToastKind::Failed));
+            let area = toast_area(&toasts.shown[0].toast);
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(412.0, 915.0)).build_ui_state(
+                |ui, t: &mut Toasts| {
+                    if ui.add_sized(ui.available_size(), egui::Button::new("Behind")).clicked() {
+                        behind.set(behind.get() + 1);
+                    }
+                    t.ui(ui.ctx());
+                    closed.set(t.shown.is_empty());
+                },
+                toasts,
+            );
+            theme::apply(&h.ctx);
+            theme::install_fonts(&h.ctx, &crate::fonts::RsFonts::default(), font);
+            h.run_steps(4);
+            let slot = h.get_by_label(CLOSE_NAME).rect();
+            let ppp = h.ctx.pixels_per_point();
+            let slot = egui::Rect::from_min_max((slot.min.to_vec2() / ppp).to_pos2(), (slot.max.to_vec2() / ppp).to_pos2());
+            let drawn = h.ctx.memory(|m| m.area_rect(area)).expect("drawn");
+            let (above, below) = (drawn.top() - slot.top(), slot.bottom() - drawn.bottom());
+            assert!(above > 1.0, "{font:?}: the slot reaches above the toast: {slot:?} {drawn:?}");
+            assert!(above < theme::SPACE_S && below < theme::SPACE_S, "{font:?}: within the gap: {above} {below}");
+            let tap = |h: &mut egui_kittest::Harness<'_, Toasts>, pos: egui::Pos2| {
+                h.hover_at(pos);
+                for pressed in [true, false] {
+                    h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                }
+                h.run_steps(3);
+            };
+            // Just past the slot, the button behind takes a tap; the toast stays.
+            tap(&mut h, egui::pos2(slot.center().x, slot.top() - 2.0));
+            assert_eq!((behind.get(), closed.get()), (1, false), "{font:?}: behind, outside the slot");
+            behind.set(0);
+            for y in [slot.top() + above / 2.0, slot.bottom() - below / 2.0] {
+                assert!(!closed.get(), "{font:?}");
+                tap(&mut h, egui::pos2(slot.center().x, y));
+                assert!(closed.get(), "{font:?}: the tap at {y} closed it");
+                assert_eq!(behind.get(), 0, "{font:?}: nothing behind got it");
+                h.state_mut().push(toast("Saved", ToastKind::Failed));
+                h.run_steps(4);
+                closed.set(false);
+            }
+        }
+    }
+
     /// A new snack replaces an older one; other toasts stay.
     #[test]
     fn a_new_snack_replaces_the_old() {

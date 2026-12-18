@@ -2,7 +2,7 @@
 //! Pull, Push, current/, u0, u10, Game folder, Alt swaps or Sync screen. Driven headless
 //! with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, dismiss_toasts, open_copy, open_game, phone_on, show};
+use super::accounts_tests::{accounts_fs, dismiss_failed_toasts, open_copy, open_game, phone_on, show};
 use super::*;
 use eframe::egui::accesskit::Role;
 
@@ -112,7 +112,7 @@ fn visible_text_has_no_old_words() {
     old_words(&h, "new swap", &mut out);
     // A card's ⋯ menu, then Backups… and the Copy dialog.
     show(&mut h, Screen::Accounts);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     old_words(&h, "more menu", &mut out);

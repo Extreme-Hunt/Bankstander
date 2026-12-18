@@ -2,7 +2,7 @@
 //! list) and a restore of only the ticked files of a set. Driven headless with
 //! egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, dismiss_toasts, more, phone_on, press_last};
+use super::accounts_tests::{accounts_fs, dismiss_failed_toasts, more, phone_on, press_last};
 use super::*;
 use eframe::egui::accesskit::Role;
 use osrs_sync::BackupSet;
@@ -72,7 +72,7 @@ fn back_up_now_in_the_more_menu_makes_a_snapshot_once() {
     assert_eq!(s.len(), 1, "one set");
     assert_eq!(set_files(&fs, &s[0]), game, "every game file, as the game has it");
     assert!(h.query_by_label("Backed up (3 files)").is_some(), "the toast");
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     app(&h).ctl.next_second_for_test();
     more(&mut h, MAIN, "Back up now");
     wait_idle(&mut h);
@@ -81,7 +81,7 @@ fn back_up_now_in_the_more_menu_makes_a_snapshot_once() {
     // An account without one of the files: only those it has.
     let alt = AccountId::fixture(Place::U10);
     let label = app(&h).ctl.accounts.label(&alt);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     more(&mut h, &label, "Back up now");
     wait_idle(&mut h);
     let alt_sets = osrs_sync::list_backups(&*fs, &l, &alt);
@@ -146,7 +146,7 @@ fn back_up_now_says_how_many_old_backups_it_deleted() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Backed up (3 files); 2 older backups removed").is_some(), "the toast");
     assert_eq!(sets(&fs, &l).len(), 5);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nplayed\n");
     app(&h).ctl.next_second_for_test();
     open_backups(&mut h);
@@ -237,7 +237,7 @@ fn restore_puts_back_only_the_ticked_files() {
     let before = game_now(&fs, &l);
     more(&mut h, MAIN, "Back up now");
     wait_idle(&mut h);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     app(&h).ctl.next_second_for_test();
     // The game changes both swap files since.
     let (swaps, alt) = (game_file(&l, FileKind::EntrySwaps), game_file(&l, FileKind::EntrySwapsAlt));
@@ -390,7 +390,7 @@ fn back_up_and_restore_are_off_while_busy() {
     let mut h = phone_on("bk-busy", fs.clone(), l.clone());
     more(&mut h, MAIN, "Back up now");
     wait_idle(&mut h);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     open_backups(&mut h);
     let held = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     h.run_steps(2);
@@ -423,7 +423,7 @@ fn restore_dialog_fits_360() {
     wait_idle(&mut h);
     more(&mut h, MAIN, "Back up now");
     wait_idle(&mut h);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     open_backups(&mut h);
     let b = points(&h, h.get_by_role_and_label(Role::Button, &back_up_in_list()).rect());
     assert!(b.left() >= 0.0 && b.right() <= 360.0, "Back up now inside: {b:?}");
@@ -470,7 +470,7 @@ fn snapshots_screenshots() {
             app(&h).ctl.next_second_for_test();
             fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nChanged,Withdraw-1\n");
         }
-        dismiss_toasts(&mut h);
+        dismiss_failed_toasts(&mut h);
         h.run_steps(60);
         open_backups(&mut h);
         let shot = |h: &mut AppHarness, what: &str| {

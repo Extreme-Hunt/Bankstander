@@ -121,7 +121,7 @@ pub(super) fn show(h: &mut AppHarness, screen: Screen) {
 
 /// Dismisses the toasts that stay (a refusal's): they could cover what a test taps next. Ok
 /// toasts (an Undo, say) are left: they have a close button too, but a test may still use them.
-pub(super) fn dismiss_toasts(h: &mut AppHarness) {
+pub(super) fn dismiss_failed_toasts(h: &mut AppHarness) {
     h.state_mut().as_mut().unwrap().toasts.remove_failed_for_test();
     h.run_steps(1);
 }
@@ -131,7 +131,7 @@ pub(super) fn dismiss_toasts(h: &mut AppHarness) {
 /// returns, so a test's snapshot of the files afterwards never races that write.
 pub(super) fn open_game(h: &mut AppHarness, label: &str) {
     show(h, Screen::Accounts);
-    dismiss_toasts(h);
+    dismiss_failed_toasts(h);
     press_label(h, &format!("Open {label}"));
     wait_idle(h);
     assert_eq!(app(h).screen, Screen::Swaps, "opened: {label}");
@@ -152,7 +152,7 @@ pub(super) fn open_copy_folder(h: &mut AppHarness, l: &Layout, a: &AccountId) {
 /// Picks `entry` in the ⋯ menu of `label`'s card.
 pub(super) fn more(h: &mut AppHarness, label: &str, entry: &str) {
     show(h, Screen::Accounts);
-    dismiss_toasts(h);
+    dismiss_failed_toasts(h);
     press_label(h, &format!("More for {label}"));
     h.run_steps(2);
     press_button(h, entry);
@@ -966,7 +966,7 @@ fn force_close_needs_confirm() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-force-confirm", fs.clone(), l.clone());
     refuse_delete_while_running(&mut h, &fs);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     show(&mut h, Screen::Settings);
     press_label(&mut h, FORCE);
     h.run_steps(2);
@@ -1735,7 +1735,7 @@ fn undo_of_a_later_remove_does_not_reopen_an_old_session() {
     open_game(&mut h, "Test Main · Personal");
     remove(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_none(), "closed with the remove");
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     unfold_removed(&mut h, 1);
     press_label(&mut h, "Bring back Test Main · Personal");
     wait_idle(&mut h);
@@ -1763,7 +1763,7 @@ fn bring_back_of_another_account_keeps_the_undo() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("acct-remove-undo-other", fs, l);
     remove(&mut h, "Test Alt · Work");
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     open_game(&mut h, "Test Main · Personal");
     remove_still(&mut h, "Test Main · Personal");
     assert!(app(&h).ws.is_none(), "closed with the remove");
@@ -2820,7 +2820,7 @@ fn a_copy_with_no_account_here_offers_no_copy() {
     let (fs, l) = phone_copy_on_desktop(synced);
     let l = Layout { pc_users: None, ..l };
     let mut h = desktop_on("copy-from-copy-no-targets", vec2(1000.0, 900.0), fs, l);
-    dismiss_toasts(&mut h);
+    dismiss_failed_toasts(&mut h);
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Remove from list").is_some(), "the menu is open");
