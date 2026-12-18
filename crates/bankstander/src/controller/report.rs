@@ -74,7 +74,7 @@ fn refusal_reason(r: &Refusal) -> String {
 /// The log's line for a finished `run` (see [`osrs_sync::log_safe`]): the title's first
 /// word (the rest names an account by its label), then the files it wrote by name and
 /// account key, and the backups made first by name, e.g. "Save: wrote entryswaps.dat of
-/// u0-…6789, entryswaps.dat copy of u0-…6789; backups entryswaps_20261217_093000Z.dat".
+/// u0-…6789, entryswaps.dat copy of u0-…6789; backups 2026-12-17_09-30-00Z/entryswaps.dat".
 /// Never a line's text, which may quote what the user typed.
 pub(crate) fn run_log_line(run: &super::Run) -> String {
     // "Back up now" is "Back up"; every other run is named by its first word.
@@ -92,7 +92,12 @@ pub(crate) fn run_log_line(run: &super::Run) -> String {
                 End::Copy { account, .. } => format!("{} copy of {}", to.name(), account.key()),
                 End::File(_) | End::Edited(_) => to.name(),
             }),
-            Subject::Backup(p) => backups.push(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            // `<set folder>/<file name>`: the file's name alone is the game's, the same in
+            // every set.
+            Subject::Backup(p) => {
+                let name = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                backups.push(format!("{}/{}", name(p.parent()), name(Some(p))));
+            }
             _ => {}
         }
     }
@@ -123,10 +128,10 @@ mod tests {
 
     #[test]
     fn a_backup_already_there_says_so() {
-        let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("entryswaps_20261201_120000Z.dat");
+        let p = Path::new(SYNC).join("osrs_backups").join("u0-42").join("2026-12-01_12-00-00Z/entryswaps.dat");
         let text = |subject| line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
-        assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/entryswaps_20261201_120000Z.dat");
-        assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/entryswaps_20261201_120000Z.dat");
+        assert_eq!(text(Subject::Backup(p.clone())), "Backup: osrs_backups/u0-42/2026-12-01_12-00-00Z/entryswaps.dat");
+        assert_eq!(text(Subject::BackupThere(p.clone())), "Backup already there: osrs_backups/u0-42/2026-12-01_12-00-00Z/entryswaps.dat");
     }
 
     #[test]
@@ -251,7 +256,7 @@ mod tests {
         let line = run_log_line(&run("Copy Test Main · Personal to 1 account", Ok(rep)));
         assert!(line.starts_with("Copy: wrote "), "{line}");
         assert!(line.contains("entryswaps.dat of u10-…2222"), "{line}");
-        assert!(line.contains("; backups entryswaps_20261202_224505Z.dat"), "{line}");
+        assert!(line.contains("; backups 2026-12-02_22-45-05Z/entryswaps.dat"), "{line}");
         assert!(!line.contains("Test Main") && !line.contains("12222222222222222222"), "{line}");
         let mut failed = Report::default();
         failed.fail("x".into());
@@ -278,14 +283,17 @@ mod tests {
         assert_eq!(line(ro), "Copy: refused (read only: entryswaps.dat version 2)");
     }
 
-    /// Back up now's log line: "Back up: backups …", its files by name.
+    /// Back up now's log line: "Back up: backups …", its files by set folder and name.
     #[test]
     fn back_up_now_logs_its_backups() {
         let (fs, l) = seeded();
         let rep = osrs_sync::back_up_now(&fs, &l, &AccountId::fixture(Place::U0), at()).unwrap();
         let line = run_log_line(&run("Back up Test Main · Personal", Ok(rep)));
-        assert!(line.starts_with("Back up: backups entryswaps_"), "{line}");
-        assert!(line.contains("preferences2_") && !line.contains("wrote"), "{line}");
+        let set = osrs_sync::list_backups(&fs, &l, &AccountId::fixture(Place::U0)).remove(0);
+        let folder = set.dir.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(osrs_sync::parse_backup_folder(&folder).map(|f| f.0), Some(at()), "{line}");
+        let names: Vec<String> = set.files.iter().map(|f| format!("{folder}/{}", f.0.file_name())).collect();
+        assert_eq!(line, format!("Back up: backups {}", names.join(", ")));
         assert_eq!(run_log_line(&run("Back up Test Main · Personal", Err(Refused::GameRunning.into()))), "Back up: refused (game running)");
     }
 

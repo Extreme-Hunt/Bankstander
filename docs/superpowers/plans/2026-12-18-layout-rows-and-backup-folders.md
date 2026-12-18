@@ -9,7 +9,7 @@
 ## Global constraints
 - Never cargo fmt, never `--no-verify`; RED-first; kittest only, never launch the app; never commit Jagex data, account ids or screenshots.
 - Push/save never change an unknown or unaccepted file version; backups before writes; all writes atomic; root (Android) commands batched as today.
-- No migration code in the app for old backup names (user ruling, 2026-12-17): the app only knows the new layout. Existing backups are moved once by a script outside the app (Task 3, only with the user's OK).
+- No migration code of any kind for old backup names (user ruling, 2026-12-17, confirmed 2026-12-18): the app only knows the new layout and never reads, lists, prunes, converts or deletes old flat backup files. The user moves existing backups himself (Task 3 is dropped).
 - `bash scripts/check.sh --strict` at the end of each task.
 
 ## Evidence for the row limit
@@ -24,6 +24,7 @@ User tests in the game (2026-12-18), bank 1149/1160: a game-made tag "pvm" with 
 
 ### Task 2: one folder per backup (osrs-sync + editor Backups UI)
 - Layout: `<backups>/<account>/<YYYY-MM-DD_HH-MM-SSZ>[_N]/<game file name>` (UTC; `_2`, `_3`… for the same second). A backup set is exactly one folder; its files keep the game's own file names.
+- Naming ruling (user, 2026-12-18): `YYYY-MM-DD_HH-MM-SSZ`, UTC, underscores, no spaces, no milliseconds, e.g. `2026-12-18_18-15-47Z`. If that folder already exists, `_2`, `_3`, … is appended (it shouldn't happen; a guard against future bugs).
 - Written atomically as a set: files go into a hidden temp folder in the account folder, which is renamed to its final name in one step (both LocalFs and the batched root shell); a leftover temp folder is ignored and cleaned up next time.
 - Everything that lists, dedupes ("Already backed up"), restores, prunes (retention incl. "newest backup holding each file kind"), previews ("you will lose backups"), shows ("Last backup", sizes) or deletes backups works per folder. Restore ticks per file inside the folder.
 - Old flat files (`<stem>_YYYYmmdd_HHMMSSZ[_N].dat`) are not read, listed, pruned or deleted by the app.
@@ -31,5 +32,5 @@ User tests in the game (2026-12-18), bank 1149/1160: a game-made tag "pvm" with 
 - README/docs describe the new layout.
 - Tests: sync unit tests (layout, same-second, atomic temp, retention/dedupe per folder, old flat files ignored), editor kittests for the Backups list and restore.
 
-### Task 3: move the user's existing backups (script, only with the user's OK)
-- A throwaway script (not committed to the app) that moves `<stem>_YYYYmmdd_HHMMSSZ[_N].dat` files into `<YYYY-MM-DD_HH-MM-SSZ>[_N]/<game file name>` folders, grouping files with the same timestamp+suffix, dry-run first.
+### Task 3: dropped (user ruling, 2026-12-18)
+- No migration script or code: the user moves his existing flat backups into set folders himself. The app ignores old flat files.

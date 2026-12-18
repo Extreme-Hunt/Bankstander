@@ -99,7 +99,7 @@ fn back_up_now_at_the_top_of_the_backups_list() {
     let (fs, l) = accounts_fs();
     // An older backup, so the card offers Backups.
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
-    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
+    fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
     let mut h = phone_on("bk-now-list", fs.clone(), l.clone());
     open_backups(&mut h);
     assert_eq!(restore_rows(&h).len(), 1);
@@ -138,7 +138,7 @@ fn back_up_now_says_how_many_old_backups_it_deleted() {
     let (fs, l) = accounts_fs();
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
     for d in 1..=6 {
-        fs.put(&format!("{dir}/entryswaps_202611{d:02}_120000Z.dat"), format!("1\nold {d}\n").as_bytes());
+        fs.put(&format!("{dir}/2026-11-{d:02}_12-00-00Z/entryswaps.dat"), format!("1\nold {d}\n").as_bytes());
     }
     osrs_sync::settings::update(&*fs, &l, |d| d.set(osrs_sync::retention::KEY, &["last 5".to_string()])).unwrap();
     let mut h = phone_on("bk-now-pruned", fs.clone(), l.clone());
@@ -161,7 +161,7 @@ fn back_up_now_says_how_many_old_backups_it_deleted() {
 fn back_up_now_in_the_list_offers_force_close() {
     let (fs, l) = accounts_fs();
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
-    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), b"1\nx\n");
+    fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), b"1\nx\n");
     let mut h = phone_on("bk-now-list-force", fs.clone(), l.clone());
     open_backups(&mut h);
     let force = |h: &AppHarness| h.query_by_role_and_label(Role::Button, "Force close").is_some();
@@ -204,7 +204,7 @@ fn an_empty_backups_list_has_no_tap_hint() {
 fn back_up_now_in_the_list_shows_it_is_running() {
     let (fs, l) = accounts_fs();
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
-    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), b"1\nx\n");
+    fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), b"1\nx\n");
     let mut h = phone_on("bk-now-list-running", fs.clone(), l.clone());
     open_backups(&mut h);
     let held = h.state_mut().as_mut().unwrap().ctl.hold_list_backup_for_test(main_id());
@@ -270,6 +270,63 @@ fn restore_puts_back_only_the_ticked_files() {
     assert!(h.query_by_label_contains(&format!("Restored {MAIN} from ")).is_some(), "the toast");
 }
 
+/// A backup set is one folder, `osrs_backups/<key>/<YYYY-MM-DD_HH-MM-SSZ>[_N]/`, of the
+/// game's own file names: the list has a row per folder (a same-second `_2` its own),
+/// and nothing else there is a row: an old flat backup file, a set's leftover temporary
+/// folder, a folder of another name. A restore from a folder puts its files back after a
+/// snapshot that is itself one new folder.
+#[test]
+fn the_list_and_a_restore_work_by_set_folder() {
+    let (fs, l) = accounts_fs();
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    let game = game_now(&fs, &l);
+    for (k, bytes) in &game {
+        fs.put(&format!("{dir}/2026-12-05_10-00-00Z/{}", k.file_name()), bytes);
+    }
+    fs.put(&format!("{dir}/2026-12-05_10-00-00Z_2/entryswaps.dat"), b"1\nSecond,Withdraw-1\n");
+    // Not sets: never listed, restored, pruned or moved.
+    let others = [
+        format!("{dir}/entryswaps_20261206_100000Z.dat"),
+        format!("{dir}/.2026-12-07_10-00-00Z.osrs-tmp/entryswaps.dat"),
+        format!("{dir}/2026-12-08 10-00-00Z/entryswaps.dat"),
+        format!("{dir}/notes/entryswaps.dat"),
+    ];
+    for p in &others {
+        fs.put(p, b"1\nNot a set,Withdraw-1\n");
+    }
+    let mut h = phone_on("bk-by-folder", fs.clone(), l.clone());
+    let t = crate::test_support::backup_time("2026-12-05_10-00-00Z/entryswaps.dat");
+    assert_eq!(app(&h).ctl.accounts.last_backup.get(&main_id()).map(|at| osrs_sync::shown_time(*at)), Some(t.clone()), "the card's Last backup");
+    open_backups(&mut h);
+    let rows = restore_rows(&h);
+    assert_eq!(rows, [format!("Restore from {t} (2)"), format!("Restore from {t}")], "the `_2` set, then the first");
+    // The game changes; the first set (all three files) goes back.
+    let swaps = game_file(&l, FileKind::EntrySwaps);
+    fs.put(&swaps, b"1\nChanged,Withdraw-1\n");
+    let changed = game_now(&fs, &l);
+    press_label(&mut h, &rows[1]);
+    h.run_steps(3);
+    for (k, bytes) in &game {
+        let tick = format!("{} ({})", k.file_name(), crate::controller::size_text(bytes.len() as u64));
+        assert!(h.query_by_role_and_label(Role::CheckBox, &tick).is_some(), "{k:?} ticked in the dialog");
+    }
+    press_last(&mut h, "Restore");
+    wait_idle(&mut h);
+    assert_eq!(game_now(&fs, &l), game, "the folder's files are back in the game");
+    let s = sets(&fs, &l);
+    assert_eq!(s.len(), 3, "the restore's snapshot is one more folder");
+    assert_eq!(set_files(&fs, &s[0]), changed, "of every game file as it was");
+    let folder = s[0].dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(osrs_sync::parse_backup_folder(&folder).is_some(), "{folder}");
+    for (k, p, _) in &s[0].files {
+        assert_eq!(p, &s[0].dir.join(k.file_name()), "the game's own file name");
+    }
+    for p in &others {
+        assert_eq!(fs.get(p).as_deref(), Some(&b"1\nNot a set,Withdraw-1\n"[..]), "{p}: left alone");
+    }
+    assert!(!fs.paths().iter().any(|p| p.starts_with(&dir) && p.contains(".osrs-tmp") && !others.contains(p)), "no temporary folder of its own left");
+}
+
 /// Restoring some files of the oldest set kept leaves the set whole: its unticked files
 /// survive the prune that follows (with Keep backups at 5, the restore's own snapshot
 /// would push that set out).
@@ -281,8 +338,7 @@ fn a_partial_restore_keeps_the_whole_set() {
     let game = game_now(&fs, &l);
     for d in 1..=5 {
         for (k, bytes) in &game {
-            let stem = k.file_name().trim_end_matches(".dat");
-            fs.put(&format!("{dir}/{stem}_2026120{d}_120000Z.dat"), bytes);
+            fs.put(&format!("{dir}/2026-12-0{d}_12-00-00Z/{}", k.file_name()), bytes);
         }
     }
     let oldest = sets(&fs, &l).pop().unwrap();
@@ -311,7 +367,7 @@ fn restore_needs_a_tick_and_shows_only_the_sets_files() {
     let (fs, l) = accounts_fs();
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
     let swaps = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
-    fs.put(&format!("{dir}/entryswaps_20261201_120000Z.dat"), &swaps);
+    fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), &swaps);
     let mut h = phone_on("bk-restore-one", fs.clone(), l.clone());
     open_backups(&mut h);
     let first = restore_rows(&h).remove(0);
@@ -407,7 +463,7 @@ fn snapshots_screenshots() {
         wait_idle(&mut h);
         // An older set of one file, then two snapshots.
         let dir_b = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
-        fs.put(&format!("{dir_b}/entryswaps_20261201_120000Z.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
+        fs.put(&format!("{dir_b}/2026-12-01_12-00-00Z/entryswaps.dat"), &fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap());
         for _ in 0..2 {
             h.state_mut().as_mut().unwrap().ctl.back_up_now(main_id(), false);
             wait_idle(&mut h);

@@ -93,8 +93,8 @@ pub fn accounts_with_copies(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     found
 }
 
-/// Every account with at least one backup the app can restore in `osrs_backups/<key>/`
-/// (see `backup::parse_backup_name`), whether or not it still has a game folder or a
+/// Every account with at least one backup in `osrs_backups/<key>/` (a folder named as a
+/// set, see `backup::parse_backup_folder`), whether or not it still has a game folder or a
 /// copy. Lenient like [`accounts_with_copies`]: a failed listing leaves accounts out of
 /// this display list. Folders that aren't account keys (opened plain folders back up into
 /// `osrs_backups/<folder name>/`) are never listed. Nothing is read but the listings' names
@@ -104,7 +104,7 @@ pub fn accounts_with_backups(fs: &dyn Fs, l: &Layout) -> Vec<AccountId> {
     let keys = fs.list_dir(&root).unwrap_or_default();
     let has_backup = |a: &AccountId| {
         let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
-        names.iter().any(|n| crate::backup::parse_backup_name(n).is_some())
+        names.iter().any(|n| crate::backup::parse_backup_folder(n).is_some())
     };
     let mut found: Vec<AccountId> = keys.iter().filter_map(|k| AccountId::from_key(k)).filter(has_backup).collect();
     sort_accounts(&mut found);
@@ -482,15 +482,15 @@ pub(crate) mod tests {
             p.set(NAME_KEY, osrs_formats::Value::Str(n.into()));
             p.to_bytes().unwrap()
         };
-        fs.put(&format!("{}/preferences2_20261201_100000Z.dat", bdir(&gone)), &named("Old Name"));
-        fs.put(&format!("{}/preferences2_20261205_100000Z.dat", bdir(&gone)), &named("New Name"));
-        fs.put(&format!("{}/entryswaps_20261206_100000Z.dat", bdir(&gone)), b"x");
+        fs.put(&format!("{}/2026-12-01_10-00-00Z/preferences2.dat", bdir(&gone)), &named("Old Name"));
+        fs.put(&format!("{}/2026-12-05_10-00-00Z/preferences2.dat", bdir(&gone)), &named("New Name"));
+        fs.put(&format!("{}/2026-12-06_10-00-00Z/entryswaps.dat", bdir(&gone)), b"x");
         // The newest one has no name (and one is unreadable): the newest named one counts.
-        fs.put(&format!("{}/preferences2_20261206_100000Z.dat", bdir(&gone)), &named(""));
-        fs.put(&format!("{}/preferences2_20261207_100000Z.dat", bdir(&gone)), b"junk");
-        fs.put(&format!("{}/entryswaps_20261203_100000Z.dat", bdir(&c())), b"x");
+        fs.put(&format!("{}/2026-12-06_10-00-00Z/preferences2.dat", bdir(&gone)), &named(""));
+        fs.put(&format!("{}/2026-12-07_10-00-00Z/preferences2.dat", bdir(&gone)), b"junk");
+        fs.put(&format!("{}/2026-12-03_10-00-00Z/entryswaps.dat", bdir(&c())), b"x");
         // Not listed: a folder of no account, a key folder without restorable backups.
-        fs.put(&format!("{SYNC}/osrs_backups/stuff/entryswaps_20261203_100000Z.dat"), b"x");
+        fs.put(&format!("{SYNC}/osrs_backups/stuff/2026-12-03_10-00-00Z/entryswaps.dat"), b"x");
         fs.put(&format!("{}/entryswaps_u0_20261203_100000Z.dat", bdir(&b())), b"x");
         fs.mkdir(&bdir(&pc_a()));
         assert_eq!(accounts_with_backups(&fs, &l), vec![gone.clone(), c()]);
@@ -544,7 +544,7 @@ pub(crate) mod tests {
         };
         for d in 1..=28 {
             for h in 10..12 {
-                mem.put(&format!("{bdir}/preferences2_202611{d:02}_{h}0000Z.dat"), &nameless);
+                mem.put(&format!("{bdir}/2026-11-{d:02}_{h}-00-00Z/preferences2.dat"), &nameless);
             }
         }
         let fs = Counting::new(mem);
@@ -556,7 +556,7 @@ pub(crate) mod tests {
         // Lazily: the newest with a name ends it.
         let mut p = osrs_formats::Prefs::parse(PREFS_U0).unwrap();
         p.set(NAME_KEY, osrs_formats::Value::Str("Test Main".into()));
-        fs.inner.put(&format!("{bdir}/preferences2_20261130_100000Z.dat"), &p.to_bytes().unwrap());
+        fs.inner.put(&format!("{bdir}/2026-11-30_10-00-00Z/preferences2.dat"), &p.to_bytes().unwrap());
         fs.reset();
         assert_eq!(read_names(&fs, &l, &[gone])[0].1.as_deref(), Some("Test Main"));
         assert_eq!(fs.of("read"), 2 + 1, "{:?}", fs.calls());

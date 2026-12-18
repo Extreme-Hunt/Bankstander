@@ -272,7 +272,7 @@ mod tests {
     fn seed(fs: &MemFs, l: &Layout, acct: &AccountId, n: u32) -> Vec<PathBuf> {
         (1..=n)
             .map(|d| {
-                let p = l.backup_dir_for(acct).join(format!("entryswaps_202611{d:02}_100000Z.dat"));
+                let p = l.backup_dir_for(acct).join(format!("2026-11-{d:02}_10-00-00Z/entryswaps.dat"));
                 fs.put(&norm(&p), format!("{d}").as_bytes());
                 p
             })

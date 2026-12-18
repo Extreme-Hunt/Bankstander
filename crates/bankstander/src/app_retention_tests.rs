@@ -29,7 +29,7 @@ fn seed(fs: &MemFs, l: &Layout, a: &AccountId, kind: FileKind, n: u32) -> Vec<St
     let stem = kind.file_name().strip_suffix(".dat").unwrap();
     (1..=n)
         .map(|d| {
-            let p = format!("{}/{stem}_202611{d:02}_100000Z.dat", norm(&l.backup_dir_for(a)));
+            let p = format!("{}/2026-11-{d:02}_10-00-00Z/{}", norm(&l.backup_dir_for(a)), kind.file_name());
             fs.put(&p, format!("{stem} {d}").as_bytes());
             p
         })
@@ -168,7 +168,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     // lose backups after that date", per account). Test Main has 8 sets (days 1–6 with
     // both files, 7–8 entryswaps only): the 3 oldest go, both files of each.
     assert!(shown(&h, "Backups that will be deleted:"));
-    assert!(shown(&h, &format!("Test Main · Personal: 3 backups (6 files), from {} and older", crate::test_support::backup_time("entryswaps_20261103_100000Z.dat"))));
+    assert!(shown(&h, &format!("Test Main · Personal: 3 backups (6 files), from {} and older", crate::test_support::backup_time("2026-11-03_10-00-00Z/entryswaps.dat"))));
     assert!(h.query_all_by_label_contains(&format!("{LONG} 6789 · Personal: ")).next().is_none(), "5 of 5: none of its");
     assert!(h.query_all_by_label_contains("and older will be deleted").next().is_none(), "no single date for all");
     assert!(h.query_by_role_and_label(Role::Button, "Delete old backups").is_some());
@@ -193,7 +193,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
     assert!(fs.get(&main_prefs[2]).is_none() && fs.get(&main_prefs[3]).is_some(), "whole sets went");
     let lines = newest_run(&h);
-    let day = |stem: &str, d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("{stem}_202611{d:02}_100000Z.dat")).unwrap().1);
+    let day = |_stem: &str, d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
     assert_eq!(
         lines,
         [
@@ -264,7 +264,7 @@ fn copy_prunes_to_the_setting() {
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);
     // The count and the dates, not the names (those are in the log).
-    let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000Z.dat")).unwrap().1);
+    let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
     let want = format!("Test Alt · Work: deleted 2 old backups, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
     show(&mut h, Screen::Settings);
@@ -328,7 +328,7 @@ fn bring_back_asks_before_pruning_the_account() {
     h.run_steps(2);
     assert!(shown(&h, &format!("Bring back {label}?")));
     assert!(shown(&h, "Keep backups is the last 5: bringing it back deletes these backups."));
-    assert!(shown(&h, &format!("{label}: 4 backups, from {} and older", crate::test_support::backup_time("entryswaps_20261104_100000Z.dat"))));
+    assert!(shown(&h, &format!("{label}: 4 backups, from {} and older", crate::test_support::backup_time("2026-11-04_10-00-00Z/entryswaps.dat"))));
     assert!(h.query_all_by_label_contains("Test Main · Personal: ").next().is_none(), "that account only");
     press_last(&mut h, "Cancel");
     wait_idle(&mut h);
@@ -343,7 +343,7 @@ fn bring_back_asks_before_pruning_the_account() {
     assert_eq!((kept(&fs, &alt), kept(&fs, &main)), (5, 9), "only its own");
     let lines = newest_run(&h);
     assert_eq!(lines[0], format!("{label} is back."));
-    let day = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_name(&format!("entryswaps_202611{d:02}_100000Z.dat")).unwrap().1);
+    let day = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
     assert!(lines[1].starts_with(&format!("{label}: deleted 4 old backups, {} … ", day(1))), "{lines:#?}");
     // Forever: back at once, nothing deleted.
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();

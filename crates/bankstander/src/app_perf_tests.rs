@@ -35,10 +35,9 @@ fn perf_fs_with(sets: u32) -> (Arc<Counting<MemFs>>, Layout) {
     assert!(first + chrono::Days::new(u64::from(sets)) < at.date_naive(), "all older than the pull's");
     for (a, _) in four() {
         for n in 0..sets {
-            let day = (first + chrono::Days::new(u64::from(n))).format("%Y%m%d");
+            let day = (first + chrono::Days::new(u64::from(n))).format("%Y-%m-%d");
             for k in FileKind::ALL {
-                let stem = k.file_name().trim_end_matches(".dat");
-                fs.put(&backup_file(&l, &a, &format!("{stem}_{day}_090000Z.dat")), format!("old {n}").as_bytes());
+                fs.put(&backup_file(&l, &a, &format!("{day}_09-00-00Z/{}", k.file_name())), format!("old {n}").as_bytes());
             }
         }
     }
@@ -225,13 +224,18 @@ fn many_backups_cost_the_same() {
 // every game file of the account: two more reads for a save of one file (30 before).
 // Before it brings the copy in line it reads the sync record, to back up a copy edited
 // since its sync: one read more (32 before). Review round 3 pinned each exactly at what it
-// cost then (the earlier ceilings, with slack: save 33, copy 81, refresh 18).
+// cost then (the earlier ceilings, with slack: save 33, copy 81, refresh 18). A backup set
+// is one folder (2026-12-18): the backups folder is listed with its set folders in one
+// command (as one listing before), and a set costs two commands more, making its hidden
+// temporary folder and renaming it to its name (what makes the set whole or absent); a
+// prune of "the last 10" removes the folders it emptied, one command more (save 25,
+// copy 63, back up now 17, restore 37 before).
 const REFRESH_CMDS: usize = 17;
 const SAVE_JOBS: usize = 1;
-const SAVE_CMDS: usize = 25;
+const SAVE_CMDS: usize = 28;
 const COPY_JOBS: usize = 2;
-const COPY_CMDS: usize = 63;
+const COPY_CMDS: usize = 66;
 const BACKUP_JOBS: usize = 1;
-const BACKUP_CMDS: usize = 17;
+const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;
-const RESTORE_CMDS: usize = 37;
+const RESTORE_CMDS: usize = 40;

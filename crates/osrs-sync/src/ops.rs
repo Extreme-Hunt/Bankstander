@@ -1,6 +1,5 @@
 use crate::accounts::{discover, with_name_of};
 use crate::versions::{same_version, version_of, Unusable, VersionRule, Versions};
-use crate::backup::BackupTo;
 use crate::fs::{FileInfo, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
 use crate::synced::{content_hash, Conflict, Found, Side, Unchecked};
@@ -150,10 +149,12 @@ pub fn check_closed(fs: &dyn Fs) -> Result<(), Refused> {
 
 /// What is backed up before a write (see `write_target`).
 pub(crate) enum Before<'s, 'a> {
-    /// Nothing: the app's own copy in `current/`, which is never backed up.
+    /// Nothing: the app's own copy in `current/`, which is never backed up, or a file
+    /// already backed up by the operation.
     Nothing,
-    /// The file itself, into the folder of the operation's round (a save into a folder).
-    File(BackupTo<'a>),
+    /// The edited copies of the account (see `CopyEdits`), as one set, before the first
+    /// write to any of them.
+    Edits(&'s mut CopyEdits<'a>),
     /// Every game file of the account, as one set, before the first write to any of them.
     Snapshot(&'s mut GameSnapshot),
 }
@@ -192,8 +193,8 @@ impl GameSnapshot {
     }
 }
 
-/// Backs up as `before` says (the file into its folder's round, or the account's game
-/// snapshot), and writes `data` over `dst` (owner, mode and context set by the write itself). Problems are recorded in `rep` rather than aborting. Returns
+/// Backs up as `before` says (the account's edited copies, or its game snapshot), and
+/// writes `data` over `dst` (owner, mode and context set by the write itself). Problems are recorded in `rep` rather than aborting. Returns
 /// whether the write happened. `from` names the source and `to` names `dst`; `label` is
 /// `dst` for people; `base` is the sync folder (see `Subject::text`).
 #[allow(clippy::too_many_arguments)]
@@ -230,14 +231,11 @@ fn write_target(
     }
     match before {
         Before::Nothing => {}
-        Before::File(bk) => match crate::backup::backup_to(fs, dst, bk, now) {
-            Ok(Some(b)) => rep.backup(b, base),
-            Ok(None) => {}
-            Err(e) => {
-                rep.fail(format!("Could not back up {}, not overwriting it: {}", shown(dst), why(&e)));
+        Before::Edits(edits) => {
+            if !edits.ready(fs, now, base, rep) {
                 return false;
             }
-        },
+        }
         Before::Snapshot(snap) => {
             if !snap.ready(fs, now, base, rep) {
                 return false;
@@ -389,58 +387,88 @@ fn record_synced(fs: &dyn Fs, l: &Layout, a: &AccountId, done: &[SyncedNow], rep
     }
 }
 
-/// The round one operation's backups into `dir` share (see `BackupTo`), free for every
-/// one of `files`, from round `from` on; `None` (and reported) if `dir` can't be read.
-pub(crate) fn backup_round<'a>(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: DateTime<Utc>, from: u32, rep: &mut Report) -> Option<BackupTo<'a>> {
-    match BackupTo::free(fs, dir, files, now, from) {
-        Ok(bk) => Some(bk),
-        Err(e) => {
-            rep.fail(format!("Could not check the backups in {}: {}; nothing written there", shown(dir), why(&e)));
-            None
-        }
-    }
-}
-
 /// What comes before overwriting a file of `a`'s copy in `current/<key>/`. The copy is the
 /// app's own and not backed up, unless it holds what its sync record says it was not
-/// (edits saved into `current/<key>/` with Open folder…, which exist nowhere else): that
-/// file is backed up first into `osrs_backups/<key>/`, all such files of one operation in
-/// one round, found once the first is needed. A copy without a record line is taken as
-/// the app's own. Every doubt leans toward a backup: a record that can't be read or is
-/// damaged counts every copy file as edited, and so does a copy file that can't be read
-/// (its backup then fails, so it is not overwritten).
+/// (edits saved into `current/<key>/` with Open folder…, which exist nowhere else): such
+/// files are backed up first into `osrs_backups/<key>/`, every one of the kinds the
+/// operation may write in one set (see `backup::back_up`), made before the first of them
+/// is overwritten. A copy without a record line is taken as the app's own. Every doubt
+/// leans toward a backup: a record that can't be read or is damaged counts every copy
+/// file as edited, and so does a copy file that can't be read (the set then fails, so no
+/// edited copy is overwritten).
 pub(crate) struct CopyEdits<'a> {
     /// `None` when the record couldn't be read or is damaged.
     record: Option<std::collections::HashMap<FileKind, crate::synced::Synced>>,
     dir: &'a Path,
-    copies: Vec<PathBuf>,
-    round: Option<Option<BackupTo<'a>>>,
+    /// The copies of the kinds the operation may write.
+    copies: Vec<(FileKind, PathBuf)>,
+    /// Whether the set was taken (`Some(true)`), or failed.
+    taken: Option<bool>,
 }
 
 impl<'a> CopyEdits<'a> {
-    /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`).
-    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path) -> Self {
-        let copies = FileKind::ALL.iter().map(|k| l.current_path(a, *k)).collect();
-        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, copies, round: None }
+    /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`); `kinds` those the
+    /// operation may write.
+    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, kinds: &[FileKind]) -> Self {
+        let copies = kinds.iter().map(|k| (*k, l.current_path(a, *k))).collect();
+        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, copies, taken: None }
     }
 
-    /// The `Before` for overwriting `copy`, the copy of `kind`; `None` (and reported) when
-    /// it needs a backup and the backups can't be checked, so it is not to be overwritten.
-    pub(crate) fn before<'s>(&mut self, fs: &dyn Fs, kind: FileKind, copy: &Path, now: DateTime<Utc>, rep: &mut Report) -> Option<Before<'s, 'a>> {
+    /// The bytes of `copy`, the copy of `kind`, if it is edited (see [`CopyEdits`]): `None`
+    /// when it isn't, an error when it is but can't be read.
+    fn edited(&self, fs: &dyn Fs, kind: FileKind, copy: &Path) -> io::Result<Option<Vec<u8>>> {
         // `None`: no record line with a copy hash, so the app's own copy.
         let synced = match &self.record {
             Some(r) => r.get(&kind).and_then(|r| r.copy).map(Some),
             None => Some(None),
         };
-        let edited = synced.is_some_and(|h| match fs.read(copy) {
-            Ok(d) => h.is_none_or(|h| content_hash(&d) != h),
-            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-        });
-        if !edited {
-            return Some(Before::Nothing);
+        let Some(h) = synced else { return Ok(None) };
+        match fs.read(copy) {
+            Ok(d) => Ok(h.is_none_or(|h| content_hash(&d) != h).then_some(d)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
-        let (dir, copies) = (self.dir, &self.copies);
-        self.round.get_or_insert_with(|| backup_round(fs, dir, copies, now, 1, rep)).map(Before::File)
+    }
+
+    /// The `Before` for overwriting `copy`, the copy of `kind`: the set of edited copies
+    /// when it is one of them (or can't be read), else nothing.
+    pub(crate) fn before<'s>(&'s mut self, fs: &dyn Fs, kind: FileKind, copy: &Path) -> Option<Before<'s, 'a>> {
+        match self.edited(fs, kind, copy) {
+            Ok(None) => Some(Before::Nothing),
+            _ => Some(Before::Edits(self)),
+        }
+    }
+
+    /// Takes the set of edited copies if not taken yet (its lines go into `rep`; `base`
+    /// is the sync folder); whether an edited copy may now be written.
+    fn ready(&mut self, fs: &dyn Fs, now: DateTime<Utc>, base: &Path, rep: &mut Report) -> bool {
+        if let Some(t) = self.taken {
+            return t;
+        }
+        let mut files: Vec<(FileKind, Vec<u8>)> = Vec::new();
+        let mut ok = true;
+        for (kind, copy) in &self.copies {
+            match self.edited(fs, *kind, copy) {
+                Ok(Some(d)) => files.push((*kind, d)),
+                Ok(None) => {}
+                Err(e) => {
+                    rep.fail(format!("Could not back up {}, so no edited copy was overwritten: {}", shown(copy), why(&e)));
+                    ok = false;
+                }
+            }
+        }
+        if ok {
+            let set: Vec<(FileKind, &[u8])> = files.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+            match crate::backup::back_up(fs, self.dir, &set, now) {
+                Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, base)),
+                Err(e) => {
+                    rep.fail(format!("Could not back up the edited copies into {}, so none was overwritten: {}", shown(self.dir), why(&e)));
+                    ok = false;
+                }
+            }
+        }
+        self.taken = Some(ok);
+        ok
     }
 }
 
@@ -521,7 +549,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
     let backup_dir = l.backup_dir_for(a);
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir);
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &FileKind::ALL);
     for kind in FileKind::ALL {
         let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
         if !game_has(fs, a, kind, &src, rep) {
@@ -553,7 +581,7 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
             }
         }
         let ends = (End::Game { account: a.clone(), name: kind.file_name().into() }, End::Copy { account: a.clone(), path: dst.clone() });
-        let Some(before) = edits.before(fs, kind, &dst, now, rep) else { continue };
+        let Some(before) = edits.before(fs, kind, &dst) else { continue };
         if put(fs, ends, &dst, &data, &label, &l.sync_dir, before, now, rep, false) {
             let h = content_hash(&data);
             done.push((kind, h, Some(h)));
@@ -989,8 +1017,9 @@ fn save_files(
             if target.needs_game_closed(l) {
                 ensure_closed(fs)?;
             }
-            let dsts: Vec<PathBuf> = files.iter().map(|(k, _)| dir.join(k.file_name())).collect();
-            let Some(bk) = backup_round(fs, backup_dir, &dsts, now, 1, &mut rep) else { return Ok(rep) };
+            // Each file to write, and what it overwrites: those backed up as one set first.
+            let mut writes: Vec<(&Vec<u8>, PathBuf, String)> = Vec::new();
+            let mut over: Vec<(FileKind, Vec<u8>)> = Vec::new();
             for (kind, data) in files {
                 let name = kind.file_name().to_string();
                 let dst = dir.join(&name);
@@ -999,7 +1028,19 @@ fn save_files(
                     rep.ok(format!("Unchanged: {name}"));
                     continue;
                 }
-                write_target(fs, End::Edited(name.clone()), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, Before::File(bk), now, &mut rep);
+                over.extend(disk.map(|d| (*kind, d)));
+                writes.push((data, dst, name));
+            }
+            let set: Vec<(FileKind, &[u8])> = over.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+            match crate::backup::back_up(fs, backup_dir, &set, now) {
+                Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
+                Err(e) => {
+                    rep.fail(format!("Could not back up the files into {}, so none was written: {}", shown(backup_dir), why(&e)));
+                    return Ok(rep);
+                }
+            }
+            for (data, dst, name) in writes {
+                write_target(fs, End::Edited(name), End::File(dst.clone()), &dst, data, "folder", &l.sync_dir, Before::Nothing, now, &mut rep);
             }
         }
         SaveTarget::Game(a) => {
@@ -1056,7 +1097,8 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
     // the copy only for edits of its own.
     let mut snap = GameSnapshot::of(l, a).ok_or(Refused::NoPcClient)?;
     let backup_dir = l.backup_dir_for(a);
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir);
+    let kinds: Vec<FileKind> = files.iter().map(|f| f.0).collect();
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &kinds);
     let mut cur_ready = None;
     let mirror_label = current_label(a);
     // The files whose game file and copy both hold what was written.
@@ -1078,7 +1120,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
             match fs.is_dir(&l.current_copies(a)) {
                 Ok(true) => {
                     let brought = unchanged(fs, &mirror, data)
-                        || edits.before(fs, *kind, &mirror, now, rep).is_some_and(|before| write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep));
+                        || edits.before(fs, *kind, &mirror).is_some_and(|before| write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep));
                     if brought {
                         done.push(both(kind, data));
                     }
@@ -1095,7 +1137,7 @@ pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[Gam
         if !*cur_ready.get_or_insert_with(|| ensure_current(fs, l, a, rep)) {
             continue;
         }
-        let Some(before) = edits.before(fs, *kind, &mirror, now, rep) else { continue };
+        let Some(before) = edits.before(fs, *kind, &mirror) else { continue };
         if write_target(fs, from.clone(), to_mirror, &mirror, data, &mirror_label, &l.sync_dir, before, now, rep) {
             done.push(both(kind, data));
         }
@@ -1602,6 +1644,8 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
 
     /// C7: a cross-account push that can't read the target's preferences2.dat (for its
@@ -1863,11 +1907,11 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         for k in FileKind::ALL {
             let stem = k.file_name().trim_end_matches(".dat");
-            fs.put(&format!("{}{stem}_20261201_120000Z.dat", backups(&a())), &bytes("game", &a(), k));
+            fs.put(&format!("{}2026-12-01_12-00-00Z/{stem}.dat", backups(&a())), &bytes("game", &a(), k));
         }
         let rep = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let there = l.backup_dir_for(&a()).join("entryswaps_20261201_120000Z.dat");
+        let there = l.backup_dir_for(&a()).join("2026-12-01_12-00-00Z/entryswaps.dat");
         let line = rep.lines.iter().find(|x| x.subject == Some(Subject::BackupThere(there.clone()))).expect("named");
         assert!(line.text.starts_with("Backup already there: "), "{}", line.text);
         assert!(!fs.paths().iter().any(|p| p.contains("_20261203_100000Z") && p.contains(&a().key())), "no new backup");
@@ -1956,6 +2000,8 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
     }
 
     pub(crate) fn failed_texts(rep: &Report) -> Vec<String> {
@@ -2162,6 +2208,8 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
 
     /// One source pushed to several targets: its copies are read once (an info and a read
@@ -2399,6 +2447,8 @@ pub(crate) mod tests {
             fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
             fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
             fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+            fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
+            fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
         }
         let rep = force_close_game(&Stubborn(MemFs::new()));
         assert_eq!(rep.failures, 1);
@@ -2463,7 +2513,7 @@ pub(crate) mod tests {
         let rep = save_profile(&fs, &l, &target, &files, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0);
         assert_eq!(fs.get("/out/entryswaps.dat").unwrap(), b"1\nabc\n");
-        assert_eq!(fs.get("/bk/entryswaps_20261203_100000Z.dat").unwrap(), b"1\nold\n");
+        assert_eq!(fs.get("/bk/2026-12-03_10-00-00Z/entryswaps.dat").unwrap(), b"1\nold\n");
         // current/<key>/ with game names.
         let cur = SaveTarget::current(&l, &b());
         fs.mkdir(&norm(&l.current_copies(&b())));
@@ -2590,10 +2640,10 @@ pub(crate) mod tests {
     fn one_operation_shares_one_round() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        // Only one file's round-1 name is taken at now(): every file of the next
-        // operation goes to round 2, so each listed set is one operation's.
-        let ts = "20261203_100000Z";
-        fs.put(&format!("{}entryswaps_{ts}.dat", backups(&a())), b"earlier");
+        // A set of now() is there: the next operation's set in the same second is `_2`,
+        // so each listed set is one operation's.
+        let ts = "2026-12-03_10-00-00Z";
+        fs.put(&format!("{}{ts}/entryswaps.dat", backups(&a())), b"earlier");
         // A pull backs up nothing: it writes only the copy.
         let rep = pull_all(&fs, &l, now()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -2624,7 +2674,7 @@ pub(crate) mod tests {
     pub(crate) fn old_backups(fs: &MemFs, acct: &AccountId, n: u32) -> Vec<String> {
         (1..=n)
             .map(|d| {
-                let p = format!("{}entryswaps_202611{d:02}_100000Z.dat", backups(acct));
+                let p = format!("{}2026-11-{d:02}_10-00-00Z/entryswaps.dat", backups(acct));
                 fs.put(&p, format!("1\nold {d}\n").as_bytes());
                 p
             })
@@ -2633,7 +2683,7 @@ pub(crate) mod tests {
 
     /// `acct`'s entryswaps.dat backups, oldest first.
     pub(crate) fn swaps_backups(fs: &MemFs, acct: &AccountId) -> Vec<String> {
-        fs.paths().into_iter().filter(|p| p.starts_with(&backups(acct)) && p.contains("/entryswaps_")).collect()
+        fs.paths().into_iter().filter(|p| p.starts_with(&backups(acct)) && p.ends_with("/entryswaps.dat")).collect()
     }
 
     /// What each prune line says went: account, how many sets, and the range of times.
@@ -2666,16 +2716,15 @@ pub(crate) mod tests {
         // a and b each have more entryswaps.dat backups than N.
         let rep = push(&fs, &l, &PushSource::Each, &[a(), b(), c()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
+        let made = format!("{}2026-12-03_10-00-00Z/entryswaps.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&old[2..], std::slice::from_ref(&made)].concat(), "the 2 oldest went");
         assert_eq!(swaps_backups(&fs, &b()).len(), 5);
-        let name = |p: &String| p.rsplit('/').next().unwrap().to_string();
-        let at = |p: &String| crate::backup::parse_backup_name(&name(p)).unwrap().1;
+        let at = |p: &String| crate::backup::parse_backup_path(Path::new(p)).unwrap().1;
         let got = pruned(&rep);
         assert!(got.contains(&(a(), 2, at(&old[0]), at(&old[1]))), "{got:#?}");
         assert!(got.contains(&(b(), 3, at(&b_old[0]), at(&b_old[2]))), "{got:#?}");
         let said = rep.lines.iter().filter(|l| l.text.contains("deleted")).map(|l| l.text.clone()).collect::<Vec<_>>();
-        assert!(!said.iter().any(|t| t.contains("entryswaps_2026")), "names go to the log, not the report: {said:#?}");
+        assert!(!said.iter().any(|t| t.contains("Z/entryswaps")), "names go to the log, not the report: {said:#?}");
         // Push (changed copies): a gets a game backup in the same second, round 2.
         seed_current(&fs, &l, "next");
         let rep = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
@@ -2726,7 +2775,7 @@ pub(crate) mod tests {
         seed_current(&fs, &l, "old");
         let later: Vec<String> = (1..=6)
             .map(|d| {
-                let p = format!("{}entryswaps_202701{d:02}_100000Z.dat", backups(&a()));
+                let p = format!("{}2027-01-{d:02}_10-00-00Z/entryswaps.dat", backups(&a()));
                 fs.put(&p, b"later");
                 p
             })
@@ -2734,7 +2783,7 @@ pub(crate) mod tests {
         keep_last(&fs, &l, 5);
         let rep = push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
-        let made = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
+        let made = format!("{}2026-12-03_10-00-00Z/entryswaps.dat", backups(&a()));
         assert_eq!(swaps_backups(&fs, &a()), [&[made][..], &later[..]].concat(), "none deleted");
         let skipped: Vec<&ReportLine> = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::PruneSkipped { .. }))).collect();
         assert_eq!(skipped.len(), 1, "{:#?}", rep.lines);
@@ -2757,7 +2806,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "old");
         // entryswaps.dat's newest backup is the game file as it is.
-        fs.put(&format!("{}entryswaps_20261201_120000Z.dat", backups(&a())), &bytes("game", &a(), FileKind::EntrySwaps));
+        fs.put(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&a())), &bytes("game", &a(), FileKind::EntrySwaps));
         assert_eq!(push(&fs, &l, &PushSource::Each, &[a()], &FileKind::ALL, now(), &crate::Versions::default()).unwrap().failures, 0);
         let sets = crate::backup::list_backups(&fs, &l, &a());
         let kinds: Vec<FileKind> = sets[0].files.iter().map(|f| f.0).collect();
@@ -3214,7 +3263,7 @@ pub(crate) mod tests {
             let rep = save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, SWAPS_V1.to_vec())], now(), &Versions::default()).unwrap();
             assert_eq!(rep.failures, 0, "{disk:?}: {:#?}", rep.lines);
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), SWAPS_V1);
-            let backup = format!("{}entryswaps_20261203_100000Z.dat", backups(&a()));
+            let backup = format!("{}2026-12-03_10-00-00Z/entryswaps.dat", backups(&a()));
             assert_eq!(fs.get(&backup).as_deref(), Some(disk), "backed up first");
         }
     }
@@ -3411,8 +3460,8 @@ pub(crate) mod tests {
     fn a_restore_snapshots_every_game_file() {
         let (fs, l) = seeded();
         let before = game_now(&fs, &l, &a());
-        crate::restore::tests::put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let mut set = crate::restore::tests::set_at(&fs, &l, &a(), "20261201_120000Z");
+        crate::restore::tests::put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let mut set = crate::restore::tests::set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         set.files.retain(|f| f.0 == FileKind::EntrySwaps);
         let rep = crate::restore::restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -3461,7 +3510,7 @@ pub(crate) mod tests {
         // A newest set of fewer files is not the same snapshot.
         let (fs, l) = seeded();
         let dir = backups(&b());
-        fs.put(&format!("{dir}entryswaps_20261201_120000Z.dat"), &bytes("game", &b(), k));
+        fs.put(&format!("{dir}2026-12-01_12-00-00Z/entryswaps.dat"), &bytes("game", &b(), k));
         save(&fs, &l, "one", 0);
         assert_eq!(sets_of(&fs, &l, &b()).len(), 2, "a full set beside the one-file set");
         assert_eq!(sets_of(&fs, &l, &b())[0].len(), 3);
@@ -3567,14 +3616,14 @@ pub(crate) mod tests {
         for how in ["save", "restore", "catch-up"] {
             let (fs, l) = seeded();
             assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);
-            crate::restore::tests::put_set(&fs, &a(), "20261201_120000Z", "bk");
+            crate::restore::tests::put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
             let mine = bytes("mine", &a(), k);
             fs.put(&cur_file(&l, &a(), k), &mine);
             let later = now() + chrono::Duration::seconds(5);
             let rep = match how {
                 "save" => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("new", &a(), k))], later, &Versions::default()).unwrap(),
                 "restore" => {
-                    let set = crate::restore::tests::set_at(&fs, &l, &a(), "20261201_120000Z");
+                    let set = crate::restore::tests::set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
                     crate::restore::restore_to_game(&fs, &l, &a(), &set, later, &Versions::default()).unwrap()
                 }
                 _ => save_profile(&fs, &l, &SaveTarget::Game(a()), &[(k, bytes("game", &a(), k))], later, &Versions::default()).unwrap(),
@@ -3597,11 +3646,10 @@ pub(crate) mod tests {
     fn a_partial_restore_keeps_its_whole_set() {
         let (fs, l) = seeded();
         crate::retention::write(&fs, &l, crate::retention::Keep::Last(5)).unwrap();
-        let days = ["20261126_120000Z", "20261127_120000Z", "20261128_120000Z", "20261129_120000Z", "20261130_120000Z"];
+        let days = ["2026-11-26_12-00-00Z", "2026-11-27_12-00-00Z", "2026-11-28_12-00-00Z", "2026-11-29_12-00-00Z", "2026-11-30_12-00-00Z"];
         for d in days {
             for kind in FileKind::ALL {
-                let stem = kind.file_name().trim_end_matches(".dat");
-                fs.put(&format!("{}{stem}_{d}.dat", backups(&a())), &bytes(d, &a(), kind));
+                fs.put(&format!("{}{d}/{}", backups(&a()), kind.file_name()), &bytes(d, &a(), kind));
             }
         }
         let set = crate::restore::tests::set_at(&fs, &l, &a(), days[0]);
@@ -3610,8 +3658,7 @@ pub(crate) mod tests {
         assert_eq!(to_game, 1, "only the ticked file: {:#?}", rep.lines);
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for kind in FileKind::ALL {
-            let stem = kind.file_name().trim_end_matches(".dat");
-            assert!(fs.get(&format!("{}{stem}_{}.dat", backups(&a()), days[0])).is_some(), "{kind:?} of the restored set is kept");
+            assert!(fs.get(&format!("{}{}/{}", backups(&a()), days[0], kind.file_name())).is_some(), "{kind:?} of the restored set is kept");
         }
     }
 
@@ -3621,7 +3668,7 @@ pub(crate) mod tests {
     #[test]
     fn the_copy_edit_check_leans_toward_a_backup() {
         let k = FileKind::EntrySwaps;
-        let stem = |p: &String| p.starts_with(&format!("{}entryswaps_", backups(&a())));
+        let stem = |p: &String| p.starts_with(&backups(&a())) && p.ends_with("/entryswaps.dat");
         for how in ["damaged record", "unreadable record"] {
             let (fs, l) = seeded();
             assert_eq!(pull_all(&fs, &l, now()).unwrap().failures, 0);

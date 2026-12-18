@@ -1459,12 +1459,12 @@ fn toast_restore_uses_the_saves_own_backup() {
     let mut h = phone_on("bar-toast-own-round", fs.clone(), l.clone());
     open_main_game(&mut h);
     let original = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
-    // Round 1 of the next seconds is taken by other backups.
+    // Each of the next seconds has a set already, so the save's set is `_2`.
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
     let start = chrono::Utc::now();
     for s in -2..20 {
-        let t = (start + chrono::Duration::seconds(s)).format("%Y%m%d_%H%M%S");
-        fs.put(&format!("{dir}/entryswaps_{t}Z.dat"), b"1\nplanted\n");
+        let t = (start + chrono::Duration::seconds(s)).format("%Y-%m-%d_%H-%M-%S");
+        fs.put(&format!("{dir}/{t}Z/entryswaps.dat"), b"1\nplanted\n");
     }
     edit_and_save(&mut h);
     press_button(&mut h, "Restore");
@@ -1562,7 +1562,7 @@ fn toast_restore_with_a_backup_already_there() {
     let (swaps, prefs) = (game_file(&l, FileKind::EntrySwaps), game_file(&l, FileKind::Preferences2));
     let (old_swaps, old_prefs) = (fs.get(&swaps).unwrap(), fs.get(&prefs).unwrap());
     let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
-    fs.put(&format!("{dir}/preferences2_20260101_000000Z.dat"), &old_prefs);
+    fs.put(&format!("{dir}/2026-01-01_00-00-00Z/preferences2.dat"), &old_prefs);
     {
         let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
         crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {

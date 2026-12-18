@@ -8,9 +8,10 @@ pub const PREFS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/prefs
 pub const SWAPS: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swaps_u0.dat");
 pub const SWAPS_ALT: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/swapsalt_u0.dat");
 
-/// How the app shows the time of the backup named `name` (in the device's zone).
-pub fn backup_time(name: &str) -> String {
-    osrs_sync::shown_time(osrs_sync::parse_backup_name(name).expect("a backup name").1)
+/// How the app shows the time of the backup at `path`, `<set folder>/<file name>` (in the
+/// device's zone).
+pub fn backup_time(path: &str) -> String {
+    osrs_sync::shown_time(osrs_sync::parse_backup_path(std::path::Path::new(path)).expect("a backup path").1)
 }
 
 /// The phone's u0 fixture account, opened with only `files` in its game folder.

@@ -160,7 +160,8 @@ fn in_app_data(dst: &str) -> bool {
 ///   a stale one of this shell's is removed first, and the new one is created private
 ///   (umask 077, so mode 600) with `set -C`. Another shell's (one stuck in a write that
 ///   timed out) is never touched, so it can't rename this write's half-written file over
-///   `dst`; a stale one of a backup is removed by retention (`remove_stale_temps`);
+///   `dst`; one in a backup set's temporary folder goes with that folder (see
+///   `backup::write_set`);
 /// - checked to be a plain file, not a link, before anything else touches it;
 /// - in app data, given its folder's owner and the SELinux context `restorecon` gives it
 ///   (else its folder's) before it is visible, whether or not `dst` exists: as the old
@@ -2098,6 +2099,57 @@ mod tests {
         fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
     }
 
+    /// Through a real shell: `rename_dir` moves a folder with its files and never over
+    /// anything there (a folder or a file); `remove_empty_dirs` removes empty folders only,
+    /// never one with files, a file, a link or a missing name, and many in few commands.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_rename_and_remove_dirs_behave() {
+        for shell in some_shells() {
+            rename_and_remove_dirs_behave(&shell);
+        }
+    }
+
+    fn rename_and_remove_dirs_behave(shell: &str) {
+        let (launch, shells) = sh_shells(shell);
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let fs = root_fs(launch, state, Duration::from_secs(20));
+        let top = format!("/tmp/osrs-sync-dirs-{shell}-{}", std::process::id());
+        let p = |s: &str| PathBuf::from(format!("{top}/{s}"));
+        fs.create_dir_all(&p(".set it's.osrs-tmp")).unwrap();
+        fs.write(&p(".set it's.osrs-tmp/entryswaps.dat"), b"1").unwrap();
+        fs.create_dir_all(&p("taken")).unwrap();
+        fs.write(&p("file"), b"f").unwrap();
+        for to in ["taken", "file"] {
+            let e = fs.rename_dir(&p(".set it's.osrs-tmp"), &p(to)).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{shell} {to}: {e}");
+        }
+        assert!(fs.rename_dir(&p("file"), &p("other")).is_err(), "{shell}: a file is not a folder");
+        fs.rename_dir(&p(".set it's.osrs-tmp"), &p("2026-12-18_18-15-47Z")).unwrap();
+        assert_eq!(fs.read(&p("2026-12-18_18-15-47Z/entryswaps.dat")).unwrap(), b"1");
+        assert!(!fs.is_dir(&p(".set it's.osrs-tmp")).unwrap());
+        let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{top}/taken")), sh_quote(&format!("{top}/link")), sh_quote(&format!("{top}/link")))).status().is_ok_and(|s| s.success());
+        let paths = [p("taken"), p("2026-12-18_18-15-47Z"), p("file"), p("gone"), p("link")];
+        let got = fs.remove_empty_dirs(&paths);
+        assert!(got[0].is_ok(), "{shell}: {got:?}");
+        assert!(got[1].is_err() && got[2].is_err() && got[3].is_err(), "{shell}: {got:?}");
+        if link_made {
+            assert!(got[4].is_err(), "{shell}: {got:?}");
+        }
+        assert!(!fs.is_dir(&p("taken")).unwrap() && fs.is_dir(&p("2026-12-18_18-15-47Z")).unwrap());
+        assert_eq!(fs.read(&p("file")).unwrap(), b"f");
+        let many: Vec<PathBuf> = (0..100).map(|i| p(&format!("many/2026-11-01_10-00-00Z_{i}"))).collect();
+        assert!(remove_scripts(&many, remove_empty_dir_script).len() > 1, "several commands");
+        for d in &many {
+            fs.create_dir_all(d).unwrap();
+        }
+        let got = fs.remove_empty_dirs(&many);
+        assert!(got.iter().all(|r| r.is_ok()), "{shell}: {:?}", got.iter().find(|r| r.is_err()));
+        assert!(fs.list_dir(&p("many")).unwrap().is_empty(), "{shell}: all gone");
+        assert_eq!(shells.load(Ordering::Relaxed), 1, "{shell}");
+        fs.remove_dir_all(&PathBuf::from(&top)).unwrap();
+    }
+
     /// What a `remove_files_scripts` script prints is read per path: an answer missing or out of
     /// range is an error, never "removed".
     #[test]
@@ -2653,6 +2705,18 @@ mod tests {
         fn remove_dir_all(&self, p: &Path) -> std::io::Result<()> {
             self.count();
             self.fs.remove_dir_all(p)
+        }
+        fn list_entries_deep(&self, p: &Path) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+            self.count();
+            self.fs.list_entries_deep(p)
+        }
+        fn rename_dir(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+            self.count();
+            self.fs.rename_dir(from, to)
+        }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
+            self.count();
+            self.fs.remove_empty_dirs(paths)
         }
         fn root_ok(&self) -> bool {
             self.fs.root_ok()

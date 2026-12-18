@@ -5,21 +5,21 @@ use crate::ops::{check_closed, discovered_or_why, looks_damaged_at_rest, unusabl
 use crate::versions::Versions;
 use crate::report::{shown, why, End, Refused, Report};
 use chrono::{DateTime, Utc};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Checks that `set` is a set of `a`'s own backups: each file directly in
-/// `osrs_backups/<key>/`, named `<stem>_<timestamp>[_N].dat` for its kind, one per kind,
-/// at least one. The files may be of different times: a save's restore point mixes the
-/// backups it made with one already there (older) for a file whose bytes it held.
+/// Checks that `set` is a set of `a`'s own backups: each file in a set's folder directly
+/// in `osrs_backups/<key>/` (see `backup::parse_backup_folder`), named as the game file
+/// of its kind, one per kind, at least one. The files may be of different sets: a save's
+/// restore point mixes the backups it made with one already there (older) for a file
+/// whose bytes it held.
 fn check_set(l: &Layout, a: &AccountId, set: &BackupSet) -> Result<(), Refused> {
     let dir = l.backup_dir_for(a);
     if set.files.is_empty() {
         return Err(Refused::BadPath(dir));
     }
     for (i, (kind, path, _)) in set.files.iter().enumerate() {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let parsed = crate::backup::parse_backup_name(&name);
-        let ok = path.parent() == Some(dir.as_path())
+        let parsed = crate::backup::parse_backup_path(path);
+        let ok = path.parent().and_then(Path::parent) == Some(dir.as_path())
             && parsed.is_some_and(|(k, _, _)| k == *kind)
             && !set.files[..i].iter().any(|f| f.0 == *kind);
         if !ok {
@@ -119,16 +119,15 @@ pub(crate) mod tests {
 
     // ---- Restore an account's game files from its backups ----
 
-    /// The instant a backup name's time `s` says: `YYYYmmdd_HHMMSSZ` (UTC).
+    /// The instant a set folder's name `s` says: `YYYY-MM-DD_HH-MM-SSZ` (UTC).
     pub(crate) fn at(s: &str) -> DateTime<Utc> {
-        crate::backup::parse_backup_name(&format!("entryswaps_{s}.dat")).unwrap().1
+        crate::backup::parse_backup_folder(s).unwrap().0
     }
 
     /// `a`'s backups of entryswaps.dat and preferences2.dat made at `ts`.
     pub(crate) fn put_set(fs: &MemFs, a: &AccountId, ts: &str, tag: &str) {
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
-            let stem = k.file_name().trim_end_matches(".dat");
-            fs.put(&format!("{}{stem}_{ts}.dat", backups(a)), &bytes(tag, a, k));
+            fs.put(&format!("{}{ts}/{}", backups(a), k.file_name()), &bytes(tag, a, k));
         }
     }
 
@@ -145,8 +144,8 @@ pub(crate) mod tests {
     fn restore_to_game_refuses_while_running() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = snapshot(&fs);
         fs.set_running(true);
         assert_eq!(restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()), Err(Refused::GameRunning));
@@ -167,10 +166,10 @@ pub(crate) mod tests {
         let v6 = |b: Vec<u8>| [&[6u8][..], &b[1..]].concat();
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let backup = format!("{}preferences2_20261201_120000Z.dat", backups(&a()));
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let backup = format!("{}2026-12-01_12-00-00Z/preferences2.dat", backups(&a()));
         fs.put(&backup, &v6(bytes("bk", &a(), k)));
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = game(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
         let p = shown(&set.files.iter().find(|f| f.0 == k).unwrap().1);
@@ -199,9 +198,9 @@ pub(crate) mod tests {
         let k = FileKind::EntrySwaps;
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
         fs.put(&game_file(&l, &a(), k), b"2\nBank,Withdraw-1\n");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let mut two = Versions::default();
         two.insert(crate::Format::Swaps, "2");
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &two).unwrap();
@@ -213,8 +212,8 @@ pub(crate) mod tests {
     #[test]
     fn restore_reports_a_failed_listing() {
         let (fs, l) = seeded();
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = snapshot(&fs);
         fs.fail_reads_under(&crate::accounts::tests::norm(&l.u0_users));
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &Versions::default()).unwrap();
@@ -228,8 +227,8 @@ pub(crate) mod tests {
     fn restore_to_game_writes_the_backup_into_the_game() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
@@ -241,8 +240,8 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("cur", &a(), FileKind::EntrySwapsAlt));
         // Backed up first: the game's files (the copy is brought in line without a backup).
         let dir = backups(&a());
-        assert_eq!(fs.get(&format!("{dir}entryswaps_20261203_100000Z.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
-        assert!(fs.get(&format!("{dir}entryswaps_20261203_100000Z_2.dat")).is_none(), "no backup of the copy");
+        assert_eq!(fs.get(&format!("{dir}2026-12-03_10-00-00Z/entryswaps.dat")).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
+        assert!(fs.get(&format!("{dir}2026-12-03_10-00-00Z_2/entryswaps.dat")).is_none(), "no backup of the copy");
         // The report names the backup as the source of each game file.
         let from_set = |x: &ReportLine| matches!(&x.subject, Some(Subject::Copied { from: End::File(p), to: End::Game { .. } }) if set.files.iter().any(|f| f.1 == *p));
         assert_eq!(rep.lines.iter().filter(|x| from_set(x)).count(), 2, "{:#?}", rep.lines);
@@ -260,8 +259,8 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         fs.put(&cur_file(&l, &a(), FileKind::EntrySwapsAlt), &bytes("stale", &a(), FileKind::EntrySwapsAlt));
         let stem = FileKind::EntrySwaps.file_name().trim_end_matches(".dat");
-        fs.put(&format!("{}{stem}_20261201_120000Z.dat", backups(&a())), &bytes("bk", &a(), FileKind::EntrySwaps));
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        fs.put(&format!("{}2026-12-01_12-00-00Z/{stem}.dat", backups(&a())), &bytes("bk", &a(), FileKind::EntrySwaps));
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         assert_eq!(set.files.len(), 1);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -274,7 +273,7 @@ pub(crate) mod tests {
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::EntrySwapsAlt)).unwrap(), bytes("stale", &a(), FileKind::EntrySwapsAlt));
         assert_eq!(fs.get(&cur_file(&l, &a(), FileKind::Preferences2)), None);
         // The game's file was backed up before it was written.
-        assert_eq!(fs.get(&format!("{}{stem}_20261203_100000Z.dat", backups(&a()))).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
+        assert_eq!(fs.get(&format!("{}2026-12-03_10-00-00Z/{stem}.dat", backups(&a()))).unwrap(), bytes("game", &a(), FileKind::EntrySwaps));
     }
 
     /// Restoring what the game already holds backs up and writes nothing.
@@ -282,8 +281,8 @@ pub(crate) mod tests {
     fn restore_twice_makes_no_duplicate_backup() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         assert_eq!(restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap().failures, 0);
         let before = snapshot(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now() + chrono::Duration::seconds(5), &crate::Versions::default()).unwrap();
@@ -299,16 +298,16 @@ pub(crate) mod tests {
     fn restore_backup_name_never_clobbers_existing_backup() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261203_100000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261203_100000Z");
+        put_set(&fs, &a(), "2026-12-03_10-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-03_10-00-00Z");
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         let dir = backups(&a());
         for k in [FileKind::EntrySwaps, FileKind::Preferences2] {
             let stem = k.file_name().trim_end_matches(".dat");
-            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
-            assert_eq!(fs.get(&format!("{dir}{stem}_20261203_100000Z_2.dat")).unwrap(), bytes("game", &a(), k), "the game's, a name of its own");
-            assert!(fs.get(&format!("{dir}{stem}_20261203_100000Z_3.dat")).is_none(), "no backup of the copy");
+            assert_eq!(fs.get(&format!("{dir}2026-12-03_10-00-00Z/{stem}.dat")).unwrap(), bytes("bk", &a(), k), "the set is kept");
+            assert_eq!(fs.get(&format!("{dir}2026-12-03_10-00-00Z_2/{stem}.dat")).unwrap(), bytes("game", &a(), k), "the game's, a name of its own");
+            assert!(fs.get(&format!("{dir}2026-12-03_10-00-00Z_3/{stem}.dat")).is_none(), "no backup of the copy");
             assert_eq!(fs.get(&game_file(&l, &a(), k)).unwrap(), bytes("bk", &a(), k));
         }
     }
@@ -317,17 +316,17 @@ pub(crate) mod tests {
     fn restore_refuses_files_from_elsewhere() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let good = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let good = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = snapshot(&fs);
         let with = |p: PathBuf| {
             let mut s = good.clone();
             s.files[0].1 = p;
             s
         };
-        let other = l.backup_dir_for(&c()).join("entryswaps_20261201_120000Z.dat");
+        let other = l.backup_dir_for(&c()).join("2026-12-01_12-00-00Z/entryswaps.dat");
         let renamed = l.backup_dir_for(&a()).join("notes.dat");
-        let wrong_kind = l.backup_dir_for(&a()).join("entryswapsalt_20261201_120000Z.dat");
+        let wrong_kind = l.backup_dir_for(&a()).join("2026-12-01_12-00-00Z/entryswapsalt.dat");
         let game_path = PathBuf::from(game_file(&l, &a(), FileKind::EntrySwaps));
         for bad in [other, renamed, wrong_kind, game_path] {
             assert_eq!(restore_to_game(&fs, &l, &a(), &with(bad.clone()), now(), &crate::Versions::default()), Err(Refused::BadPath(bad.clone())), "{bad:?}");
@@ -350,11 +349,11 @@ pub(crate) mod tests {
     fn restore_to_game_writes_nothing_from_a_damaged_set() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let cut = format!("{}preferences2_20261201_120000Z.dat", backups(&a()));
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let cut = format!("{}2026-12-01_12-00-00Z/preferences2.dat", backups(&a()));
         let whole = fs.get(&cut).unwrap();
         fs.put(&cut, &whole[..whole.len() / 2]);
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let before = snapshot(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
@@ -367,8 +366,8 @@ pub(crate) mod tests {
     fn restore_to_game_refuses_an_account_without_a_game_folder() {
         let (fs, l) = seeded();
         let gone = AccountId::new(Place::U10, "42");
-        put_set(&fs, &gone, "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &gone, "20261201_120000Z");
+        put_set(&fs, &gone, "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &gone, "2026-12-01_12-00-00Z");
         let before = snapshot(&fs);
         assert_eq!(restore_to_game(&fs, &l, &gone, &set, now(), &crate::Versions::default()), Err(Refused::UnknownAccount(gone.key())));
         assert_eq!(before, snapshot(&fs), "nothing written, not even a copy");
@@ -379,8 +378,8 @@ pub(crate) mod tests {
     fn restore_to_game_writes_nothing_when_backups_fail() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         fs.fail_writes_under(&backups(&a()));
         let before = game(&fs);
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
@@ -395,10 +394,10 @@ pub(crate) mod tests {
     fn restore_to_game_takes_each_file_from_its_own_backup() {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
-        put_set(&fs, &a(), "20261201_120000Z", "older");
-        put_set(&fs, &a(), "20261202_120000Z", "newer");
-        let mut set = set_at(&fs, &l, &a(), "20261202_120000Z");
-        let older = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "older");
+        put_set(&fs, &a(), "2026-12-02_12-00-00Z", "newer");
+        let mut set = set_at(&fs, &l, &a(), "2026-12-02_12-00-00Z");
+        let older = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let prefs = set.files.iter().position(|f| f.0 == FileKind::Preferences2).unwrap();
         set.files[prefs] = older.files.iter().find(|f| f.0 == FileKind::Preferences2).unwrap().clone();
         let rep = restore_to_game(&fs, &l, &a(), &set, now(), &crate::Versions::default()).unwrap();
@@ -411,8 +410,8 @@ pub(crate) mod tests {
     #[test]
     fn a_restore_of_no_file_is_refused_clearly() {
         let (fs, l) = seeded();
-        put_set(&fs, &a(), "20261201_120000Z", "bk");
-        let set = set_at(&fs, &l, &a(), "20261201_120000Z");
+        put_set(&fs, &a(), "2026-12-01_12-00-00Z", "bk");
+        let set = set_at(&fs, &l, &a(), "2026-12-01_12-00-00Z");
         let got = restore_kinds_to_game(&fs, &l, &a(), &set, &[], now(), &Versions::default()).unwrap_err();
         assert_eq!(got.to_string(), "No file of the backup set was chosen; nothing restored");
     }

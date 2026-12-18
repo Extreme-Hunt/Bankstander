@@ -1,71 +1,91 @@
-//! Backups of an account's files, in `osrs_backups/<key>/`.
+//! Backups of an account's files, in `osrs_backups/<key>/`, one folder per backup:
+//! `osrs_backups/<key>/<YYYY-MM-DD_HH-MM-SSZ>[_N]/<game file name>`. A backup (a set) is
+//! exactly one folder, holding the files one operation backed up under the game's own
+//! names (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`).
 //!
-//! A backup's name says when it was made, in UTC, marked with a `Z`
-//! (`entryswaps_20261025_013000Z.dat`), so the hour that comes twice when clocks go back
-//! can't make a later backup sort as older. A name without the `Z` is not a backup.
-//! Everything that orders or compares backups uses that UTC instant; what the user sees
-//! is local time ([`shown_time`]).
+//! A folder's name says when the set was made, in UTC, marked with a `Z`
+//! (`2026-10-25_01-30-00Z`), so the hour that comes twice when clocks go back can't make a
+//! later backup sort as older. A second set in the same second gets `_2`, then `_3`, …
+//! (which shouldn't happen; it guards against a future bug). A name in any other shape is
+//! not a backup: the flat files of the old layout (`entryswaps_20261025_013000Z.dat`) are
+//! never read, listed, pruned or deleted. Everything that orders or compares backups uses
+//! the UTC instant; what the user sees is local time ([`shown_time`]).
+//!
+//! A set is written whole or not at all: its files go into a hidden temporary folder in
+//! the account's folder (`.<name>.osrs-tmp`), which is then renamed to its name in one
+//! step. One left by a crash is in no listing, and the next backup into that account
+//! removes it once it is [`STALE_TMP_AGE`] old.
 
-use crate::fs::{EntryKind, Fs};
+use crate::fs::{Entry, EntryKind, Fs, TMP_SUFFIX};
 use crate::layout::{AccountId, FileKind, Layout};
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Timelike, Utc};
+use crate::report::log_safe;
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
-/// The name `file` gets backed up as at `now` in round `n`:
-/// `<stem>_<YYYYmmdd_HHMMSS>Z[_N].<ext>`, the time in UTC (no `_N` for round 1).
-fn backup_name(file: &Path, now: DateTime<Utc>, n: u32) -> String {
-    let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let ext = file.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let ts = now.format("%Y%m%d_%H%M%SZ");
+/// How old a set's leftover temporary folder must be before a backup removes it: a backup
+/// in progress finishes (or removes its own) well within this.
+pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
+
+/// The name of the folder of a set made at `now` in round `n`: `YYYY-MM-DD_HH-MM-SSZ`,
+/// the time in UTC, with `_N` for a round after the first.
+fn folder_name(now: DateTime<Utc>, n: u32) -> String {
+    let ts = now.format("%Y-%m-%d_%H-%M-%SZ");
     if n == 1 {
-        format!("{stem}_{ts}{ext}")
+        ts.to_string()
     } else {
-        format!("{stem}_{ts}_{n}{ext}")
+        format!("{ts}_{n}")
     }
 }
 
-/// `now` to the second, as a backup's name holds it.
-fn to_the_second(now: DateTime<Utc>) -> DateTime<Utc> {
-    now.with_nanosecond(0).unwrap_or(now)
+/// The hidden temporary folder a set named `folder` is written in.
+fn temp_name(folder: &str) -> String {
+    format!(".{folder}{TMP_SUFFIX}")
 }
 
-/// Where one operation's backups go: the folder, and the round (the `_N` suffix, 1 for
-/// none) every file it backs up shares, so that a set listed by [`list_backups`] is
-/// always from one operation. Made with [`BackupTo::free`].
-#[derive(Debug, Clone, Copy)]
-pub struct BackupTo<'a> {
-    pub dir: &'a Path,
-    pub round: u32,
+/// The set folder a temporary folder `name` is for, if it is one ([`temp_name`]).
+fn temp_of(name: &str) -> Option<&str> {
+    name.strip_prefix('.')?.strip_suffix(TMP_SUFFIX).filter(|f| parse_backup_folder(f).is_some())
 }
 
-impl<'a> BackupTo<'a> {
-    /// The first round, at least `from`, whose names at `now` are free in `dir` for
-    /// every one of `files` (the files an operation may back up there), and that no
-    /// backup of any kind in `dir` has for the same instant: two operations in one second
-    /// never share a round, so a set always comes from one operation.
-    pub fn free(fs: &dyn Fs, dir: &'a Path, files: &[PathBuf], now: DateTime<Utc>, from: u32) -> io::Result<BackupTo<'a>> {
-        let second = to_the_second(now);
-        // One listing: a missing folder has nothing taken, one that can't be read is an error.
-        let names: Vec<String> = match fs.list_entries(dir) {
-            Ok(entries) => entries.into_iter().map(|e| e.name).collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(e),
-        };
-        let taken: Vec<u32> = names.iter().filter_map(|n| parse(n)).filter(|p| p.at == second).map(|p| p.round).collect();
-        let mut round = from.max(1);
-        loop {
-            let free = !taken.contains(&round)
-                && !files.iter().any(|f| {
-                    let name = backup_name(f, now, round);
-                    names.contains(&name)
-                });
-            if free {
-                return Ok(BackupTo { dir, round });
-            }
-            round += 1;
+/// What a backup folder's name says: when (a UTC instant) and its `_N` suffix (1 without
+/// one). `None` unless the name is exactly `YYYY-MM-DD_HH-MM-SSZ[_N]` with N from 2, no
+/// leading zero, as [`folder_name`] makes them.
+pub fn parse_backup_folder(name: &str) -> Option<(DateTime<Utc>, u32)> {
+    fn digits(s: &str) -> bool {
+        !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    }
+    let (stamp, round) = match name.get(20..) {
+        Some("") => (name, 1),
+        Some(rest) => {
+            let n = rest.strip_prefix('_').filter(|n| digits(n) && !n.starts_with('0'))?;
+            (&name[..20], n.parse::<u32>().ok().filter(|n| *n >= 2)?)
         }
+        None => return None,
+    };
+    // `YYYY-MM-DD_HH-MM-SSZ`: digits where the format has them, its marks elsewhere.
+    let shape = "dddd-dd-dd_dd-dd-ddZ";
+    let fits = stamp.len() == shape.len() && stamp.bytes().zip(shape.bytes()).all(|(c, f)| if f == b'd' { c.is_ascii_digit() } else { c == f });
+    // chrono reads second 60 as a leap second; a name never has one.
+    if !fits || &stamp[17..19] >= "60" {
+        return None;
     }
+    let naive = NaiveDateTime::parse_from_str(&stamp[..19], "%Y-%m-%d_%H-%M-%S").ok()?;
+    Some((naive.and_utc(), round))
+}
+
+/// The kind of game file named exactly `name`.
+fn kind_named(name: &str) -> Option<FileKind> {
+    FileKind::ALL.into_iter().find(|k| k.file_name() == name)
+}
+
+/// What a backup's path says: which file (its name, the game's own), and when and in
+/// which round its set was made (its folder's name, see [`parse_backup_folder`]).
+pub fn parse_backup_path(p: &Path) -> Option<(FileKind, DateTime<Utc>, u32)> {
+    let kind = kind_named(&p.file_name()?.to_string_lossy())?;
+    let (at, round) = parse_backup_folder(&p.parent()?.file_name()?.to_string_lossy())?;
+    Some((kind, at, round))
 }
 
 /// Where a file's backup is, and whether it was made just now.
@@ -77,47 +97,59 @@ pub struct Backed {
     pub made: bool,
 }
 
-/// Copies `file` into `to.dir` as `<stem>_<YYYYmmdd_HHMMSS>Z[_N].<ext>` (UTC), `N` being
-/// `to.round`, and returns where. Never overwrites an existing backup: fails if that name
-/// is taken. When the newest backup of that file in `to.dir` already holds the same bytes,
-/// nothing is written and that backup is returned (not `made`). Returns `None` if `file`
-/// is missing.
-pub fn backup_to(fs: &dyn Fs, file: &Path, to: BackupTo, now: DateTime<Utc>) -> io::Result<Option<Backed>> {
-    // A read says a missing file is missing (never for a read that failed otherwise).
-    let data = match fs.read(file) {
-        Ok(d) => d,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    let kind = FileKind::ALL.into_iter().find(|k| file.file_name().is_some_and(|n| n == k.file_name()));
-    if let Some(newest) = kind.and_then(|k| newest_first(fs, to.dir, k).into_iter().next()) {
-        // One that can't be read (or is a folder so named) is no copy: back up anew.
-        if fs.read(&newest).is_ok_and(|d| d == data) {
-            return Ok(Some(Backed { path: newest, made: false }));
+/// The listing of an account's backups folder `dir`, both levels: none when it is surely
+/// missing; one that can't be read is an error.
+fn listing(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+    match fs.list_entries_deep(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r,
+    }
+}
+
+/// Backs up `files` (each the bytes of a game file of that kind, about to be written
+/// over) into `dir`, as one set: a file whose newest backup in `dir` already holds its
+/// bytes is not backed up again (that backup is returned, not `made`); the others go into
+/// one new set (see [`write_set`]). In the order of `files`. Fails, with nothing made, if
+/// `dir` can't be read or the set can't be written.
+pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(FileKind, &[u8])], now: DateTime<Utc>) -> io::Result<Vec<Backed>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let listed = listing(fs, dir)?;
+    let sets = grouped(dir, listed.clone());
+    let mut out: Vec<Option<Backed>> = Vec::new();
+    let mut new: Vec<(FileKind, &[u8])> = Vec::new();
+    for (kind, data) in files {
+        // The newest backup of this kind; one that can't be read is no copy.
+        let newest = sets.iter().find_map(|s| s.files.iter().find(|f| f.0 == *kind).map(|f| f.1.clone()));
+        match newest.filter(|p| fs.read(p).is_ok_and(|d| d == *data)) {
+            Some(path) => out.push(Some(Backed { path, made: false })),
+            None => {
+                out.push(None);
+                new.push((*kind, data));
+            }
         }
     }
-    fs.create_dir_all(to.dir)?;
-    let dest = to.dir.join(backup_name(file, now, to.round));
-    if fs.info(&dest)?.is_some() {
-        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("backup {} already exists", dest.display())));
-    }
-    fs.write(&dest, &data)?;
-    Ok(Some(Backed { path: dest, made: true }))
+    let made = if new.is_empty() { None } else { Some(write_set(fs, dir, &listed, &new, now)?) };
+    Ok(out
+        .into_iter()
+        .zip(files)
+        .map(|(b, (kind, _))| b.unwrap_or_else(|| Backed { path: made.as_deref().unwrap_or(dir).join(kind.file_name()), made: true }))
+        .collect())
 }
 
 /// Backs up every game file the folder `base` holds (each of `FileKind::ALL` that is
-/// there; a missing one is left out) into `dir` as one set: one instant and round (see
-/// [`BackupTo::free`]). No set is made when the newest set in `dir` holds the same files
-/// (the same kinds, the same bytes): that set's files are returned, not `made`. Never overwrites a backup. Empty when `base` holds none of the files. A game
-/// file that can't be read (other than missing), or a backup that can't be written, is an
-/// error, and the files this set made so far are removed, the one whose write failed too
-/// (it may have landed): the caller then writes nothing to the game.
+/// there; a missing one is left out) into `dir` as one set. No set is made when the
+/// newest set in `dir` holds the same files (the same kinds, the same bytes): that set's
+/// files are returned, not `made`. Empty when `base` holds none of the files. A game file
+/// that can't be read (other than missing), a backups folder that can't be read, or a set
+/// that can't be written is an error, and nothing of the set is left: the caller then
+/// writes nothing to the game.
 pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<Utc>) -> io::Result<Vec<Backed>> {
-    let mut files: Vec<(FileKind, PathBuf, Vec<u8>)> = Vec::new();
+    let mut files: Vec<(FileKind, Vec<u8>)> = Vec::new();
     for kind in FileKind::ALL {
-        let path = base.join(kind.file_name());
-        match fs.read(&path) {
-            Ok(d) => files.push((kind, path, d)),
+        match fs.read(&base.join(kind.file_name())) {
+            Ok(d) => files.push((kind, d)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
@@ -125,48 +157,80 @@ pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<
     if files.is_empty() {
         return Ok(Vec::new());
     }
+    let listed = listing(fs, dir)?;
     // The newest set, if it holds exactly these files: one that can't be read is no copy.
-    let newest = grouped(dir, fs.list_entries(dir).unwrap_or_default()).into_iter().next();
-    if let Some(set) = newest.filter(|s| s.files.len() == files.len()) {
-        let same = set.files.iter().zip(&files).all(|((k, p, _), (kind, _, data))| k == kind && fs.read(p).is_ok_and(|d| d == *data));
+    if let Some(set) = grouped(dir, listed.clone()).into_iter().next().filter(|s| s.files.len() == files.len()) {
+        let same = set.files.iter().zip(&files).all(|((k, p, _), (kind, data))| k == kind && fs.read(p).is_ok_and(|d| d == *data));
         if same {
             return Ok(set.files.into_iter().map(|(_, path, _)| Backed { path, made: false }).collect());
         }
     }
-    let paths: Vec<PathBuf> = files.iter().map(|f| f.1.clone()).collect();
-    let to = BackupTo::free(fs, dir, &paths, now, 1)?;
-    fs.create_dir_all(dir)?;
-    let mut made: Vec<Backed> = Vec::new();
-    for (_, path, data) in files {
-        let dest = dir.join(backup_name(&path, now, to.round));
-        let wrote = match fs.info(&dest) {
-            Ok(Some(_)) => Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("backup {} already exists", dest.display()))),
-            Ok(None) => fs.write(&dest, &data).inspect_err(|_| {
-                // It was missing just before: a write that failed after its file landed
-                // (a root write timing out after its rename) leaves no part of the set.
-                let _ = fs.remove_file(&dest);
-            }),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = wrote {
-            // A set is whole or not there: what this one made so far goes (best effort).
-            for b in &made {
-                let _ = fs.remove_file(&b.path);
-            }
-            return Err(e);
-        }
-        made.push(Backed { path: dest, made: true });
-    }
-    Ok(made)
+    let new: Vec<(FileKind, &[u8])> = files.iter().map(|(k, d)| (*k, d.as_slice())).collect();
+    let folder = write_set(fs, dir, &listed, &new, now)?;
+    Ok(files.iter().map(|(k, _)| Backed { path: folder.join(k.file_name()), made: true }).collect())
 }
 
-/// Copies `file` into `dest_dir` as `<stem>_<YYYYmmdd_HHMMSS>Z[_N].<ext>`, with the first
-/// free `N`, and returns where. Never overwrites an existing backup. Returns `None` if
-/// `file` is missing.
-#[cfg(test)]
-pub fn backup(fs: &dyn Fs, file: &Path, dest_dir: &Path, now: DateTime<Utc>) -> io::Result<Option<PathBuf>> {
-    let to = BackupTo::free(fs, dest_dir, &[file.to_path_buf()], now, 1)?;
-    Ok(backup_to(fs, file, to, now)?.map(|b| b.path))
+/// Writes `files` as one new set in `dir`, whose listing is `listed`, and returns its
+/// folder: named for `now` in the first round whose name (and temporary name) nothing in
+/// `dir` has, never over anything. The files are written into the set's hidden temporary
+/// folder, which is then renamed to the set's name in one step ([`Fs::rename_dir`]), so a
+/// set is whole or not there. On a failure what was written is removed (best effort; a
+/// write that failed after its file landed, as a root write timing out after its rename,
+/// included) and the error returned. Before, a temporary folder a crash left in `dir` is
+/// removed once it is [`STALE_TMP_AGE`] old.
+fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(FileKind, &[u8])], now: DateTime<Utc>) -> io::Result<PathBuf> {
+    remove_stale_temps(fs, dir, listed, now.into());
+    let taken = |n: &str| listed.iter().any(|(e, _)| e.name == n);
+    let name = (1..).map(|n| folder_name(now, n)).find(|f| !taken(f) && !taken(&temp_name(f))).unwrap_or_default();
+    let (temp, folder) = (dir.join(temp_name(&name)), dir.join(&name));
+    fs.create_dir_all(&temp)?;
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut result = Ok(());
+    for (kind, data) in files {
+        let p = temp.join(kind.file_name());
+        written.push(p.clone());
+        result = fs.write(&p, data);
+        if result.is_err() {
+            break;
+        }
+    }
+    if result.is_ok() {
+        result = fs.rename_dir(&temp, &folder);
+    }
+    if let Err(e) = result {
+        // A set is whole or not there: what this one wrote goes, then its folder.
+        fs.remove_files(&written);
+        fs.remove_empty_dirs(std::slice::from_ref(&temp));
+        return Err(e);
+    }
+    Ok(folder)
+}
+
+/// Removes, from `dir` (listed as `listed`), each temporary folder of a set a crash left
+/// there ([`temp_name`]) last modified at least [`STALE_TMP_AGE`] before `now`: its plain
+/// files, then the folder. One whose age can't be told is kept, and so is anything that
+/// can't be removed. Only logged: they are in no listing the user sees.
+fn remove_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], now: SystemTime) {
+    for (e, kids) in listed {
+        if e.kind != EntryKind::Dir || temp_of(&e.name).is_none() {
+            continue;
+        }
+        let path = dir.join(&e.name);
+        let stale = match fs.info(&path) {
+            Ok(Some(info)) => info.modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= STALE_TMP_AGE),
+            _ => false,
+        };
+        if !stale {
+            continue;
+        }
+        let files: Vec<PathBuf> = kids.iter().filter(|k| k.kind == EntryKind::File).map(|k| path.join(&k.name)).collect();
+        fs.remove_files(&files);
+        match fs.remove_empty_dirs(std::slice::from_ref(&path)).pop() {
+            Some(Ok(())) => log::info!("{}", log_safe(&format!("removed the leftover temporary folder {}", path.display()))),
+            Some(Err(e)) => log::warn!("{}", log_safe(&format!("could not remove the leftover temporary folder {}: {e}", path.display()))),
+            None => {}
+        }
+    }
 }
 
 /// How a backup's time is shown: in the device's local time, "2026-12-07 18:52:04".
@@ -186,75 +250,30 @@ where
     at.with_timezone(tz).format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-/// A parsed backup name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Parsed {
-    kind: FileKind,
-    at: DateTime<Utc>,
-    round: u32,
-}
-
-/// `name` parsed (see [`parse_backup_name`]).
-fn parse(name: &str) -> Option<Parsed> {
-    fn digits(s: &str, n: usize) -> bool {
-        s.len() == n && s.bytes().all(|b| b.is_ascii_digit())
-    }
-    /// The time: `HHMMSSZ` (UTC), without its `Z`.
-    fn time(s: &str) -> Option<&str> {
-        s.strip_suffix('Z').filter(|t| digits(t, 6))
-    }
-    let rest = name.strip_suffix(".dat")?;
-    let mut parts: Vec<&str> = rest.split('_').collect();
-    let round = match parts.as_slice() {
-        [.., d, t, n] if digits(d, 8) && time(t).is_some() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => {
-            let n: u32 = n.parse().ok()?;
-            // Canonical rounds only: 2 and up, no leading zero (`_02`).
-            let canonical = n >= 2 && !parts.last().is_some_and(|t| t.starts_with('0'));
-            parts.pop();
-            canonical.then_some(n)?
-        }
-        _ => 1,
-    };
-    let [stem, d, t] = parts.as_slice() else { return None };
-    let t = time(t)?;
-    // chrono reads second 60 as a leap second; a name never has one.
-    if !digits(d, 8) || t[4..] >= *"60" {
-        return None;
-    }
-    let kind = FileKind::ALL.into_iter().find(|k| k.file_name().strip_suffix(".dat") == Some(*stem))?;
-    let naive = NaiveDateTime::parse_from_str(&format!("{d}{t}"), "%Y%m%d%H%M%S").ok()?;
-    Some(Parsed { kind, at: naive.and_utc(), round })
-}
-
-/// What a backup's file name says: which file, when (a UTC instant), and its `_N`
-/// suffix (1 without one). `None` unless the name is exactly
-/// `<known stem>_<YYYYmmdd>_<HHMMSS>Z[_N].dat`, the names [`backup_to`] gives the three
-/// game files, the time in UTC.
-pub fn parse_backup_name(name: &str) -> Option<(FileKind, DateTime<Utc>, u32)> {
-    parse(name).map(|p| (p.kind, p.at, p.round))
-}
-
-/// Backups of an account's files made in one go: the same second and `_N` suffix
-/// (`round`, 1 without one), at most one file of each kind.
+/// One backup: a set's folder and the files in it, made in one go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupSet {
     /// When, as a UTC instant ([`shown_time`] shows it in local time).
     pub at: DateTime<Utc>,
-    /// The `_N` suffix the set's names share: 1 for none. Two saves in the same second
-    /// make rounds 1 and 2.
+    /// The folder's `_N` suffix: 1 for none. Two sets in the same second make rounds 1
+    /// and 2.
     pub round: u32,
+    /// The set's folder.
+    pub dir: PathBuf,
     /// Each file: what it is a backup of, where it is, its size in bytes. In
     /// `FileKind::ALL` order.
     pub files: Vec<(FileKind, PathBuf, u64)>,
 }
 
-/// `a`'s backups in `osrs_backups/<key>/`, newest first, grouped by time and round.
-/// Only plain files whose names [`parse_backup_name`] understands are listed; anything
-/// else there is left out. One listing ([`Fs::list_entries`]), however many backups.
-/// Lenient on purpose: a folder that is missing or can't be listed in full lists none,
-/// and offering fewer backups loses nothing.
+/// `a`'s backups in `osrs_backups/<key>/`, newest first: each folder whose name
+/// [`parse_backup_folder`] understands, with the plain files in it named as a game file.
+/// Anything else is left out (a folder holding none of them, other names, the old flat
+/// files). One listing ([`Fs::list_entries_deep`]), however many backups. Lenient on
+/// purpose: a folder that is missing or can't be listed in full lists none, and offering
+/// fewer backups loses nothing.
 pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
-    grouped(&l.backup_dir_for(a), fs.list_entries(&l.backup_dir_for(a)).unwrap_or_default())
+    let dir = l.backup_dir_for(a);
+    grouped(&dir, fs.list_entries_deep(&dir).unwrap_or_default())
 }
 
 /// [`list_backups`], strict: a folder that is missing has none, but one that can't be
@@ -262,66 +281,56 @@ pub fn list_backups(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Vec<BackupSet> {
 /// backups". For what the user picks a backup from.
 pub fn list_backups_strict(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Result<Vec<BackupSet>, String> {
     let dir = l.backup_dir_for(a);
-    match fs.list_entries(&dir) {
+    match listing(fs, &dir) {
         Ok(entries) => Ok(grouped(&dir, entries)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("Could not read the backups in {}: {}", dir.display(), crate::report::why(&e))),
     }
 }
 
-/// The backups among `entries`, the listing of `dir`, in sets (see [`list_backups`]).
-fn grouped(dir: &Path, entries: Vec<crate::fs::Entry>) -> Vec<BackupSet> {
-    // Each set's files, keyed by instant and round: newest last.
-    type Files = Vec<(FileKind, PathBuf, u64)>;
-    let mut sets: std::collections::BTreeMap<(DateTime<Utc>, u32), Files> = Default::default();
-    for e in entries {
-        if e.kind != EntryKind::File {
-            continue;
-        }
-        let Some(Parsed { kind, at, round }) = parse(&e.name) else { continue };
-        sets.entry((at, round)).or_default().push((kind, dir.join(&e.name), e.size));
-    }
+/// The sets in `listed`, the listing of `dir` (see [`list_backups`]), newest first.
+pub(crate) fn grouped(dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<BackupSet> {
     let order = |k: &FileKind| FileKind::ALL.iter().position(|x| x == k);
-    sets.into_iter()
-        .rev()
-        .map(|((at, round), mut files)| {
+    let mut sets: Vec<BackupSet> = listed
+        .into_iter()
+        .filter(|(e, _)| e.kind == EntryKind::Dir)
+        .filter_map(|(e, kids)| {
+            let (at, round) = parse_backup_folder(&e.name)?;
+            let folder = dir.join(&e.name);
+            let mut files: Vec<(FileKind, PathBuf, u64)> =
+                kids.iter().filter(|k| k.kind == EntryKind::File).filter_map(|k| Some((kind_named(&k.name)?, folder.join(&k.name), k.size))).collect();
             files.sort_by_key(|f| order(&f.0));
-            BackupSet { at, round, files }
+            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, files })
         })
-        .collect()
+        .collect();
+    sets.sort_by_key(|s| std::cmp::Reverse((s.at, s.round)));
+    sets
 }
 
-/// When `a`'s newest backup was made: the newest instant a backup name in
-/// `osrs_backups/<key>/` says, as [`list_backups`]'s first set; `None` without one. Names
-/// only (one `list_dir`, no stat of each file: every refresh asks, P3-3), so a folder
-/// named like a backup would count: this only fills a card's line.
+/// When `a`'s newest backup was made: the newest instant a backup folder's name in
+/// `osrs_backups/<key>/` says; `None` without one. Names only (one `list_dir`, nothing
+/// inside a folder looked at: every refresh asks, P3-3), so an empty folder named like a
+/// backup would count: this only fills a card's line.
 pub fn last_backup_at(fs: &dyn Fs, l: &Layout, a: &AccountId) -> Option<DateTime<Utc>> {
     let names = fs.list_dir(&l.backup_dir_for(a)).unwrap_or_default();
-    names.iter().filter_map(|n| parse(n)).map(|p| p.at).max()
+    names.iter().filter_map(|n| parse_backup_folder(n)).map(|p| p.0).max()
 }
 
-/// `a`'s backups of its `kind` file, newest first, by the instants their names say: plain
-/// files only, in one listing. Lenient like [`list_backups`].
+/// `a`'s backups of its `kind` file, newest first: plain files only, in one listing.
+/// Lenient like [`list_backups`].
 #[cfg(test)]
 pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKind) -> Vec<PathBuf> {
-    let dir = l.backup_dir_for(a);
-    let files = fs.list_entries(&dir).unwrap_or_default().into_iter().filter(|e| e.kind == EntryKind::File).map(|e| e.name);
-    sorted_newest_first(&dir, files.collect(), kind)
+    list_backups(fs, l, a).into_iter().filter_map(|s| s.files.into_iter().find(|f| f.0 == kind).map(|f| f.1)).collect()
 }
 
-/// The backups of `kind` in `dir`, newest first, by the instants their names say (then
-/// round, then name), a folder so named included: one `list_dir`, nothing checked. A
-/// missing or unreadable folder has none.
+/// Where the backups of `kind` in `dir` would be, newest first: that file's path in each
+/// folder named as a set, by the instants and rounds the names say. Names only (one
+/// `list_dir`), nothing checked: a set without that file is in it too, and its read
+/// fails. A missing or unreadable folder has none.
 pub(crate) fn newest_first(fs: &dyn Fs, dir: &Path, kind: FileKind) -> Vec<PathBuf> {
-    sorted_newest_first(dir, fs.list_dir(dir).unwrap_or_default(), kind)
-}
-
-/// The `names` in `dir` that are backups of `kind`, newest first (see [`newest_first`]).
-fn sorted_newest_first(dir: &Path, names: Vec<String>, kind: FileKind) -> Vec<PathBuf> {
-    let mut found: Vec<((DateTime<Utc>, u32), &String)> =
-        names.iter().filter_map(|n| parse(n).filter(|p| p.kind == kind).map(|p| ((p.at, p.round), n))).collect();
+    let mut found: Vec<((DateTime<Utc>, u32), String)> =
+        fs.list_dir(dir).unwrap_or_default().into_iter().filter_map(|n| parse_backup_folder(&n).map(|p| (p, n))).collect();
     found.sort();
-    found.into_iter().rev().map(|(_, n)| dir.join(n)).collect()
+    found.into_iter().rev().map(|(_, n)| dir.join(n).join(kind.file_name())).collect()
 }
 
 /// A zone for tests, so that they don't depend on the machine's: Central European
@@ -411,399 +420,113 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(19, 54, 32).unwrap().and_utc()
     }
 
+    /// `/game` holding every game file, each `data` followed by its kind's index.
+    fn game(fs: &MemFs, data: &str) {
+        for (i, k) in FileKind::ALL.iter().enumerate() {
+            fs.put(&format!("/game/{}", k.file_name()), format!("{data}{i}").as_bytes());
+        }
+    }
+
+    fn snap(fs: &dyn Fs, at: DateTime<Utc>) -> Vec<String> {
+        take_snapshot(fs, "/game".as_ref(), "/bk".as_ref(), at).unwrap().iter().map(|b| norm(&b.path)).collect()
+    }
+
+    /// Everything under `/bk/`, files and folders, sorted.
+    fn under_bk(fs: &MemFs) -> Vec<String> {
+        let mut out: Vec<String> = fs.paths().into_iter().filter(|p| p.starts_with("/bk/")).collect();
+        for e in fs.list_dir("/bk".as_ref()).unwrap_or_default() {
+            if fs.is_dir(&Path::new("/bk").join(&e)).unwrap() {
+                out.push(format!("/bk/{e}/"));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// A set is one folder named for its second in UTC (`YYYY-MM-DD_HH-MM-SSZ`), its files
+    /// keeping the game's names; another set in the same second gets `_2`, then `_3`.
     #[test]
-    fn backup_name_and_suffix() {
+    fn a_set_is_one_folder_named_for_its_second() {
         let fs = MemFs::new();
         let mut made = Vec::new();
         for d in ["x", "y", "z"] {
-            fs.put("/c/entryswaps.dat", d.as_bytes());
-            made.push(backup(&fs, "/c/entryswaps.dat".as_ref(), "/b".as_ref(), now()).unwrap().unwrap());
+            game(&fs, d);
+            made.push(snap(&fs, now()));
         }
-        let [a, b, c] = made.try_into().unwrap();
-        assert_eq!(norm(&a), "/b/entryswaps_20261202_195432Z.dat");
-        assert_eq!(norm(&b), "/b/entryswaps_20261202_195432Z_2.dat");
-        assert_eq!(norm(&c), "/b/entryswaps_20261202_195432Z_3.dat");
-        assert_eq!(fs.get("/b/entryswaps_20261202_195432Z_2.dat").unwrap(), b"y");
+        let names = |f: &str| FileKind::ALL.iter().map(|k| format!("/bk/{f}/{}", k.file_name())).collect::<Vec<_>>();
+        assert_eq!(made, [names("2026-12-02_19-54-32Z"), names("2026-12-02_19-54-32Z_2"), names("2026-12-02_19-54-32Z_3")]);
+        let i = FileKind::ALL.iter().position(|k| *k == FileKind::EntrySwaps).unwrap();
+        assert_eq!(fs.get("/bk/2026-12-02_19-54-32Z_2/entryswaps.dat").unwrap(), format!("y{i}").as_bytes());
+        assert_eq!(folder_name(now() + chrono::Duration::milliseconds(900), 1), "2026-12-02_19-54-32Z", "no sub-second part");
     }
 
     #[test]
-    fn backup_of_missing_file_is_none() {
-        let fs = MemFs::new();
-        assert!(backup(&fs, "/c/nope.dat".as_ref(), "/b".as_ref(), now()).unwrap().is_none());
-        assert!(fs.paths().is_empty());
-    }
-
-    #[test]
-    fn backup_creates_dest_dir_and_propagates_write_failure() {
-        let fs = MemFs::new();
-        fs.put("/c/a.dat", b"1");
-        backup(&fs, "/c/a.dat".as_ref(), "/new/dir".as_ref(), now()).unwrap();
-        assert!(fs.is_dir("/new/dir".as_ref()).unwrap());
-        fs.fail_writes_under("/ro");
-        assert!(backup(&fs, "/c/a.dat".as_ref(), "/ro".as_ref(), now()).is_err());
-    }
-
-    /// A temporary file left by an interrupted write (`<name>.osrs-tmp`) is in no listing:
-    /// not a backup, not an account's file, not an account with copies.
-    #[test]
-    fn temporary_files_are_never_listed() {
-        use crate::accounts::tests::{a, layout};
-        let fs = MemFs::new();
-        let l = layout();
-        let tmp = |p: PathBuf| norm(&crate::fs::tmp_path(&p));
-        let bk = l.backup_dir_for(&a());
-        fs.put(&tmp(bk.join("entryswaps_20261202_195432Z.dat")), b"half");
-        assert!(list_backups(&fs, &l, &a()).is_empty());
-        assert!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).is_empty());
-        assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
-        fs.put(&tmp(a().base(&l).unwrap().join("entryswaps.dat")), b"half");
-        assert!(crate::accounts::discover(&fs, &l).accounts.is_empty());
-        fs.put(&tmp(l.current_path(&a(), FileKind::EntrySwaps)), b"half");
-        assert!(crate::accounts::accounts_with_copies(&fs, &l).is_empty());
-    }
-
-    #[test]
-    fn parse_rejects_leading_zero_round_and_second_60() {
+    fn folder_names_parse_back_and_nothing_else_does() {
+        let t = NaiveDate::from_ymd_opt(2026, 10, 25).unwrap().and_hms_opt(1, 30, 7).unwrap().and_utc();
+        for n in 1..=12 {
+            assert_eq!(parse_backup_folder(&folder_name(t, n)), Some((t, n)), "{}", folder_name(t, n));
+        }
+        assert_eq!(parse_backup_folder("2026-12-18_18-15-47Z"), Some((NaiveDate::from_ymd_opt(2026, 12, 18).unwrap().and_hms_opt(18, 15, 47).unwrap().and_utc(), 1)));
         for bad in [
-            "entryswaps_20261207_185204Z_02.dat",
-            "entryswaps_20261207_185204Z_0.dat",
-            "entryswaps_20261207_185204_02.dat",
-            "entryswaps_20261207_185260Z.dat",
-            "entryswaps_20261207_185260.dat",
+            "entryswaps_20261207_185204Z.dat",
+            "entryswaps_20261207_185204Z",
+            "2026-12-07_18-52-04",
+            "2026-12-07_18-52-04z",
+            "2026-12-07_18-52-04ZZ",
+            "2026-12-07 18-52-04Z",
+            "2026-12-07_18:52:04Z",
+            "2026-12-07_18-52-04.123Z",
+            "2026-12-07_18-52-04Z_1",
+            "2026-12-07_18-52-04Z_0",
+            "2026-12-07_18-52-04Z_02",
+            "2026-12-07_18-52-04Z_",
+            "2026-12-07_18-52-04Z_2_2",
+            "2026-12-07_18-52-04Z (2)",
+            "2026-12-07_18-52-60Z",
+            "2026-13-07_18-52-04Z",
+            "2026-12-7_18-52-04Z",
+            ".2026-12-07_18-52-04Z.osrs-tmp",
+            "",
         ] {
-            assert_eq!(parse_backup_name(bad), None, "{bad}");
+            assert_eq!(parse_backup_folder(bad), None, "{bad}");
         }
-        assert!(parse_backup_name("entryswaps_20261207_185259Z_10.dat").is_some());
+        let p = Path::new("/bk/2026-12-07_18-52-04Z_3/entryswapsalt.dat");
+        assert_eq!(parse_backup_path(p).map(|b| (b.0, b.2)), Some((FileKind::EntrySwapsAlt, 3)));
+        assert_eq!(parse_backup_path(Path::new("/bk/2026-12-07_18-52-04Z/notes.dat")), None);
+        assert_eq!(parse_backup_path(Path::new("/bk/entryswaps_20261207_185204Z.dat")), None, "the old flat layout");
     }
 
-    /// M7: two operations in one second that back up different files must not share a
-    /// round, or their files would list as one set.
+    /// The set's files are written in a hidden temporary folder, renamed to the set's
+    /// name in one step: none is left beside it, and the account's folder is made.
     #[test]
-    fn two_saves_in_one_second_get_different_rounds() {
-        let fs = MemFs::new();
-        fs.put("/c/entryswaps.dat", b"x");
-        fs.put("/c/preferences2.dat", b"y");
-        let first = BackupTo::free(&fs, "/b".as_ref(), &["/c/entryswaps.dat".into()], now(), 1).unwrap();
-        backup_to(&fs, "/c/entryswaps.dat".as_ref(), first, now()).unwrap();
-        let second = BackupTo::free(&fs, "/b".as_ref(), &["/c/preferences2.dat".into()], now(), 1).unwrap();
-        assert_eq!((first.round, second.round), (1, 2));
-    }
-
-    #[test]
-    fn parse_backup_names() {
-        let at = |s: &str| NaiveDateTime::parse_from_str(s, "%Y%m%d%H%M%S").unwrap().and_utc();
-        // UTC names.
-        assert_eq!(parse_backup_name("entryswaps_20261207_185204Z.dat"), Some((FileKind::EntrySwaps, at("20261207185204"), 1)));
-        assert_eq!(parse_backup_name("entryswapsalt_20261207_185204Z_3.dat"), Some((FileKind::EntrySwapsAlt, at("20261207185204"), 3)));
-        // A name without the `Z` is not a backup.
-        for bad in [
-            "entryswaps_20261207_185204.dat",
-            "entryswapsalt_20261207_185204_3.dat",
-            "entryswaps_u10_20261202_224505Z.dat",
-            "notes_20261207_185204Z.dat",
-            "entryswaps_20261207_185204Z.txt",
-            "entryswaps_20261307_185204Z.dat",
-            "entryswaps_2026120_185204Z.dat",
-            "entryswaps_20261207_185204Z_1.dat",
-            "entryswaps_20261207_185204Z_.dat",
-            "entryswaps.dat",
-            "entryswaps_20261207_185204Z_2_2.dat",
-        ] {
-            assert_eq!(parse_backup_name(bad), None, "{bad}");
-        }
-        // Every name `backup` makes parses back.
-        let fs = MemFs::new();
-        for k in FileKind::ALL {
-            fs.put(&format!("/c/{}", k.file_name()), b"x");
-            for _ in 0..2 {
-                let p = backup(&fs, format!("/c/{}", k.file_name()).as_ref(), "/b".as_ref(), now()).unwrap().unwrap();
-                assert!(parse_backup_name(&p.file_name().unwrap().to_string_lossy()).is_some_and(|x| x.0 == k && x.1 == now()));
-            }
-        }
-    }
-
-    #[test]
-    fn list_backups_groups_by_timestamp_newest_first() {
-        in_cet(list_backups_groups_by_timestamp);
-    }
-
-    /// [`list_backups_groups_by_timestamp_newest_first`], in [`Cet2026`] (+01:00).
-    fn list_backups_groups_by_timestamp() {
-        let fs = MemFs::new();
-        let l = crate::accounts::tests::layout();
-        let a = crate::accounts::tests::a();
-        let dir = norm(&l.backup_dir_for(&a));
-        let put = |n: &str, d: &[u8]| fs.put(&format!("{dir}/{n}"), d);
-        put("entryswaps_20261206_090000Z.dat", b"1");
-        put("preferences2_20261207_175204Z.dat", b"22");
-        put("entryswaps_20261207_175204Z.dat", b"333");
-        put("entryswaps_20261207_175204Z_2.dat", b"4444");
-        // Not offered: other names, names without the `Z`, a folder, another account's folder.
-        put("notes.txt", b"x");
-        put("entryswaps_u0_20261202_224505Z.dat", b"x");
-        put("entryswaps_20261208_000000.dat", b"x");
-        fs.mkdir(&format!("{dir}/entryswapsalt_20261207_175204Z.dat"));
-        fs.put(&format!("{}/entryswaps_20261208_000000Z.dat", norm(&l.backup_dir_for(&crate::accounts::tests::c()))), b"x");
-        let sets = list_backups(&fs, &l, &a);
-        type Shown = (String, u32, Vec<(FileKind, String, u64)>);
-        let shown: Vec<Shown> = sets
-            .iter()
-            .map(|s| {
-                let files = s.files.iter().map(|(k, p, n)| (*k, p.file_name().unwrap().to_string_lossy().into_owned(), *n)).collect();
-                (shown_time(s.at), s.round, files)
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            vec![
-                ("2026-12-07 18:52:04".into(), 2, vec![(FileKind::EntrySwaps, "entryswaps_20261207_175204Z_2.dat".into(), 4)]),
-                (
-                    "2026-12-07 18:52:04".into(),
-                    1,
-                    vec![
-                        (FileKind::EntrySwaps, "entryswaps_20261207_175204Z.dat".into(), 3),
-                        (FileKind::Preferences2, "preferences2_20261207_175204Z.dat".into(), 2),
-                    ]
-                ),
-                ("2026-12-06 10:00:00".into(), 1, vec![(FileKind::EntrySwaps, "entryswaps_20261206_090000Z.dat".into(), 1)]),
-            ]
-        );
-        assert_eq!(sets[1].files[0].1, l.backup_dir_for(&a).join("entryswaps_20261207_175204Z.dat"));
-        assert!(list_backups(&fs, &l, &crate::accounts::tests::b()).is_empty(), "no folder");
-        let newest: Vec<String> = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps)
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(newest, ["entryswaps_20261207_175204Z_2.dat", "entryswaps_20261207_175204Z.dat", "entryswaps_20261206_090000Z.dat"]);
-        assert!(backups_newest_first(&fs, &l, &a, FileKind::EntrySwapsAlt).is_empty(), "only a folder so named");
-    }
-
-    /// C9: a file whose newest backup already holds its bytes is not backed up again; that
-    /// backup is named instead. Only the newest counts: an older identical one doesn't.
-    #[test]
-    fn backup_to_skips_a_copy_of_the_newest_backup() {
-        let fs = MemFs::new();
-        let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
-        let to = |h: u32| BackupTo::free(&fs, "/b".as_ref(), &["/c/entryswaps.dat".into()], at(h), 1).unwrap();
-        let f: &Path = "/c/entryswaps.dat".as_ref();
-        fs.put("/c/entryswaps.dat", b"one");
-        let first = backup_to(&fs, f, to(10), at(10)).unwrap().unwrap();
-        assert!(first.made);
-        assert_eq!(backup_to(&fs, f, to(11), at(11)).unwrap(), Some(Backed { made: false, ..first }), "same bytes: the newest backup");
-        assert_eq!(fs.paths().len(), 2, "no new backup");
-        // Changed: backed up again; changed back: the newest (two) differs, so again.
-        fs.put("/c/entryswaps.dat", b"two");
-        assert_eq!(norm(&backup_to(&fs, f, to(12), at(12)).unwrap().unwrap().path), "/b/entryswaps_20261202_120000Z.dat");
-        fs.put("/c/entryswaps.dat", b"one");
-        assert_eq!(norm(&backup_to(&fs, f, to(13), at(13)).unwrap().unwrap().path), "/b/entryswaps_20261202_130000Z.dat");
-        // Another file's backups don't count as its newest, but the same second is taken:
-        // it gets round 2, so the two never list as one set.
-        fs.put("/c/entryswapsalt.dat", b"one");
-        let alt = backup(&fs, "/c/entryswapsalt.dat".as_ref(), "/b".as_ref(), at(13)).unwrap().unwrap();
-        assert_eq!(norm(&alt), "/b/entryswapsalt_20261202_130000Z_2.dat");
-        assert_eq!(fs.paths().len(), 6);
-    }
-
-    #[test]
-    fn backup_to_shares_a_free_round_and_never_overwrites() {
-        let fs = MemFs::new();
-        for f in ["a", "b", "c"] {
-            fs.put(&format!("/c/{f}.dat"), f.as_bytes());
-        }
-        // b's round-1 and a's round-2 names are taken: round 3 is the first free for all.
-        fs.put(&format!("/b/b_{}.dat", now().format("%Y%m%d_%H%M%SZ")), b"old");
-        fs.put(&format!("/b/a_{}_2.dat", now().format("%Y%m%d_%H%M%SZ")), b"old");
-        let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(|f| PathBuf::from(format!("/c/{f}.dat"))).collect();
-        let to = BackupTo::free(&fs, "/b".as_ref(), &files, now(), 1).unwrap();
-        assert_eq!(to.round, 3);
-        assert_eq!(BackupTo::free(&fs, "/b".as_ref(), &files, now(), 5).unwrap().round, 5, "from");
-        for f in &files {
-            let p = backup_to(&fs, f, to, now()).unwrap().unwrap().path;
-            assert!(norm(&p).ends_with("_20261202_195432Z_3.dat"), "{p:?}");
-        }
-        // Taken since: refused, nothing overwritten.
-        fs.put("/c/a.dat", b"new");
-        assert!(backup_to(&fs, "/c/a.dat".as_ref(), to, now()).is_err());
-        assert_eq!(fs.get("/b/a_20261202_195432Z_3.dat").unwrap(), b"a");
-        assert_eq!(fs.get("/b/b_20261202_195432Z.dat").unwrap(), b"old");
-    }
-
-    // ---- UTC names (P10: the repeated hour when clocks go back) ----
-
-    use super::test_zone::{in_cet, Cet2026};
-    use crate::retention::{self, Keep};
-
-    fn utc(m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
-        NaiveDate::from_ymd_opt(2026, m, d).unwrap().and_hms_opt(h, min, 0).unwrap().and_utc()
-    }
-
-    fn names(paths: &[PathBuf]) -> Vec<String> {
-        paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
-    }
-
-    /// Every name `backup_name` makes parses back to its instant and round.
-    #[test]
-    fn utc_names_round_trip() {
-        let t = utc(10, 25, 1, 30) + chrono::Duration::seconds(7);
-        for k in FileKind::ALL {
-            for n in 1..=3 {
-                let name = backup_name(k.file_name().as_ref(), t, n);
-                assert!(name.contains("_20261025_013007Z"), "{name}");
-                assert_eq!(parse_backup_name(&name), Some((k, t, n)), "{name}");
-            }
-        }
-        assert_eq!(backup_name("/c/preferences2.dat".as_ref(), utc(10, 25, 1, 30), 1), "preferences2_20261025_013000Z.dat");
-        assert_eq!(backup_name("/c/entryswaps.dat".as_ref(), utc(10, 25, 1, 30), 2), "entryswaps_20261025_013000Z_2.dat");
-        // Sub-second parts are not in the name.
-        let fine = utc(10, 25, 1, 30) + chrono::Duration::milliseconds(900);
-        assert_eq!(parse_backup_name(&backup_name("/c/entryswaps.dat".as_ref(), fine, 1)).unwrap().1, utc(10, 25, 1, 30));
-        for bad in ["entryswaps_20261025_013000z.dat", "entryswaps_20261025_013000ZZ.dat", "entryswaps_20261025Z_013000.dat", "entryswaps_20261025_013000Z_1.dat", "entryswaps_20261025_01300Z.dat"] {
-            assert_eq!(parse_backup_name(bad), None, "{bad}");
-        }
-    }
-
-    /// Times are shown in the device's local time, as "2026-12-07 18:52:04".
-    #[test]
-    fn times_are_shown_in_local_time() {
-        let t = utc(12, 7, 17, 52) + chrono::Duration::seconds(4);
-        assert_eq!(shown_time_in(t, &Cet2026), "2026-12-07 18:52:04");
-        assert_eq!(shown_time_in(utc(10, 25, 0, 30), &Cet2026), "2026-10-25 02:30:00");
-        assert_eq!(shown_time_in(utc(10, 25, 1, 30), &Cet2026), "2026-10-25 02:30:00");
-        assert_eq!(shown_time_in(t, &chrono::FixedOffset::east_opt(-5 * 3600).unwrap()), "2026-12-07 12:52:04");
-        assert_eq!(in_cet(|| shown_time(t)), "2026-12-07 18:52:04");
-        assert_eq!(shown_time(t), t.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string(), "the device's zone");
-    }
-
-    /// Two backups 40 minutes apart across the repeated hour (02:50 summer time, then
-    /// 02:30 winter time): the later one is the newest everywhere.
-    #[test]
-    fn backups_across_the_repeated_hour_keep_their_order() {
-        in_cet(|| {
-            let fs = MemFs::new();
-            let l = crate::accounts::tests::layout();
-            let a = crate::accounts::tests::a();
-            let dir = l.backup_dir_for(&a);
-            let f: &Path = "/c/entryswaps.dat".as_ref();
-            let back = |data: &[u8], t: DateTime<Utc>| {
-                fs.put("/c/entryswaps.dat", data);
-                let to = BackupTo::free(&fs, &dir, &[f.to_path_buf()], t, 1).unwrap();
-                backup_to(&fs, f, to, t).unwrap().unwrap()
-            };
-            // Four older ones, a day apart.
-            for d in 20..24 {
-                back(format!("old {d}").as_bytes(), utc(10, d, 12, 0));
-            }
-            let first = back(b"first", utc(10, 25, 0, 50));
-            let second = back(b"second", utc(10, 25, 1, 30));
-            assert_eq!(names(&[first.path.clone(), second.path.clone()]), ["entryswaps_20261025_005000Z.dat", "entryswaps_20261025_013000Z.dat"]);
-            let newest = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps);
-            assert_eq!(newest[..2], [second.path.clone(), first.path.clone()]);
-            let sets = list_backups(&fs, &l, &a);
-            assert_eq!(sets[0].at, utc(10, 25, 1, 30));
-            assert_eq!(sets[1].at, utc(10, 25, 0, 50));
-            // Both show as 02:30 / 02:50 local, the later one first.
-            assert_eq!(shown_time(sets[0].at), "2026-10-25 02:30:00");
-            assert_eq!(shown_time(sets[1].at), "2026-10-25 02:50:00");
-            // Dedupe: the file still holds the second's bytes, so no new backup.
-            let again = back(b"second", utc(10, 25, 1, 40));
-            assert_eq!(again, Backed { path: second.path.clone(), made: false });
-            // Retention: of six, the last 5 keep the second; the oldest goes.
-            let all = retention::list(&fs, &l, std::slice::from_ref(&a));
-            let doomed: Vec<PathBuf> = retention::plan(&all, Keep::Last(5), &Default::default()).into_iter().map(|b| b.path).collect();
-            assert_eq!(names(&doomed), ["entryswaps_20261020_120000Z.dat"]);
-            // Four newer ones: of the pair, the earlier goes and the later stays.
-            for d in 26..30 {
-                back(format!("new {d}").as_bytes(), utc(10, d, 12, 0));
-            }
-            let all = retention::list(&fs, &l, std::slice::from_ref(&a));
-            let doomed: Vec<PathBuf> = retention::plan(&all, Keep::Last(5), &Default::default()).into_iter().map(|b| b.path).collect();
-            assert_eq!(names(&doomed), ["entryswaps_20261025_005000Z.dat", "entryswaps_20261023_120000Z.dat", "entryswaps_20261022_120000Z.dat", "entryswaps_20261021_120000Z.dat", "entryswaps_20261020_120000Z.dat"]);
-        });
-    }
-
-    /// The newest backup's instant, without grouping: what the first listed set says.
-    /// None without backups; a name without the `Z` doesn't count.
-    #[test]
-    fn last_backup_at_matches_list_backups_first() {
-        let fs = MemFs::new();
-        let l = crate::accounts::tests::layout();
-        let a = crate::accounts::tests::a();
-        let dir = norm(&l.backup_dir_for(&a));
-        assert_eq!(last_backup_at(&fs, &l, &a), None, "no folder");
-        for n in ["entryswaps_20261025_013000Z.dat", "preferences2_20261025_005000Z.dat", "entryswaps_20261025_005000Z_2.dat", "notes.txt", "entryswaps_20261026_090000.dat"] {
-            fs.put(&format!("{dir}/{n}"), b"x");
-        }
-        assert_eq!(list_backups(&fs, &l, &a).len(), 3);
-        assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
-        assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
-        // P3-3: names only (one `list_dir`), never a stat of every backup.
-        let counted = crate::fs::counting::Counting::new(fs);
-        assert_eq!(last_backup_at(&counted, &l, &a), Some(utc(10, 25, 1, 30)));
-        assert_eq!(counted.calls(), std::collections::BTreeMap::from([("list_dir", 1)]));
-        assert!(crate::accounts::accounts_with_backups(&counted, &l).contains(&a));
-        assert_eq!(counted.of("list_entries"), 0, "{:?}", counted.calls());
-    }
-
-    /// The strict listing: a missing folder has none; one that can't be listed is an
-    /// error that says so, never "no backups".
-    #[test]
-    fn list_backups_strict_says_when_it_could_not_read() {
-        let fs = MemFs::new();
-        let l = crate::accounts::tests::layout();
-        let a = crate::accounts::tests::a();
-        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(Vec::new()));
-        let dir = norm(&l.backup_dir_for(&a));
-        fs.put(&format!("{dir}/entryswaps_20261206_100000Z.dat"), b"1");
-        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(list_backups(&fs, &l, &a)));
-        fs.fail_reads_under(&dir);
-        let e = list_backups_strict(&fs, &l, &a).unwrap_err();
-        assert_eq!(e, format!("Could not read the backups in {}: MemFs: listing blocked", l.backup_dir_for(&a).display()));
-        assert!(list_backups(&fs, &l, &a).is_empty(), "the lenient one lists none");
-    }
-
-    /// Listing an account's backups is one listing, however many there are (on the phone
-    /// each `Fs` call is a root command): not two checks per file.
-    #[test]
-    fn list_backups_makes_constant_root_calls() {
-        use crate::accounts::tests::{a, layout};
+    fn a_set_is_written_in_a_temporary_folder_then_renamed() {
         let mem = MemFs::new();
-        let l = layout();
-        let dir = norm(&l.backup_dir_for(&a()));
-        for d in 0..100 {
-            for k in FileKind::ALL {
-                let stem = k.file_name().strip_suffix(".dat").unwrap();
-                mem.put(&format!("{dir}/{stem}_202611{:02}_{:02}0000Z.dat", d % 28 + 1, d / 28), b"x");
-            }
-        }
+        game(&mem, "x");
         let fs = crate::fs::counting::Counting::new(mem);
-        let sets = list_backups(&fs, &l, &a());
-        assert_eq!(sets.iter().map(|s| s.files.len()).sum::<usize>(), 300);
-        assert!(fs.total() <= 2, "{:?}", fs.calls());
-        fs.reset();
-        assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
-        assert!(fs.total() <= 2, "{:?}", fs.calls());
+        snap(&fs, now());
+        assert_eq!(fs.of("rename_dir"), 1, "{:?}", fs.calls());
+        assert_eq!(fs.of("list_entries_deep"), 1, "{:?}", fs.calls());
+        assert_eq!(fs.of("write"), 3, "{:?}", fs.calls());
+        assert_eq!(fs.inner.list_dir("/bk".as_ref()).unwrap(), ["2026-12-02_19-54-32Z"]);
     }
 
-    /// A snapshot that fails partway leaves no set behind: the files it made are removed,
-    /// so every set on disk is whole.
+    /// A set that fails partway leaves nothing: not its folder, not its temporary one.
     #[test]
-    fn a_snapshot_that_fails_partway_leaves_no_partial_set() {
+    fn a_set_that_fails_partway_leaves_nothing() {
         let fs = MemFs::new();
-        let (base, dir) = (Path::new("/game"), Path::new("/bk"));
-        for kind in FileKind::ALL {
-            fs.put(&norm(&base.join(kind.file_name())), b"data");
-        }
-        let second = dir.join(backup_name(&base.join(FileKind::ALL[1].file_name()), now(), 1));
-        fs.fail_writes_under(&norm(&second));
-        assert!(take_snapshot(&fs, base, dir, now()).is_err());
-        assert_eq!(fs.paths().iter().filter(|p| p.starts_with("/bk/")).count(), 0, "{:?}", fs.paths());
+        game(&fs, "x");
+        fs.put("/bk/2026-12-01_10-00-00Z/entryswaps.dat", b"old");
+        fs.fail_writes_under(&format!("/bk/.2026-12-02_19-54-32Z.osrs-tmp/{}", FileKind::ALL[1].file_name()));
+        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+        assert_eq!(under_bk(&fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"]);
     }
 
     /// A `MemFs` whose write of `landed` puts the file in place and then fails, as a root
-    /// write that times out after its `mv` does.
+    /// write that times out after its `mv` does; and whose renames fail when `no_rename`.
     struct LandsThenFails {
         fs: MemFs,
         landed: PathBuf,
+        no_rename: bool,
     }
 
     impl Fs for LandsThenFails {
@@ -838,29 +561,353 @@ mod tests {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> {
             self.fs.list_dir(p)
         }
+        fn list_entries(&self, p: &Path) -> io::Result<Vec<Entry>> {
+            self.fs.list_entries(p)
+        }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> {
             self.fs.remove_dir_all(p)
         }
         fn remove_file(&self, p: &Path) -> io::Result<()> {
             self.fs.remove_file(p)
         }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if self.no_rename {
+                return Err(io::Error::other("su: mv failed"));
+            }
+            self.fs.rename_dir(from, to)
+        }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
+            self.fs.remove_empty_dirs(paths)
+        }
     }
 
-    /// SC-7: a write that fails after its file landed leaves no part of the set either:
-    /// every destination the set wrote to, missing before, is removed.
+    /// SC-7: a write that fails after its file landed leaves no part of the set either,
+    /// and nor does a rename that fails.
     #[test]
-    fn a_snapshot_whose_write_lands_then_fails_leaves_no_partial_set() {
-        let (base, dir) = (Path::new("/game"), Path::new("/bk"));
-        let mem = MemFs::new();
-        for kind in FileKind::ALL {
-            mem.put(&norm(&base.join(kind.file_name())), b"data");
+    fn a_set_whose_write_lands_then_fails_leaves_nothing() {
+        for no_rename in [false, true] {
+            let mem = MemFs::new();
+            game(&mem, "x");
+            mem.put("/bk/2026-12-01_10-00-00Z/entryswaps.dat", b"old");
+            let landed = PathBuf::from(format!("/bk/.2026-12-02_19-54-32Z.osrs-tmp/{}", FileKind::ALL[1].file_name()));
+            let fs = LandsThenFails { fs: mem, landed: if no_rename { PathBuf::new() } else { landed }, no_rename };
+            assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+            assert_eq!(under_bk(&fs.fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"], "no_rename {no_rename}");
         }
-        let older = format!("/bk/{}", backup_name(&base.join(FileKind::ALL[0].file_name()), now() - chrono::Duration::days(1), 1));
-        mem.put(&older, b"old");
-        let landed = dir.join(backup_name(&base.join(FileKind::ALL[1].file_name()), now(), 1));
-        let fs = LandsThenFails { fs: mem, landed };
-        assert!(take_snapshot(&fs, base, dir, now()).is_err());
-        let left: Vec<String> = fs.fs.paths().into_iter().filter(|p| p.starts_with("/bk/")).collect();
-        assert_eq!(left, [older], "only the backup that was there before");
+    }
+
+    /// A temporary folder a crash left is in no listing; the next backup removes it once
+    /// it is old enough (its files too), and keeps a fresh one or one of unknown age.
+    /// Its name is never taken by a new set either.
+    #[test]
+    fn a_leftover_temporary_folder_is_ignored_then_removed() {
+        use crate::accounts::tests::{a, layout};
+        let fs = MemFs::new();
+        let l = layout();
+        let dir = norm(&l.backup_dir_for(&a()));
+        let (old, fresh, unknown) = (".2026-12-01_10-00-00Z.osrs-tmp", ".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp");
+        for t in [old, fresh, unknown] {
+            fs.put(&format!("{dir}/{t}/entryswaps.dat"), b"half");
+            fs.put(&format!("{dir}/{t}/preferences2.dat.osrs-tmp.123"), b"half");
+        }
+        fs.set_modified(&format!("{dir}/{old}"), SystemTime::from(now()) - STALE_TMP_AGE);
+        fs.set_modified(&format!("{dir}/{fresh}"), SystemTime::from(now()) - Duration::from_secs(60));
+        assert!(list_backups(&fs, &l, &a()).is_empty());
+        assert_eq!(last_backup_at(&fs, &l, &a()), None);
+        assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
+        // The temporary name of this second is taken too: the new set is `_2`.
+        fs.mkdir(&format!("{dir}/.2026-12-02_19-54-32Z.osrs-tmp"));
+        game(&fs, "x");
+        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
+        assert!(norm(&made[0].path).contains("/2026-12-02_19-54-32Z_2/"), "{made:?}");
+        let mut left = fs.list_dir(&l.backup_dir_for(&a())).unwrap();
+        left.sort();
+        assert_eq!(left, [".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp", ".2026-12-02_19-54-32Z.osrs-tmp", "2026-12-02_19-54-32Z_2"]);
+    }
+
+    /// A temporary file left by an interrupted write (`<name>.osrs-tmp`) is in no listing:
+    /// not an account's file, not an account with copies; nor is one in a set's folder.
+    #[test]
+    fn temporary_files_are_never_listed() {
+        use crate::accounts::tests::{a, layout};
+        let fs = MemFs::new();
+        let l = layout();
+        let tmp = |p: PathBuf| norm(&crate::fs::tmp_path(&p));
+        let bk = l.backup_dir_for(&a());
+        fs.put(&tmp(bk.join("2026-12-02_19-54-32Z").join("entryswaps.dat")), b"half");
+        assert!(list_backups(&fs, &l, &a()).is_empty());
+        assert!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).is_empty());
+        fs.put(&tmp(a().base(&l).unwrap().join("entryswaps.dat")), b"half");
+        assert!(crate::accounts::discover(&fs, &l).accounts.is_empty());
+        fs.put(&tmp(l.current_path(&a(), FileKind::EntrySwaps)), b"half");
+        assert!(crate::accounts::accounts_with_copies(&fs, &l).is_empty());
+    }
+
+    /// The old flat backups (`<stem>_YYYYmmdd_HHMMSSZ[_N].dat`) are not backups any more:
+    /// not listed, not the newest, never a copy to skip a backup for, left as they are.
+    #[test]
+    fn old_flat_backups_are_left_alone() {
+        use crate::accounts::tests::{a, layout};
+        let fs = MemFs::new();
+        let l = layout();
+        let dir = norm(&l.backup_dir_for(&a()));
+        game(&fs, "x");
+        for k in FileKind::ALL {
+            let stem = k.file_name().strip_suffix(".dat").unwrap();
+            let i = FileKind::ALL.iter().position(|x| *x == k).unwrap();
+            fs.put(&format!("{dir}/{stem}_20261201_120000Z.dat"), format!("x{i}").as_bytes());
+        }
+        assert!(list_backups(&fs, &l, &a()).is_empty());
+        assert_eq!(last_backup_at(&fs, &l, &a()), None);
+        assert!(newest_first(&fs, &l.backup_dir_for(&a()), FileKind::EntrySwaps).is_empty());
+        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
+        assert!(made.iter().all(|b| b.made), "the same bytes in old files are no backup");
+        let i = FileKind::ALL.iter().position(|k| *k == FileKind::EntrySwaps).unwrap();
+        assert_eq!(fs.get(&format!("{dir}/entryswaps_20261201_120000Z.dat")).unwrap(), format!("x{i}").as_bytes(), "kept");
+        assert_eq!(list_backups(&fs, &l, &a()).len(), 1);
+    }
+
+    /// C9: a set holding the same files as the newest set is not made again; that set is
+    /// named instead. Only the newest counts.
+    #[test]
+    fn a_snapshot_of_the_newest_set_makes_none() {
+        let fs = MemFs::new();
+        let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
+        game(&fs, "one");
+        let first = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(10)).unwrap();
+        assert!(first.iter().all(|b| b.made));
+        let again = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(11)).unwrap();
+        assert_eq!(again, first.iter().map(|b| Backed { made: false, ..b.clone() }).collect::<Vec<_>>());
+        game(&fs, "two");
+        assert!(snap(&fs, at(12))[0].contains("/2026-12-02_12-00-00Z/"));
+        game(&fs, "one");
+        assert!(snap(&fs, at(13))[0].contains("/2026-12-02_13-00-00Z/"), "the newest differs");
+        // A set of fewer files is no copy either.
+        fs.remove(&format!("/game/{}", FileKind::ALL[2].file_name()));
+        assert_eq!(snap(&fs, at(14)).len(), 2);
+    }
+
+    /// `back_up`: each file whose newest backup holds its bytes is named, not backed up
+    /// again; the rest go into one new set, in the order given.
+    #[test]
+    fn back_up_skips_copies_of_the_newest_and_makes_one_set_of_the_rest() {
+        let fs = MemFs::new();
+        let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
+        let (p, s, alt) = (FileKind::Preferences2, FileKind::EntrySwaps, FileKind::EntrySwapsAlt);
+        let dir = Path::new("/bk");
+        let first = back_up(&fs, dir, &[(s, b"s1"), (p, b"p1")], at(10)).unwrap();
+        assert_eq!(first.iter().map(|b| (norm(&b.path), b.made)).collect::<Vec<_>>(), [("/bk/2026-12-02_10-00-00Z/entryswaps.dat".into(), true), ("/bk/2026-12-02_10-00-00Z/preferences2.dat".into(), true)]);
+        let second = back_up(&fs, dir, &[(p, b"p1"), (s, b"s2"), (alt, b"a1")], at(11)).unwrap();
+        assert_eq!(
+            second.iter().map(|b| (norm(&b.path), b.made)).collect::<Vec<_>>(),
+            [
+                ("/bk/2026-12-02_10-00-00Z/preferences2.dat".into(), false),
+                ("/bk/2026-12-02_11-00-00Z/entryswaps.dat".into(), true),
+                ("/bk/2026-12-02_11-00-00Z/entryswapsalt.dat".into(), true),
+            ]
+        );
+        assert!(fs.info("/bk/2026-12-02_11-00-00Z/preferences2.dat".as_ref()).unwrap().is_none(), "only what changed");
+        // Nothing new: no set.
+        assert!(back_up(&fs, dir, &[(s, b"s2")], at(12)).unwrap().iter().all(|b| !b.made));
+        assert_eq!(list_backups_in(&fs, dir).len(), 2);
+        fs.fail_reads_under("/bk");
+        assert!(back_up(&fs, dir, &[(s, b"s3")], at(13)).is_err(), "a folder that can't be read");
+    }
+
+    fn list_backups_in(fs: &dyn Fs, dir: &Path) -> Vec<BackupSet> {
+        grouped(dir, fs.list_entries_deep(dir).unwrap_or_default())
+    }
+
+    #[test]
+    fn list_backups_groups_by_folder_newest_first() {
+        in_cet(list_backups_groups_by_folder);
+    }
+
+    /// [`list_backups_groups_by_folder_newest_first`], in [`Cet2026`] (+01:00).
+    fn list_backups_groups_by_folder() {
+        let fs = MemFs::new();
+        let l = crate::accounts::tests::layout();
+        let a = crate::accounts::tests::a();
+        let dir = norm(&l.backup_dir_for(&a));
+        let put = |n: &str, d: &[u8]| fs.put(&format!("{dir}/{n}"), d);
+        put("2026-12-06_09-00-00Z/entryswaps.dat", b"1");
+        put("2026-12-07_17-52-04Z/preferences2.dat", b"22");
+        put("2026-12-07_17-52-04Z/entryswaps.dat", b"333");
+        put("2026-12-07_17-52-04Z/notes.txt", b"x");
+        put("2026-12-07_17-52-04Z_2/entryswaps.dat", b"4444");
+        // Not offered: a folder of other names, an empty folder, a file named like a set,
+        // a folder named like a game file in a set, the old flat files, other names,
+        // another account's.
+        put("2026-12-08_00-00-00Z/notes.txt", b"x");
+        fs.mkdir(&format!("{dir}/2026-12-09_00-00-00Z"));
+        put("2026-12-10_00-00-00Z", b"x");
+        fs.mkdir(&format!("{dir}/2026-12-06_09-00-00Z/entryswapsalt.dat"));
+        put("entryswaps_20261208_000000Z.dat", b"x");
+        put("misc/entryswaps.dat", b"x");
+        fs.put(&format!("{}/2026-12-11_00-00-00Z/entryswaps.dat", norm(&l.backup_dir_for(&crate::accounts::tests::c()))), b"x");
+        let sets = list_backups(&fs, &l, &a);
+        type Shown = (String, u32, String, Vec<(FileKind, String, u64)>);
+        let shown: Vec<Shown> = sets
+            .iter()
+            .map(|s| {
+                let files = s.files.iter().map(|(k, p, n)| (*k, p.file_name().unwrap().to_string_lossy().into_owned(), *n)).collect();
+                (shown_time(s.at), s.round, s.dir.file_name().unwrap().to_string_lossy().into_owned(), files)
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            vec![
+                ("2026-12-07 18:52:04".into(), 2, "2026-12-07_17-52-04Z_2".into(), vec![(FileKind::EntrySwaps, "entryswaps.dat".into(), 4)]),
+                (
+                    "2026-12-07 18:52:04".into(),
+                    1,
+                    "2026-12-07_17-52-04Z".into(),
+                    vec![(FileKind::EntrySwaps, "entryswaps.dat".into(), 3), (FileKind::Preferences2, "preferences2.dat".into(), 2)]
+                ),
+                ("2026-12-06 10:00:00".into(), 1, "2026-12-06_09-00-00Z".into(), vec![(FileKind::EntrySwaps, "entryswaps.dat".into(), 1)]),
+            ]
+        );
+        assert_eq!(sets[1].files[0].1, l.backup_dir_for(&a).join("2026-12-07_17-52-04Z").join("entryswaps.dat"));
+        assert!(list_backups(&fs, &l, &crate::accounts::tests::b()).is_empty(), "no folder");
+        let newest: Vec<String> = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps).iter().map(|p| norm(p)[dir.len() + 1..].to_string()).collect();
+        assert_eq!(newest, ["2026-12-07_17-52-04Z_2/entryswaps.dat", "2026-12-07_17-52-04Z/entryswaps.dat", "2026-12-06_09-00-00Z/entryswaps.dat"]);
+        assert!(backups_newest_first(&fs, &l, &a, FileKind::EntrySwapsAlt).is_empty(), "only a folder so named");
+        // Names only: every folder named as a set, newest first, its file of that kind.
+        let named: Vec<String> = newest_first(&fs, &l.backup_dir_for(&a), FileKind::Preferences2).iter().map(|p| norm(p)[dir.len() + 1..].to_string()).collect();
+        assert_eq!(named[..3], ["2026-12-10_00-00-00Z/preferences2.dat", "2026-12-09_00-00-00Z/preferences2.dat", "2026-12-08_00-00-00Z/preferences2.dat"]);
+        assert_eq!(named.len(), 6);
+    }
+
+    // ---- UTC names (P10: the repeated hour when clocks go back) ----
+
+    use super::test_zone::{in_cet, Cet2026};
+    use crate::retention::{self, Keep};
+
+    fn utc(m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
+        NaiveDate::from_ymd_opt(2026, m, d).unwrap().and_hms_opt(h, min, 0).unwrap().and_utc()
+    }
+
+    /// Each path as `<folder>/<name>`.
+    fn names(paths: &[PathBuf]) -> Vec<String> {
+        paths.iter().map(|p| norm(p).rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/")).collect()
+    }
+
+    /// Times are shown in the device's local time, as "2026-12-07 18:52:04".
+    #[test]
+    fn times_are_shown_in_local_time() {
+        let t = utc(12, 7, 17, 52) + chrono::Duration::seconds(4);
+        assert_eq!(shown_time_in(t, &Cet2026), "2026-12-07 18:52:04");
+        assert_eq!(shown_time_in(utc(10, 25, 0, 30), &Cet2026), "2026-10-25 02:30:00");
+        assert_eq!(shown_time_in(utc(10, 25, 1, 30), &Cet2026), "2026-10-25 02:30:00");
+        assert_eq!(shown_time_in(t, &chrono::FixedOffset::east_opt(-5 * 3600).unwrap()), "2026-12-07 12:52:04");
+        assert_eq!(in_cet(|| shown_time(t)), "2026-12-07 18:52:04");
+        assert_eq!(shown_time(t), t.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string(), "the device's zone");
+    }
+
+    /// Two backups 40 minutes apart across the repeated hour (02:50 summer time, then
+    /// 02:30 winter time): the later one is the newest everywhere.
+    #[test]
+    fn backups_across_the_repeated_hour_keep_their_order() {
+        in_cet(|| {
+            let fs = MemFs::new();
+            let l = crate::accounts::tests::layout();
+            let a = crate::accounts::tests::a();
+            let dir = l.backup_dir_for(&a);
+            let back = |data: &[u8], t: DateTime<Utc>| back_up(&fs, &dir, &[(FileKind::EntrySwaps, data)], t).unwrap().remove(0);
+            // Four older ones, a day apart.
+            for d in 20..24 {
+                back(format!("old {d}").as_bytes(), utc(10, d, 12, 0));
+            }
+            let first = back(b"first", utc(10, 25, 0, 50));
+            let second = back(b"second", utc(10, 25, 1, 30));
+            assert_eq!(names(&[first.path.clone(), second.path.clone()]), ["2026-10-25_00-50-00Z/entryswaps.dat", "2026-10-25_01-30-00Z/entryswaps.dat"]);
+            let newest = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps);
+            assert_eq!(newest[..2], [second.path.clone(), first.path.clone()]);
+            let sets = list_backups(&fs, &l, &a);
+            assert_eq!(sets[0].at, utc(10, 25, 1, 30));
+            assert_eq!(sets[1].at, utc(10, 25, 0, 50));
+            // Both show as 02:30 / 02:50 local, the later one first.
+            assert_eq!(shown_time(sets[0].at), "2026-10-25 02:30:00");
+            assert_eq!(shown_time(sets[1].at), "2026-10-25 02:50:00");
+            // Dedupe: the file still holds the second's bytes, so no new backup.
+            let again = back(b"second", utc(10, 25, 1, 40));
+            assert_eq!(again, Backed { path: second.path.clone(), made: false });
+            // Retention: of six, the last 5 keep the second; the oldest goes.
+            let all = retention::list(&fs, &l, std::slice::from_ref(&a));
+            let doomed: Vec<PathBuf> = retention::plan(&all, Keep::Last(5), &Default::default()).into_iter().map(|b| b.path).collect();
+            assert_eq!(names(&doomed), ["2026-10-20_12-00-00Z/entryswaps.dat"]);
+            // Four newer ones: of the pair, the earlier goes and the later stays.
+            for d in 26..30 {
+                back(format!("new {d}").as_bytes(), utc(10, d, 12, 0));
+            }
+            let all = retention::list(&fs, &l, std::slice::from_ref(&a));
+            let doomed: Vec<PathBuf> = retention::plan(&all, Keep::Last(5), &Default::default()).into_iter().map(|b| b.path).collect();
+            assert_eq!(
+                names(&doomed),
+                ["2026-10-25_00-50-00Z/entryswaps.dat", "2026-10-23_12-00-00Z/entryswaps.dat", "2026-10-22_12-00-00Z/entryswaps.dat", "2026-10-21_12-00-00Z/entryswaps.dat", "2026-10-20_12-00-00Z/entryswaps.dat"]
+            );
+        });
+    }
+
+    /// The newest backup's instant, from folder names alone: what the first listed set
+    /// says. None without backups.
+    #[test]
+    fn last_backup_at_matches_list_backups_first() {
+        let fs = MemFs::new();
+        let l = crate::accounts::tests::layout();
+        let a = crate::accounts::tests::a();
+        let dir = norm(&l.backup_dir_for(&a));
+        assert_eq!(last_backup_at(&fs, &l, &a), None, "no folder");
+        for n in ["2026-10-25_01-30-00Z/entryswaps.dat", "2026-10-25_00-50-00Z/preferences2.dat", "2026-10-25_00-50-00Z_2/entryswaps.dat", "notes.txt", "entryswaps_20261026_090000Z.dat"] {
+            fs.put(&format!("{dir}/{n}"), b"x");
+        }
+        assert_eq!(list_backups(&fs, &l, &a).len(), 3);
+        assert_eq!(last_backup_at(&fs, &l, &a), Some(list_backups(&fs, &l, &a)[0].at));
+        assert_eq!(last_backup_at(&fs, &l, &a), Some(utc(10, 25, 1, 30)));
+        // P3-3: names only (one `list_dir`), never a look inside every set.
+        let counted = crate::fs::counting::Counting::new(fs);
+        assert_eq!(last_backup_at(&counted, &l, &a), Some(utc(10, 25, 1, 30)));
+        assert_eq!(counted.calls(), std::collections::BTreeMap::from([("list_dir", 1)]));
+        assert!(crate::accounts::accounts_with_backups(&counted, &l).contains(&a));
+        assert_eq!(counted.of("list_entries") + counted.of("list_entries_deep"), 0, "{:?}", counted.calls());
+    }
+
+    /// The strict listing: a missing folder has none; one that can't be listed is an
+    /// error that says so, never "no backups".
+    #[test]
+    fn list_backups_strict_says_when_it_could_not_read() {
+        let fs = MemFs::new();
+        let l = crate::accounts::tests::layout();
+        let a = crate::accounts::tests::a();
+        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(Vec::new()));
+        let dir = norm(&l.backup_dir_for(&a));
+        fs.put(&format!("{dir}/2026-12-06_10-00-00Z/entryswaps.dat"), b"1");
+        assert_eq!(list_backups_strict(&fs, &l, &a), Ok(list_backups(&fs, &l, &a)));
+        fs.fail_reads_under(&dir);
+        let e = list_backups_strict(&fs, &l, &a).unwrap_err();
+        assert_eq!(e, format!("Could not read the backups in {}: MemFs: listing blocked", l.backup_dir_for(&a).display()));
+        assert!(list_backups(&fs, &l, &a).is_empty(), "the lenient one lists none");
+    }
+
+    /// Listing an account's backups is one call, however many there are (on the phone
+    /// each `Fs` call is a root command): not one per folder.
+    #[test]
+    fn list_backups_makes_one_root_call() {
+        use crate::accounts::tests::{a, layout};
+        let mem = MemFs::new();
+        let l = layout();
+        let dir = norm(&l.backup_dir_for(&a()));
+        for d in 0..100 {
+            for k in FileKind::ALL {
+                mem.put(&format!("{dir}/2026-11-{:02}_{:02}-00-00Z/{}", d % 28 + 1, d / 28, k.file_name()), b"x");
+            }
+        }
+        let fs = crate::fs::counting::Counting::new(mem);
+        let sets = list_backups(&fs, &l, &a());
+        assert_eq!(sets.iter().map(|s| s.files.len()).sum::<usize>(), 300);
+        assert_eq!(fs.calls(), std::collections::BTreeMap::from([("list_entries_deep", 1)]));
+        fs.reset();
+        assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
+        assert_eq!(fs.total(), 1, "{:?}", fs.calls());
     }
 }

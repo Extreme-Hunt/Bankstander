@@ -110,11 +110,11 @@ pub trait Fs {
     /// after checking that `p` is exactly an account's `users/<id>` folder, its
     /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
-    /// Removes the plain file `p` (never a folder or a link). Only backup retention calls
-    /// this: `retention::delete`, after checking that `p` is a parsed backup directly in
-    /// an account's `osrs_backups/<key>` folder, and `retention::remove_stale_temps`, for a
-    /// backup's leftover temporary file (`<parsed backup name>.osrs-tmp`) there. An `Fs`
-    /// that can't remove files refuses (the default).
+    /// Removes the plain file `p` (never a folder or a link). Only backups call this:
+    /// `retention::delete`, after checking that `p` is a game file in a set's folder
+    /// directly in an account's `osrs_backups/<key>` folder, and `backup::write_set`, for
+    /// the files of a set's own temporary folder (one that failed, or a crash left). An
+    /// `Fs` that can't remove files refuses (the default).
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))
     }
@@ -329,8 +329,9 @@ fn tasklist_path(system_root: Option<std::ffi::OsString>) -> io::Result<std::pat
 
 /// What a file being written is called until it is complete: `<name>.osrs-tmp` in the same
 /// folder, renamed over `<name>` at the end. No listing the app reads matches it (account
-/// folders are digits, copies and backups have fixed or parsed `.dat` names), and the next
-/// write to the same file replaces one left by a crash.
+/// folders are digits, copies and backups have fixed names, backup sets parsed folder
+/// names), and the next write to the same file replaces one left by a crash. A backup set
+/// is written in a hidden folder `.<set name>.osrs-tmp` (see `backup`).
 pub const TMP_SUFFIX: &str = ".osrs-tmp";
 
 /// Where `p` is written before it is renamed over `p` (see [`TMP_SUFFIX`]).

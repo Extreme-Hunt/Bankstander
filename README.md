@@ -237,12 +237,17 @@ A card's menu (the three dots):
   The list closes with **Close**. Tapping a time shows
   its files, all ticked: **Restore** puts back only the ticked ones (the current game
   files are snapshotted first, so a restore can itself be restored), and refuses while the
-  game runs. Backups are named in UTC with a `Z` (`entryswaps_20261025_013000Z.dat`), so the
-  hour that comes twice when clocks go back keeps them in order. Only names in that form are
-  listed (and counted by Keep backups): a file named otherwise is not a backup and is left
-  alone. Backups named without the `Z` come from earlier builds, in local time: delete
-  them, or rename one with its time in UTC and a `Z` to list it again. Times are shown in
-  local time.
+  game runs. Each set is one folder in `osrs_backups/<place>-<id>/`, named for the second
+  it was made in UTC, `YYYY-MM-DD_HH-MM-SSZ` (e.g. `2026-10-25_01-30-00Z/`; a second set in
+  the same second gets `_2`, then `_3`), so the hour that comes twice when clocks go back
+  keeps them in order. Its files keep the game's own names (`preferences2.dat`,
+  `entryswaps.dat`, `entryswapsalt.dat`). A set is written into a hidden folder
+  (`.<name>.osrs-tmp`) and then renamed in one step, so it is there whole or not at all;
+  one left by a crash is never listed and is removed by a later backup of that account.
+  Only folders named in that form are listed (and counted by Keep backups); anything else
+  there is left alone, including the single-file backups of earlier builds
+  (`entryswaps_20261025_013000Z.dat`): the app no longer reads them, so move them into
+  folders yourself if you want them listed. Times are shown in local time.
 - **Remove from list**: hides the account (listed in the backups folder's
   `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that

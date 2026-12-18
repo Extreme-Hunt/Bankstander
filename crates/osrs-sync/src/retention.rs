@@ -1,13 +1,14 @@
 //! Backup retention: keep every backup ("Forever", the default) or only the last N
-//! backups of each account. A backup is a snapshot set: the files of one instant and
-//! round (`backup::BackupSet`), of whatever kinds; a set is kept or deleted whole, never
-//! split. Besides the last N, the newest set holding each file kind is always kept, so
+//! backups of each account. A backup is a snapshot set: one folder, the files of one
+//! instant and round (`backup::BackupSet`), of whatever kinds; a set is kept or deleted
+//! whole, never split. Besides the last N, the newest set holding each file kind is always kept, so
 //! one-file backups never push out the last backup of another file. The choice is the `keep_backups` line of the settings file in the sync folder
 //! (`settings`), so the phone and the PC share it.
 //!
-//! Pruning deletes only files whose names parse as backups (`backup::parse_backup_name`),
-//! directly in an account's `osrs_backups/<key>/` folder: never a folder, a temporary
-//! file, another name, or anything elsewhere. A set holding a backup the running
+//! Pruning deletes only the game files of a set's folder (`backup::parse_backup_path`)
+//! directly in an account's `osrs_backups/<key>/` folder, then that folder once it is
+//! empty: never another name, a temporary folder, the old flat files, or anything
+//! elsewhere. A set holding a backup the running
 //! operation made or named is never deleted, and when such a set is not among the newest
 //! N (a clock set back) none of its account's backups are. Removed accounts (`removed`)
 //! are left alone: their backups are neither counted nor deleted while they are removed.
@@ -15,7 +16,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 
@@ -125,8 +125,8 @@ pub struct Backup {
     pub path: PathBuf,
 }
 
-/// The backups of `accounts`: every file in their `osrs_backups/<key>/` whose name parses
-/// as a backup (folders so named, temporary files and other names left out).
+/// The backups of `accounts`: every file of a set in their `osrs_backups/<key>/` (see
+/// `backup::list_backups`).
 pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backup> {
     let mut out = Vec::new();
     for a in accounts {
@@ -189,25 +189,26 @@ pub(crate) fn plan(backups: &[Backup], keep: Keep, protected: &BTreeSet<PathBuf>
     doomed
 }
 
-/// Whether `b` may be deleted: a file directly in its account's `osrs_backups/<key>/`,
-/// in a known sync folder, whose name parses as exactly this backup.
+/// Whether `b` may be deleted: a file in a set's folder directly in its account's
+/// `osrs_backups/<key>/`, in a known sync folder, whose path parses as exactly this
+/// backup.
 fn deletable(l: &Layout, b: &Backup) -> bool {
     if !l.has_sync_dir() {
         return false;
     }
     let dir = l.backup_dir_for(&b.account);
-    let name = b.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    b.path.parent() == Some(dir.as_path())
+    b.path.parent().and_then(Path::parent) == Some(dir.as_path())
         && dir.parent() == Some(l.backups_root().as_path())
-        && crate::backup::parse_backup_name(&name) == Some((b.kind, b.at, b.round))
+        && crate::backup::parse_backup_path(&b.path) == Some((b.kind, b.at, b.round))
 }
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
-/// refuses anything but a plain file, so a folder or a link is never deleted), and says
-/// so in `rep`: a line per account with how many backups (sets) were deleted, counting
-/// only sets of which every doomed file went (one deleted in part is still there), and a
-/// failed line per file that could not be (counted in `prune_failures` too, so that it
-/// never makes the operation before the prune fail).
+/// refuses anything but a plain file, so a folder or a link is never deleted), then the
+/// folder of each set of which every doomed file went (`Fs::remove_empty_dirs`: only an
+/// empty one), and says so in `rep`: a line per account with how many backups (sets)
+/// were deleted, counting only sets of which every doomed file went (one deleted in part
+/// is still there), and a failed line per file or folder that could not be (counted in
+/// `prune_failures` too, so that it never makes the operation before the prune fail).
 pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Report) {
     // Per account and set: how many of its files are doomed, and how many went.
     let mut sets: BTreeMap<(AccountId, DateTime<Utc>, u32), (usize, usize)> = BTreeMap::new();
@@ -226,6 +227,16 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
         match r {
             Ok(()) => sets.entry((b.account.clone(), b.at, b.round)).or_default().1 += 1,
             Err(e) => rep.fail_prune(format!("Could not delete the old backup {}: {}", b.path.display(), why(&e))),
+        }
+    }
+    // The folders of the sets whose files all went, in one batch too.
+    let whole = |b: &&Backup| sets.get(&(b.account.clone(), b.at, b.round)).is_some_and(|(d, w)| *w > 0 && w == d);
+    let mut folders: Vec<PathBuf> = doomed.iter().filter(whole).filter(|b| deletable(l, b)).filter_map(|b| b.path.parent().map(Path::to_path_buf)).collect();
+    folders.sort();
+    folders.dedup();
+    for (dir, r) in folders.iter().zip(fs.remove_empty_dirs(&folders)) {
+        if let Err(e) = r {
+            rep.fail_prune(format!("Could not delete the old backup folder {}: {}", dir.display(), why(&e)));
         }
     }
     // Per account: the sets that went whole (oldest first), and their files.
@@ -302,7 +313,7 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
         }
     };
     let mut touched: Vec<AccountId> = Vec::new();
-    for a in made.iter().filter_map(|p| p.parent().and_then(|d| account_of(l, d))) {
+    for a in made.iter().filter_map(|p| p.parent().and_then(Path::parent).and_then(|d| account_of(l, d))) {
         if !removed.contains(&a) && !touched.contains(&a) {
             touched.push(a);
         }
@@ -319,63 +330,6 @@ pub(crate) fn after_keeping(fs: &dyn Fs, l: &Layout, rep: &mut Report, also: &[P
         rep.lines.push(line);
     }
     delete(fs, l, &doomed, rep);
-    for a in &touched {
-        remove_stale_temps(fs, l, a, SystemTime::now());
-    }
-}
-
-/// How old a backup's leftover temporary file must be before a prune removes it: a write
-/// in progress finishes (or removes its own) well within this.
-pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
-
-/// Removes, from `a`'s `osrs_backups/<key>/`, the temporary files a crash left there mid
-/// backup: plain files named exactly `<a parsed backup name>.osrs-tmp` (see
-/// `fs::TMP_SUFFIX`), or `….osrs-tmp.<digits>` (a root write's, named per shell: see
-/// `rootfs::write_script`), last modified at least [`STALE_TMP_AGE`] before `now`. One whose
-/// age can't be told is kept. Only logged: they are in no listing the user sees.
-pub(crate) fn remove_stale_temps(fs: &dyn Fs, l: &Layout, a: &AccountId, now: SystemTime) {
-    let dir = l.backup_dir_for(a);
-    if !l.has_sync_dir() || dir.parent() != Some(l.backups_root().as_path()) {
-        return;
-    }
-    let names = match fs.list_dir(&dir) {
-        Ok(n) => n,
-        Err(e) => {
-            log::warn!("{}", log_safe(&format!("could not list {} for leftover temporary files: {e}", dir.display())));
-            return;
-        }
-    };
-    for name in names {
-        let leftover = temp_of(&name).is_some_and(|b| crate::backup::parse_backup_name(b).is_some());
-        let path = dir.join(&name);
-        // Lenient on purpose: this is clean-up, and a leftover that can't be confirmed
-        // as a file is kept for the next run.
-        if !leftover || !matches!(fs.is_dir(&path), Ok(false)) {
-            continue;
-        }
-        let stale = match fs.info(&path) {
-            Ok(Some(info)) => info.modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= STALE_TMP_AGE),
-            _ => false,
-        };
-        if !stale {
-            continue;
-        }
-        match fs.remove_file(&path) {
-            Ok(()) => log::info!("{}", log_safe(&format!("removed the leftover temporary file {}", path.display()))),
-            Err(e) => log::warn!("{}", log_safe(&format!("could not remove the leftover temporary file {}: {e}", path.display()))),
-        }
-    }
-}
-
-/// The file name a temporary file `name` was for: `<it>.osrs-tmp` or
-/// `<it>.osrs-tmp.<digits>` (a shell's pid).
-fn temp_of(name: &str) -> Option<&str> {
-    if let Some(b) = name.strip_suffix(crate::fs::TMP_SUFFIX) {
-        return Some(b);
-    }
-    let (rest, pid) = name.rsplit_once('.')?;
-    let digits = !pid.is_empty() && pid.bytes().all(|c| c.is_ascii_digit());
-    rest.strip_suffix(crate::fs::TMP_SUFFIX).filter(|_| digits)
 }
 
 /// The accounts of `backups` in which a set holding a backup in `made` (the running
@@ -416,11 +370,19 @@ fn entries_strict(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<Entry>> {
     }
 }
 
+/// [`entries_strict`] of both levels ([`Fs::list_entries_deep`]).
+fn entries_deep_strict(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+    match fs.list_entries_deep(dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r,
+    }
+}
+
 /// The backups of `scope`, like [`list`] but strict: a listing or a check that fails is
 /// an error ("Could not read …: <why>"), never "nothing there", so a preview can't
 /// miss backups it would then delete unasked. A missing `osrs_backups/` or account
 /// folder has none; an account's key there that isn't a folder is an error. One listing
-/// of `osrs_backups/` (for every account) and one per account.
+/// of `osrs_backups/` (for every account) and one per account (both levels).
 fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, String> {
     let unreadable = |e: io::Error| format!("Could not read the backups: {}", why(&e));
     let accounts = match scope {
@@ -444,13 +406,10 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
     let mut out = Vec::new();
     for a in accounts {
         let dir = l.backup_dir_for(&a);
-        for e in entries_strict(fs, &dir).map_err(unreadable)? {
-            // A folder or a link so named is no backup (and `remove_file` refuses it).
-            if e.kind != EntryKind::File {
-                continue;
+        for set in crate::backup::grouped(&dir, entries_deep_strict(fs, &dir).map_err(unreadable)?) {
+            for (kind, path, _) in set.files {
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path });
             }
-            let Some((kind, at, round)) = crate::backup::parse_backup_name(&e.name) else { continue };
-            out.push(Backup { account: a.clone(), kind, at, round, path: dir.join(&e.name) });
         }
     }
     Ok(out)
@@ -528,14 +487,15 @@ mod tests {
         NaiveDate::from_ymd_opt(2026, 11, day).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc()
     }
 
+    /// Where a backup of `kind` made at `t` in `round` is: `<set folder>/<file name>`.
     fn name(kind: FileKind, t: DateTime<Utc>, round: u32) -> String {
-        let stem = kind.file_name().strip_suffix(".dat").unwrap();
         let r = if round > 1 { format!("_{round}") } else { String::new() };
-        format!("{stem}_{}{r}.dat", t.format("%Y%m%d_%H%M%SZ"))
+        format!("{}{r}/{}", t.format("%Y-%m-%d_%H-%M-%SZ"), kind.file_name())
     }
 
     fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: DateTime<Utc>, round: u32) -> Backup {
-        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(name(kind, t, round)) }
+        let (folder, file) = name(kind, t, round).split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file) }
     }
 
     /// `n` backups of `kind` for `acct`, one a day from 1 November, put in `fs`.
@@ -612,78 +572,38 @@ mod tests {
         assert_eq!(try_read(&fs, &Layout::desktop(PathBuf::new(), None)).unwrap(), Keep::Forever);
     }
 
-    /// A prune also removes a backup's temporary file that a crash left in the account's
-    /// folder, once it is old enough to be no write in progress; nothing else.
+    /// A prune deletes a set's files and then its folder; the old flat files, a temporary
+    /// folder and other names stay. A set's folder holding another file too loses its
+    /// backups (the set is gone) but stays, with a failed line saying so.
     #[test]
-    fn a_prune_removes_stale_leftover_temporary_files_only() {
+    fn a_prune_deletes_each_set_folder_and_nothing_else() {
         let fs = MemFs::new();
         let l = layout();
         put_setting(&fs, &l, "last 5");
-        seed(&fs, &l, &a(), FileKind::EntrySwaps, 3);
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 7);
         let dir = norm(&l.backup_dir_for(&a()));
-        let now = SystemTime::now();
-        let hour_ago = now - Duration::from_secs(3600);
-        let put = |p: &str, t: Option<SystemTime>| {
-            fs.put(p, b"part");
-            if let Some(t) = t {
-                fs.set_modified(p, t);
-            }
-            p.to_string()
-        };
-        let stale = put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp"), Some(hour_ago));
-        let stale_round = put(&format!("{dir}/preferences2_20261101_100000Z_2.dat.osrs-tmp"), Some(hour_ago));
-        let stale_utc = put(&format!("{dir}/entryswaps_20261101_110000Z_2.dat.osrs-tmp"), Some(hour_ago));
-        let fresh = put(&format!("{dir}/entryswaps_20261102_100000Z.dat.osrs-tmp"), Some(now - Duration::from_secs(60)));
-        let ageless = put(&format!("{dir}/entryswaps_20261103_100000Z.dat.osrs-tmp"), None);
-        let kept_names = [
-            put(&format!("{dir}/notes.txt.osrs-tmp"), Some(hour_ago)),
-            put(&format!("{dir}/entryswaps_20261104_100000Z.dat.osrs-tmp.bak"), Some(hour_ago)),
-            put(&format!("{dir}/entryswaps_20261104_100000Z.dat.OSRS-TMP"), Some(hour_ago)),
-            put(&format!("{dir}/entryswaps.dat.osrs-tmp"), Some(hour_ago)),
+        let others = [
+            format!("{dir}/entryswaps_20261001_100000Z.dat"),
+            format!("{dir}/preferences2_20261001_100000Z_2.dat"),
+            format!("{dir}/.2026-10-01_10-00-00Z.osrs-tmp/entryswaps.dat"),
+            format!("{dir}/notes.txt"),
         ];
-        let folder = format!("{dir}/entryswaps_20261105_100000Z.dat.osrs-tmp");
-        fs.mkdir(&folder);
-        let other = put(&format!("{}/entryswaps_20261101_100000Z.dat.osrs-tmp", norm(&l.backup_dir_for(&b()))), Some(hour_ago));
+        for o in &others {
+            fs.put(o, b"keep me");
+        }
+        let set_dir = |b: &Backup| norm(b.path.parent().unwrap());
+        fs.put(&format!("{}/notes.txt", set_dir(&swaps[1])), b"mine");
         let mut rep = Report::default();
-        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(l.backup_dir_for(&a()).join("x"))) });
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(swaps[6].path.clone())) });
         after(&fs, &l, &mut rep);
-        assert!(fs.get(&stale).is_none() && fs.get(&stale_round).is_none() && fs.get(&stale_utc).is_none(), "stale leftovers removed");
-        assert!(fs.get(&fresh).is_some(), "maybe a write in progress");
-        assert!(fs.get(&ageless).is_some(), "age unknown: kept");
-        assert!(kept_names.iter().all(|p| fs.get(p).is_some()), "other names kept");
-        assert!(fs.is_dir(Path::new(&folder)).unwrap(), "a folder is kept");
-        assert!(fs.get(&other).is_some(), "an account the run didn't back up is left alone");
-        assert_eq!(list(&fs, &l, &[a()]).len(), 3, "no backup deleted");
-        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
-        // One that can't be removed is only logged.
-        let locked = put(&format!("{dir}/entryswaps_20261106_100000Z.dat.osrs-tmp"), Some(hour_ago));
-        fs.fail_writes_under(&locked);
-        after(&fs, &l, &mut rep);
-        assert!(fs.get(&locked).is_some());
-        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
-    }
-
-    /// A root write's temporary file is named per shell (`<name>.osrs-tmp.<pid>`): a stale
-    /// one of a backup is removed like the plain kind. The game folder is never cleaned.
-    #[test]
-    fn stale_per_shell_temps_are_removed() {
-        let fs = MemFs::new();
-        let l = layout();
-        let dir = norm(&l.backup_dir_for(&a()));
-        let now = SystemTime::now();
-        let old = now - Duration::from_secs(11 * 60);
-        let put = |p: &str| {
-            fs.put(p, b"part");
-            fs.set_modified(p, old);
-            p.to_string()
-        };
-        let stale = put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp.4242"));
-        let kept = [put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp.42x")), put(&format!("{dir}/entryswaps_20261101_100000Z.dat.osrs-tmp."))];
-        let game = put(&format!("{}.osrs-tmp.1", crate::accounts::tests::game_file(&l, &a(), FileKind::EntrySwaps)));
-        remove_stale_temps(&fs, &l, &a(), now);
-        assert!(fs.get(&stale).is_none(), "removed");
-        assert!(kept.iter().all(|p| fs.get(p).is_some()), "not a pid");
-        assert!(fs.get(&game).is_some(), "the game folder is left alone");
+        assert!(!fs.is_dir(Path::new(&set_dir(&swaps[0]))).unwrap(), "the oldest set's folder is gone");
+        assert!(fs.get(&norm(&swaps[1].path)).is_none(), "its backup went");
+        assert_eq!(fs.get(&format!("{}/notes.txt", set_dir(&swaps[1]))).unwrap(), b"mine", "another file stays");
+        assert!(others.iter().all(|o| fs.get(o).is_some_and(|d| d == b"keep me")), "old flat files and the rest stay");
+        assert_eq!(list(&fs, &l, &[a()]).len(), 5);
+        assert_eq!(rep.prune_failures, 1, "{:?}", rep.lines);
+        assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&format!("Could not delete the old backup folder {}: ", swaps[1].path.parent().unwrap().display()))), "{:?}", rep.lines);
+        assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Pruned { account: a(), count: 2, oldest: at(1, 10), newest: at(2, 10) })), "{:?}", rep.lines);
     }
 
     /// N counts snapshot sets per account (the backups of one instant and round, of any
@@ -819,17 +739,18 @@ mod tests {
         let dir = norm(&l.backup_dir_for(&a()));
         let others = [
             format!("{dir}/notes.txt"),
-            format!("{dir}/entryswaps_u0_20261101_100000Z.dat"),
-            format!("{dir}/entryswaps_20261001_100000Z.dat.osrs-tmp"),
+            format!("{dir}/entryswaps_20261001_100000Z.dat"),
+            format!("{dir}/.2026-10-01_10-00-00Z.osrs-tmp/entryswaps.dat"),
             format!("{dir}/entryswaps.dat"),
-            format!("{}/osrs_backups/stuff/entryswaps_20261001_100000Z.dat", norm(&l.sync_dir)),
-            format!("{}/entryswaps_20261001_100000Z.dat", norm(&l.backups_root())),
-            format!("{dir}/entryswaps_20261001_100000.dat"),
+            format!("{}/osrs_backups/stuff/2026-10-01_10-00-00Z/entryswaps.dat", norm(&l.sync_dir)),
+            format!("{}/2026-10-01_10-00-00Z/entryswaps.dat", norm(&l.backups_root())),
+            format!("{dir}/2026-10-01_10-00-00/entryswaps.dat"),
+            format!("{dir}/2026-10-01_10-00-00Z/notes.dat"),
         ];
         for o in &others {
             fs.put(o, b"keep me");
         }
-        fs.mkdir(&format!("{dir}/entryswaps_20261002_100000Z.dat"));
+        fs.mkdir(&format!("{dir}/2026-10-02_10-00-00Z/entryswaps.dat"));
         put_setting(&fs, &l, "last 5");
         let shown: Vec<PathBuf> = preview(&fs, &l, Keep::Last(5)).unwrap().into_iter().map(|b| b.path).collect();
         assert_eq!(shown, vec![swaps[0].path.clone()], "6 parsed files: only the oldest");
@@ -839,14 +760,15 @@ mod tests {
         for o in &others {
             assert_eq!(fs.get(o).unwrap(), b"keep me", "{o}");
         }
-        assert!(fs.is_dir(Path::new(&format!("{dir}/entryswaps_20261002_100000Z.dat"))).unwrap());
+        assert!(fs.is_dir(Path::new(&format!("{dir}/2026-10-02_10-00-00Z/entryswaps.dat"))).unwrap());
+        assert!(!fs.is_dir(swaps[0].path.parent().unwrap()).unwrap(), "the deleted set's folder went");
         // A path that isn't in an account's own folder is refused even if asked.
         let stray = Backup { path: PathBuf::from(&others[4]), ..swaps[1].clone() };
         let mut rep = Report::default();
         delete(&fs, &l, &[stray], &mut rep);
         assert_eq!(rep.failures, 1);
         assert_eq!(fs.get(&others[4]).unwrap(), b"keep me");
-        // So is a name without the `Z`, in the account's own folder.
+        // So is a folder named without the `Z`, in the account's own folder.
         let unparsed = Backup { path: PathBuf::from(&others[6]), ..swaps[1].clone() };
         let mut rep = Report::default();
         delete(&fs, &l, &[unparsed], &mut rep);
@@ -1007,6 +929,9 @@ mod tests {
         fn remove_file(&self, p: &Path) -> io::Result<()> {
             self.fs.remove_file(p)
         }
+        fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
+            self.fs.remove_empty_dirs(paths)
+        }
     }
 
     /// No `osrs_backups/` yet (on the phone its listing fails as a plain error): no
@@ -1066,10 +991,10 @@ mod tests {
         let shown: Vec<PathBuf> = doomed.iter().map(|b| b.path.clone()).collect();
         let rep = apply(&fs, &l, Keep::Last(20), &shown).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
-        assert_eq!((fs.of("remove_file"), fs.of("remove_files")), (0, 1), "{:?}", fs.calls());
+        assert_eq!((fs.of("remove_file"), fs.of("remove_files"), fs.of("remove_empty_dirs")), (0, 1, 1), "{:?}", fs.calls());
         // The setting (its read, the old files' check, folder and file), the preview
-        // again, and the deletes.
-        assert!(fs.total() <= 4 + 4 + 1, "{:?}", fs.calls());
+        // again, the files' deletes and their sets' folders' (one each: a set is a folder).
+        assert!(fs.total() <= 4 + 4 + 1 + 1, "{:?}", fs.calls());
         assert_eq!(list(&fs.inner, &l, &[a()]).len(), 60);
     }
 
@@ -1087,8 +1012,9 @@ mod tests {
         let mut rep = Report::default();
         delete(&fs, &l, &[swaps[0].clone(), swaps[1].clone(), folder.clone()], &mut rep);
         assert_eq!(fs.of("is_dir"), 0, "{:?}", fs.calls());
-        assert_eq!(fs.of("remove_files"), 1);
+        assert_eq!((fs.of("remove_files"), fs.of("remove_empty_dirs")), (1, 1), "{:?}", fs.calls());
         assert!(fs.inner.get(&norm(&swaps[0].path)).is_none() && fs.inner.get(&norm(&swaps[1].path)).is_none());
+        assert!(!fs.inner.is_dir(swaps[0].path.parent().unwrap()).unwrap(), "the set's folder went too");
         assert!(fs.inner.is_dir(&folder.path).unwrap(), "a folder is never deleted");
         assert_eq!((rep.failures, rep.prune_failures), (1, 1), "{:?}", rep.lines);
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&format!("Could not delete the old backup {}: ", folder.path.display()))));

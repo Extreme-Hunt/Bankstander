@@ -1285,6 +1285,8 @@ mod tests {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.inner.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.inner.remove_dir_all(p) }
         fn remove_file(&self, p: &Path) -> io::Result<()> { self.inner.remove_file(p) }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.inner.rename_dir(from, to) }
+        fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> { self.inner.remove_empty_dirs(paths) }
     }
 
     /// On the phone the app's exit never waits for a root write (Java's main thread

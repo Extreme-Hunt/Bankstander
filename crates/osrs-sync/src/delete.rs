@@ -268,7 +268,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         for acct in [a(), pc_a()] {
-            fs.put(&format!("{}entryswaps_20261201_120000Z.dat", backups(&acct)), b"bk");
+            fs.put(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&acct)), b"bk");
         }
         let base = norm(&a().base(&l).unwrap());
         fs.put(&format!("{base}/other.dat"), b"o");
@@ -366,7 +366,7 @@ pub(crate) mod tests {
             assert_eq!(fs.get(&cur_file(&l, &pc_a(), k)).unwrap(), bytes("cur", &pc_a(), k));
             assert_eq!(fs.get(&cur_file(&l, &b(), k)).unwrap(), bytes("cur", &b(), k));
         }
-        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000Z.dat", backups(&a()))).unwrap(), b"bk", "osrs_backups/<key>/ kept");
+        assert_eq!(fs.get(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&a()))).unwrap(), b"bk", "osrs_backups/<key>/ kept");
         assert!(fs.is_dir(Path::new(&norm(&l.u0_users))).unwrap(), "the users root stays");
         assert!(fs.is_dir(&l.current_dir()).unwrap(), "current/ stays");
         assert_eq!(discover(&fs, &l).accounts, vec![b(), c(), pc_a()]);
@@ -376,7 +376,7 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(discover(&fs, &l).accounts, vec![b(), c()]);
         assert_eq!(crate::accounts::accounts_with_copies(&fs, &l), vec![b(), c()]);
-        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000Z.dat", backups(&pc_a()))).unwrap(), b"bk");
+        assert_eq!(fs.get(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&pc_a()))).unwrap(), b"bk");
         // Only a game folder (no copy): just that part, and said so.
         let fs = MemFs::new();
         for k in FileKind::ALL {
@@ -399,7 +399,7 @@ pub(crate) mod tests {
         let text = format!("{}: deleted current/{}/", a().key(), a().key());
         assert_eq!(rep.lines, vec![deleted_line(&a(), false, true, &text)]);
         assert!(under(&fs, &copy).is_empty() && !fs.is_dir(Path::new(&copy)).unwrap());
-        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000Z.dat", backups(&a()))).unwrap(), b"bk");
+        assert_eq!(fs.get(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&a()))).unwrap(), b"bk");
         // While the game runs, an account with a game folder is still refused, copy and all.
         let before = snapshot(&fs);
         assert_eq!(delete_account(&fs, &l, &b(), DeleteParts::BOTH), Err(Refused::GameRunning));
@@ -568,7 +568,7 @@ pub(crate) mod tests {
         let gone = |p: &str| [&base, &copy, &bk].iter().any(|d| p.starts_with(&format!("{d}/")));
         let kept: Vec<_> = before.into_iter().filter(|(p, _)| !gone(p)).collect();
         assert_eq!(snapshot(&fs), kept);
-        assert_eq!(fs.get(&format!("{}entryswaps_20261201_120000Z.dat", backups(&pc_a()))).unwrap(), b"bk");
+        assert_eq!(fs.get(&format!("{}2026-12-01_12-00-00Z/entryswaps.dat", backups(&pc_a()))).unwrap(), b"bk");
         // Only the backups confirmed: only they go, and the game may run.
         fs.set_running(true);
         let rep = delete_account(&fs, &l, &pc_a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
