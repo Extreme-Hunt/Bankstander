@@ -347,6 +347,48 @@ impl<F: Fs> Fs for CachedFs<F> {
         r
     }
 
+    /// Answered from memory when the folder and each folder in it were listed; else asked
+    /// in one call, and remembered as the listings of each.
+    fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        {
+            let m = self.memo();
+            if let Some(top) = m.entries.get(dir) {
+                let kids = |e: &Entry| if e.kind == EntryKind::Dir { m.entries.get(&dir.join(&e.name)).cloned() } else { Some(Vec::new()) };
+                let known: Option<Vec<(Entry, Vec<Entry>)>> = top.iter().map(|e| kids(e).map(|k| (e.clone(), k))).collect();
+                if let Some(known) = known {
+                    return Ok(known);
+                }
+            }
+        }
+        let deep = self.inner.list_entries_deep(dir)?;
+        let mut m = self.memo();
+        m.entries.insert(dir.to_path_buf(), deep.iter().map(|(e, _)| e.clone()).collect());
+        for (e, kids) in &deep {
+            if e.kind == EntryKind::Dir {
+                m.entries.insert(dir.join(&e.name), kids.clone());
+            }
+        }
+        Ok(deep)
+    }
+
+    /// Both names are forgotten, with what is below them and their folder's listings.
+    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let r = self.inner.rename_dir(from, to);
+        let mut m = self.memo();
+        m.forget(from);
+        m.forget(to);
+        r
+    }
+
+    fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
+        let rs = self.inner.remove_empty_dirs(paths);
+        let mut m = self.memo();
+        for p in paths {
+            m.forget(p);
+        }
+        rs
+    }
+
     fn remove_files(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
         let rs = self.inner.remove_files(paths);
         let mut m = self.memo();
@@ -412,6 +454,35 @@ mod tests {
         assert!(!fs.is_dir(Path::new("/d/sub/b.dat")).unwrap());
         assert_eq!(fs.list_dir(Path::new("/d/sub")).unwrap(), vec!["b.dat"]);
         assert_eq!(c.total(), before);
+    }
+
+    /// Both levels of a folder are asked once, and answer for the listings of its
+    /// folders; a rename or a removed folder is asked afresh after.
+    #[test]
+    fn a_deep_listing_is_asked_once_and_kept_in_line() {
+        let (c, fs) = setup();
+        for _ in 0..2 {
+            let deep = fs.list_entries_deep(Path::new("/d")).unwrap();
+            assert_eq!(deep.len(), 2);
+            assert_eq!(fs.list_entries(Path::new("/d/sub")).unwrap().len(), 1);
+            assert_eq!(fs.list_dir(Path::new("/d")).unwrap().len(), 2);
+        }
+        assert_eq!(c.total(), 1, "{:?}", c.calls());
+        fs.create_dir_all(Path::new("/d/.t")).unwrap();
+        fs.write(Path::new("/d/.t/c.dat"), b"3").unwrap();
+        fs.rename_dir(Path::new("/d/.t"), Path::new("/d/set")).unwrap();
+        assert_eq!(fs.read(Path::new("/d/set/c.dat")).unwrap(), b"3");
+        assert!(!fs.is_dir(Path::new("/d/.t")).unwrap());
+        let names = |fs: &CachedFs<_>| {
+            let mut n: Vec<String> = fs.list_entries_deep(Path::new("/d")).unwrap().into_iter().map(|(e, _)| e.name).collect();
+            n.sort();
+            n
+        };
+        assert_eq!(names(&fs), ["a.dat", "set", "sub"]);
+        fs.remove_files(&[PathBuf::from("/d/set/c.dat")]);
+        assert_eq!(fs.remove_empty_dirs(&[PathBuf::from("/d/set")]).into_iter().filter(Result::is_ok).count(), 1);
+        assert!(!fs.is_dir(Path::new("/d/set")).unwrap());
+        assert_eq!(names(&fs), ["a.dat", "sub"]);
     }
 
     /// What the job writes, makes or removes is what it reads after, without asking.

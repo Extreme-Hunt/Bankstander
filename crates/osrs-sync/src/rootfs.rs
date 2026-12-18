@@ -402,25 +402,39 @@ const REMOVE_CHUNK_BYTES: usize = 32 * 1024;
 /// The prefix of every `remove_files` script.
 const REMOVE_PREFIX: &str = "set -f; ";
 
-/// Removes one path as [`remove_file_script`] does, the `i`th of its script: in a
-/// subshell of its own (its refusal or failure is its alone), printing `<i> O` when it
-/// went or `<i> E <its error words>` when not (see [`parse_remove_files`]).
-fn remove_one_piece(i: usize, p: &Path) -> String {
-    format!("if e=$( {{ {}; }} 2>&1 >/dev/null ); then echo '{i} O'; else echo '{i} E' $e; fi; ", remove_file_script(p))
+/// Removes the empty folder `p` (`rmdir`, which refuses one with anything in it): refused
+/// (exit 1) unless it is a folder and not a link, checked in the same script.
+fn remove_empty_dir_script(p: &Path) -> String {
+    let f = q(p);
+    format!("{}{{ [ -d {f} ] && [ ! -L {f} ]; }} || {{ echo 'not a folder' >&2; exit 1; }}; rmdir -- {f}", guard(p))
 }
 
-/// Removes each of `paths`, in scripts of at most [`REMOVE_CHUNK_PATHS`] paths and
-/// [`REMOVE_CHUNK_BYTES`] bytes (a path too long for that goes alone), in order: each
-/// chunk's paths counted and its script, numbering them from 0 (see [`remove_one_piece`]).
-/// Globbing is off, so an error's words are printed as they are.
+/// Removes one path as `script` (one path's removal script) does, the `i`th of its
+/// script: in a subshell of its own (its refusal or failure is its alone), printing `<i>
+/// O` when it went or `<i> E <its error words>` when not (see [`parse_remove_files`]).
+fn remove_one_piece(i: usize, p: &Path, script: fn(&Path) -> String) -> String {
+    format!("if e=$( {{ {}; }} 2>&1 >/dev/null ); then echo '{i} O'; else echo '{i} E' $e; fi; ", script(p))
+}
+
+/// Removes each of `paths` as [`remove_file_script`] does, in chunks (see
+/// [`remove_scripts`]).
+#[cfg(test)]
 fn remove_files_scripts(paths: &[PathBuf]) -> Vec<(usize, String)> {
+    remove_scripts(paths, remove_file_script)
+}
+
+/// Removes each of `paths` with `script`, in scripts of at most [`REMOVE_CHUNK_PATHS`]
+/// paths and [`REMOVE_CHUNK_BYTES`] bytes (a path too long for that goes alone), in order:
+/// each chunk's paths counted and its script, numbering them from 0 (see
+/// [`remove_one_piece`]). Globbing is off, so an error's words are printed as they are.
+fn remove_scripts(paths: &[PathBuf], script: fn(&Path) -> String) -> Vec<(usize, String)> {
     let mut out: Vec<(usize, String)> = Vec::new();
     let mut cur = (0, String::from(REMOVE_PREFIX));
     for p in paths {
-        let mut piece = remove_one_piece(cur.0, p);
+        let mut piece = remove_one_piece(cur.0, p, script);
         if cur.0 > 0 && (cur.0 == REMOVE_CHUNK_PATHS || cur.1.len() + piece.len() > REMOVE_CHUNK_BYTES) {
             out.push(std::mem::replace(&mut cur, (0, String::from(REMOVE_PREFIX))));
-            piece = remove_one_piece(0, p);
+            piece = remove_one_piece(0, p, script);
         }
         cur.1 += &piece;
         cur.0 += 1;
@@ -431,7 +445,7 @@ fn remove_files_scripts(paths: &[PathBuf]) -> Vec<(usize, String)> {
     out
 }
 
-/// What a `remove_files_scripts` script printed, for each of its `paths` in order: `Ok` only for a path
+/// What a `remove_scripts` script printed, for each of its `paths` in order: `Ok` only for a path
 /// it said went; a refusal (a link: the symlink error), a failure, or no answer is an
 /// error. `success`: the command itself ran (not refused by `su`).
 fn parse_remove_files(paths: &[PathBuf], success: bool, stdout: &[u8], stderr: &str) -> Vec<std::io::Result<()>> {
@@ -513,6 +527,89 @@ fn list_entries_script(dir: &Path) -> String {
     )
 }
 
+/// Lists folder `dir` and each folder in it in one script: the folder's own entries as
+/// [`list_entries_script`] prints them, then `//` and a newline, then the entries of its
+/// folders, hidden ones included, as `<folder>/<name>` records ending in `//` and a
+/// newline (neither part can hold a `/`, so a newline in a name stays in it), in groups
+/// as before, one `stat` per group (it never follows the entry itself; a link to a folder
+/// is listed through, and its entries are left out by [`parse_entries_deep`]). Each of
+/// the nine `<folder pattern>/<name pattern>` pairs is one group: no per-folder or
+/// per-file loop, so an account's backups, one folder per set, list in one root command
+/// with at most twelve `stat`s.
+fn list_entries_deep_script(dir: &Path) -> String {
+    const PATTERNS: [&str; 3] = ["*", ".[!.]*", "..?*"];
+    let deep: Vec<String> = PATTERNS.iter().flat_map(|d| PATTERNS.iter().map(move |n| format!("__osrs_ld '{d}/{n}' {d}/{n}"))).collect();
+    format!(
+        "{} && __osrs_ld() {{ p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
+         printf '%s//\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }} && printf '//\\n' && {}",
+        list_entries_script(dir),
+        deep.join(" && ")
+    )
+}
+
+/// The entries in `list_entries_deep_script` output (see there): each of the folder's
+/// own entries, a folder with its entries (none for anything else; the entries of a link
+/// to a folder are left out). Unexpected output is an `InvalidData` error.
+fn parse_entries_deep(out: &[u8]) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
+    let mut rest = out;
+    let top = parse_groups(&mut rest, b"/\n", true)?;
+    rest = rest.strip_prefix(b"//\n").ok_or_else(bad)?;
+    let deep = parse_groups(&mut rest, b"//\n", false)?;
+    let mut kids: std::collections::HashMap<String, Vec<Entry>> = std::collections::HashMap::new();
+    for mut e in deep {
+        let (dir, name) = e.name.split_once('/').ok_or_else(bad)?;
+        let dir = dir.to_string();
+        e.name = name.to_string();
+        kids.entry(dir).or_default().push(e);
+    }
+    Ok(top
+        .into_iter()
+        .map(|e| {
+            let k = if e.kind == EntryKind::Dir { kids.remove(&e.name).unwrap_or_default() } else { Vec::new() };
+            (e, k)
+        })
+        .collect())
+}
+
+/// The result of running `list_entries_deep_script`, as [`interpret_list_entries`].
+fn interpret_list_entries_deep(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+    if success {
+        parse_entries_deep(stdout)
+    } else if said_not_found(stdout, stderr) {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no such folder"))
+    } else {
+        Err(su_failure("su listing failed", stdout, stderr))
+    }
+}
+
+/// What a taken name makes [`rename_dir_script`] say.
+const EXISTS: &str = "OSRS_EXISTS";
+
+/// Renames folder `from` to `to` (`mv`, one rename on one filesystem): refused unless
+/// `from` is a folder and not a link, and with [`EXISTS`] when anything is at `to`
+/// (else `mv` would move `from` into a folder there).
+fn rename_dir_script(from: &Path, to: &Path) -> String {
+    let (f, t) = (q(from), q(to));
+    format!(
+        "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
+         if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; mv -- {f} {t}",
+        guard(from),
+        guard(to)
+    )
+}
+
+/// The result of running `rename_dir_script`: `AlreadyExists` only when it said so.
+fn interpret_rename(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<()> {
+    if success {
+        Ok(())
+    } else if stderr.lines().chain(String::from_utf8_lossy(stdout).lines()).any(|l| l.trim() == EXISTS) {
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a folder by that name is there"))
+    } else {
+        Err(su_failure("su mv failed", stdout, stderr))
+    }
+}
+
 /// The entries in `list_entries_script` output: groups of name records, each ending in
 /// `/` and a newline (which a name can't hold, so a newline in a name stays in it), closed
 /// by an empty record, then one `<stat %F>|<size>` line per name, in order. A regular
@@ -521,15 +618,21 @@ fn list_entries_script(dir: &Path) -> String {
 /// account id or one of our files, as in `LocalFs`); anything else unexpected (a group
 /// cut short, a line too few) is an `InvalidData` error.
 fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
+    let mut rest = out;
+    parse_groups(&mut rest, b"/\n", false)
+}
+
+/// The groups at the start of `rest` (see [`parse_entries`]), their records ending in
+/// `end`: all of it, or with `stop`, up to a line `//` (which no group starts with).
+fn parse_groups(rest: &mut &[u8], end_mark: &[u8], stop: bool) -> std::io::Result<Vec<Entry>> {
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "unexpected listing output");
     let mut entries = Vec::new();
-    let mut rest = out;
-    while !rest.is_empty() {
+    while !rest.is_empty() && !(stop && rest.starts_with(b"//\n")) {
         let mut names = Vec::new();
         loop {
-            let end = rest.windows(2).position(|w| w == b"/\n").ok_or_else(bad)?;
+            let end = rest.windows(end_mark.len()).position(|w| w == end_mark).ok_or_else(bad)?;
             let name = &rest[..end];
-            rest = &rest[end + 2..];
+            *rest = &rest[end + end_mark.len()..];
             if name.is_empty() {
                 break;
             }
@@ -541,7 +644,7 @@ fn parse_entries(out: &[u8]) -> std::io::Result<Vec<Entry>> {
         for name in names {
             let end = rest.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
             let line = std::str::from_utf8(&rest[..end]).map_err(|_| bad())?;
-            rest = &rest[end + 1..];
+            *rest = &rest[end + 1..];
             let (kind, size) = line.rsplit_once('|').ok_or_else(bad)?;
             if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(bad());
@@ -1075,6 +1178,30 @@ impl RootFs {
         self.shell().run(script)
     }
 
+    /// Removes each of `paths` with `script` (one path's removal), one root command per
+    /// chunk (see `remove_scripts`). A path that isn't a plain absolute path fails alone.
+    fn remove_in_chunks(&self, paths: &[PathBuf], script: fn(&Path) -> String) -> Vec<std::io::Result<()>> {
+        let bad = |p: &Path| {
+            (shell_path(p).is_err() || !plain_abs_path(p)).then(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not removing {}: not a plain absolute path", path_str(p)))
+            })
+        };
+        let ask: Vec<PathBuf> = paths.iter().filter(|p| bad(p).is_none()).cloned().collect();
+        // A command per chunk (see `remove_scripts`): bounded in size and time.
+        let mut answers = Vec::with_capacity(ask.len());
+        let mut from = 0;
+        for (n, script) in remove_scripts(&ask, script) {
+            let chunk = &ask[from..from + n];
+            from += n;
+            answers.extend(match self.run(&script) {
+                Ok(out) => parse_remove_files(chunk, out.success(), &out.stdout, &out.stderr_text()),
+                Err(e) => chunk.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
+            });
+        }
+        let mut asked = answers.into_iter();
+        paths.iter().map(|p| bad(p).map_or_else(|| asked.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))), Err)).collect()
+    }
+
     fn run_ok(&self, script: &str) -> std::io::Result<CmdOut> {
         self.shell().run_ok(script)
     }
@@ -1206,28 +1333,34 @@ impl Fs for RootFs {
         self.run_ok(&remove_file_script(p)).map(|_| ())
     }
 
-    /// One root command per chunk of them (see `remove_files_scripts`). A path
+    /// One root command per chunk of them (see `remove_scripts`). A path
     /// `remove_file` would refuse fails alone.
     fn remove_files(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
-        let bad = |p: &Path| {
-            (shell_path(p).is_err() || !plain_abs_path(p)).then(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not removing {}: not a plain absolute path", path_str(p)))
-            })
-        };
-        let ask: Vec<PathBuf> = paths.iter().filter(|p| bad(p).is_none()).cloned().collect();
-        // A command per chunk (see `remove_files_scripts`): bounded in size and time.
-        let mut answers = Vec::with_capacity(ask.len());
-        let mut from = 0;
-        for (n, script) in remove_files_scripts(&ask) {
-            let chunk = &ask[from..from + n];
-            from += n;
-            answers.extend(match self.run(&script) {
-                Ok(out) => parse_remove_files(chunk, out.success(), &out.stdout, &out.stderr_text()),
-                Err(e) => chunk.iter().map(|_| Err(std::io::Error::new(e.kind(), e.to_string()))).collect(),
-            });
+        self.remove_in_chunks(paths, remove_file_script)
+    }
+
+    /// One root command per chunk of them, as `remove_files` (see
+    /// `remove_empty_dir_script`).
+    fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
+        self.remove_in_chunks(paths, remove_empty_dir_script)
+    }
+
+    /// One root command for both levels (see `list_entries_deep_script`).
+    fn list_entries_deep(&self, dir: &Path) -> std::io::Result<Vec<(Entry, Vec<Entry>)>> {
+        shell_path(dir)?;
+        let out = self.run(&list_entries_deep_script(dir))?;
+        interpret_list_entries_deep(out.success(), &out.stdout, &out.stderr_text())
+    }
+
+    /// One root command (see `rename_dir_script`).
+    fn rename_dir(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        for p in [from, to] {
+            if shell_path(p).is_err() || !plain_abs_path(p) {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not renaming {}: not a plain absolute path", path_str(p))));
+            }
         }
-        let mut asked = answers.into_iter();
-        paths.iter().map(|p| bad(p).map_or_else(|| asked.next().unwrap_or_else(|| Err(std::io::Error::other("no answer"))), Err)).collect()
+        let out = self.run(&rename_dir_script(from, to))?;
+        interpret_rename(out.success(), &out.stdout, &out.stderr_text())
     }
 
     /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
@@ -1318,8 +1451,10 @@ mod tests {
         assert_eq!(no_symlinks(GAME_FILE), guard);
         let p = Path::new(GAME_FILE);
         type Builder = (&'static str, fn(&Path) -> String);
-        let builders: [Builder; 9] = [
+        let builders: [Builder; 11] = [
             ("entries", list_entries_script),
+            ("deep", list_entries_deep_script),
+            ("rmdir", remove_empty_dir_script),
             ("read", read_script),
             ("rm file", remove_file_script),
             ("info", info_script),
@@ -1333,6 +1468,8 @@ mod tests {
             assert!(build(p).starts_with(&guard), "{name}: {}", build(p));
         }
         assert!(write_script("/cache/osrs-1.tmp".as_ref(), p).starts_with(&guard));
+        let rename = rename_dir_script(p, Path::new(&format!("{GAME_FILE}2")));
+        assert!(rename.starts_with(&guard) && rename.contains(&no_symlinks(&format!("{GAME_FILE}2"))), "{rename}");
         assert!(no_symlinks("/storage/emulated/0/Documents/bankstander").starts_with("for x in '/storage/emulated/0/Documents' "));
         assert_eq!(no_symlinks("/a/b/c"), "", "nothing below the system's folders");
         // chown never follows a link either.
@@ -2855,6 +2992,140 @@ mod tests {
         assert!(e.to_string().contains("Permission denied"), "{e}");
         assert_ne!(interpret_list_entries(false, b"", "").unwrap_err().kind(), std::io::ErrorKind::NotFound, "su itself failed");
         assert!(interpret_list_entries(false, b"", "OSRS_SYMLINK\n").unwrap_err().to_string().contains("symlink"));
+    }
+
+    /// Both levels: the folder's own groups, then `//` alone, then groups of
+    /// `<folder>/<name>` records ending in `//` (which neither part can hold, so a newline
+    /// even at the start of a name stays in it). A subfolder's entries go with it; those
+    /// of anything that isn't a folder here (a link to one) are left out.
+    #[test]
+    fn parse_entries_deep_records() {
+        let out = b"a.dat/\nset/\nempty/\nlink/\n/\nregular file|1\ndirectory|0\ndirectory|0\nsymbolic link|3\n//\n\
+                    set/entryswaps.dat//\nset/x\nodd//\nlink/x.dat//\n//\nregular file|5\nregular file|6\nregular file|7\n\
+                    set/.h//\n//\ndirectory|0\n";
+        let got = parse_entries_deep(out).unwrap();
+        assert_eq!(
+            got,
+            vec![
+                (entry("a.dat", EntryKind::File, 1), vec![]),
+                (entry("set", EntryKind::Dir, 0), vec![entry("entryswaps.dat", EntryKind::File, 5), entry("x\nodd", EntryKind::File, 6), entry(".h", EntryKind::Dir, 0)]),
+                (entry("empty", EntryKind::Dir, 0), vec![]),
+                (entry("link", EntryKind::Other, 0), vec![]),
+            ]
+        );
+        let nl = parse_entries_deep(b"d/\n/\ndirectory|0\n//\nd/\nx//\n//\nregular file|2\n".as_slice()).unwrap();
+        assert_eq!(nl[0].1, vec![entry("\nx", EntryKind::File, 2)], "a newline at the start of a name");
+        assert_eq!(parse_entries_deep(b"//\n").unwrap(), vec![]);
+        for bad in [&b""[..], b"a/\n/\nregular file|1\n", b"//\nd/x//\n//\n", b"//\nnoslash//\n//\nregular file|1\n", b"//\nd/x//\n//\nregular file|1\nleft"] {
+            assert_eq!(parse_entries_deep(bad).unwrap_err().kind(), std::io::ErrorKind::InvalidData, "{:?}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    /// `remove_empty_dirs` runs one command per chunk, as `remove_files` does, each folder
+    /// removed with `rmdir` (only an empty one) after its own checks.
+    #[test]
+    fn remove_empty_dirs_is_one_command_per_chunk() {
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let dir = "/storage/emulated/0/Documents/bankstander/osrs_backups/u0-1";
+        let paths: Vec<PathBuf> = (0..100).map(|i| PathBuf::from(format!("{dir}/2026-11-01_10-00-{:02}Z_{}", i % 60, i + 2))).collect();
+        let commands = Arc::new(AtomicUsize::new(0));
+        let counted = commands.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if !s.contains("set -f; ") {
+                return ok("");
+            }
+            counted.fetch_add(1, Ordering::Relaxed);
+            assert!(s.contains("rmdir -- ") && !s.contains("rm -f") && !s.contains("rm -rf"), "{s}");
+            let n = s.matches("then echo '").count();
+            ok(&(0..n).map(|i| if i == 1 { format!("{i} E not empty\n") } else { format!("{i} O\n") }).collect::<String>())
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        let got = fs.remove_empty_dirs(&paths);
+        let chunks = remove_scripts(&paths, remove_empty_dir_script).len();
+        assert!(chunks >= 2, "100 paths: at least two chunks of at most 64");
+        assert_eq!(commands.load(Ordering::Relaxed), chunks, "one command per chunk");
+        assert!(got[1].as_ref().unwrap_err().to_string().contains("not empty"));
+        assert!(got[0].is_ok() && got[99].is_ok());
+        assert!(fs.remove_empty_dirs(&[PathBuf::from("relative")])[0].is_err());
+    }
+
+    /// A rename refuses a folder that is there, saying so (`AlreadyExists`).
+    #[test]
+    fn rename_dir_tells_a_taken_name() {
+        assert!(interpret_rename(true, b"", "").is_ok());
+        assert_eq!(interpret_rename(false, b"", "OSRS_EXISTS\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_ne!(interpret_rename(false, b"", "mv: denied\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        let s = rename_dir_script(Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"));
+        assert!(s.contains("mv -- '/a/b/.x.osrs-tmp' '/a/b/x'"), "{s}");
+    }
+
+    /// The deep listing in a real `sh`: both levels, hidden folders and names, an empty
+    /// folder, a link to a folder never followed; missing is `NotFound`. Ignored by
+    /// default: it needs a shell.
+    #[test]
+    #[ignore = "needs a POSIX sh (on Windows, Git Bash on the PATH) and /tmp"]
+    fn sh_list_entries_deep_behaves() {
+        let shells = some_shells();
+        let run = |shell: &str, script: &str| {
+            let out = std::process::Command::new(shell).arg("-c").arg(script).output().expect(shell);
+            (out.status.success(), out.stdout, String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let root = format!("/tmp/osrs-sync-deep-{}", std::process::id());
+        let dir = format!("{root}/it's");
+        let made = run(
+            &shells[0],
+            &format!(
+                "mkdir -p {d}/set {d}/.tmp.osrs-tmp {d}/empty && cd {d} && printf 1 > a.dat && printf 22 > set/entryswaps.dat && printf 3 > set/.h && printf 4 > set/..x && printf 5 > .tmp.osrs-tmp/p.dat",
+                d = sh_quote(&dir)
+            ),
+        );
+        assert!(made.0, "{}", made.2);
+        // A link is `Other` (Git Bash may copy instead of linking: then none is made).
+        let link = format!("{dir}/link");
+        let linked = run(&shells[0], &format!("ln -s {} {}", sh_quote(&format!("{dir}/set")), sh_quote(&link))).0 && run(&shells[0], &format!("[ -L {} ]", sh_quote(&link))).0;
+        if !linked {
+            let _ = run(&shells[0], &format!("rm -rf -- {}", sh_quote(&link)));
+        }
+        let sorted = |mut v: Vec<(Entry, Vec<Entry>)>| {
+            v.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+            for (_, kids) in &mut v {
+                kids.sort_by(|a, b| a.name.cmp(&b.name));
+            }
+            v
+        };
+        let mut want = vec![
+            (entry(".tmp.osrs-tmp", EntryKind::Dir, 0), vec![entry("p.dat", EntryKind::File, 1)]),
+            (entry("a.dat", EntryKind::File, 1), vec![]),
+            (entry("empty", EntryKind::Dir, 0), vec![]),
+            (entry("set", EntryKind::Dir, 0), vec![entry("..x", EntryKind::File, 1), entry(".h", EntryKind::File, 1), entry("entryswaps.dat", EntryKind::File, 2)]),
+        ];
+        if linked {
+            want.push((entry("link", EntryKind::Other, 0), vec![]));
+        }
+        let want = sorted(want);
+        for shell in &shells {
+            let (ok, out, err) = run(shell, &list_entries_deep_script(Path::new(&dir)));
+            assert_eq!(sorted(interpret_list_entries_deep(ok, &out, &err).unwrap()), want, "{shell}: {err}");
+            let (ok, out, err) = run(shell, &list_entries_deep_script(Path::new(&format!("{dir}/empty"))));
+            assert_eq!(interpret_list_entries_deep(ok, &out, &err).unwrap(), vec![], "{shell}");
+            let (ok, out, err) = run(shell, &list_entries_deep_script(Path::new(&format!("{dir}/nope"))));
+            assert_eq!(interpret_list_entries_deep(ok, &out, &err).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+            // Through a root shell session: rename, then remove the empty folder.
+            let (launch, _) = sh_shells(shell);
+            let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
+            assert_eq!(sorted(fs.list_entries_deep(Path::new(&dir)).unwrap()), want, "{shell}");
+            let (from, to) = (PathBuf::from(format!("{dir}/empty")), PathBuf::from(format!("{dir}/moved")));
+            fs.rename_dir(&from, &to).unwrap();
+            assert!(fs.is_dir(&to).unwrap() && !fs.is_dir(&from).unwrap(), "{shell}");
+            assert_eq!(fs.rename_dir(&to, &PathBuf::from(format!("{dir}/set"))).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
+            assert!(fs.is_dir(&PathBuf::from(format!("{dir}/set/../set"))).unwrap(), "{shell}: nothing moved into it");
+            assert!(fs.info(&PathBuf::from(format!("{dir}/set/moved"))).unwrap().is_none(), "{shell}");
+            let got = fs.remove_empty_dirs(&[to.clone(), PathBuf::from(format!("{dir}/set")), PathBuf::from(format!("{dir}/a.dat"))]);
+            assert!(got[0].is_ok() && got[1].is_err() && got[2].is_err(), "{shell}: {got:?}");
+            assert!(!fs.is_dir(&to).unwrap() && fs.is_dir(&PathBuf::from(format!("{dir}/set"))).unwrap(), "{shell}");
+            fs.create_dir_all(&from).unwrap();
+        }
+        assert!(run(&shells[0], &remove_dir_script(Path::new(&root))).0);
     }
 
     /// The listing script's last line: each pattern, then what it matched.

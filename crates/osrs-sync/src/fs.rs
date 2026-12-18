@@ -79,6 +79,33 @@ pub trait Fs {
         }
         Ok(out)
     }
+    /// The entries of folder `dir` ([`Fs::list_entries`]), each with its own entries when
+    /// it is a folder (empty for anything else): on the phone one root command for both
+    /// levels (an account's backups, one folder per set). Strict like `list_entries`: a
+    /// subfolder that can't be listed is an error, never one left out.
+    fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        let mut out = Vec::new();
+        for e in self.list_entries(dir)? {
+            let kids = if e.kind == EntryKind::Dir { self.list_entries(&dir.join(&e.name))? } else { Vec::new() };
+            out.push((e, kids));
+        }
+        Ok(out)
+    }
+    /// Renames folder `from` to `to`, in the same folder, in one step: refused
+    /// (`AlreadyExists`) when anything is at `to`, an empty folder included, so nothing is
+    /// ever replaced. Only a backup set calls this, moving its hidden temporary folder to
+    /// its name (`backup::write_set`). An `Fs` that can't refuses (the default).
+    fn rename_dir(&self, from: &Path, _to: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't rename {}", from.display())))
+    }
+    /// Removes each of `paths`, an empty folder (never one with anything in it, a file or
+    /// a link), in order: on the phone one root command per chunk. Only backups call
+    /// this, for a set's folder once its files are deleted (`retention::delete`) and for
+    /// a set's temporary folder (`backup::write_set`). An `Fs` that can't refuses (the
+    /// default).
+    fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        paths.iter().map(|p| Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))).collect()
+    }
     /// Removes folder `p` and everything in it. Only `delete::delete_account` calls this,
     /// after checking that `p` is exactly an account's `users/<id>` folder, its
     /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
@@ -158,6 +185,15 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
         (**self).remove_files(paths)
+    }
+    fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+        (**self).list_entries_deep(dir)
+    }
+    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        (**self).rename_dir(from, to)
+    }
+    fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        (**self).remove_empty_dirs(paths)
     }
     fn root_ok(&self) -> bool {
         (**self).root_ok()
@@ -471,6 +507,31 @@ impl Fs for LocalFs {
             Err(e) => Err(e),
         }
     }
+    /// Refused when anything is at `to` (checked first: a rename over an empty folder
+    /// would replace it on Unix). The rename is made durable as a write's is.
+    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        not_a_symlink(from)?;
+        if std::fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
+        }
+        if !std::fs::symlink_metadata(from)?.is_dir() {
+            return Err(not_a_folder(from));
+        }
+        std::fs::rename(from, to)?;
+        sync_folder_of(to);
+        Ok(())
+    }
+    fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+        paths
+            .iter()
+            .map(|p| match std::fs::symlink_metadata(p) {
+                // `remove_dir` removes only an empty folder.
+                Ok(m) if m.is_dir() => std::fs::remove_dir(p),
+                Ok(_) => Err(not_a_folder(p)),
+                Err(e) => Err(e),
+            })
+            .collect()
+    }
 
     #[cfg(windows)]
     fn game_running(&self) -> io::Result<bool> {
@@ -724,8 +785,8 @@ mod mem {
                 return Err(io::Error::other("MemFs: stat blocked"));
             }
             // A folder is there too, as `stat` says (size 0 here).
-            let folder = st.dirs.contains(&p).then_some(FileInfo { size: 0, modified: None });
             let modified = st.modified.get(&p).copied();
+            let folder = st.dirs.contains(&p).then_some(FileInfo { size: 0, modified });
             Ok(st.files.get(&p).map(|d| FileInfo { size: d.len() as u64, modified }).or(folder))
         }
         fn is_dir(&self, p: &Path) -> io::Result<bool> {
@@ -839,6 +900,45 @@ mod mem {
             }
             st.files.remove(&p).map(|_| ()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+            let (from, to) = (pnorm(from), pnorm(to));
+            let mut st = self.state.lock().unwrap();
+            if blocked(&st, &from) || blocked(&st, &to) {
+                return Err(denied());
+            }
+            if st.dirs.contains(&to) || st.files.contains_key(&to) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("MemFs: {to} exists")));
+            }
+            if !st.dirs.contains(&from) {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            let moved = |c: &str| under(std::slice::from_ref(&from), c).then(|| format!("{to}{}", &c[from.len()..]));
+            let dirs: Vec<String> = st.dirs.iter().map(|d| moved(d).unwrap_or_else(|| d.clone())).collect();
+            st.dirs = dirs.into_iter().collect();
+            let files = std::mem::take(&mut st.files);
+            st.files = files.into_iter().map(|(c, d)| (moved(&c).unwrap_or(c), d)).collect();
+            Ok(())
+        }
+        fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            let mut st = self.state.lock().unwrap();
+            paths
+                .iter()
+                .map(|p| {
+                    let p = pnorm(p);
+                    if blocked(&st, &p) {
+                        return Err(denied());
+                    }
+                    if !st.dirs.contains(&p) {
+                        return Err(io::Error::from(if st.files.contains_key(&p) { io::ErrorKind::InvalidInput } else { io::ErrorKind::NotFound }));
+                    }
+                    if st.dirs.iter().chain(st.files.keys()).any(|c| parent(c) == Some(p.as_str())) {
+                        return Err(io::Error::other("MemFs: folder not empty"));
+                    }
+                    st.dirs.remove(&p);
+                    Ok(())
+                })
+                .collect()
+        }
     }
 }
 
@@ -938,6 +1038,20 @@ pub mod counting {
         fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
             self.count("remove_files");
             paths.iter().map(|p| self.inner.remove_file(p)).collect()
+        }
+        /// One call (one root command on the phone), both levels.
+        fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+            self.count("list_entries_deep");
+            self.inner.list_entries_deep(dir)
+        }
+        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.count("rename_dir");
+            self.inner.rename_dir(from, to)
+        }
+        /// One call (one root command on the phone), however many paths.
+        fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
+            self.count("remove_empty_dirs");
+            self.inner.remove_empty_dirs(paths)
         }
         fn root_ok(&self) -> bool {
             self.inner.root_ok()
@@ -1385,6 +1499,98 @@ mod tests {
         assert_eq!(sorted(LocalFs.list_entries(&dir).unwrap()), want);
         assert_eq!(LocalFs.list_entries(&dir.join("nope")).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_ne!(LocalFs.list_entries(&dir.join("a b.dat")).unwrap_err().kind(), io::ErrorKind::NotFound, "not a folder");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Both levels of a folder in one call: each subfolder with its own entries (a file
+    /// or a link has none). Strict as `list_entries`.
+    fn deep_case(fs: &dyn Fs, dir: &Path) {
+        type Listed = (String, EntryKind, Vec<(String, EntryKind, u64)>);
+        let mut got: Vec<Listed> =
+            fs.list_entries_deep(dir).unwrap().into_iter().map(|(e, kids)| (e.name, e.kind, sorted(kids))).collect();
+        got.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            got,
+            vec![
+                ("a.dat".into(), EntryKind::File, vec![]),
+                ("empty".into(), EntryKind::Dir, vec![]),
+                ("set".into(), EntryKind::Dir, vec![e("b.dat", EntryKind::File, 3), e("deeper", EntryKind::Dir, 0)]),
+            ]
+        );
+        assert_eq!(fs.list_entries_deep(&dir.join("nope")).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn list_entries_deep_lists_two_levels() {
+        let fs = MemFs::new();
+        fs.put("/d/a.dat", b"1");
+        fs.put("/d/set/b.dat", b"123");
+        fs.put("/d/set/deeper/c.dat", b"x");
+        fs.mkdir("/d/empty");
+        deep_case(&fs, Path::new("/d"));
+        // The trait's default, from `list_entries`.
+        let plain = Plain(fs, "");
+        deep_case(&plain, Path::new("/d"));
+        let dir = scratch("deep");
+        std::fs::create_dir_all(dir.join("set").join("deeper")).unwrap();
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(dir.join("a.dat"), b"1").unwrap();
+        std::fs::write(dir.join("set").join("b.dat"), b"123").unwrap();
+        std::fs::write(dir.join("set").join("deeper").join("c.dat"), b"x").unwrap();
+        deep_case(&LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder is renamed whole, never over anything already at the new name.
+    fn rename_case(fs: &dyn Fs, dir: &Path) {
+        let (from, to) = (dir.join(".t.osrs-tmp"), dir.join("t"));
+        fs.create_dir_all(&from).unwrap();
+        fs.write(&from.join("a.dat"), b"1").unwrap();
+        fs.rename_dir(&from, &to).unwrap();
+        assert_eq!(fs.read(&to.join("a.dat")).unwrap(), b"1");
+        assert!(!fs.is_dir(&from).unwrap());
+        // Taken: refused, both left as they are.
+        fs.create_dir_all(&from).unwrap();
+        fs.write(&from.join("b.dat"), b"2").unwrap();
+        assert_eq!(fs.rename_dir(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs.read(&from.join("b.dat")).unwrap(), b"2");
+        assert!(fs.info(&to.join("b.dat")).unwrap().is_none());
+        fs.create_dir_all(&dir.join("e")).unwrap();
+        assert_eq!(fs.rename_dir(&from, &dir.join("e")).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "an empty folder too");
+        assert!(fs.rename_dir(&dir.join("nope"), &dir.join("x")).is_err());
+    }
+
+    #[test]
+    fn rename_dir_never_replaces() {
+        let fs = MemFs::new();
+        fs.mkdir("/r");
+        rename_case(&fs, Path::new("/r"));
+        let dir = scratch("rename");
+        rename_case(&LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only empty folders go: a folder with anything in it, a file or a missing path is
+    /// an error of its own.
+    fn rmdir_case(fs: &dyn Fs, dir: &Path) {
+        fs.create_dir_all(&dir.join("empty")).unwrap();
+        fs.create_dir_all(&dir.join("full")).unwrap();
+        fs.write(&dir.join("full").join("a.dat"), b"1").unwrap();
+        fs.write(&dir.join("f.dat"), b"1").unwrap();
+        let r = fs.remove_empty_dirs(&[dir.join("empty"), dir.join("full"), dir.join("f.dat"), dir.join("nope")]);
+        assert_eq!(r.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, false, false, false]);
+        assert!(!fs.is_dir(&dir.join("empty")).unwrap());
+        assert_eq!(fs.read(&dir.join("full").join("a.dat")).unwrap(), b"1");
+        assert_eq!(fs.read(&dir.join("f.dat")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn remove_empty_dirs_removes_only_empty_folders() {
+        let fs = MemFs::new();
+        fs.mkdir("/r");
+        rmdir_case(&fs, Path::new("/r"));
+        let dir = scratch("rmdir");
+        rmdir_case(&LocalFs, &dir);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
