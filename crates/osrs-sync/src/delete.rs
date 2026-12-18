@@ -54,9 +54,10 @@ fn backups_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, R
 
 /// What Delete… does in an account's backups folder, `osrs_backups/<key>/`: only the
 /// app's own folders go (`backup::own_folder`: each set's folder, and a set's leftover
-/// temporary one, with the files in them); every other file and folder in it is kept (a
-/// user's folder of old flat backups, say), and the folder itself goes only once nothing
-/// else is in it. The delete dialog says what goes and what stays from this.
+/// temporary one, with the files in them; from a set's folder only its game files and
+/// mark, `backup::set_file`: one holding anything else stays, counted as kept); every
+/// other file and folder in it is kept (a user's folder of old flat backups, say), and the
+/// folder itself goes only once nothing else is in it. The delete dialog says what goes and what stays from this.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackupsToDelete {
     /// When each set that goes was made, oldest first.
@@ -102,11 +103,22 @@ pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDe
             continue;
         }
         let folder = dir.join(&e.name);
+        if crate::backup::is_temp(&e) {
+            out.files.extend(kids.iter().map(|k| folder.join(&k.name)));
+            out.folders.push(folder);
+            continue;
+        }
+        // A set's folder: its own files go; another file in it (a flat backup not renamed
+        // yet) keeps it, and it is counted as kept.
         if let Some((at, _)) = crate::backup::parse_backup_folder(&e.name) {
             out.sets.push(at);
         }
-        out.files.extend(kids.iter().map(|k| folder.join(&k.name)));
-        out.folders.push(folder);
+        out.files.extend(kids.iter().filter(|k| crate::backup::set_file(&k.name)).map(|k| folder.join(&k.name)));
+        if kids.iter().all(|k| crate::backup::set_file(&k.name)) {
+            out.folders.push(folder);
+        } else {
+            out.kept_folders += 1;
+        }
     }
     out.sets.sort();
     Ok(out)
@@ -671,11 +683,9 @@ pub(crate) mod tests {
     fn delete_removes_backups_too() {
         let (fs, l) = seeded_for_delete();
         let bk = norm(&l.backup_dir_for(&a()));
-        // The app's own: a set with its mark and an OS's junk file, and a set's leftover
-        // temporary folder.
+        // The app's own: a set with its mark, and a set's leftover temporary folder.
         fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/preferences2.dat"), b"p");
         fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/{}", crate::fs::SET_COMPLETE), b"");
-        fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/.DS_Store"), b"j");
         fs.put(&format!("{bk}/.2026-12-03_12-00-00Z.osrs-tmp/entryswaps.dat"), b"t");
         let before = snapshot(&fs);
         let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
@@ -771,6 +781,30 @@ pub(crate) mod tests {
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
         assert_eq!(rep.lines[0].text, format!("{}: no backups in osrs_backups/{}/; 1 other folder there is kept", a().key(), a().key()));
         assert_eq!(fs3.get(&format!("{bk}/old/entryswaps_20261025_013000Z.dat")).as_deref(), Some(&b"keep"[..]));
+    }
+
+    /// Final re-review N2: from a set's folder only the app's files go (its game files and
+    /// its completion mark); another file there (a flat backup not renamed yet, halfway
+    /// through moving it in) is kept, and so is the folder, counted as kept.
+    #[test]
+    fn delete_keeps_a_flat_file_in_a_set_folder() {
+        let (fs, l) = seeded_for_delete();
+        let bk = norm(&l.backup_dir_for(&a()));
+        let set = format!("{bk}/2026-10-25_01-30-00Z");
+        fs.put(&format!("{set}/entryswaps.dat"), b"e");
+        fs.put(&format!("{set}/{}", crate::fs::SET_COMPLETE), b"");
+        let flat = format!("{set}/preferences2_20261025_013000Z.dat");
+        fs.put(&flat, b"flat");
+        let content = backups_to_delete(&fs, Path::new(&bk)).unwrap();
+        assert_eq!(content.sets.len(), 2, "both sets' backups go");
+        assert_eq!((content.kept_files, content.kept_folders), (0, 1), "{content:?}");
+        let rep = delete_account(&fs, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(rep.lines[0].text, format!("{}: deleted 2 backups from osrs_backups/{}/; 1 other folder there is kept", a().key(), a().key()));
+        assert_eq!(fs.get(&flat).as_deref(), Some(&b"flat"[..]), "the flat file survives");
+        let mut left = under(&fs, &bk);
+        left.sort();
+        assert_eq!(left, vec![flat], "the set's own files went");
     }
 
     #[test]
