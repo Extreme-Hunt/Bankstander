@@ -21,7 +21,7 @@ pub use accounts::{accounts_with_backups, accounts_with_copies, discover, short_
 pub use accounts::{with_name_of, NAME_KEY};
 pub use cache::CachedFs;
 pub use backup::{last_backup_at, list_backups, list_backups_strict, parse_backup_folder, parse_backup_path, shown_time, BackupSet};
-pub use delete::{delete_account, delete_plan, DeleteParts, DeletePlan};
+pub use delete::{backups_to_delete, delete_account, delete_plan, BackupsToDelete, DeleteParts, DeletePlan};
 #[cfg(any(test, feature = "testing"))]
 pub use fs::{counting::Counting, MemFs};
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs, SET_COMPLETE};

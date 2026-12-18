@@ -244,33 +244,23 @@ pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) 
     kept.into_iter().map(|(s, _)| s).collect()
 }
 
-/// The folder line of the Delete dialog for a folder of `names` (a folder's ending in
-/// `/`) that is too long to list: "<folder>: <n> backups, <oldest> … <newest>", a backup
-/// being a folder named as a set, then "and <m> other files, such as old-style backups"
-/// for the other files (not folders: a set's leftover temporary folder is not counted),
-/// which the delete removes too (the whole folder goes). None (no line) for no names;
-/// with no backup, just those files, or "no backups".
-pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> {
-    if names.is_empty() {
-        return None;
-    }
-    let plural = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let times: Vec<_> = names.iter().filter_map(|n| osrs_sync::parse_backup_folder(n.strip_suffix('/')?)).map(|p| p.0).collect();
-    // Files only: another folder (a set's leftover temporary one, say) is not counted.
-    let others = names.iter().filter(|n| !n.ends_with('/')).count();
-    Some(match times.iter().min().zip(times.iter().max()) {
-        Some((a, b)) => {
-            let rest = if others > 0 { format!(" and {}{OTHERS}", plural(others, "other file")) } else { String::new() };
-            format!("{folder}: {}, {} … {}{rest}", plural(times.len(), "backup"), osrs_sync::shown_time(*a), osrs_sync::shown_time(*b))
-        }
-        None if others > 0 => format!("{folder}: {}{OTHERS}", plural(others, "file")),
-        None => format!("{folder}: no backups"),
-    })
+/// The folder line of the Delete dialog for an account's backups folder, from what a
+/// delete would do there (`osrs_sync::BackupsToDelete`): "<folder>: <n> backups, <oldest>
+/// … <newest>" (a backup being one of the app's set folders), or "<folder>: no backups",
+/// then ". <m> other files and folders are kept." for everything else in it (a user's
+/// folder of old flat backups, say), which the delete leaves alone.
+pub(super) fn backups_summary(folder: &str, content: &osrs_sync::BackupsToDelete) -> String {
+    let n = content.sets.len();
+    let went = match content.sets.first().zip(content.sets.last()) {
+        Some((a, b)) => format!("{n} backup{}, {} … {}", if n == 1 { "" } else { "s" }, osrs_sync::shown_time(*a), osrs_sync::shown_time(*b)),
+        None => "no backups".to_string(),
+    };
+    let kept = match content.kept_words() {
+        Some(k) => format!(". {k} {} kept.", if content.kept_files + content.kept_folders == 1 { "is" } else { "are" }),
+        None => String::new(),
+    };
+    format!("{folder}: {went}{kept}")
 }
-
-/// What the Delete dialog says the other names in a backups folder are: what an earlier
-/// build left there, most likely, and they go with the folder.
-const OTHERS: &str = ", such as old-style backups";
 
 /// The confirm before backups are deleted for the setting: the setting, the backups it
 /// would delete (what a confirm deletes, at most), and the removed account being brought
@@ -309,16 +299,14 @@ pub(crate) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&Accou
         .collect()
 }
 
-/// `part`, the backups folder of `a`, with its names replaced by their summary
-/// (`backups_summary`), made once here (off the UI thread), not every frame.
-pub(super) fn backups_part(mut part: DeletePart, a: &AccountId) -> DeletePart {
-    if let Ok(files) = &mut part.files {
-        part.summary = backups_summary(&format!("osrs_backups/{}/", a.key()), files);
-        if part.summary.is_some() {
-            files.clear();
-        }
+/// The backups folder `dir` of `a` as the Delete dialog shows it, `path` as shown: its
+/// summary (`backups_summary`) instead of its names, made once here (off the UI thread),
+/// not every frame; why it couldn't be read, if it couldn't.
+pub(super) fn backups_part(fs: &dyn osrs_sync::Fs, dir: &std::path::Path, path: String, a: &AccountId) -> DeletePart {
+    match osrs_sync::backups_to_delete(fs, dir) {
+        Ok(content) => DeletePart { path, files: Ok(Vec::new()), summary: Some(backups_summary(&format!("osrs_backups/{}/", a.key()), &content)) },
+        Err(e) => DeletePart { path, files: Err(e.to_string()), summary: None },
     }
-    part
 }
 
 /// When a backup set was made, as shown: in local time, "2026-12-07 18:52:04", with
@@ -784,21 +772,31 @@ mod tests {
         assert_eq!(set_file(FileKind::EntrySwaps, 16_767), "entryswaps.dat (16.4 KB)");
     }
 
-    /// No names, no line; names none of which is a backup's (a set's folder), only the
-    /// count; else the backups, their oldest and newest times, and the other names.
+    /// The backups that go (oldest … newest), or none, then what is kept, if anything.
     #[test]
     fn backups_summary_wording() {
-        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(backups_summary("f/", &[]), None);
-        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/", ".2026-11-01_10-00-00Z.osrs-tmp/"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "files only");
-        assert_eq!(backups_summary("f/", &names(&["entryswaps_20261101_100000Z.dat"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "an old flat file");
-        assert_eq!(backups_summary("f/", &names(&["x/", ".2026-11-01_10-00-00Z.osrs-tmp/"])).as_deref(), Some("f/: no backups"), "folders only");
-        let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(n.trim_end_matches('/')).unwrap().0);
-        let (a, b, c) = ("2026-11-01_10-00-00Z/", "2026-12-05_10-00-00Z/", "2026-12-05_10-00-00Z_2/");
-        let got = backups_summary("f/", &names(&[b, "notes.txt", a, ".2026-12-06_10-00-00Z.osrs-tmp/", c, "x/"])).unwrap();
-        assert_eq!(got, format!("f/: 3 backups, {} … {} and 1 other file, such as old-style backups", t(a), t(b)));
-        assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup, {} … {}", t(a), t(a)));
-        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "a file named as a set");
+        let (l, a) = (Layout::android_default(), AccountId::fixture(osrs_sync::Place::U0));
+        let dir = l.backup_dir_for(&a);
+        let summary = |names: &[&str]| {
+            let fs = osrs_sync::MemFs::new();
+            let d = dir.to_string_lossy().replace('\\', "/");
+            fs.mkdir(&d);
+            for n in names {
+                fs.put(&format!("{d}/{n}"), b"x");
+            }
+            backups_summary("f/", &osrs_sync::backups_to_delete(&fs, &dir).unwrap())
+        };
+        let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(n).unwrap().0);
+        let (a1, b1, c1) = ("2026-11-01_10-00-00Z", "2026-12-05_10-00-00Z", "2026-12-05_10-00-00Z_2");
+        assert_eq!(summary(&[]), "f/: no backups");
+        assert_eq!(summary(&[".2026-11-01_10-00-00Z.osrs-tmp/entryswaps.dat"]), "f/: no backups", "the app's leftover goes, unnamed");
+        assert_eq!(summary(&["notes.txt"]), "f/: no backups. 1 other file is kept.");
+        assert_eq!(summary(&["old/entryswaps_20261101_100000Z.dat", "x/y.txt"]), "f/: no backups. 2 other folders are kept.");
+        let sets = [&format!("{b1}/entryswaps.dat"), "notes.txt", &format!("{a1}/preferences2.dat"), &format!("{c1}/entryswaps.dat"), "x/y.txt"].map(|s| s.to_string());
+        let got = summary(&sets.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(got, format!("f/: 3 backups, {} … {}. 2 other files and folders are kept.", t(a1), t(b1)));
+        assert_eq!(summary(&[&format!("{a1}/entryswaps.dat")]), format!("f/: 1 backup, {} … {}", t(a1), t(a1)));
+        assert_eq!(summary(&[&format!("{a1}/notes.txt")]), "f/: no backups. 1 other folder is kept.", "a set's name holding no game file");
     }
 
     /// Sets of one second with the same files are one row (the lowest round); different

@@ -109,20 +109,23 @@ pub trait Fs {
     }
     /// Removes each of `paths`, an empty folder (never one with anything in it, a file or
     /// a link), in order: on the phone one root command per chunk. Only backups call
-    /// this, for a set's folder once its files are deleted (`retention::delete`) and for
-    /// a set's temporary folder (`backup::write_set`). An `Fs` that can't refuses (the
-    /// default).
+    /// this, for a set's folder once its files are deleted (`retention::delete`), for
+    /// a set's temporary folder (`backup::write_set`), and for the app's own folders in
+    /// an account's backups folder and then that folder (`delete::delete_backups`). An
+    /// `Fs` that can't refuses (the default).
     fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
         paths.iter().map(|p| Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))).collect()
     }
     /// Removes folder `p` and everything in it. Only `delete::delete_account` calls this,
-    /// after checking that `p` is exactly an account's `users/<id>` folder, its
-    /// `current/<key>` copy folder or its `osrs_backups/<key>` backups folder.
+    /// after checking that `p` is exactly an account's `users/<id>` folder or its
+    /// `current/<key>` copy folder (its backups folder goes piece by piece, keeping what
+    /// is not the app's: `delete::delete_backups`).
     fn remove_dir_all(&self, p: &Path) -> io::Result<()>;
     /// Removes the plain file `p` (never a folder or a link). Only backups call this:
     /// `retention::delete`, after checking that `p` is a game file in a set's folder
-    /// directly in an account's `osrs_backups/<key>` folder, and `backup::write_set`, for
-    /// the files of a set's own temporary folder (one that failed, or a crash left). An
+    /// directly in an account's `osrs_backups/<key>` folder, `backup::write_set`, for
+    /// the files of a set's own temporary folder (one that failed, or a crash left), and
+    /// `delete::delete_backups`, for the files in the app's own folders there. An
     /// `Fs` that can't remove files refuses (the default).
     fn remove_file(&self, p: &Path) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't remove {}", p.display())))

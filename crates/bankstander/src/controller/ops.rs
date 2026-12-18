@@ -375,8 +375,9 @@ impl Controller {
         let (game_slash, copy_slash) = (a.place.is_phone(), self.phone);
         let label = format!("Reading {}…", self.accounts.label(&a));
         self.start(&label, move |fs| {
+            let shown = |dir: &Path, slash: bool| if slash { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
             let part = |dir: PathBuf, slash: bool| {
-                let path = if slash { dir.to_string_lossy().replace('\\', "/") } else { dir.display().to_string() };
+                let path = shown(&dir, slash);
                 // One listing, strict: an entry that can't be checked fails it.
                 let files = fs
                     .list_entries(&dir)
@@ -391,7 +392,7 @@ impl Controller {
                 let listed = [
                     p.game.clone().map(|d| part(d, game_slash)),
                     p.copy.clone().map(|d| part(d, copy_slash)),
-                    p.backups.clone().map(|d| backups_part(part(d, copy_slash), &a)),
+                    p.backups.clone().map(|d| backups_part(fs, &d, shown(&d, copy_slash), &a)),
                 ];
                 (p, listed)
             });

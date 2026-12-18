@@ -1906,10 +1906,9 @@ fn delete_dialog_lists_all_three() {
     assert!(osrs_sync::Fs::is_dir(&*fs, &l.current_copies(&AccountId::fixture(Place::U10))).unwrap());
 }
 
-/// The Delete dialog sums up a backups folder instead of listing it: how many sets (folders
-/// named as one), their oldest and newest times, and how many other files (folders
-/// are not counted), named as such: an old flat backup is one of those, and goes with
-/// the folder; with no set, only those.
+/// The Delete dialog sums up a backups folder instead of listing it: how many backups (the
+/// app's set folders) go, their oldest and newest times, and how many other files and
+/// folders are kept (final review I2: Delete… removes only the app's own folders).
 #[test]
 fn delete_dialog_summarises_the_backups_folder() {
     let x = other_u0();
@@ -1932,11 +1931,35 @@ fn delete_dialog_summarises_the_backups_folder() {
     let mut names: Vec<String> = (1..=30).map(day).collect();
     names.push("notes.txt".into());
     names.push("entryswaps_20261201_100000Z.dat".into());
-    // A set's leftover temporary folder is no file: not counted.
+    names.push("old/entryswaps_20261025_013000Z.dat".into());
+    // A set's leftover temporary folder is the app's: it goes, unnamed.
     names.push(".2026-12-02_10-00-00Z.osrs-tmp/entryswaps.dat".into());
     let key = x.key();
-    summary("acct-delete-sum-many", &names, format!("  osrs_backups/{key}/: 30 backups, {} … {} and 2 other files, such as old-style backups", time(&day(1)), time(&day(30))));
-    summary("acct-delete-sum-junk", &["notes.txt".into()], format!("  osrs_backups/{key}/: 1 file, such as old-style backups"));
+    summary("acct-delete-sum-many", &names, format!("  osrs_backups/{key}/: 30 backups, {} … {}. 3 other files and folders are kept.", time(&day(1)), time(&day(30))));
+    summary("acct-delete-sum-one", &[day(1)], format!("  osrs_backups/{key}/: 1 backup, {} … {}", time(&day(1)), time(&day(1))));
+    summary("acct-delete-sum-junk", &["notes.txt".into()], format!("  osrs_backups/{key}/: no backups. 1 other file is kept."));
+    summary("acct-delete-sum-old", &["old/entryswaps_20261025_013000Z.dat".into()], format!("  osrs_backups/{key}/: no backups. 1 other folder is kept."));
+}
+
+/// Final review I2: a user's `old/` folder of flat backups (moved there by hand, as the
+/// README once said) survives Delete…, and Results say what was kept; the sets go.
+#[test]
+fn delete_keeps_a_users_old_backups() {
+    let (fs, l) = accounts_fs();
+    let x = other_u0();
+    fs.put(&format!("{}/preferences2.dat", norm(&l.current_copies(&x))), &prefs_named("Test Alt"));
+    let old = backup_file(&l, &x, "old/entryswaps_20261025_013000Z.dat");
+    fs.put(&old, b"old");
+    fs.put(&backup_file(&l, &x, "2026-11-01_10-00-00Z/entryswaps.dat"), b"x");
+    let mut h = phone_on("acct-delete-keeps-old", fs.clone(), l.clone());
+    ask_delete(&mut h, "Test Alt · Personal");
+    press_role(&mut h, Role::CheckBox, TICK);
+    press_last(&mut h, "Delete for good");
+    wait_idle(&mut h);
+    let key = x.key();
+    assert_eq!(newest_run(&h), vec![format!("Test Alt · Personal: deleted current/{key}/"), format!("{key}: deleted 1 backup from osrs_backups/{key}/; 1 other folder there is kept")]);
+    assert_eq!(fs.get(&old).as_deref(), Some(&b"old"[..]), "the user's old backups survive");
+    assert_eq!(backup_files(&fs, &l, &x), vec![old], "the set went");
 }
 
 #[test]

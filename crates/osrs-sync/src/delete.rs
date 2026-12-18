@@ -1,8 +1,9 @@
 use crate::accounts::discover;
-use crate::fs::Fs;
+use crate::fs::{EntryKind, Fs};
 use crate::layout::{is_account_id, AccountId, Layout};
 use crate::ops::{current_label, ensure_closed};
 use crate::report::{shown, why, Refused, Report, ReportLine, Subject};
+use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
 
 /// Whether `root` is a folder path without `.` or `..` names (and not empty).
@@ -49,6 +50,66 @@ pub(crate) fn copy_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<Pat
 /// `a`'s backups, `osrs_backups/<key>/`; see [`sync_dir_to_delete`].
 fn backups_dir_to_delete(l: &Layout, a: &AccountId) -> Result<Option<PathBuf>, Refused> {
     sync_dir_to_delete(l, a, &l.backups_root(), l.backup_dir_for(a))
+}
+
+/// What Delete… does in an account's backups folder, `osrs_backups/<key>/`: only the
+/// app's own folders go (`backup::own_folder`: each set's folder, and a set's leftover
+/// temporary one, with the files in them); every other file and folder in it is kept (a
+/// user's folder of old flat backups, say), and the folder itself goes only once nothing
+/// else is in it. The delete dialog says what goes and what stays from this.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackupsToDelete {
+    /// When each set that goes was made, oldest first.
+    pub sets: Vec<DateTime<Utc>>,
+    /// How many other files directly in it are kept.
+    pub kept_files: usize,
+    /// How many other folders directly in it are kept.
+    pub kept_folders: usize,
+    /// The files in the app's folders, which go first.
+    files: Vec<PathBuf>,
+    /// The app's folders, which go once empty.
+    folders: Vec<PathBuf>,
+}
+
+impl BackupsToDelete {
+    /// How many other files and folders are kept, worded: "1 other folder", "2 other
+    /// files", "3 other files and folders"; `None` for none.
+    pub fn kept_words(&self) -> Option<String> {
+        let n = self.kept_files + self.kept_folders;
+        let what = match (self.kept_files, self.kept_folders) {
+            (0, 0) => return None,
+            (1, 0) => "file",
+            (0, 1) => "folder",
+            (_, 0) => "files",
+            (0, _) => "folders",
+            _ => "files and folders",
+        };
+        Some(format!("{n} other {what}"))
+    }
+}
+
+/// What a delete of the backups folder `dir` would remove and keep (see
+/// [`BackupsToDelete`]): one listing of it and its folders, strict (an entry that can't
+/// be checked fails it).
+pub fn backups_to_delete(fs: &dyn Fs, dir: &Path) -> std::io::Result<BackupsToDelete> {
+    let mut out = BackupsToDelete::default();
+    for (e, kids) in fs.list_entries_deep(dir)? {
+        if !crate::backup::own_folder(&e, &kids) {
+            match e.kind {
+                EntryKind::Dir => out.kept_folders += 1,
+                _ => out.kept_files += 1,
+            }
+            continue;
+        }
+        let folder = dir.join(&e.name);
+        if let Some((at, _)) = crate::backup::parse_backup_folder(&e.name) {
+            out.sets.push(at);
+        }
+        out.files.extend(kids.iter().map(|k| folder.join(&k.name)));
+        out.folders.push(folder);
+    }
+    out.sets.sort();
+    Ok(out)
 }
 
 /// Which of an account's folders a delete may remove: what the user confirmed.
@@ -153,11 +214,13 @@ pub fn delete_plan(fs: &dyn Fs, l: &Layout, a: &AccountId, phone: bool) -> Resul
 }
 
 /// Deletes, for good, the parts of `a` the user confirmed: its game folder
-/// (`users/<id>/`), its working copies (`current/<key>/`) and its backups
-/// (`osrs_backups/<key>/`), and everything in them. Only those: a part that appeared since
-/// is left alone, and a confirmed part that is gone by now is skipped and reported as not
-/// found. Once every confirmed part is gone, `a`'s line in the removed list (if it
-/// has one) is taken out too. The report's `Subject::Deleted` says what was removed.
+/// (`users/<id>/`) and its working copies (`current/<key>/`), and everything in them, and
+/// its backups (`osrs_backups/<key>/`: the app's own folders in it, the folder itself only
+/// when nothing else is in it; see [`BackupsToDelete`]). Only those: a part that appeared
+/// since is left alone, and a confirmed part that is gone by now is skipped and reported as
+/// not found. Once every confirmed part is gone (a backups folder kept for other things
+/// counts as gone), `a`'s line in the removed list (if it has one) is taken out too. The
+/// report's `Subject::Deleted` says which folders were removed; a line says what was kept.
 ///
 /// Refused, with nothing deleted, without root (`NoRoot`); when a confirmed folder is not exactly `<users
 /// root>/<decimal id>`, `<sync folder>/current/<key>` or `<sync folder>/osrs_backups/<key>`;
@@ -202,33 +265,40 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
     if parts.backups && backups.is_none() {
         not_found(format!("osrs_backups/{}/", a.key()), &mut rep);
     }
+    // Whether `dir`, just removed, is gone (a removal that "worked" may not have).
+    let gone_now = |dir: &Path, rep: &mut Report| match fs.is_dir(dir) {
+        Ok(false) => true,
+        Ok(true) => {
+            rep.fail(format!("Could not delete {}: it is still there", shown(dir)));
+            false
+        }
+        Err(e) => {
+            rep.fail(format!("Could not check that {} is gone: {}", shown(dir), why(&e)));
+            false
+        }
+    };
     let remove = |dir: &Path, rep: &mut Report| match fs.remove_dir_all(dir) {
-        Ok(()) => match fs.is_dir(dir) {
-            Ok(false) => true,
-            Ok(true) => {
-                rep.fail(format!("Could not delete {}: it is still there", shown(dir)));
-                false
-            }
-            Err(e) => {
-                rep.fail(format!("Could not check that {} is gone: {}", shown(dir), why(&e)));
-                false
-            }
-        },
+        Ok(()) => gone_now(dir, rep),
         Err(e) => {
             rep.fail(format!("Could not delete {}: {}", shown(dir), why(&e)));
             false
         }
     };
-    // In order; the first that fails stops the rest.
+    // In order; the first that fails stops the rest. The backups folder keeps what is not
+    // the app's (see `BackupsToDelete`): `Some(false)` when it stays for that.
     let mut gone = [false; 3];
     let mut failed = false;
     for (i, dir) in [game, copy, backups].into_iter().enumerate() {
         let Some(dir) = dir else { continue };
-        if !remove(dir, &mut rep) {
-            failed = true;
-            break;
+        let went = if i == 2 { delete_backups(fs, a, dir, &mut rep).map(|all| all && gone_now(dir, &mut rep)) } else { Some(remove(dir, &mut rep)) };
+        match went {
+            Some(true) => gone[i] = true,
+            Some(false) if i == 2 && rep.failures == 0 => {}
+            _ => {
+                failed = true;
+                break;
+            }
         }
-        gone[i] = true;
     }
     let [game_gone, copy_gone, backups_gone] = gone;
     let unlisted = !failed
@@ -252,6 +322,58 @@ pub fn delete_account(fs: &dyn Fs, l: &Layout, a: &AccountId, parts: DeleteParts
         rep.lines.insert(0, ReportLine::about(true, subject, &l.sync_dir));
     }
     Ok(rep)
+}
+
+/// Deletes the app's own folders in `a`'s backups folder `dir` (see [`BackupsToDelete`]):
+/// their files in one batch, then the folders, then `dir` itself if nothing else is in it.
+/// `Some(true)` when `dir` was removed, `Some(false)` when it stays for the other files and
+/// folders kept (a line says how many), `None` when something could not be deleted (said
+/// in `rep`; what went is gone).
+fn delete_backups(fs: &dyn Fs, a: &AccountId, dir: &Path, rep: &mut Report) -> Option<bool> {
+    let plan = match backups_to_delete(fs, dir) {
+        Ok(p) => p,
+        Err(e) => {
+            rep.fail(format!("Could not read {}: {}; no backups were deleted", shown(dir), why(&e)));
+            return None;
+        }
+    };
+    let mut ok = true;
+    for (p, r) in plan.files.iter().zip(fs.remove_files(&plan.files)) {
+        if let Err(e) = r {
+            rep.fail(format!("Could not delete {}: {}", shown(p), why(&e)));
+            ok = false;
+        }
+    }
+    if ok {
+        for (p, r) in plan.folders.iter().zip(fs.remove_empty_dirs(&plan.folders)) {
+            if let Err(e) = r {
+                rep.fail(format!("Could not delete {}: {}", shown(p), why(&e)));
+                ok = false;
+            }
+        }
+    }
+    if !ok {
+        return None;
+    }
+    let key = a.key();
+    if let Some(kept) = plan.kept_words() {
+        let verb = if plan.kept_files + plan.kept_folders == 1 { "is" } else { "are" };
+        let went = match plan.sets.len() {
+            0 => format!("no backups in osrs_backups/{key}/"),
+            1 => format!("deleted 1 backup from osrs_backups/{key}/"),
+            n => format!("deleted {n} backups from osrs_backups/{key}/"),
+        };
+        rep.ok(format!("{key}: {went}; {kept} there {verb} kept"));
+        return Some(false);
+    }
+    match fs.remove_empty_dirs(&[dir.to_path_buf()]).pop() {
+        Some(Ok(())) => Some(true),
+        Some(Err(e)) => {
+            rep.fail(format!("Could not delete {}: {}", shown(dir), why(&e)));
+            None
+        }
+        None => None,
+    }
 }
 
 #[cfg(test)]
@@ -549,7 +671,12 @@ pub(crate) mod tests {
     fn delete_removes_backups_too() {
         let (fs, l) = seeded_for_delete();
         let bk = norm(&l.backup_dir_for(&a()));
-        fs.put(&format!("{bk}/sub/notes.txt"), b"n");
+        // The app's own: a set with its mark and an OS's junk file, and a set's leftover
+        // temporary folder.
+        fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/preferences2.dat"), b"p");
+        fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/{}", crate::fs::SET_COMPLETE), b"");
+        fs.put(&format!("{bk}/2026-12-02_12-00-00Z_2/.DS_Store"), b"j");
+        fs.put(&format!("{bk}/.2026-12-03_12-00-00Z.osrs-tmp/entryswaps.dat"), b"t");
         let before = snapshot(&fs);
         let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
         assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
@@ -581,6 +708,69 @@ pub(crate) mod tests {
         let rep = delete_account(&fs, &l, &a(), DeleteParts::ALL).unwrap();
         assert_eq!(rep.failures, 1, "{:#?}", rep.lines);
         assert!(fs.is_dir(&l.backup_dir_for(&a())).unwrap(), "the backups are kept");
+    }
+
+    /// Final review I2: Delete… removes only the app's own folders in the backups folder
+    /// (each set's, and a set's leftover temporary one); everything else (a user's `old/`
+    /// folder of flat backups, flat backups beside the sets, folders named like a set that
+    /// hold no game file or hold a folder) is kept, said in the report, and the account's
+    /// backups folder stays for them. Once nothing else is in it, it goes too.
+    #[test]
+    fn delete_keeps_what_is_not_the_apps_backups() {
+        let (fs, l) = seeded_for_delete();
+        let bk = norm(&l.backup_dir_for(&a()));
+        fs.put(&format!("{bk}/2026-12-02_12-00-00Z/preferences2.dat"), b"p");
+        fs.put(&format!("{bk}/.2026-12-03_12-00-00Z.osrs-tmp/entryswaps.dat"), b"t");
+        let kept = [
+            format!("{bk}/old/entryswaps_20261025_013000Z.dat"),
+            format!("{bk}/old/preferences2_20261025_013000Z.dat"),
+            format!("{bk}/preferences2_20261025_013000Z.dat"),
+            format!("{bk}/2026-11-01_10-00-00Z/notes.txt"),
+            format!("{bk}/2026-11-02_10-00-00Z/entryswaps.dat"),
+            format!("{bk}/2026-11-02_10-00-00Z/mine/x.txt"),
+        ];
+        for k in &kept {
+            fs.put(k, b"keep");
+        }
+        fs.mkdir(&format!("{bk}/2026-11-03_10-00-00Z"));
+        let content = backups_to_delete(&fs, Path::new(&bk)).unwrap();
+        let t = |n: &str| crate::backup::parse_backup_folder(n).unwrap().0;
+        assert_eq!(content.sets, vec![t("2026-12-01_12-00-00Z"), t("2026-12-02_12-00-00Z")]);
+        assert_eq!((content.kept_files, content.kept_folders), (1, 4), "{content:?}");
+        let rep = delete_account(&fs, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        let text = format!("{}: deleted 2 backups from osrs_backups/{}/; 5 other files and folders there are kept", a().key(), a().key());
+        assert_eq!(rep.lines.iter().map(|x| x.text.as_str()).collect::<Vec<_>>(), vec![text.as_str()]);
+        assert!(!rep.lines.iter().any(|x| matches!(x.subject, Some(Subject::Deleted { .. }))), "the folder is not deleted: {:#?}", rep.lines);
+        for k in &kept {
+            assert_eq!(fs.get(k).as_deref(), Some(&b"keep"[..]), "{k}");
+        }
+        assert!(fs.is_dir(Path::new(&format!("{bk}/2026-11-03_10-00-00Z"))).unwrap());
+        let mut left: Vec<String> = under(&fs, &bk);
+        left.sort();
+        let mut want = kept.to_vec();
+        want.sort();
+        assert_eq!(left, want, "the sets and the temporary folder went");
+        for gone in ["2026-12-01_12-00-00Z", "2026-12-02_12-00-00Z", ".2026-12-03_12-00-00Z.osrs-tmp"] {
+            assert!(!fs.is_dir(Path::new(&format!("{bk}/{gone}"))).unwrap(), "{gone}");
+        }
+        // A set's folder that holds a folder is not one the app made: kept whole (counted
+        // as another folder), so it is still listed.
+        let listed: Vec<_> = crate::backup::list_backups(&fs, &l, &a()).into_iter().map(|s| s.at).collect();
+        assert_eq!(listed, vec![t("2026-11-02_10-00-00Z")]);
+        // The other things gone too (by hand): the next delete takes the folder itself.
+        let fs2 = MemFs::new();
+        fs2.put(&format!("{bk}/2026-12-01_12-00-00Z/entryswaps.dat"), b"bk");
+        let rep = delete_account(&fs2, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.lines[0].text, format!("{}: deleted osrs_backups/{}/", a().key(), a().key()), "{:#?}", rep.lines);
+        assert!(!fs2.is_dir(Path::new(&bk)).unwrap());
+        // Nothing but others: the sets are none, the others stay.
+        let fs3 = MemFs::new();
+        fs3.put(&format!("{bk}/old/entryswaps_20261025_013000Z.dat"), b"keep");
+        let rep = delete_account(&fs3, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert_eq!(rep.lines[0].text, format!("{}: no backups in osrs_backups/{}/; 1 other folder there is kept", a().key(), a().key()));
+        assert_eq!(fs3.get(&format!("{bk}/old/entryswaps_20261025_013000Z.dat")).as_deref(), Some(&b"keep"[..]));
     }
 
     #[test]

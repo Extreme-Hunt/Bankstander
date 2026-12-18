@@ -248,16 +248,20 @@ A card's menu (the three dots):
   name) when it is marked complete, and removes it when it is not.
   Only folders named in that form are listed (and counted by Keep backups); anything else
   there is left alone, including the single-file backups of earlier builds
-  (`entryswaps_20261025_013000Z.dat`): the app no longer reads them, so move them into
-  folders yourself if you want them listed. Times are shown in local time.
+  (`entryswaps_20261025_013000Z.dat`): the app no longer reads them. To list one again,
+  move it into a folder named for its time and rename it to the game's name:
+  `entryswaps_20261025_013000Z.dat` becomes `2026-10-25_01-30-00Z/entryswaps.dat`
+  (files of one time go into one folder). Times are shown in local time.
 - **Remove from list**: hides the account (listed in the backups folder's
   `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that
   number first asks before its oldest backups are deleted.
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
-  backups, after listing exactly those folders and a tick. The backups folder goes whole:
-  its line counts the sets and names anything else in it ("and 2 other files, such as
-  old-style backups"), which goes too.
+  backups, after listing exactly those folders and a tick. In the backups folder only the
+  app's own folders go (each set's, and a set's leftover hidden folder); anything else in
+  it (a folder of old single-file backups, say) is kept, and the folder itself goes only
+  when nothing else is left. Its line says both ("30 backups, … . 2 other files and
+  folders are kept."), and so do the Results.
 
 #### Copy your phone's settings to the PC
 

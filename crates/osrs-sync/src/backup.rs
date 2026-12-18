@@ -8,7 +8,7 @@
 //! later backup sort as older. A second set in the same second gets `_2`, then `_3`, …
 //! (which shouldn't happen; it guards against a future bug). A name in any other shape is
 //! not a backup: the flat files of the old layout (`entryswaps_20261025_013000Z.dat`) are
-//! never read, listed, pruned or deleted. Everything that orders or compares backups uses
+//! never read, listed, pruned or deleted (Delete… too keeps them: [`own_folder`]). Everything that orders or compares backups uses
 //! the UTC instant; what the user sees is local time ([`shown_time`]).
 //!
 //! A set is written whole or not at all: its files go into a hidden temporary folder in
@@ -81,6 +81,16 @@ pub fn parse_backup_folder(name: &str) -> Option<(DateTime<Utc>, u32)> {
 /// The kind of game file named exactly `name`.
 fn kind_named(name: &str) -> Option<FileKind> {
     FileKind::ALL.into_iter().find(|k| k.file_name() == name)
+}
+
+/// Whether `e`, an entry directly in an account's backups folder, with its entries
+/// `kids`, is one of the app's own folders, which Delete… removes with everything in it: a
+/// set's folder (named as a set, holding a game file) or a set's temporary folder
+/// ([`temp_name`]), either holding nothing but files. Anything else there is not the
+/// app's, and is kept.
+pub(crate) fn own_folder(e: &Entry, kids: &[Entry]) -> bool {
+    let set = || parse_backup_folder(&e.name).is_some() && kids.iter().any(|k| k.kind == EntryKind::File && kind_named(&k.name).is_some());
+    e.kind == EntryKind::Dir && kids.iter().all(|k| k.kind == EntryKind::File) && (temp_of(&e.name).is_some() || set())
 }
 
 /// What a backup's path says: which file (its name, the game's own), and when and in
