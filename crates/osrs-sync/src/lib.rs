@@ -27,7 +27,7 @@ pub use fs::{counting::Counting, MemFs};
 pub use fs::{write_atomic, Entry, EntryKind, FileInfo, Fs, LocalFs, SET_COMPLETE};
 pub use layout::{sync_root_for, AccountId, FileKind, Layout, Place};
 pub use ops::{
-    back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, push, push_pc, save_profile, status_for, PushSource, SaveTarget,
+    back_up_now, check_closed, copy_conflicts, force_close_game, looks_damaged, looks_damaged_at_rest, pull_account, push, push_pc, save_profile, status_for, NotOpened, PushSource, SaveTarget,
     StatusRow,
 };
 pub use report::{log_safe, rel_to, End, Refused, Report, ReportLine, Subject, NO_ROOT};

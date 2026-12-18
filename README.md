@@ -340,7 +340,9 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   snapshot and keeps `current/pc-<id>/` in step, as from its card. A folder given on the
   command line opens once the game folder has been looked for, so this holds for it too.
   Any folder shaped like an account's (`users/<id>`) is saved only with the game closed,
-  whether or not it is the client in use.
+  whether or not it is the client in use. A folder in `osrs_backups/` (a backup set) is
+  never opened, as a Save would write over that backup: "This is a backup folder. Use
+  Backups › Restore to bring a backup back."
 - **Results**: the last runs, with every line of what they did.
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.

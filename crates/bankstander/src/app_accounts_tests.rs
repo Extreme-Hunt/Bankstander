@@ -1062,6 +1062,28 @@ fn a_start_folder_opens_when_the_lookup_stops_without_a_result() {
     assert!(matches!(source(&h), SaveTarget::Folder { dir: d, .. } if d == dir), "{:?}", source(&h));
 }
 
+/// Final review I1: a backup set folder (game file names inside) is never opened, by Open
+/// folder… nor as the start folder: a save there would write over the backup. The app
+/// says why, and the files stay as they were.
+#[test]
+fn a_backup_folder_is_never_opened() {
+    let pc = AccountId::new(Place::Pc, "5555555555555555555");
+    let (mut h, fs, _) = desktop_with_pc_account("acct-open-backup", &pc);
+    let set = Path::new("/s").join("osrs_backups").join(pc.key()).join("2026-10-01_10-00-00Z");
+    fs.put(&format!("{}/entryswaps.dat", norm(&set)), SWAPS);
+    let a = h.state_mut().as_mut().unwrap();
+    assert!(!a.ctl.open_folder(&a.ws, &set), "Open folder… refuses it");
+    assert_eq!(a.ctl.error(), Some("This is a backup folder. Use Backups › Restore to bring a backup back."));
+    a.begin(Some(set.clone()));
+    wait_idle(&mut h);
+    wait_idle(&mut h);
+    let opened = app(&h).ws.as_ref().map(|w| w.session.source.clone());
+    assert!(!matches!(&opened, Some(SaveTarget::Folder { dir, .. }) if dir.starts_with("/s/osrs_backups")), "{opened:?}");
+    show(&mut h, Screen::Accounts);
+    assert!(shown(&h, "This is a backup folder. Use Backups › Restore to bring a backup back."), "said on Accounts");
+    assert_eq!(fs.get(&format!("{}/entryswaps.dat", norm(&set))).unwrap(), SWAPS);
+}
+
 /// Re-review New 1: a folder shaped like a client account folder (`users/<id>`) opened
 /// while the game folder is not known needs the game closed all the same.
 #[test]

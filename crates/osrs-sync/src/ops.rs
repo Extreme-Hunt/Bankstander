@@ -35,6 +35,31 @@ pub enum SaveTarget {
     Folder { dir: PathBuf, backup_dir: PathBuf },
 }
 
+/// Why a folder was not opened (`SaveTarget::for_folder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotOpened {
+    /// Its backups need the sync folder, and none is chosen.
+    NoSyncDir,
+    /// It is a backups folder or inside one (a backup set holds files under the game's
+    /// names): a save would write over a backup in place, so it is never opened.
+    Backup,
+}
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotOpened::NoSyncDir => "Choose the Backups folder first: backups of this folder go there.",
+            NotOpened::Backup => "This is a backup folder. Use Backups › Restore to bring a backup back.",
+        })
+    }
+}
+
+/// Whether `dir` is a backups folder (`osrs_backups`, any case) or inside one, wherever
+/// it is: the sync folder's, or a copy of it elsewhere.
+fn in_backups(dir: &Path) -> bool {
+    dir.components().any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("osrs_backups"))
+}
+
 /// Whether `dir` is shaped like a game account folder: `users/<decimal id>` (any case).
 fn account_shaped(dir: &Path) -> bool {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -74,21 +99,29 @@ impl SaveTarget {
     ///   `osrs_backups/<folder name>/` (`None` without a `sync_dir`).
     ///
     /// `pc_users` is the PC client's `users/` folder in use, if any (see `pc_client`).
-    pub fn for_folder(dir: &Path, sync_dir: Option<&Path>, pc_users: Option<&Path>) -> Option<(SaveTarget, Layout)> {
+    ///
+    /// Refused ([`NotOpened::Backup`]) for a backups folder or any folder inside one: a
+    /// backup set folder holds files under the game's names, and a save there would write
+    /// over that backup in place.
+    pub fn for_folder(dir: &Path, sync_dir: Option<&Path>, pc_users: Option<&Path>) -> Result<(SaveTarget, Layout), NotOpened> {
         SaveTarget::for_folder_with(dir, sync_dir, |s| Layout::desktop(s, pc_users.map(Path::to_path_buf)))
     }
 
     /// [`SaveTarget::for_folder`], with `layout` making the layout of a sync folder (the
     /// PC client's folder injected in tests).
-    pub(crate) fn for_folder_with(dir: &Path, sync_dir: Option<&Path>, layout: impl Fn(PathBuf) -> Layout) -> Option<(SaveTarget, Layout)> {
+    pub(crate) fn for_folder_with(dir: &Path, sync_dir: Option<&Path>, layout: impl Fn(PathBuf) -> Layout) -> Result<(SaveTarget, Layout), NotOpened> {
+        if in_backups(dir) {
+            return Err(NotOpened::Backup);
+        }
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let account = AccountId::from_key(&name(dir));
         if let (Some(a), Some(cur)) = (&account, dir.parent().filter(|p| name(p) == "current")) {
-            let l = layout(cur.parent()?.to_path_buf());
+            let l = layout(cur.parent().ok_or(NotOpened::NoSyncDir)?.to_path_buf());
             let target = SaveTarget::Folder { dir: dir.to_path_buf(), backup_dir: l.backup_dir_for(a) };
-            return Some((target, l));
+            return Ok((target, l));
         }
-        Some(SaveTarget::folder_in(dir, layout(sync_dir?.to_path_buf())))
+        let sync = sync_dir.ok_or(NotOpened::NoSyncDir)?;
+        Ok(SaveTarget::folder_in(dir, layout(sync.to_path_buf())))
     }
 
     /// [`SaveTarget::for_folder`] of a folder outside `current/`, in layout `l`.
@@ -1239,10 +1272,33 @@ pub(crate) mod tests {
         assert_eq!(l.sync_dir, Path::new("/x/bankstander"));
     }
 
+    /// Final review I1: a backup set folder holds files under the game's own names, so
+    /// opening it would let a Save write over that backup in place. Any folder at or under
+    /// a backups folder (`osrs_backups`, however spelled, with or without a sync folder
+    /// known) is refused; a folder merely named like it is not.
+    #[test]
+    fn a_folder_in_the_backups_is_refused() {
+        let s = Path::new("/s");
+        for dir in [
+            "/s/osrs_backups/pc-1/2026-10-01_10-00-00Z",
+            "/s/osrs_backups/pc-1",
+            "/s/osrs_backups",
+            "/s/OSRS_Backups/u0-1/2026-10-01_10-00-00Z_2",
+            "/elsewhere/old/osrs_backups/u0-1/2026-10-01_10-00-00Z",
+            "/s/osrs_backups/x/current/u0-123",
+        ] {
+            for sync in [Some(s), None] {
+                assert_eq!(SaveTarget::for_folder(Path::new(dir), sync, None).err(), Some(NotOpened::Backup), "{dir} {sync:?}");
+            }
+        }
+        assert!(SaveTarget::for_folder(Path::new("/s/osrs_backups_old/pc-1"), Some(s), None).is_ok(), "only that name");
+        assert!(NotOpened::Backup.to_string().contains("Backups › Restore"));
+    }
+
     #[test]
     fn other_folder_backs_up_to_sync_dir() {
-        assert!(SaveTarget::for_folder(Path::new("/game/users/1"), None, None).is_none(), "needs the sync dir");
-        assert!(SaveTarget::for_folder(Path::new("/x/bankstander/current"), None, None).is_none(), "needs the sync dir");
+        assert_eq!(SaveTarget::for_folder(Path::new("/game/users/1"), None, None).err(), Some(NotOpened::NoSyncDir), "needs the sync dir");
+        assert_eq!(SaveTarget::for_folder(Path::new("/x/bankstander/current"), None, None).err(), Some(NotOpened::NoSyncDir), "needs the sync dir");
         let (t, _) = SaveTarget::for_folder(Path::new("/game/users/1"), Some(Path::new("/s")), None).unwrap();
         let SaveTarget::Folder { backup_dir, .. } = t else { panic!() };
         assert_eq!(backup_dir, Path::new("/s").join("osrs_backups").join("pc-1"));
@@ -1291,7 +1347,7 @@ pub(crate) mod tests {
         assert!(matches!(t, SaveTarget::Folder { .. }), "not the client's: {t:?}");
         let (t, _) = SaveTarget::for_folder_with(&users.join("notes"), Some(sync), layout).unwrap();
         assert!(matches!(t, SaveTarget::Folder { .. }), "not an account: {t:?}");
-        assert!(SaveTarget::for_folder_with(&users.join(id), None, layout).is_none(), "needs the sync dir");
+        assert_eq!(SaveTarget::for_folder_with(&users.join(id), None, layout).err(), Some(NotOpened::NoSyncDir), "needs the sync dir");
         // `for_folder` uses the game folder it is given.
         let (t, _) = SaveTarget::for_folder(&users.join(id), Some(sync), Some(&users)).unwrap();
         assert_eq!(t, SaveTarget::Game(AccountId::new(Place::Pc, id)));

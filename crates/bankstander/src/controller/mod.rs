@@ -932,21 +932,22 @@ impl Controller {
         self.sync_dir.is_some()
     }
 
-    /// Opens `dir` (desktop); false if it can't be (no Backups folder chosen).
+    /// Opens `dir` (desktop); false if it can't be (no Backups folder chosen, or it is a
+    /// backup folder: see `osrs_sync::NotOpened`), saying why.
     #[cfg(not(target_os = "android"))]
     pub(crate) fn open_folder(&mut self, ws: &Option<Workspace>, dir: &Path) -> bool {
         let users = self.pc_users();
         let mut found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
-        if found.is_none() && self.ask_sync_dir() {
+        if matches!(found, Err(osrs_sync::NotOpened::NoSyncDir)) && self.ask_sync_dir() {
             found = SaveTarget::for_folder(dir, self.sync_dir.as_deref(), users.as_deref());
         }
         match found {
-            Some((t, l)) => {
+            Ok((t, l)) => {
                 self.request_open(ws, t, l);
                 true
             }
-            None => {
-                self.error = Some("Choose the Backups folder first: backups of this folder go there.".into());
+            Err(why) => {
+                self.error = Some(why.to_string());
                 false
             }
         }
