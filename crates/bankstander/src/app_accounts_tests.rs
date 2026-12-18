@@ -1886,8 +1886,9 @@ fn delete_dialog_lists_all_three() {
 }
 
 /// The Delete dialog sums up a backups folder instead of listing it: how many sets (folders
-/// named as one), their oldest and newest times, and how many other items. An old flat
-/// backup file is one of those; with no set, only the count of items.
+/// named as one), their oldest and newest times, and how many other files, named as
+/// such: an old flat backup is one of those, and goes with the folder; with no set, only
+/// those.
 #[test]
 fn delete_dialog_summarises_the_backups_folder() {
     let x = other_u0();
@@ -1911,8 +1912,8 @@ fn delete_dialog_summarises_the_backups_folder() {
     names.push("notes.txt".into());
     names.push("entryswaps_20261201_100000Z.dat".into());
     let key = x.key();
-    summary("acct-delete-sum-many", &names, format!("  osrs_backups/{key}/: 30 backups, {} … {} and 2 other items", time(&day(1)), time(&day(30))));
-    summary("acct-delete-sum-junk", &["notes.txt".into()], format!("  osrs_backups/{key}/: 1 item"));
+    summary("acct-delete-sum-many", &names, format!("  osrs_backups/{key}/: 30 backups, {} … {} and 2 other files, such as old-style backups", time(&day(1)), time(&day(30))));
+    summary("acct-delete-sum-junk", &["notes.txt".into()], format!("  osrs_backups/{key}/: 1 file, such as old-style backups"));
 }
 
 #[test]

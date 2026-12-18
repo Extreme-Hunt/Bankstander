@@ -13,8 +13,10 @@
 //!
 //! A set is written whole or not at all: its files go into a hidden temporary folder in
 //! the account's folder (`.<name>.osrs-tmp`), which is then renamed to its name in one
-//! step. One left by a crash is in no listing, and the next backup into that account
-//! removes it once it is [`STALE_TMP_AGE`] old.
+//! step, which is flushed before it is reported done. One left by a crash is in no
+//! listing; once it is [`STALE_TMP_AGE`] old the next backup into that account finishes it
+//! when it holds game files (it may hold the only backup of a file written over after
+//! it) and removes it when it holds none.
 
 use crate::fs::{Entry, EntryKind, Fs, TMP_SUFFIX};
 use crate::layout::{AccountId, FileKind, Layout};
@@ -24,7 +26,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-/// How old a set's leftover temporary folder must be before a backup removes it: a backup
+/// How old a set's leftover temporary folder must be before a backup settles it: a backup
 /// in progress finishes (or removes its own) well within this.
 pub(crate) const STALE_TMP_AGE: Duration = Duration::from_secs(10 * 60);
 
@@ -170,20 +172,46 @@ pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<
     Ok(files.iter().map(|(k, _)| Backed { path: folder.join(k.file_name()), made: true }).collect())
 }
 
+/// How many names `write_set` tries in one second before it gives up (a guard: the
+/// second's names are `_2`, `_3`, … and a clash shouldn't happen at all).
+const MAX_ROUNDS: u32 = 1000;
+
 /// Writes `files` as one new set in `dir`, whose listing is `listed`, and returns its
 /// folder: named for `now` in the first round whose name (and temporary name) nothing in
-/// `dir` has, never over anything. The files are written into the set's hidden temporary
-/// folder, which is then renamed to the set's name in one step ([`Fs::rename_dir`]), so a
-/// set is whole or not there. On a failure what was written is removed (best effort; a
-/// write that failed after its file landed, as a root write timing out after its rename,
-/// included) and the error returned. Before, a temporary folder a crash left in `dir` is
-/// removed once it is [`STALE_TMP_AGE`] old.
+/// `dir` has, never over anything. The set claims its hidden temporary folder
+/// ([`Fs::create_dir`], which fails when anything is there: another writer's is never
+/// shared, and the next round is tried), writes its files into it, then renames it to
+/// the set's name in one step ([`Fs::rename_dir`]), so a set is whole or not there. On a
+/// failure what was written is removed (best effort; a write that failed after its file
+/// landed, as a root write timing out after its rename, included) and the error
+/// returned. Before, a temporary folder a crash left in `dir` is finished or removed
+/// once it is [`STALE_TMP_AGE`] old ([`settle_stale_temps`]).
 fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(FileKind, &[u8])], now: DateTime<Utc>) -> io::Result<PathBuf> {
-    remove_stale_temps(fs, dir, listed, now.into());
-    let taken = |n: &str| listed.iter().any(|(e, _)| e.name == n);
-    let name = (1..).map(|n| folder_name(now, n)).find(|f| !taken(f) && !taken(&temp_name(f))).unwrap_or_default();
-    let (temp, folder) = (dir.join(temp_name(&name)), dir.join(&name));
-    fs.create_dir_all(&temp)?;
+    let mut taken: std::collections::HashSet<String> = listed.iter().map(|(e, _)| e.name.clone()).collect();
+    taken.extend(settle_stale_temps(fs, dir, listed, &taken, now.into()));
+    if listed.is_empty() {
+        // No listing: the account's folder may be missing (its first backup).
+        fs.create_dir_all(dir)?;
+    }
+    let mut round = 1;
+    let (name, temp) = loop {
+        let name = (round..=MAX_ROUNDS).find(|n| !taken.contains(&folder_name(now, *n)) && !taken.contains(&temp_name(&folder_name(now, *n))));
+        let Some(n) = name else {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("no free backup name for {} in {}", folder_name(now, 1), dir.display())));
+        };
+        let name = folder_name(now, n);
+        let temp = dir.join(temp_name(&name));
+        match fs.create_dir(&temp) {
+            Ok(()) => break (name, temp),
+            // Another writer has it: the next round.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                taken.insert(temp_name(&name));
+                round = n + 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let folder = dir.join(&name);
     let mut written: Vec<PathBuf> = Vec::new();
     let mut result = Ok(());
     for (kind, data) in files {
@@ -198,7 +226,9 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
         result = fs.rename_dir(&temp, &folder);
     }
     if let Err(e) = result {
-        // A set is whole or not there: what this one wrote goes, then its folder.
+        // A set is whole or not there: what this one wrote goes, then its folder. (After a
+        // rename that landed and then failed, neither is there any more: the set stays
+        // whole under its name, an extra backup.)
         fs.remove_files(&written);
         fs.remove_empty_dirs(std::slice::from_ref(&temp));
         return Err(e);
@@ -206,15 +236,19 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
     Ok(folder)
 }
 
-/// Removes, from `dir` (listed as `listed`), each temporary folder of a set a crash left
-/// there ([`temp_name`]) last modified at least [`STALE_TMP_AGE`] before `now`: its plain
-/// files, then the folder. One whose age can't be told is kept, and so is anything that
-/// can't be removed. Only logged: they are in no listing the user sees.
-fn remove_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], now: SystemTime) {
+/// Settles, in `dir` (listed as `listed`, with the names in `taken`), each temporary
+/// folder of a set a crash left there ([`temp_name`]) last modified at least
+/// [`STALE_TMP_AGE`] before `now`. One holding a game file is finished: such a file is
+/// complete (each is written whole before it has its name), and the folder may hold the
+/// only backup of a game file written over after it, so its other plain files (half
+/// written) are removed and it is renamed to its set's name, in the first round nothing
+/// has. One holding none is removed (its plain files, then the folder). One whose age
+/// can't be told is kept, and so is anything that can't be renamed or removed. Returns
+/// the names it gave. Only logged: they are in no listing the user sees until finished.
+fn settle_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], taken: &std::collections::HashSet<String>, now: SystemTime) -> Vec<String> {
+    let mut given: Vec<String> = Vec::new();
     for (e, kids) in listed {
-        if e.kind != EntryKind::Dir || temp_of(&e.name).is_none() {
-            continue;
-        }
+        let Some((at, _)) = (if e.kind == EntryKind::Dir { temp_of(&e.name).and_then(parse_backup_folder) } else { None }) else { continue };
         let path = dir.join(&e.name);
         let stale = match fs.info(&path) {
             Ok(Some(info)) => info.modified.and_then(|t| now.duration_since(t).ok()).is_some_and(|age| age >= STALE_TMP_AGE),
@@ -223,14 +257,30 @@ fn remove_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], n
         if !stale {
             continue;
         }
-        let files: Vec<PathBuf> = kids.iter().filter(|k| k.kind == EntryKind::File).map(|k| path.join(&k.name)).collect();
-        fs.remove_files(&files);
-        match fs.remove_empty_dirs(std::slice::from_ref(&path)).pop() {
-            Some(Ok(())) => log::info!("{}", log_safe(&format!("removed the leftover temporary folder {}", path.display()))),
-            Some(Err(e)) => log::warn!("{}", log_safe(&format!("could not remove the leftover temporary folder {}: {e}", path.display()))),
-            None => {}
+        let plain = |k: &&Entry| k.kind == EntryKind::File;
+        let complete = kids.iter().filter(plain).any(|k| kind_named(&k.name).is_some());
+        let rest: Vec<PathBuf> = kids.iter().filter(plain).filter(|k| !complete || kind_named(&k.name).is_none()).map(|k| path.join(&k.name)).collect();
+        fs.remove_files(&rest);
+        let shown = |p: &Path| log_safe(&p.display().to_string());
+        if complete {
+            let free = (1..=MAX_ROUNDS).map(|n| folder_name(at, n)).find(|f| !taken.contains(f) && !given.contains(f));
+            let Some(name) = free else { continue };
+            match fs.rename_dir(&path, &dir.join(&name)) {
+                Ok(()) => {
+                    log::info!("finished the leftover backup folder {} as {name}", shown(&path));
+                    given.push(name);
+                }
+                Err(e) => log::warn!("could not finish the leftover backup folder {}: {}", shown(&path), log_safe(&e.to_string())),
+            }
+        } else {
+            match fs.remove_empty_dirs(std::slice::from_ref(&path)).pop() {
+                Some(Ok(())) => log::info!("removed the leftover temporary folder {}", shown(&path)),
+                Some(Err(e)) => log::warn!("could not remove the leftover temporary folder {}: {}", shown(&path), log_safe(&e.to_string())),
+                None => {}
+            }
         }
     }
+    given
 }
 
 /// How a backup's time is shown: in the device's local time, "2026-12-07 18:52:04".
@@ -322,15 +372,11 @@ pub fn backups_newest_first(fs: &dyn Fs, l: &Layout, a: &AccountId, kind: FileKi
     list_backups(fs, l, a).into_iter().filter_map(|s| s.files.into_iter().find(|f| f.0 == kind).map(|f| f.1)).collect()
 }
 
-/// Where the backups of `kind` in `dir` would be, newest first: that file's path in each
-/// folder named as a set, by the instants and rounds the names say. Names only (one
-/// `list_dir`), nothing checked: a set without that file is in it too, and its read
-/// fails. A missing or unreadable folder has none.
+/// The backups of `kind` in `dir`, newest first: that file in each set that holds it (a
+/// set without it is left out). One listing ([`Fs::list_entries_deep`]); a missing or
+/// unreadable folder has none.
 pub(crate) fn newest_first(fs: &dyn Fs, dir: &Path, kind: FileKind) -> Vec<PathBuf> {
-    let mut found: Vec<((DateTime<Utc>, u32), String)> =
-        fs.list_dir(dir).unwrap_or_default().into_iter().filter_map(|n| parse_backup_folder(&n).map(|p| (p, n))).collect();
-    found.sort();
-    found.into_iter().rev().map(|(_, n)| dir.join(n).join(kind.file_name())).collect()
+    grouped(dir, fs.list_entries_deep(dir).unwrap_or_default()).into_iter().filter_map(|s| s.files.into_iter().find(|f| f.0 == kind).map(|f| f.1)).collect()
 }
 
 /// A zone for tests, so that they don't depend on the machine's: Central European
@@ -523,10 +569,15 @@ mod tests {
 
     /// A `MemFs` whose write of `landed` puts the file in place and then fails, as a root
     /// write that times out after its `mv` does; and whose renames fail when `no_rename`.
+    #[derive(Default)]
     struct LandsThenFails {
         fs: MemFs,
         landed: PathBuf,
         no_rename: bool,
+        /// The rename is done, then fails.
+        rename_lands: bool,
+        /// Another writer makes this folder right after each listing.
+        raced: Option<&'static str>,
     }
 
     impl Fs for LandsThenFails {
@@ -548,6 +599,16 @@ mod tests {
         }
         fn create_dir_all(&self, p: &Path) -> io::Result<()> {
             self.fs.create_dir_all(p)
+        }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            self.fs.create_dir(p)
+        }
+        fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
+            let r = self.fs.list_entries_deep(dir);
+            if let Some(d) = self.raced {
+                self.fs.mkdir(d);
+            }
+            r
         }
         fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
             self.fs.fix_app_perms(p)
@@ -574,7 +635,11 @@ mod tests {
             if self.no_rename {
                 return Err(io::Error::other("su: mv failed"));
             }
-            self.fs.rename_dir(from, to)
+            self.fs.rename_dir(from, to)?;
+            if self.rename_lands {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "su: timed out"));
+            }
+            Ok(())
         }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> {
             self.fs.remove_empty_dirs(paths)
@@ -590,39 +655,95 @@ mod tests {
             game(&mem, "x");
             mem.put("/bk/2026-12-01_10-00-00Z/entryswaps.dat", b"old");
             let landed = PathBuf::from(format!("/bk/.2026-12-02_19-54-32Z.osrs-tmp/{}", FileKind::ALL[1].file_name()));
-            let fs = LandsThenFails { fs: mem, landed: if no_rename { PathBuf::new() } else { landed }, no_rename };
+            let fs = LandsThenFails { fs: mem, landed: if no_rename { PathBuf::new() } else { landed }, no_rename, ..LandsThenFails::default() };
             assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
             assert_eq!(under_bk(&fs.fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"], "no_rename {no_rename}");
         }
     }
 
-    /// A temporary folder a crash left is in no listing; the next backup removes it once
-    /// it is old enough (its files too), and keeps a fresh one or one of unknown age.
-    /// Its name is never taken by a new set either.
+    /// A temporary folder a crash left is in no listing. Once it is old enough, the next
+    /// backup finishes one that holds game files (all complete: each is written whole
+    /// before it has its name), renaming it to its set's name (`_2` when that is taken)
+    /// after removing any half-written file in it, since it may hold the only backup of
+    /// a game file written over after it; one with none is removed. A fresh one, or one
+    /// of unknown age, is kept. Its name is never taken by a new set either.
     #[test]
-    fn a_leftover_temporary_folder_is_ignored_then_removed() {
+    fn a_leftover_temporary_folder_is_finished_or_removed() {
         use crate::accounts::tests::{a, layout};
         let fs = MemFs::new();
         let l = layout();
         let dir = norm(&l.backup_dir_for(&a()));
-        let (old, fresh, unknown) = (".2026-12-01_10-00-00Z.osrs-tmp", ".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp");
-        for t in [old, fresh, unknown] {
-            fs.put(&format!("{dir}/{t}/entryswaps.dat"), b"half");
+        let (full, half, fresh, unknown) =
+            (".2026-12-01_10-00-00Z.osrs-tmp", ".2026-12-01_11-00-00Z.osrs-tmp", ".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp");
+        for t in [full, fresh, unknown] {
+            fs.put(&format!("{dir}/{t}/entryswaps.dat"), b"only copy");
+        }
+        for t in [full, half, fresh, unknown] {
             fs.put(&format!("{dir}/{t}/preferences2.dat.osrs-tmp.123"), b"half");
         }
-        fs.set_modified(&format!("{dir}/{old}"), SystemTime::from(now()) - STALE_TMP_AGE);
+        fs.put(&format!("{dir}/2026-12-01_10-00-00Z/entryswaps.dat"), b"a set of that second");
+        for t in [full, half] {
+            fs.set_modified(&format!("{dir}/{t}"), SystemTime::from(now()) - STALE_TMP_AGE);
+        }
         fs.set_modified(&format!("{dir}/{fresh}"), SystemTime::from(now()) - Duration::from_secs(60));
-        assert!(list_backups(&fs, &l, &a()).is_empty());
-        assert_eq!(last_backup_at(&fs, &l, &a()), None);
-        assert!(crate::accounts::accounts_with_backups(&fs, &l).is_empty());
+        let listed = |fs: &MemFs| list_backups(fs, &l, &a()).iter().map(|s| s.dir.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(listed(&fs), ["2026-12-01_10-00-00Z"]);
         // The temporary name of this second is taken too: the new set is `_2`.
         fs.mkdir(&format!("{dir}/.2026-12-02_19-54-32Z.osrs-tmp"));
         game(&fs, "x");
         let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
         assert!(norm(&made[0].path).contains("/2026-12-02_19-54-32Z_2/"), "{made:?}");
+        assert_eq!(listed(&fs), ["2026-12-02_19-54-32Z_2", "2026-12-01_10-00-00Z_2", "2026-12-01_10-00-00Z"]);
+        assert_eq!(fs.get(&format!("{dir}/2026-12-01_10-00-00Z_2/entryswaps.dat")).unwrap(), b"only copy", "finished, not deleted");
+        assert_eq!(fs.list_dir(&l.backup_dir_for(&a()).join("2026-12-01_10-00-00Z_2")).unwrap(), ["entryswaps.dat"], "its half-written file gone");
         let mut left = fs.list_dir(&l.backup_dir_for(&a())).unwrap();
         left.sort();
-        assert_eq!(left, [".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp", ".2026-12-02_19-54-32Z.osrs-tmp", "2026-12-02_19-54-32Z_2"]);
+        assert_eq!(
+            left,
+            [".2026-12-02_19-50-00Z.osrs-tmp", ".2026-12-02_19-51-00Z.osrs-tmp", ".2026-12-02_19-54-32Z.osrs-tmp", "2026-12-01_10-00-00Z", "2026-12-01_10-00-00Z_2", "2026-12-02_19-54-32Z_2"],
+            "the one without game files removed, the fresh and the unknown kept"
+        );
+    }
+
+    /// A temporary folder another writer claims between the listing and this set's claim
+    /// is never shared: this set takes the next name.
+    #[test]
+    fn a_set_never_shares_a_claimed_temporary_folder() {
+        let mem = MemFs::new();
+        game(&mem, "x");
+        let fs = LandsThenFails { fs: mem, raced: Some("/bk/.2026-12-02_19-54-32Z.osrs-tmp"), ..LandsThenFails::default() };
+        let made = snap(&fs, now());
+        assert!(made[0].starts_with("/bk/2026-12-02_19-54-32Z_2/"), "{made:?}");
+        assert!(fs.fs.list_dir("/bk/.2026-12-02_19-54-32Z.osrs-tmp".as_ref()).unwrap().is_empty(), "the other writer's folder untouched");
+    }
+
+    /// A rename that lands and then fails (a root `mv` that times out after it is done)
+    /// refuses the write; the set is there whole under its name, nothing of it removed,
+    /// and no temporary folder is left.
+    #[test]
+    fn a_rename_that_lands_then_fails_leaves_the_whole_set() {
+        let mem = MemFs::new();
+        game(&mem, "x");
+        let fs = LandsThenFails { fs: mem, rename_lands: true, ..LandsThenFails::default() };
+        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+        let names: Vec<String> = FileKind::ALL.iter().map(|k| format!("/bk/2026-12-02_19-54-32Z/{}", k.file_name())).collect();
+        let mut want = vec!["/bk/2026-12-02_19-54-32Z/".to_string()];
+        want.extend(names);
+        want.sort();
+        assert_eq!(under_bk(&fs.fs), want);
+    }
+
+    /// The backups of one kind, newest first, are those of the sets that hold it: a set
+    /// without it (an edited copy's, an older single-file set) is not in the list.
+    #[test]
+    fn newest_first_skips_sets_without_the_kind() {
+        let fs = MemFs::new();
+        fs.put("/bk/2026-12-03_10-00-00Z/entryswaps.dat", b"s");
+        fs.put("/bk/2026-12-02_10-00-00Z/preferences2.dat", b"p");
+        fs.put("/bk/2026-12-01_10-00-00Z/preferences2.dat", b"p0");
+        fs.mkdir("/bk/2026-12-04_10-00-00Z");
+        let got: Vec<String> = newest_first(&fs, "/bk".as_ref(), FileKind::Preferences2).iter().map(|p| norm(p)).collect();
+        assert_eq!(got, ["/bk/2026-12-02_10-00-00Z/preferences2.dat", "/bk/2026-12-01_10-00-00Z/preferences2.dat"]);
     }
 
     /// A temporary file left by an interrupted write (`<name>.osrs-tmp`) is in no listing:
@@ -772,10 +893,9 @@ mod tests {
         let newest: Vec<String> = backups_newest_first(&fs, &l, &a, FileKind::EntrySwaps).iter().map(|p| norm(p)[dir.len() + 1..].to_string()).collect();
         assert_eq!(newest, ["2026-12-07_17-52-04Z_2/entryswaps.dat", "2026-12-07_17-52-04Z/entryswaps.dat", "2026-12-06_09-00-00Z/entryswaps.dat"]);
         assert!(backups_newest_first(&fs, &l, &a, FileKind::EntrySwapsAlt).is_empty(), "only a folder so named");
-        // Names only: every folder named as a set, newest first, its file of that kind.
+        // Only the sets holding that kind, newest first.
         let named: Vec<String> = newest_first(&fs, &l.backup_dir_for(&a), FileKind::Preferences2).iter().map(|p| norm(p)[dir.len() + 1..].to_string()).collect();
-        assert_eq!(named[..3], ["2026-12-10_00-00-00Z/preferences2.dat", "2026-12-09_00-00-00Z/preferences2.dat", "2026-12-08_00-00-00Z/preferences2.dat"]);
-        assert_eq!(named.len(), 6);
+        assert_eq!(named, ["2026-12-07_17-52-04Z/preferences2.dat"]);
     }
 
     // ---- UTC names (P10: the repeated hour when clocks go back) ----

@@ -243,7 +243,8 @@ A card's menu (the three dots):
   keeps them in order. Its files keep the game's own names (`preferences2.dat`,
   `entryswaps.dat`, `entryswapsalt.dat`). A set is written into a hidden folder
   (`.<name>.osrs-tmp`) and then renamed in one step, so it is there whole or not at all;
-  one left by a crash is never listed and is removed by a later backup of that account.
+  one left by a crash is never listed; a later backup of that account finishes it (renames
+  it to its set's name) when it holds game files, and removes it when it holds none.
   Only folders named in that form are listed (and counted by Keep backups); anything else
   there is left alone, including the single-file backups of earlier builds
   (`entryswaps_20261025_013000Z.dat`): the app no longer reads them, so move them into
@@ -253,7 +254,9 @@ A card's menu (the three dots):
   deleted. Under "Custom" backups, bringing back an account that has more backups than that
   number first asks before its oldest backups are deleted.
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
-  backups, after listing exactly those folders and a tick.
+  backups, after listing exactly those folders and a tick. The backups folder goes whole:
+  its line counts the sets and names anything else in it ("and 2 other files, such as
+  old-style backups"), which goes too.
 
 #### Copy your phone's settings to the PC
 

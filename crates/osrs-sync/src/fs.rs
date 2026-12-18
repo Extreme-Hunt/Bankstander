@@ -43,6 +43,13 @@ pub trait Fs {
     /// other reason is an error, never `Ok(false)`.
     fn is_dir(&self, p: &Path) -> io::Result<bool>;
     fn create_dir_all(&self, p: &Path) -> io::Result<()>;
+    /// Makes folder `p`, whose folder must exist, only if nothing is there: anything at
+    /// `p` (a folder, a file, a link) is `AlreadyExists`, so of two writers only one gets
+    /// it. A backup set claims its temporary folder so (`backup::write_set`). An `Fs` that
+    /// can't refuses (the default).
+    fn create_dir(&self, p: &Path) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't make {}", p.display())))
+    }
     /// `Some(warning)` carries a non-fatal warning.
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>>;
     fn game_running(&self) -> io::Result<bool>;
@@ -161,6 +168,9 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     }
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         (**self).create_dir_all(p)
+    }
+    fn create_dir(&self, p: &Path) -> io::Result<()> {
+        (**self).create_dir(p)
     }
     fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
         (**self).fix_app_perms(p)
@@ -350,6 +360,21 @@ fn not_a_symlink(p: &Path) -> io::Result<()> {
     }
 }
 
+/// Runs `step` up to `tries` times, `pause` apart, while it is refused
+/// (`PermissionDenied`); any other result is returned at once.
+fn retry_denied<T>(tries: usize, pause: std::time::Duration, mut step: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut left = tries.max(1);
+    loop {
+        match step() {
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied && left > 1 => {
+                left -= 1;
+                std::thread::sleep(pause);
+            }
+            r => return r,
+        }
+    }
+}
+
 fn not_a_folder(p: &Path) -> io::Error {
     io::Error::other(format!("{} is not a folder", p.display()))
 }
@@ -460,6 +485,9 @@ impl Fs for LocalFs {
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         std::fs::create_dir_all(p)
     }
+    fn create_dir(&self, p: &Path) -> io::Result<()> {
+        std::fs::create_dir(p)
+    }
     fn fix_app_perms(&self, _p: &Path) -> io::Result<Option<String>> {
         Ok(None)
     }
@@ -509,7 +537,9 @@ impl Fs for LocalFs {
         }
     }
     /// Refused when anything is at `to` (checked first: a rename over an empty folder
-    /// would replace it on Unix). The rename is made durable as a write's is.
+    /// would replace it on Unix). The rename is made durable as a write's is. On Windows
+    /// a rename refused for a moment (a virus scanner or the indexer holding a file just
+    /// written in it) is tried again for up to about a second.
     fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
         not_a_symlink(from)?;
         if std::fs::symlink_metadata(to).is_ok() {
@@ -518,7 +548,8 @@ impl Fs for LocalFs {
         if !std::fs::symlink_metadata(from)?.is_dir() {
             return Err(not_a_folder(from));
         }
-        std::fs::rename(from, to)?;
+        let tries = if cfg!(windows) { 8 } else { 1 };
+        retry_denied(tries, std::time::Duration::from_millis(125), || std::fs::rename(from, to))?;
         sync_folder_of(to);
         Ok(())
     }
@@ -807,6 +838,21 @@ mod mem {
             add_dirs(&mut st, &p);
             Ok(())
         }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            let p = pnorm(p);
+            let mut st = self.state.lock().unwrap();
+            if blocked(&st, &p) {
+                return Err(denied());
+            }
+            if st.dirs.contains(&p) || st.files.contains_key(&p) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("MemFs: {p} exists")));
+            }
+            if !parent(&p).is_some_and(|d| st.dirs.contains(d)) {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            st.dirs.insert(p);
+            Ok(())
+        }
         fn fix_app_perms(&self, _p: &Path) -> io::Result<Option<String>> {
             Ok(None)
         }
@@ -918,6 +964,8 @@ mod mem {
             st.dirs = dirs.into_iter().collect();
             let files = std::mem::take(&mut st.files);
             st.files = files.into_iter().map(|(c, d)| (moved(&c).unwrap_or(c), d)).collect();
+            let times = std::mem::take(&mut st.modified);
+            st.modified = times.into_iter().map(|(c, t)| (moved(&c).unwrap_or(c), t)).collect();
             Ok(())
         }
         fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
@@ -1007,6 +1055,10 @@ pub mod counting {
             self.count("create_dir_all");
             self.inner.create_dir_all(p)
         }
+        fn create_dir(&self, p: &Path) -> io::Result<()> {
+            self.count("create_dir");
+            self.inner.create_dir(p)
+        }
         fn fix_app_perms(&self, p: &Path) -> io::Result<Option<String>> {
             self.count("fix_app_perms");
             self.inner.fix_app_perms(p)
@@ -1035,9 +1087,12 @@ pub mod counting {
             self.count("remove_file");
             self.inner.remove_file(p)
         }
-        /// One call (one root command on the phone), however many paths.
+        /// One call (one root command on the phone), however many paths; none for none
+        /// (the phone sends no command then).
         fn remove_files(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
-            self.count("remove_files");
+            if !paths.is_empty() {
+                self.count("remove_files");
+            }
             paths.iter().map(|p| self.inner.remove_file(p)).collect()
         }
         /// One call (one root command on the phone), both levels.
@@ -1049,9 +1104,11 @@ pub mod counting {
             self.count("rename_dir");
             self.inner.rename_dir(from, to)
         }
-        /// One call (one root command on the phone), however many paths.
+        /// One call (one root command on the phone), however many paths; none for none.
         fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
-            self.count("remove_empty_dirs");
+            if !paths.is_empty() {
+                self.count("remove_empty_dirs");
+            }
             self.inner.remove_empty_dirs(paths)
         }
         fn root_ok(&self) -> bool {
@@ -1583,6 +1640,74 @@ mod tests {
         assert!(!fs.is_dir(&dir.join("empty")).unwrap());
         assert_eq!(fs.read(&dir.join("full").join("a.dat")).unwrap(), b"1");
         assert_eq!(fs.read(&dir.join("f.dat")).unwrap(), b"1");
+    }
+
+    /// `create_dir` claims a folder: it makes `p` only when nothing is there (a folder, a
+    /// file) and its parent exists; anything there is `AlreadyExists`, so two writers
+    /// can't both have it.
+    fn mkdir_case(fs: &dyn Fs, dir: &Path) {
+        fs.create_dir(&dir.join("new")).unwrap();
+        assert!(fs.is_dir(&dir.join("new")).unwrap());
+        assert_eq!(fs.create_dir(&dir.join("new")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        fs.write(&dir.join("f.dat"), b"1").unwrap();
+        assert_eq!(fs.create_dir(&dir.join("f.dat")).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs.create_dir(&dir.join("no/such")).unwrap_err().kind(), io::ErrorKind::NotFound, "the parent must be there");
+    }
+
+    #[test]
+    fn create_dir_claims_a_new_folder_only() {
+        let fs = MemFs::new();
+        fs.mkdir("/r");
+        mkdir_case(&fs, Path::new("/r"));
+        let dir = scratch("mkdir");
+        mkdir_case(&LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A renamed folder keeps the times `info` says of it and of what is in it.
+    #[test]
+    fn mem_rename_dir_keeps_modified_times() {
+        let fs = MemFs::new();
+        let t = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000);
+        fs.put("/r/a/x.dat", b"1");
+        fs.set_modified("/r/a", t);
+        fs.set_modified("/r/a/x.dat", t);
+        fs.rename_dir(Path::new("/r/a"), Path::new("/r/b")).unwrap();
+        assert_eq!(fs.info(Path::new("/r/b")).unwrap().unwrap().modified, Some(t));
+        assert_eq!(fs.info(Path::new("/r/b/x.dat")).unwrap().unwrap().modified, Some(t));
+        assert!(fs.info(Path::new("/r/a")).unwrap().is_none());
+    }
+
+    /// A batch of nothing is no command (RootFs sends none), so it is not counted.
+    #[test]
+    fn counting_skips_empty_batches() {
+        let c = counting::Counting::new(MemFs::new());
+        assert!(c.remove_files(&[]).is_empty() && c.remove_empty_dirs(&[]).is_empty());
+        assert_eq!(c.total(), 0, "{:?}", c.calls());
+    }
+
+    /// A step that is refused for a moment (a scanner holding a file on Windows) is tried
+    /// again a few times; any other error, or one that stays, is returned.
+    #[test]
+    fn retry_denied_retries_a_while() {
+        let tries = std::cell::Cell::new(0);
+        let step = |fail_for: usize| {
+            tries.set(0);
+            retry_denied(3, std::time::Duration::ZERO, || {
+                tries.set(tries.get() + 1);
+                if tries.get() <= fail_for { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(()) }
+            })
+        };
+        assert!(step(2).is_ok());
+        assert_eq!(tries.get(), 3);
+        assert_eq!(step(3).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(tries.get(), 3, "three tries, no more");
+        tries.set(0);
+        let other = retry_denied(3, std::time::Duration::ZERO, || {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(io::Error::from(io::ErrorKind::NotFound))
+        });
+        assert_eq!((other.unwrap_err().kind(), tries.get()), (io::ErrorKind::NotFound, 1));
     }
 
     #[test]

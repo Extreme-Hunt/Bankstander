@@ -281,8 +281,7 @@ fn write_script_with(staged: &Path, dst: &Path, flush: Option<Flush>) -> String 
     let dir = sh_quote(dir);
     let global = format!("sync -- {dir} 2>/dev/null || sync");
     let dir_flush = match flush {
-        Some(Flush::File(i)) if i < DIR_FLUSHES => format!("{} >/dev/null 2>&1 || sync", flush_cmd(i, &dir).unwrap_or_default()),
-        Some(_) => global,
+        Some(_) => folder_flush(flush, &dir),
         None => format!(
             "if [ -n \"$__osrs_ok\" ] && [ \"$__osrs_i\" -lt {DIR_FLUSHES} ]; then \"__osrs_m$__osrs_i\" {dir} >/dev/null 2>&1 || sync; else {global}; fi"
         ),
@@ -520,11 +519,30 @@ fn list_entries_script(dir: &Path) -> String {
     let g = guard(dir);
     let d = q(dir);
     format!(
-        "{g}{}cd -- {d} || exit 1; \
+        "{g}{}cd -- {d} || exit 1; {}\
          __osrs_ls() {{ p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
-         printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }}; \
+         __osrs_ch '%s/\\n' \"$@\"; }}; \
          __osrs_ls '*' * && __osrs_ls '.[!.]*' .[!.]* && __osrs_ls '..?*' ..?*",
-        missing_check(&d)
+        missing_check(&d),
+        chunked_groups()
+    )
+}
+
+/// The most names one external `printf` or `stat` of a listing gets: a folder of any
+/// size never makes a command line too long (`ARG_MAX`).
+const LIST_CHUNK: usize = 256;
+
+/// The listings' shell functions: `__osrs_gr FORMAT NAME…` prints a group (each name as
+/// FORMAT says, an empty record, then a `stat` line per name; one `printf` and one `stat`
+/// for the group), and `__osrs_ch FORMAT NAME…` prints the names as groups of at most
+/// [`LIST_CHUNK`]: the first ones handed on by reference (`"${1}" "${2}" …` built with
+/// builtins and `eval`ed, never a name in the `eval`), then `shift`ed off.
+fn chunked_groups() -> String {
+    format!(
+        "__osrs_gr() {{ __osrs_f=$1; shift; printf \"$__osrs_f\" \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }}; \
+         __osrs_ch() {{ __osrs_g=$1; shift; while [ $# -gt {LIST_CHUNK} ]; do __osrs_r=; __osrs_i=0; \
+         while [ $__osrs_i -lt {LIST_CHUNK} ]; do __osrs_i=$((__osrs_i+1)); __osrs_r=\"$__osrs_r \\\"\\${{$__osrs_i}}\\\"\"; done; \
+         eval \"__osrs_gr \\\"\\$__osrs_g\\\" $__osrs_r\" || return 1; shift {LIST_CHUNK}; done; __osrs_gr \"$__osrs_g\" \"$@\"; }}; "
     )
 }
 
@@ -542,7 +560,7 @@ fn list_entries_deep_script(dir: &Path) -> String {
     let deep: Vec<String> = PATTERNS.iter().flat_map(|d| PATTERNS.iter().map(move |n| format!("__osrs_ld '{d}/{n}' {d}/{n}"))).collect();
     format!(
         "{} && __osrs_ld() {{ p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; \
-         printf '%s//\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }} && printf '//\\n' && {}",
+         __osrs_ch '%s//\\n' \"$@\"; }} && printf '//\\n' && {}",
         list_entries_script(dir),
         deep.join(" && ")
     )
@@ -589,15 +607,60 @@ const EXISTS: &str = "OSRS_EXISTS";
 
 /// Renames folder `from` to `to` (`mv`, one rename on one filesystem): refused unless
 /// `from` is a folder and not a link, and with [`EXISTS`] when anything is at `to`
-/// (else `mv` would move `from` into a folder there).
-fn rename_dir_script(from: &Path, to: &Path) -> String {
+/// (else `mv` would move `from` into a folder there). Then the folder of `to` is flushed
+/// ([`folder_flush`] with the shell's `flush`), so the rename is durable before it is
+/// reported done: a backup set is never only in its temporary folder once the game file
+/// it backs up is written over. A flush that fails after the rename says
+/// [`DIR_UNSYNCED`], as a write's does.
+fn rename_dir_script(from: &Path, to: &Path, flush: Option<Flush>) -> String {
     let (f, t) = (q(from), q(to));
+    let to_s = path_str(to);
+    let dir = to_s.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     format!(
         "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
-         if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; mv -- {f} {t}",
+         if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
         guard(from),
-        guard(to)
+        guard(to),
+        folder_flush(flush, &sh_quote(dir))
     )
+}
+
+/// The flush of folder `dir` (shell-quoted) after a rename in it: the shell's per-file
+/// flush when it is an `fsync` (which flushes a folder too), else `sync -- dir`, else a
+/// plain `sync`.
+fn folder_flush(flush: Option<Flush>, dir: &str) -> String {
+    match flush {
+        Some(Flush::File(i)) if i < DIR_FLUSHES => format!("{} >/dev/null 2>&1 || sync", flush_cmd(i, dir).unwrap_or_default()),
+        _ => format!("sync -- {dir} 2>/dev/null || sync"),
+    }
+}
+
+/// Makes folder `p` only if nothing is there: a plain `mkdir`, which fails when anything
+/// is (one claim, never two); then [`EXISTS`] when that is why, [`NOT_FOUND`] when its
+/// folder is missing.
+fn create_dir_script(p: &Path) -> String {
+    let d = q(p);
+    let s = path_str(p);
+    let parent = s.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
+    format!(
+        "{}mkdir -- {d} 2>/dev/null || {{ if [ -e {d} ] || [ -L {d} ]; then echo {EXISTS} >&2; elif [ ! -d {par} ]; then echo {NOT_FOUND} >&2; else echo 'mkdir failed' >&2; fi; exit 1; }}",
+        guard(p),
+        par = sh_quote(parent)
+    )
+}
+
+/// The result of running `create_dir_script`.
+fn interpret_create_dir(success: bool, stdout: &[u8], stderr: &str) -> std::io::Result<()> {
+    let said = |m: &str| stderr.lines().chain(String::from_utf8_lossy(stdout).lines()).any(|l| l.trim() == m);
+    if success {
+        Ok(())
+    } else if said(EXISTS) {
+        Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "something by that name is there"))
+    } else if said(NOT_FOUND) {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "its folder is missing"))
+    } else {
+        Err(su_failure("su mkdir failed", stdout, stderr))
+    }
 }
 
 /// The result of running `rename_dir_script`: `AlreadyExists` only when it said so.
@@ -1360,8 +1423,22 @@ impl Fs for RootFs {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not renaming {}: not a plain absolute path", path_str(p))));
             }
         }
-        let out = self.run(&rename_dir_script(from, to))?;
-        interpret_rename(out.success(), &out.stdout, &out.stderr_text())
+        let flush = self.shell().state.flush();
+        let out = self.run(&rename_dir_script(from, to, flush))?;
+        interpret_rename(out.success(), &out.stdout, &out.stderr_text())?;
+        if String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == DIR_UNSYNCED) {
+            log::warn!("{}", log_safe(&format!("{} renamed, but its folder could not be flushed", path_str(to))));
+        }
+        Ok(())
+    }
+
+    /// One root command (see `create_dir_script`).
+    fn create_dir(&self, p: &Path) -> std::io::Result<()> {
+        if shell_path(p).is_err() || !plain_abs_path(p) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not making {}: not a plain absolute path", path_str(p))));
+        }
+        let out = self.run(&create_dir_script(p))?;
+        interpret_create_dir(out.success(), &out.stdout, &out.stderr_text())
     }
 
     /// `su` missing (spawn fails: not found), refused or failing (non-zero exit) on a
@@ -1452,8 +1529,9 @@ mod tests {
         assert_eq!(no_symlinks(GAME_FILE), guard);
         let p = Path::new(GAME_FILE);
         type Builder = (&'static str, fn(&Path) -> String);
-        let builders: [Builder; 11] = [
+        let builders: [Builder; 12] = [
             ("entries", list_entries_script),
+            ("claim", create_dir_script),
             ("deep", list_entries_deep_script),
             ("rmdir", remove_empty_dir_script),
             ("read", read_script),
@@ -1469,7 +1547,7 @@ mod tests {
             assert!(build(p).starts_with(&guard), "{name}: {}", build(p));
         }
         assert!(write_script("/cache/osrs-1.tmp".as_ref(), p).starts_with(&guard));
-        let rename = rename_dir_script(p, Path::new(&format!("{GAME_FILE}2")));
+        let rename = rename_dir_script(p, Path::new(&format!("{GAME_FILE}2")), None);
         assert!(rename.starts_with(&guard) && rename.contains(&no_symlinks(&format!("{GAME_FILE}2"))), "{rename}");
         assert!(no_symlinks("/storage/emulated/0/Documents/bankstander").starts_with("for x in '/storage/emulated/0/Documents' "));
         assert_eq!(no_symlinks("/a/b/c"), "", "nothing below the system's folders");
@@ -2138,6 +2216,21 @@ mod tests {
         }
         assert!(!fs.is_dir(&p("taken")).unwrap() && fs.is_dir(&p("2026-12-18_18-15-47Z")).unwrap());
         assert_eq!(fs.read(&p("file")).unwrap(), b"f");
+        // `create_dir` claims a name once.
+        fs.create_dir(&p("claim")).unwrap();
+        assert_eq!(fs.create_dir(&p("claim")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
+        assert_eq!(fs.create_dir(&p("file")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
+        assert_eq!(fs.create_dir(&p("no/such")).unwrap_err().kind(), std::io::ErrorKind::NotFound, "{shell}");
+        // A folder of 700 sets, each with two files: both listings, in chunks, whole.
+        let made = std::process::Command::new(shell)
+            .arg("-c")
+            .arg(format!("mkdir -p {d} && cd {d} && i=0; while [ $i -lt 700 ]; do mkdir \"s $i\" && : > \"s $i/a.dat\" && : > \"s $i/.b\"; i=$((i+1)); done", d = sh_quote(&format!("{top}/sets"))))
+            .status();
+        assert!(made.is_ok_and(|s| s.success()), "{shell}");
+        assert_eq!(fs.list_entries(&p("sets")).unwrap().len(), 700, "{shell}");
+        let deep = fs.list_entries_deep(&p("sets")).unwrap();
+        assert_eq!(deep.len(), 700, "{shell}");
+        assert!(deep.iter().all(|(e, kids)| e.kind == EntryKind::Dir && kids.len() == 2), "{shell}");
         let many: Vec<PathBuf> = (0..100).map(|i| p(&format!("many/2026-11-01_10-00-00Z_{i}"))).collect();
         assert!(remove_scripts(&many, remove_empty_dir_script).len() > 1, "several commands");
         for d in &many {
@@ -2710,6 +2803,10 @@ mod tests {
             self.count();
             self.fs.list_entries_deep(p)
         }
+        fn create_dir(&self, p: &Path) -> std::io::Result<()> {
+            self.count();
+            self.fs.create_dir(p)
+        }
         fn rename_dir(&self, from: &Path, to: &Path) -> std::io::Result<()> {
             self.count();
             self.fs.rename_dir(from, to)
@@ -3119,8 +3216,55 @@ mod tests {
         assert!(interpret_rename(true, b"", "").is_ok());
         assert_eq!(interpret_rename(false, b"", "OSRS_EXISTS\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_ne!(interpret_rename(false, b"", "mv: denied\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        let s = rename_dir_script(Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"));
+        let s = rename_dir_script(Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"), Some(Flush::Global));
         assert!(s.contains("mv -- '/a/b/.x.osrs-tmp' '/a/b/x'"), "{s}");
+    }
+
+    /// A rename is made durable before it is reported done: its folder is flushed after
+    /// the `mv`, in the same command, as a write's folder is (the shell's per-file flush
+    /// when it is an `fsync`, else `sync`). A flush that fails after the rename is said,
+    /// not an error (the rename is done).
+    #[test]
+    fn rename_dir_flushes_its_folder() {
+        let (from, to) = (Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"));
+        let global = rename_dir_script(from, to, Some(Flush::Global));
+        let mv = global.find("mv -- ").unwrap();
+        assert!(global[mv..].ends_with("mv -- '/a/b/.x.osrs-tmp' '/a/b/x' || exit 1; { sync -- '/a/b' 2>/dev/null || sync; } || echo OSRS_DIR_UNSYNCED"), "{global}");
+        let fsync = rename_dir_script(from, to, Some(Flush::File(0)));
+        assert!(fsync.ends_with("|| exit 1; { fsync -- '/a/b' >/dev/null 2>&1 || sync; } || echo OSRS_DIR_UNSYNCED"), "{fsync}");
+        let dd = rename_dir_script(from, to, Some(Flush::File(4)));
+        assert!(dd.contains("{ sync -- '/a/b' 2>/dev/null || sync; }"), "dd can't flush a folder: {dd}");
+        assert_eq!(rename_dir_script(from, to, None), global, "not known yet: sync");
+        assert!(interpret_rename(true, b"OSRS_DIR_UNSYNCED\n", "").is_ok());
+    }
+
+    /// `create_dir` claims a folder with a plain `mkdir` (never `-p`: it fails when
+    /// anything is there), after the guard; what is there is `AlreadyExists`, a missing
+    /// parent `NotFound`.
+    #[test]
+    fn create_dir_script_claims_the_name() {
+        let s = create_dir_script(Path::new("/a/b/.x.osrs-tmp"));
+        assert!(s.starts_with(&guard(Path::new("/a/b/.x.osrs-tmp"))), "{s}");
+        assert!(s.contains("mkdir -- '/a/b/.x.osrs-tmp' 2>/dev/null || "), "{s}");
+        assert!(!s.contains("mkdir -p"), "{s}");
+        assert!(interpret_create_dir(true, b"", "").is_ok());
+        assert_eq!(interpret_create_dir(false, b"", "OSRS_EXISTS\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(interpret_create_dir(false, b"", "OSRS_NOT_FOUND\n").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(interpret_create_dir(false, b"", "mkdir: denied\n").unwrap_err().kind(), std::io::ErrorKind::Other);
+    }
+
+    /// The listings hand names to the external `printf` and `stat` at most
+    /// [`LIST_CHUNK`] at a time, so a folder of any size never makes a command line too
+    /// long: the names stay in the shell (a function's arguments), split by reference
+    /// (`"${1}"` …, never a name in an `eval`).
+    #[test]
+    fn listings_hand_names_out_in_chunks() {
+        for s in [list_entries_script(Path::new("/a/b")), list_entries_deep_script(Path::new("/a/b"))] {
+            assert!(s.contains(&format!("while [ $# -gt {LIST_CHUNK} ]; do")), "{s}");
+            assert!(s.contains("__osrs_r=\"$__osrs_r \\\"\\${$__osrs_i}\\\"\""), "{s}");
+            assert!(s.contains(&format!("shift {LIST_CHUNK}")), "{s}");
+            assert_eq!(s.matches("stat -c '%F|%s'").count(), 1, "one listing `stat`, in the chunk function: {s}");
+        }
     }
 
     /// The deep listing in a real `sh`: both levels, hidden folders and names, an empty
@@ -3208,7 +3352,8 @@ mod tests {
         // A lone argument is left out only when it is its pattern, unmatched: a lone entry
         // whose check fails is then an error from `stat`, never an entry left out.
         assert!(s.contains("__osrs_ls() { p=$1; shift; if [ $# -eq 1 ] && [ \"$1\" = \"$p\" ] && [ ! -e \"$1\" ] && [ ! -L \"$1\" ]; then return 0; fi; "), "{s}");
-        assert!(s.contains("printf '%s/\\n' \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }; "), "{s}");
+        assert!(s.contains("__osrs_ch '%s/\\n' \"$@\"; }; "), "{s}");
+        assert!(s.contains("printf \"$__osrs_f\" \"$@\" '' && LC_ALL=C stat -c '%F|%s' -- \"$@\"; }; "), "{s}");
         let after_guard = &s[no_symlinks(&path_str(p)).len()..];
         assert!(!after_guard.contains("stat -L") && !after_guard.contains("for "), "no per-file loop: {s}");
         assert!(list_entries_script(Path::new("/a/it's")).contains(r"cd -- '/a/it'\''s' || exit 1; "));

@@ -246,8 +246,9 @@ pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) 
 
 /// The folder line of the Delete dialog for a folder of `names` (a folder's ending in
 /// `/`) that is too long to list: "<folder>: <n> backups, <oldest> … <newest>", a backup
-/// being a folder named as a set, then "and <m> other items" for the other names. None
-/// (no line) for no names; with no backup, just the count of items.
+/// being a folder named as a set, then "and <m> other files, such as old-style backups"
+/// for the other names, which the delete removes too (the whole folder goes). None (no
+/// line) for no names; with no backup, just those.
 pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> {
     if names.is_empty() {
         return None;
@@ -257,12 +258,16 @@ pub(super) fn backups_summary(folder: &str, names: &[String]) -> Option<String> 
     let others = names.len() - times.len();
     Some(match times.iter().min().zip(times.iter().max()) {
         Some((a, b)) => {
-            let rest = if others > 0 { format!(" and {}", plural(others, "other item")) } else { String::new() };
+            let rest = if others > 0 { format!(" and {}{OTHERS}", plural(others, "other file")) } else { String::new() };
             format!("{folder}: {}, {} … {}{rest}", plural(times.len(), "backup"), osrs_sync::shown_time(*a), osrs_sync::shown_time(*b))
         }
-        None => format!("{folder}: {}", plural(others, "item")),
+        None => format!("{folder}: {}{OTHERS}", plural(others, "file")),
     })
 }
+
+/// What the Delete dialog says the other names in a backups folder are: what an earlier
+/// build left there, most likely, and they go with the folder.
+const OTHERS: &str = ", such as old-style backups";
 
 /// The confirm before backups are deleted for the setting: the setting, the backups it
 /// would delete (what a confirm deletes, at most), and the removed account being brought
@@ -782,14 +787,14 @@ mod tests {
     fn backups_summary_wording() {
         let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(backups_summary("f/", &[]), None);
-        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 items"));
-        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z/entryswaps.dat"])).as_deref(), Some("f/: 1 item"), "an old flat file");
+        assert_eq!(backups_summary("f/", &names(&["notes.txt", "x/"])).as_deref(), Some("f/: 2 files, such as old-style backups"));
+        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z/entryswaps.dat"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "an old flat file");
         let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(n.trim_end_matches('/')).unwrap().0);
         let (a, b, c) = ("2026-11-01_10-00-00Z/", "2026-12-05_10-00-00Z/", "2026-12-05_10-00-00Z_2/");
         let got = backups_summary("f/", &names(&[b, "notes.txt", a, c])).unwrap();
-        assert_eq!(got, format!("f/: 3 backups, {} … {} and 1 other item", t(a), t(b)));
+        assert_eq!(got, format!("f/: 3 backups, {} … {} and 1 other file, such as old-style backups", t(a), t(b)));
         assert_eq!(backups_summary("f/", &names(&[a])).unwrap(), format!("f/: 1 backup, {} … {}", t(a), t(a)));
-        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z"])).as_deref(), Some("f/: 1 item"), "a file named as a set");
+        assert_eq!(backups_summary("f/", &names(&["2026-11-01_10-00-00Z"])).as_deref(), Some("f/: 1 file, such as old-style backups"), "a file named as a set");
     }
 
     /// Sets of one second with the same files are one row (the lowest round); different

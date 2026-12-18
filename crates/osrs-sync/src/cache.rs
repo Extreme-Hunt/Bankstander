@@ -305,6 +305,26 @@ impl<F: Fs> Fs for CachedFs<F> {
     }
 
     /// Nothing to do for a folder this job already knows is there.
+    /// Always asked (a claim is never answered from memory); a new folder in a folder
+    /// this job listed is added to that listing, and a name taken that the listing has
+    /// changes nothing; anything else is forgotten.
+    fn create_dir(&self, p: &Path) -> io::Result<()> {
+        let r = self.inner.create_dir(p);
+        let mut m = self.memo();
+        let listed = || {
+            let (Some(dir), Some(name)) = (p.parent(), name_of(p)) else { return false };
+            m.entries.get(dir).is_some_and(|e| e.iter().any(|e| e.name == name))
+        };
+        let known = match &r {
+            Ok(()) => false,
+            Err(e) => e.kind() == io::ErrorKind::AlreadyExists && listed(),
+        };
+        if !known && !(r.is_ok() && m.made_in_listed(p)) {
+            m.forget(p);
+        }
+        r
+    }
+
     fn create_dir_all(&self, p: &Path) -> io::Result<()> {
         if self.memo().known_dir(p) == Some(true) {
             return Ok(());
@@ -536,7 +556,8 @@ mod tests {
             assert_eq!(fs.list_dir(Path::new("/d")).unwrap().len(), 2);
         }
         assert_eq!(c.total(), 1, "{:?}", c.calls());
-        fs.create_dir_all(Path::new("/d/.t")).unwrap();
+        fs.create_dir(Path::new("/d/.t")).unwrap();
+        assert_eq!(fs.create_dir(Path::new("/d/.t")).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "asked, not answered from memory");
         fs.write(Path::new("/d/.t/c.dat"), b"3").unwrap();
         fs.rename_dir(Path::new("/d/.t"), Path::new("/d/set")).unwrap();
         c.reset();

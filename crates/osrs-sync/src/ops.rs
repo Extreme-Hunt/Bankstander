@@ -1644,6 +1644,7 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+        fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
         fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
@@ -2000,6 +2001,7 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+        fn create_dir(&self, p: &Path) -> io::Result<()> { self.0.create_dir(p) }
         fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
     }
@@ -2208,6 +2210,7 @@ pub(crate) mod tests {
         fn stop_game(&self) -> io::Result<()> { self.fs.stop_game() }
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
+        fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
         fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
@@ -2447,6 +2450,7 @@ pub(crate) mod tests {
             fn stop_game(&self) -> io::Result<()> { self.0.stop_game() }
             fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
             fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
+            fn create_dir(&self, p: &Path) -> io::Result<()> { self.0.create_dir(p) }
             fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
             fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
         }
