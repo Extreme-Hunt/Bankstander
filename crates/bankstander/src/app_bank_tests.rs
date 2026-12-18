@@ -186,7 +186,7 @@ fn bank_add_dialog_adds_and_ticks() {
     let mut h = bank_harness("bank-add-dialog", vec2(412.0, 915.0));
     to_bank(&mut h);
     let before = tags(&h)[0].items.clone();
-    let free = bank(&h).state().unwrap().first_free_cell();
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     assert!(h.query_by_role(Role::TextInput).is_none(), "no search field on the screen");
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
@@ -361,7 +361,7 @@ fn empty_and_filled_cells_are_the_same_sunken_cell() {
     to_bank(&mut h);
     h.remove_cursor();
     h.run_steps(2);
-    let (c, r) = bank(&h).state().unwrap().first_free_cell();
+    let (c, r) = bank(&h).state().unwrap().first_free_cell().unwrap();
     let centre = bank(&h).cell_center_for_test(c, r);
     assert!(is_sunken(&h, bank(&h).cell_rect_for_test(c, r)), "the empty cell");
     let first = tags(&h)[0].items[0].clone();
@@ -638,7 +638,7 @@ fn bank_hold_zero_drags_items_at_once_and_leaves_swaps_alone() {
     h.ctx.set_os(eframe::egui::os::OperatingSystem::Android);
     h.state_mut().as_mut().unwrap().display.settings.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     finger_drag(&mut h, from, to, 0);
@@ -657,7 +657,7 @@ fn bank_hold_zero_swipe_on_an_empty_slot_scrolls() {
     h.state_mut().as_mut().unwrap().display.settings.bank_drag_hold = DragHold::from_ms(0).unwrap();
     h.run_steps(2);
     let before = tags(&h);
-    let free = bank(&h).state().unwrap().first_free_cell();
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(free.0, free.1);
     flick(&mut h, from, from - vec2(0.0, 150.0));
     let after = bank(&h).cell_center_for_test(free.0, free.1);
@@ -687,7 +687,7 @@ fn bank_hand_check() {
     // (The tag has 7409 three times; this is the first, at column 0, row 2.)
     let idx = before[0].items.iter().position(|i| i.id == MAGIC_SECATEURS).unwrap();
     assert_eq!((before[0].items[idx].col, before[0].items[idx].row), (0, 2));
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     drag(&mut h, from, to);
@@ -695,7 +695,7 @@ fn bank_hand_check() {
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
 
     // 2. Add Ranarr seed through the add dialog (tap a result: first free cell).
-    let free = bank(&h).state().unwrap().first_free_cell();
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     open_bank_add(&mut h, "ranarr");
     assert!(h.query_by_label("Ranarr weed").is_some(), "both results shown");
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
@@ -795,7 +795,7 @@ fn drawing_the_bank_marks_nothing_changed() {
 fn touch_drag_drops_where_the_finger_was_last_seen() {
     let mut h = bank_harness("bank-touch-drag", vec2(420.0, 900.0));
     to_bank(&mut h);
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     let touch = |phase, pos| Event::Touch { device_id: TouchDeviceId(1), id: TouchId(1), phase, pos, force: None };
@@ -860,7 +860,7 @@ fn flick_on_tag_strip_scrolls() {
 #[test]
 fn hold_250_then_move_drags_bank_item() {
     let mut h = scrolling_bank("bank-hold-drag");
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     finger_drag(&mut h, from, to, 3);
@@ -875,7 +875,7 @@ fn hold_250_then_move_drags_bank_item() {
 #[test]
 fn long_hold_then_move_drags_an_item() {
     let mut h = scrolling_bank("bank-long-hold-drag");
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     finger_drag(&mut h, from, to, 8);
@@ -962,7 +962,7 @@ fn first_touch_on_a_desktop_touch_screen_needs_the_hold() {
 #[test]
 fn mouse_drag_starts_immediately() {
     let mut h = scrolling_bank("bank-mouse-drag");
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     h.hover_at(from);
@@ -1010,7 +1010,7 @@ fn duplicate_menu_adds_copy() {
     let mut h = bank_harness("bank-item-duplicate", vec2(1000.0, 720.0));
     to_bank(&mut h);
     let before = tags(&h)[0].items.clone();
-    let free = bank(&h).state().unwrap().first_free_cell();
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     let cell = bank(&h).cell_center_for_test(0, 2); // the first of three Magic secateurs
     tap(&mut h, cell, PointerButton::Secondary);
     h.run_steps(2);
@@ -1237,7 +1237,7 @@ fn locked_entryswaps_keeps_tags_editable() {
     tap(&mut h, from, PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label_contains("entryswaps.dat: not understood").is_some());
-    let free = bank(&h).state().unwrap().first_free_cell();
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     let to = bank(&h).cell_center_for_test(free.0, free.1);
     drag(&mut h, from, to);
     assert_eq!(dirty(&h), [FileKind::Preferences2], "tags still editable");
@@ -1694,7 +1694,7 @@ fn back_after_closing_the_swaps_panel_leaves() {
 fn escape_during_a_drag_cancels_only_the_drag() {
     let mut h = secateurs_panel("bank-escape-drag", &[]);
     let before = tags(&h);
-    let target = bank(&h).state().unwrap().first_free_cell();
+    let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);
     h.hover_at(from);
@@ -1796,4 +1796,178 @@ fn label_length_is_named() {
     tap_on(&mut h, "Label length Medium", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(app(&h).saved_display().length, crate::settings::LabelLength::Medium);
+}
+
+// ---- The game's 10 rows ---------------------------------------------------------------
+
+/// The app on a scratch copy whose farming tag's items `edit` changed on disk first, as
+/// a file the game (or an older editor) wrote: the session starts with nothing changed.
+fn open_with_farming(ctx: &egui::Context, tag: &str, edit: impl FnOnce(&mut Vec<osrs_formats::TagItem>)) -> App {
+    let dir = scratch_current(tag);
+    let path = dir.join(FileKind::Preferences2.file_name());
+    let mut p = Prefs::parse(&std::fs::read(&path).unwrap()).unwrap();
+    let mut t = osrs_formats::read_tags(&p).unwrap();
+    edit(&mut t[0].items);
+    osrs_formats::write_tags(&mut p, &t).unwrap();
+    std::fs::write(&path, p.to_bytes().unwrap()).unwrap();
+    let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
+    let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
+    app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    app.session_changed();
+    app
+}
+
+/// The Bank with the farming tag as `edit` leaves it, at `size`.
+fn bank_with_farming(tag: &str, size: egui::Vec2, edit: impl FnOnce(&mut Vec<osrs_formats::TagItem>)) -> AppHarness {
+    let mut h = with_app_made(Harness::builder().with_size(size), |ctx| open_with_farming(ctx, tag, edit));
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    to_bank(&mut h);
+    h
+}
+
+/// All 80 cells of the game's rows taken (Rakes).
+fn eighty() -> Vec<osrs_formats::TagItem> {
+    (0..80).map(|n| osrs_formats::TagItem { id: 5341, col: n % 8, row: n / 8 }).collect()
+}
+
+/// Two farming items moved below row 10, as in the user's game test.
+fn two_below(items: &mut [osrs_formats::TagItem]) {
+    let n = items.len();
+    (items[n - 2].col, items[n - 2].row) = (3, 10);
+    (items[n - 1].col, items[n - 1].row) = (5, 12);
+}
+
+const PHONE: egui::Vec2 = egui::Vec2::new(412.0, 915.0);
+const WIDE: egui::Vec2 = egui::Vec2::new(1920.0, 1080.0);
+
+/// The grid is the game's 10 rows, on the phone and on a tall desktop window alike: no
+/// rows below them to fill the view, and none to drop on.
+#[test]
+fn bank_grid_has_the_games_10_rows() {
+    for (tag, size) in [("bank-10-rows-phone", PHONE), ("bank-10-rows-wide", WIDE), ("bank-10-rows-tall", vec2(1000.0, 2000.0))] {
+        let h = bank_with_farming(tag, size, |_| {});
+        assert_eq!(bank(&h).grid_rows_for_test(), 10, "{tag}");
+        let below = bank(&h).cell_rect_for_test(0, 9).center() + vec2(0.0, bank(&h).cell_rect_for_test(0, 1).top() - bank(&h).cell_rect_for_test(0, 0).top());
+        assert_eq!(bank(&h).cell_at_for_test(below), None, "{tag}: no row 10");
+    }
+}
+
+/// With all 80 cells taken, Add items refuses and says why; nothing is lost or changed.
+/// The dialog closes, so the reason shows (on the phone the dialog is native and covers
+/// the grid).
+#[test]
+fn adding_to_a_full_tag_is_refused() {
+    let mut h = bank_with_farming("bank-full-add", PHONE, |items| *items = eighty());
+    let before = tags(&h);
+    open_bank_add(&mut h, "ranarr");
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(tags(&h), before, "nothing added, nothing moved");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label("Add items to farming").is_none(), "the dialog closed");
+    assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the reason shows");
+    // Duplicate says the same.
+    let cell = bank(&h).cell_center_for_test(0, 0);
+    tap(&mut h, cell, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Duplicate Rake").click();
+    h.run_steps(2);
+    assert_eq!(tags(&h), before);
+    assert!(h.query_by_label(crate::bank_state::FULL).is_some());
+}
+
+/// A tag read from a file that reaches below row 10 says so above the grid, with "Move
+/// them up": one undo step, the file marked changed. Until then nothing is rewritten.
+#[test]
+fn items_below_row_10_warn_and_move_up() {
+    let mut h = bank_with_farming("bank-below-move-up", PHONE, |i| two_below(i));
+    let before = tags(&h);
+    const WARN: &str = "2 items are below row 10, where the game can't show them.";
+    assert!(h.query_by_label(WARN).is_some(), "the warning");
+    assert!(dirty(&h).is_empty(), "shown as it is: nothing rewritten");
+    let n = before[0].items.len();
+    assert_eq!(bank(&h).below_for_test(), vec![n - 2, n - 1], "listed under the grid");
+    tap_on(&mut h, "Move them up", PointerButton::Primary);
+    h.run_steps(2);
+    let mut want = before[0].clone();
+    assert_eq!(want.move_up(), 0);
+    assert_eq!(tags(&h)[0], want, "into the first free cells");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    assert!(h.query_by_label(WARN).is_none() && h.query_by_label("Move them up").is_none(), "the warning goes");
+    assert!(bank(&h).below_for_test().is_empty());
+    ctrl(&mut h, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(tags(&h), before, "one undo step");
+    assert!(dirty(&h).is_empty());
+    assert!(h.query_by_label(WARN).is_some());
+}
+
+/// Too little room: as many as fit move, and it says how many don't.
+#[test]
+fn move_up_with_too_little_room() {
+    let mut h = bank_with_farming("bank-below-no-room", PHONE, |items| {
+        *items = eighty();
+        items.pop();
+        items.extend([osrs_formats::TagItem { id: 952, col: 0, row: 10 }, osrs_formats::TagItem { id: 952, col: 1, row: 10 }]);
+    });
+    assert!(h.query_by_label("2 items are below row 10, where the game can't show them; 1 still doesn't fit: remove some items first.").is_some());
+    tap_on(&mut h, "Move them up", PointerButton::Primary);
+    h.run_steps(2);
+    let items = &tags(&h)[0].items;
+    assert_eq!((items[79].col, items[79].row, items[80].col, items[80].row), (7, 9, 1, 10), "one moved, the other stays");
+    assert!(h.query_by_label("1 item is below row 10, where the game can't show it; it doesn't fit: remove some items first.").is_some());
+    assert!(h.query_by_label("Move it up").is_none() && h.query_by_label("Move them up").is_none(), "nothing more fits: no button");
+}
+
+/// One item below row 10 is said as one.
+#[test]
+fn one_item_below_row_10() {
+    let h = bank_with_farming("bank-below-one", PHONE, |items| {
+        let n = items.len();
+        (items[n - 1].col, items[n - 1].row) = (0, 10);
+    });
+    assert!(h.query_by_label("1 item is below row 10, where the game can't show it.").is_some());
+    assert!(h.query_by_label("Move it up").is_some());
+}
+
+/// Drops land only in the game's rows: an item dropped under the grid stays where it was;
+/// one listed below row 10 dragged onto a free cell moves there.
+#[test]
+fn drops_land_only_in_the_games_rows() {
+    let mut h = bank_with_farming("bank-below-drops", WIDE, |i| two_below(i));
+    let before = tags(&h);
+    let n = before[0].items.len();
+    // A grid item dropped on the list under the grid: nothing.
+    let from = bank(&h).cell_center_for_test(0, 2);
+    let to = bank(&h).below_center_for_test(0);
+    drag(&mut h, from, to);
+    assert_eq!(tags(&h), before, "no drop below row 9");
+    // A listed item dragged up onto a free cell.
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
+    let from = bank(&h).below_center_for_test(1);
+    let to = bank(&h).cell_center_for_test(free.0, free.1);
+    drag(&mut h, from, to);
+    let it = &tags(&h)[0].items[n - 1];
+    assert_eq!((it.col, it.row), free);
+    assert_eq!(bank(&h).below_for_test(), vec![n - 2]);
+    assert!(h.query_by_label("1 item is below row 10, where the game can't show it.").is_some());
+}
+
+/// Review PNGs of the warning: 412x915 phone and 1920x1080 desktop.
+#[test]
+#[ignore = "renders with wgpu; run with --ignored to refresh the review PNGs"]
+fn below_row_10_screenshots() {
+    for (tag, size, ppp, name) in [("bank-below-shot-phone", PHONE, 2.0, "rows-below-10-phone.png"), ("bank-below-shot-wide", WIDE, 1.0, "rows-below-10-desktop.png")] {
+        let builder = Harness::builder().with_size(size).with_pixels_per_point(ppp).wgpu();
+        let mut h = with_app_made(builder, |ctx| open_with_farming(ctx, tag, |i| two_below(i)));
+        if std::env::var_os("BANKSTANDER_FONTS").is_some() {
+            with_rs_fonts(&mut h);
+        }
+        with_icon_copy(&mut h, tag);
+        to_bank(&mut h);
+        settle_icons(&mut h);
+        h.remove_cursor();
+        h.run_steps(2);
+        save(&mut h, name);
+    }
 }

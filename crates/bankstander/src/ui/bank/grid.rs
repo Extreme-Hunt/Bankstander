@@ -1,7 +1,7 @@
 //! The tag strip, the grid, and dragging in them.
 
 use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
-use osrs_formats::MAX_TAGS;
+use osrs_formats::{LAYOUT_ROWS, MAX_TAGS};
 
 use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
 
@@ -9,7 +9,7 @@ use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction,
 /// inventory border, kept so the cells' rows line up with GAP).
 const FRAME: f32 = 5.0;
 use crate::app::count_label;
-use crate::bank_state::{placements, rows_of, BankState, GRID_COLS};
+use crate::bank_state::{placements, BankState, GRID_COLS};
 use crate::text_input;
 use crate::ui::picker::Items;
 use crate::ui::theme;
@@ -114,6 +114,7 @@ impl BankView {
         let mut op = None;
         let Some(tag) = st.open_tag() else {
             self.grid = None;
+            self.below = None;
             ui.label(RichText::new("No bank tags in this file. Tap + in the strip to add one.").color(theme::MUTED));
             return None;
         };
@@ -146,6 +147,18 @@ impl BankView {
         // On touch there is no right-click: the short line.
         let hint = if widgets::finger_sized() { "Tap an item for its swaps; hold for more." } else { "Tap an item for its bank swaps; hold or right-click a tag or item for more." };
         widgets::muted(ui, hint);
+        // A tag from a file reaching below the game's rows: said, with the fix.
+        let below = st.below();
+        if !below.is_empty() {
+            let (n, left) = (below.len(), below.len().saturating_sub(st.room()));
+            ui.label(RichText::new(below_note(n, left)).color(theme::WARNING));
+            if left < n {
+                let text = if n == 1 { "Move it up" } else { "Move them up" };
+                if ui.add_enabled(!self.read_only, |ui: &mut egui::Ui| widgets::button(ui, text)).clicked() {
+                    op = Some(Op::MoveUp);
+                }
+            }
+        }
         ui.add_space(theme::SPACE_XS);
 
         let cells = placements(&tag.items);
@@ -163,9 +176,8 @@ impl BankView {
             _ => None,
         };
         widgets::hold_bars(ui, hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            // Rows down to the last item plus a free one, at least enough to fill the view.
-            let fill = ((ui.available_height() - 2.0 * FRAME + GAP) / step).floor() as i32;
-            let rows = rows_of(&cells).max(fill).max(1);
+            // The game's rows, no more: drops land only in them.
+            let rows = LAYOUT_ROWS;
             let size = vec2(step * GRID_COLS as f32 - GAP, step * rows as f32 - GAP) + vec2(2.0 * FRAME, 2.0 * FRAME);
             let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
             // The bank frame: the cells sit in a bordered panel.
@@ -182,51 +194,97 @@ impl BankView {
                     }
                 }
             }
-            for (idx, (&(c, r), it)) in cells.iter().zip(&tag.items).enumerate() {
-                let rect = grid.cell_rect(c, r);
-                // Hit areas meet, so the cells are as easy to hit as the grid allows.
-                let hit = rect.expand(GAP / 2.0);
-                // The dragged item keeps its widget wherever it is.
-                if dragged != Some(idx) && !ui.is_rect_visible(hit) {
-                    continue;
-                }
-                let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), widgets::drag_sense(ui, Sense::click_and_drag()));
-                let label = items.label(it.id);
-                resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
-                let hovered = resp.hovered() || drop_cell == Some((c, r));
-                widgets::paint_bank_cell(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
-                    if dragged != Some(idx) {
-                        items.paint(ui.ctx(), p, cell, it.id);
-                    }
-                });
-                widgets::focus_ring(ui, &resp, rect);
-                if let Some(k) = widgets::choose_option_on_release(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
-                    match item_menu(&label)[k].0 {
-                        ItemAction::Swaps => self.open_swaps(idx, it.id),
-                        ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
-                        // A copy in the first free cell (selected once added).
-                        ItemAction::Duplicate => op = Some(Op::AddItem(it.id)),
-                        ItemAction::Remove => {
-                            op = Some(Op::RemoveItem(idx));
-                            self.selected = None; // indices after it shift
-                            if self.side == Side::Swaps(it.id) {
-                                self.set_side(Side::None);
-                            }
-                        }
-                    }
-                }
-                let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
-                let resp = widgets::item_tooltip(resp, &label, &body);
-                if widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).bank_drag_hold) == DragGesture::Started {
-                    if self.may_edit() {
-                        self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
-                    }
-                } else if widgets::tapped(&resp) {
-                    self.open_swaps(idx, it.id);
+            for (idx, &(c, r)) in cells.iter().enumerate().filter(|(_, c)| c.1 < LAYOUT_ROWS) {
+                if let Some(o) = self.item_cell(ui, items, st, idx, grid.cell_rect(c, r), drop_cell == Some((c, r))) {
+                    op = Some(o);
                 }
             }
             self.grid = Some(grid);
+            // Those below the game's rows, listed under the grid in item order: they can
+            // be dragged up or removed, but nothing is dropped among them.
+            self.below = None;
+            if below.is_empty() {
+                return;
+            }
+            ui.add_space(theme::SPACE_S);
+            widgets::muted(ui, "Below row 10:");
+            let rows = (below.len() as i32 + GRID_COLS - 1) / GRID_COLS;
+            let size = vec2(step * GRID_COLS as f32 - GAP, step * rows as f32 - GAP) + vec2(2.0 * FRAME, 2.0 * FRAME);
+            let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect(outer, theme::RADIUS, theme::PANEL, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
+            let list = Grid { origin: outer.shrink(FRAME).min, step, cell, rows, clip: ui.clip_rect() };
+            for r in list.visible_rows() {
+                for c in 0..GRID_COLS {
+                    let Some(&idx) = below.get((r * GRID_COLS + c) as usize) else { break };
+                    if let Some(o) = self.item_cell(ui, items, st, idx, list.cell_rect(c, r), false) {
+                        op = Some(o);
+                    }
+                }
+            }
+            // The dragged item keeps its widget wherever it is.
+            if let Some(k) = dragged.and_then(|d| below.iter().position(|&i| i == d)) {
+                let (c, r) = (k as i32 % GRID_COLS, k as i32 / GRID_COLS);
+                if !list.visible_rows().contains(&r) {
+                    if let Some(o) = self.item_cell(ui, items, st, below[k], list.cell_rect(c, r), false) {
+                        op = Some(o);
+                    }
+                }
+            }
+            self.below = Some(list);
         }));
+        op
+    }
+
+    /// Item `idx` of the open tag in its cell `rect` (`hovered`: a drop would land on
+    /// it), with its menu, tap and drag; returns the edit asked for. Off screen it takes
+    /// no part, unless it is the one dragged.
+    fn item_cell(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, idx: usize, rect: Rect, hovered: bool) -> Option<Op> {
+        let it = st.open_tag()?.items.get(idx)?;
+        let dragged = match self.drag {
+            Some(Drag { src: Source::Item(i), .. }) => Some(i),
+            _ => None,
+        };
+        let mut op = None;
+        // Hit areas meet, so the cells are as easy to hit as the grid allows.
+        let hit = rect.expand(GAP / 2.0);
+        // The dragged item keeps its widget wherever it is.
+        if dragged != Some(idx) && !ui.is_rect_visible(hit) {
+            return None;
+        }
+        let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), widgets::drag_sense(ui, Sense::click_and_drag()));
+        let label = items.label(it.id);
+        resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
+        let hovered = resp.hovered() || hovered;
+        widgets::paint_bank_cell(ui, rect, hovered, self.selected == Some(idx), |p, cell| {
+            if dragged != Some(idx) {
+                items.paint(ui.ctx(), p, cell, it.id);
+            }
+        });
+        widgets::focus_ring(ui, &resp, rect);
+        if let Some(k) = widgets::choose_option_on_release(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
+            match item_menu(&label)[k].0 {
+                ItemAction::Swaps => self.open_swaps(idx, it.id),
+                ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
+                // A copy in the first free cell (selected once added).
+                ItemAction::Duplicate => op = Some(Op::AddItem(it.id)),
+                ItemAction::Remove => {
+                    op = Some(Op::RemoveItem(idx));
+                    self.selected = None; // indices after it shift
+                    if self.side == Side::Swaps(it.id) {
+                        self.set_side(Side::None);
+                    }
+                }
+            }
+        }
+        let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
+        let resp = widgets::item_tooltip(resp, &label, &body);
+        if widgets::drag_gesture_held(ui, &resp, crate::herb_labels::current(ui.ctx()).bank_drag_hold) == DragGesture::Started {
+            if self.may_edit() {
+                self.drag = Some(Drag { src: Source::Item(idx), pos: resp.interact_pointer_pos() });
+            }
+        } else if widgets::tapped(&resp) {
+            self.open_swaps(idx, it.id);
+        }
         op
     }
 
@@ -307,5 +365,18 @@ impl BankView {
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("bank-drag")));
         widgets::paint_slot(&painter, rect, false, true);
         items.paint(ctx, &painter, rect, id);
+    }
+}
+
+/// What the warning above the grid says: `n` items below the game's rows, `left` of
+/// them with no free cell to go to.
+fn below_note(n: usize, left: usize) -> String {
+    let (items, them) = if n == 1 { ("1 item is".to_owned(), "it") } else { (format!("{n} items are"), "them") };
+    let head = format!("{items} below row 10, where the game can't show {them}");
+    match left {
+        0 => format!("{head}."),
+        _ if left == n => format!("{head}; {} fit: remove some items first.", if n == 1 { "it doesn't" } else { "they don't" }),
+        1 => format!("{head}; 1 still doesn't fit: remove some items first."),
+        _ => format!("{head}; {left} still don't fit: remove some items first."),
     }
 }

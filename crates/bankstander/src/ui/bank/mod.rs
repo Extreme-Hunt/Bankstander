@@ -190,6 +190,9 @@ pub struct BankView {
     swap_text: String,
     drag: Option<Drag>,
     grid: Option<Grid>,
+    /// Where the list of the items below the game's rows was drawn last frame (its
+    /// cells hold the items in list order), if it was.
+    below: Option<Grid>,
     /// Where each tag of the strip was drawn last frame.
     strip: Vec<Rect>,
     /// The item (index in the open tag) shown gold in the grid. By index, since a
@@ -231,6 +234,7 @@ impl Default for BankView {
             swap_text: String::new(),
             drag: None,
             grid: None,
+            below: None,
             strip: Vec::new(),
             selected: None,
             renaming: None,
@@ -393,6 +397,12 @@ impl BankView {
         let next = match crate::bank_state::commit(session, next, op, label) {
             Ok(next) => next,
             Err(e) => {
+                // A full tag: the add dialog closes, so the reason shows (on the phone the
+                // dialog is native and covers the grid).
+                if e == crate::bank_state::FULL {
+                    self.add = AddDialog::default();
+                    self.added.clear();
+                }
                 self.error = Some(e);
                 return;
             }
@@ -618,6 +628,30 @@ impl BankView {
         self.grid.expect("grid drawn").cell_rect(c, r)
     }
 
+    /// Rows of the grid drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn grid_rows_for_test(&self) -> i32 {
+        self.grid.expect("grid drawn").rows
+    }
+
+    /// The grid cell under `p` as drawn last frame (where a drop would land).
+    #[cfg(test)]
+    pub(crate) fn cell_at_for_test(&self, p: Pos2) -> Option<(i32, i32)> {
+        self.grid.expect("grid drawn").cell_at(p)
+    }
+
+    /// The open tag's items listed below the game's rows.
+    #[cfg(test)]
+    pub(crate) fn below_for_test(&self) -> Vec<usize> {
+        self.state().expect("tags").below()
+    }
+
+    /// The centre of the `k`th item listed below the game's rows, as drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn below_center_for_test(&self, k: usize) -> Pos2 {
+        self.below.expect("list drawn").cell_rect(k as i32 % GRID_COLS, k as i32 / GRID_COLS).center()
+    }
+
     /// The open tag's items, replaced (a synthetic tag for screenshots).
     #[cfg(test)]
     pub(crate) fn set_open_items_for_test(&mut self, items: Vec<osrs_formats::TagItem>) {
@@ -830,7 +864,7 @@ mod tests {
         let mut v = BankView::default();
         v.reload(Some(&s));
         let n = v.state().unwrap().tags[0].items.len();
-        let free = v.state().unwrap().first_free_cell();
+        let free = v.state().unwrap().first_free_cell().unwrap();
         v.commit(&mut s, Op::AddItem(7409), &label);
         assert!(v.error.is_none(), "{:?}", v.error);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);

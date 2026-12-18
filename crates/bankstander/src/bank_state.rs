@@ -2,17 +2,20 @@
 //! `preferences2.dat` and written back with [`BankState::apply`], and the edits to them
 //! ([`Op`], made through [`commit`]). No UI.
 
-use osrs_formats::{read_tags, write_tags, BankTag, FormatError, Prefs, TagItem, MAX_TAGS};
+use osrs_formats::{read_tags, write_tags, BankTag, FormatError, Prefs, TagItem, LAYOUT_COLS, LAYOUT_ROWS, MAX_TAGS};
 
 use crate::session::{Area, Session};
 
 /// Columns of the bank grid.
-pub const GRID_COLS: i32 = 8;
+pub const GRID_COLS: i32 = LAYOUT_COLS;
 
-/// Rows of the bank grid at most: far more than a full bank fills (about 180), and few
-/// enough for a scroll area. An item stored at a row past them (a damaged file) is
-/// placed as one outside the grid.
+/// Rows an item may be stored at and shown in (below row [`LAYOUT_ROWS`] in a list): far
+/// more than a full bank fills (about 180). An item stored at a row past them (a
+/// damaged file) is placed as one outside the grid.
 pub const MAX_ROWS: i32 = 1000;
+
+/// Why an item can't be added to a tag whose cells are all taken.
+pub const FULL: &str = "This tag is full: the game shows 10 rows of 8. Remove an item first.";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct BankState {
@@ -95,11 +98,13 @@ impl BankState {
         }
     }
 
-    /// Moves item `item_idx` of the open tag to (`col`, `row`); an item already in
-    /// that cell takes the moved item's old cell.
+    /// Moves item `item_idx` of the open tag to (`col`, `row`), in the game's rows; an
+    /// item already in that cell takes the moved item's old cell, or the first free one
+    /// when the old cell is below the game's rows (if there is a free one).
     pub fn place(&mut self, item_idx: usize, col: i32, row: i32) {
+        let free = self.first_free_cell();
         let Some(items) = self.open_items() else { return };
-        if item_idx >= items.len() || !in_grid(col, row) {
+        if item_idx >= items.len() || !in_layout(col, row) {
             return;
         }
         let cells = placements(items);
@@ -108,24 +113,30 @@ impl BankState {
             return;
         }
         if let Some(other) = cells.iter().position(|&c| c == (col, row)) {
-            items[other].col = from.0;
-            items[other].row = from.1;
+            let to = match free {
+                Some(f) if from.1 >= LAYOUT_ROWS => f,
+                _ => from,
+            };
+            items[other].col = to.0;
+            items[other].row = to.1;
         }
         items[item_idx].col = col;
         items[item_idx].row = row;
     }
 
-    /// Adds item `id` to the open tag at (`col`, `row`); an item already in that cell
-    /// moves to the first free cell. A tag may hold the same id more than once: each
-    /// copy is its own entry with its own cell.
+    /// Adds item `id` to the open tag at (`col`, `row`), in the game's rows; an item
+    /// already in that cell moves to the first free cell (refused, [`FULL`], when there is
+    /// none). A tag may hold the same id more than once: each copy is its own entry with
+    /// its own cell.
     pub fn add_item(&mut self, id: i32, col: i32, row: i32) -> Result<(), String> {
         let free = self.first_free_cell();
         let Some(items) = self.open_items() else { return Err("No tag is open.".into()) };
-        if !in_grid(col, row) {
+        if !in_layout(col, row) {
             return Err(format!("Cell ({col}, {row}) is outside the grid."));
         }
         let cells = placements(items);
         if let Some(other) = cells.iter().position(|&c| c == (col, row)) {
+            let free = free.ok_or(FULL)?;
             items[other].col = free.0;
             items[other].row = free.1;
         }
@@ -141,35 +152,39 @@ impl BankState {
         }
     }
 
-    /// The first free cell of the open tag, row by row.
-    pub fn first_free_cell(&self) -> (i32, i32) {
+    /// The first free cell of the open tag in the game's rows, row by row; `None` when
+    /// all are taken.
+    pub fn first_free_cell(&self) -> Option<(i32, i32)> {
         let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
-        (0..)
-            .map(|n| (n % GRID_COLS, n / GRID_COLS))
-            .find(|c| !cells.contains(c))
-            .expect("a grid has a free cell")
+        (0..LAYOUT_ROWS * GRID_COLS).map(|n| (n % GRID_COLS, n / GRID_COLS)).find(|c| !cells.contains(c))
     }
 
-    /// Rows of the open tag's grid: down to the last used row, plus one free row.
-    #[cfg(test)]
-    pub fn rows(&self) -> i32 {
-        rows_of(&self.open_tag().map(|t| placements(&t.items)).unwrap_or_default())
+    /// The open tag's items shown below the game's rows, in item order.
+    pub fn below(&self) -> Vec<usize> {
+        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+        cells.iter().enumerate().filter(|(_, c)| c.1 >= LAYOUT_ROWS).map(|(i, _)| i).collect()
+    }
+
+    /// The open tag's free cells in the game's rows.
+    pub fn room(&self) -> usize {
+        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+        (LAYOUT_ROWS * GRID_COLS) as usize - cells.iter().filter(|c| c.1 < LAYOUT_ROWS).count()
     }
 }
 
-/// Rows of a grid with items in `cells`: down to the last used row, plus one free row;
-/// at most [`MAX_ROWS`].
-pub fn rows_of(cells: &[(i32, i32)]) -> i32 {
-    cells.iter().map(|c| c.1).max().unwrap_or(-1).saturating_add(2).min(MAX_ROWS)
-}
-
-/// Whether (`col`, `row`) is a cell of the grid.
+/// Whether (`col`, `row`) is a cell an item may be stored at.
 fn in_grid(col: i32, row: i32) -> bool {
     (0..GRID_COLS).contains(&col) && (0..MAX_ROWS).contains(&row)
 }
 
+/// Whether (`col`, `row`) is a cell of the game's rows: where moves and adds land.
+fn in_layout(col: i32, row: i32) -> bool {
+    (0..GRID_COLS).contains(&col) && (0..LAYOUT_ROWS).contains(&row)
+}
+
 /// Grid cell of each item, in item order. Items keep their stored cell when it is
-/// inside the grid and not already taken; any others fill the first free cells.
+/// valid and not already taken; any others fill the first free cells: in the game's
+/// rows, or below them for one stored below them (the game can't show it either).
 pub fn placements(items: &[TagItem]) -> Vec<(i32, i32)> {
     let mut taken = std::collections::HashSet::new();
     let mut out: Vec<Option<(i32, i32)>> = vec![None; items.len()];
@@ -179,12 +194,13 @@ pub fn placements(items: &[TagItem]) -> Vec<(i32, i32)> {
             out[i] = Some(cell);
         }
     }
-    let mut next = 0;
-    for slot in out.iter_mut().filter(|s| s.is_none()) {
-        while taken.contains(&(next % GRID_COLS, next / GRID_COLS)) {
-            next += 1;
+    let (mut next, mut next_below) = (0, LAYOUT_ROWS * GRID_COLS);
+    for (slot, it) in out.iter_mut().zip(items).filter(|(s, _)| s.is_none()) {
+        let next = if it.row >= LAYOUT_ROWS { &mut next_below } else { &mut next };
+        while taken.contains(&(*next % GRID_COLS, *next / GRID_COLS)) {
+            *next += 1;
         }
-        let cell = (next % GRID_COLS, next / GRID_COLS);
+        let cell = (*next % GRID_COLS, *next / GRID_COLS);
         taken.insert(cell);
         *slot = Some(cell);
     }
@@ -206,6 +222,9 @@ pub enum Op {
     /// free cell.
     AddItemAt(i32, i32, i32),
     RemoveItem(usize),
+    /// The open tag's items below the game's rows into its first free cells, as many as
+    /// fit (see `BankTag::move_up`).
+    MoveUp,
 }
 
 impl Op {
@@ -224,11 +243,16 @@ impl Op {
             Op::SetIcon(i, id) => s.set_icon(i, id),
             Op::Place(i, c, r) => s.place(i, c, r),
             Op::AddItem(id) => {
-                let (c, r) = s.first_free_cell();
+                let (c, r) = s.first_free_cell().ok_or(FULL)?;
                 return s.add_item(id, c, r);
             }
             Op::AddItemAt(id, c, r) => return s.add_item(id, c, r),
             Op::RemoveItem(i) => s.remove_item(i),
+            Op::MoveUp => {
+                if let Some(t) = s.tags.get_mut(s.open) {
+                    t.move_up();
+                }
+            }
         }
         Ok(())
     }
@@ -245,6 +269,10 @@ impl Op {
             Op::MoveTag(i, _) => tag(i).map(|n| format!("Moved \"{n}\"")),
             // A drop onto a cell, as a Place is: said, since an item there may move.
             Op::AddItemAt(id, ..) => Some(format!("Added \"{}\"", label(id))),
+            Op::MoveUp => {
+                let n = s.below().len().min(s.room());
+                (n > 0).then(|| if n == 1 { "Moved 1 item up".to_owned() } else { format!("Moved {n} items up") })
+            }
             Op::AddTag(..) | Op::Rename(..) | Op::SetIcon(..) | Op::AddItem(_) => None,
         }
     }
@@ -391,9 +419,9 @@ mod tests {
     #[test]
     fn first_free_cell_skips_taken_cells() {
         let s = one_tag(vec![ti(1, 0, 0), ti(2, 1, 0), ti(3, 3, 0)]);
-        assert_eq!(s.first_free_cell(), (2, 0));
+        assert_eq!(s.first_free_cell(), Some((2, 0)));
         let full: Vec<TagItem> = (0..8).map(|c| ti(c + 10, c, 0)).collect();
-        assert_eq!(one_tag(full).first_free_cell(), (0, 1));
+        assert_eq!(one_tag(full).first_free_cell(), Some((0, 1)));
     }
 
     #[test]
@@ -407,26 +435,87 @@ mod tests {
         assert_eq!((s.tags[0].name.as_str(), s.tags[0].icon), ("herbs ", 257));
     }
 
-    #[test]
-    fn grid_rows_leave_a_free_row() {
-        assert_eq!(one_tag(vec![]).rows(), 1);
-        assert_eq!(one_tag(vec![ti(1, 0, 0)]).rows(), 2);
-        assert_eq!(one_tag(vec![ti(1, 4, 3), ti(2, 0, 0)]).rows(), 5);
-    }
-
-    /// A damaged file's absurd row neither overflows nor makes a grid millions of rows
-    /// tall: such an item fills a free cell, as one outside the grid does.
+    /// A damaged file's absurd row neither overflows nor lands in the game's rows: such
+    /// an item fills a free cell below them, as the game can't show it either.
     #[test]
     fn huge_tag_row_does_not_overflow() {
-        assert_eq!(rows_of(&[(0, i32::MAX)]), MAX_ROWS);
         let items = vec![ti(1, 0, i32::MAX), ti(2, 3, 10_000_000), ti(3, 1, 0)];
-        assert_eq!(placements(&items), vec![(0, 0), (2, 0), (1, 0)]);
-        assert_eq!(rows_of(&placements(&items)), 2);
+        assert_eq!(placements(&items), vec![(0, LAYOUT_ROWS), (1, LAYOUT_ROWS), (1, 0)]);
         let mut b = one_tag(items);
+        assert_eq!(b.below(), vec![0, 1]);
         b.place(2, 0, MAX_ROWS);
         assert_eq!(b.tags[0].items[2], ti(3, 1, 0), "no move past the last row");
         assert!(b.add_item(4, 0, MAX_ROWS).is_err());
     }
+
+    /// Only the game's rows (0 to 9) take a move or an added item.
+    #[test]
+    fn moves_and_adds_land_only_in_the_games_rows() {
+        let mut s = one_tag(vec![ti(1, 0, 0)]);
+        s.place(0, 3, LAYOUT_ROWS);
+        assert_eq!(s.tags[0].items, vec![ti(1, 0, 0)], "row 10 refused");
+        s.place(0, 3, LAYOUT_ROWS - 1);
+        assert_eq!(s.tags[0].items, vec![ti(1, 3, 9)]);
+        assert!(s.add_item(2, 0, LAYOUT_ROWS).is_err());
+        assert_eq!(s.tags[0].items.len(), 1);
+    }
+
+    fn full() -> Vec<TagItem> {
+        (0..LAYOUT_ROWS * GRID_COLS).map(|n| ti(100 + n, n % GRID_COLS, n / GRID_COLS)).collect()
+    }
+
+    /// With all 80 cells taken, adding is refused with why; no item moves or goes.
+    #[test]
+    fn a_full_tag_refuses_more_items() {
+        let mut s = one_tag(full());
+        assert_eq!(s.first_free_cell(), None);
+        let before = s.clone();
+        assert_eq!(Op::AddItem(5).apply(&mut s), Err(FULL.to_owned()));
+        assert_eq!(Op::AddItemAt(5, 2, 3).apply(&mut s), Err(FULL.to_owned()), "its item would have nowhere to go");
+        assert_eq!(s, before);
+        assert_eq!(FULL, "This tag is full: the game shows 10 rows of 8. Remove an item first.");
+    }
+
+    /// An item dragged up from below row 10 onto a taken cell: the item there goes to the
+    /// first free cell, not below row 10.
+    #[test]
+    fn a_move_up_onto_an_item_puts_that_item_in_a_free_cell() {
+        let mut s = one_tag(vec![ti(1, 0, 0), ti(2, 4, 12)]);
+        s.place(1, 0, 0);
+        assert_eq!(s.tags[0].items, vec![ti(1, 1, 0), ti(2, 0, 0)]);
+        // Full: the two swap, so nothing is lost.
+        let mut items = full();
+        items.push(ti(3, 4, 12));
+        let mut s = one_tag(items);
+        s.place(80, 0, 0);
+        assert_eq!((s.tags[0].items[0].clone(), s.tags[0].items[80].clone()), (ti(100, 4, 12), ti(3, 0, 0)));
+    }
+
+    #[test]
+    fn below_and_room_count_the_games_rows() {
+        let s = one_tag(vec![ti(1, 0, 0), ti(2, 4, 12), ti(3, 7, 9), ti(4, 0, 10)]);
+        assert_eq!((s.below(), s.room()), (vec![1, 3], 78));
+        let mut items = full();
+        items.push(ti(5, 0, 11));
+        assert_eq!((one_tag(items).below(), one_tag(full()).room()), (vec![80], 0));
+    }
+
+    /// "Move them up": one edit, said in its Undo toast; with too little room as many as
+    /// fit move.
+    #[test]
+    fn move_up_op_moves_what_fits() {
+        let mut s = one_tag(vec![ti(1, 0, 0), ti(2, 4, 12), ti(3, 0, 10)]);
+        assert_eq!(Op::MoveUp.snack(&s, &|_| String::new()).as_deref(), Some("Moved 2 items up"));
+        Op::MoveUp.apply(&mut s).unwrap();
+        assert_eq!(s.tags[0].items, vec![ti(1, 0, 0), ti(2, 1, 0), ti(3, 2, 0)]);
+        let mut items: Vec<TagItem> = full().into_iter().take(79).collect();
+        items.extend([ti(1, 0, 10), ti(2, 1, 10)]);
+        let mut s = one_tag(items);
+        assert_eq!(Op::MoveUp.snack(&s, &|_| String::new()).as_deref(), Some("Moved 1 item up"));
+        Op::MoveUp.apply(&mut s).unwrap();
+        assert_eq!(&s.tags[0].items[79..], [ti(1, 7, 9), ti(2, 1, 10)]);
+    }
+
     #[test]
     fn placements_keep_valid_cells_and_fill_conflicts() {
         let items = [ti(1, 0, 0), ti(2, 0, 0), ti(3, 9, 0), ti(4, 2, 1), ti(5, 1, -1)];

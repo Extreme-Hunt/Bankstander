@@ -166,7 +166,7 @@ fn drag_from_inspector_places_item_at_cell() {
     let cells = crate::bank_state::placements(&tag.items);
     // (4, 0): the farming tag's first filled cell in row 0 ((3, 0) is free).
     let occupant = cells.iter().position(|&c| c == (4, 0)).expect("(4, 0) holds an item");
-    let free = app(&h).bank.state().unwrap().first_free_cell();
+    let free = app(&h).bank.state().unwrap().first_free_cell().unwrap();
     inspector_search(&mut h, "ranarr");
     let from = points(&h, in_inspector(&h, "Ranarr weed").rect()).center();
     let to = app(&h).bank.cell_center_for_test(4, 0);
