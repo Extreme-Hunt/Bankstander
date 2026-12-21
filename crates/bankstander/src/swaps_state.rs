@@ -555,14 +555,15 @@ impl Edit {
         }
     }
 
-    /// The Undo toast's text for this edit to `f` (before it is made): a remove or a
-    /// reorder names what went or moved; an add, or putting an option back, has none.
+    /// The Undo toast's text for this edit to `f` (before it is made): a deleted line, an
+    /// unlisted option or a reorder names what went where;
+    /// an add, or putting an option back, has none.
     fn snack(&self, f: &SwapFile) -> Option<String> {
         let opt = |line: usize, o: usize| f.lines.get(line)?.options.get(o).cloned();
         let bare = |o: String| o.strip_prefix('-').map(str::to_owned).unwrap_or(o);
         match self {
             Edit::Delete(line) => f.lines.get(*line).map(|l| format!("Removed \"{}\"", l.name)),
-            Edit::Remove { line, opt: o } => opt(*line, *o).map(|o| format!("Removed \"{}\"", bare(o))),
+            Edit::Remove { line, opt: o } => opt(*line, *o).map(|o| format!("\"{}\" back to the game's order", bare(o))),
             Edit::Dash { line, opt: o } => opt(*line, *o).map(|o| match o.strip_prefix('-') {
                 Some(shown) => format!("Showing \"{shown}\" again"),
                 None => format!("Hid \"{o}\""),
@@ -635,6 +636,12 @@ mod tests {
 
     fn file(s: &str) -> SwapFile {
         SwapFile::parse(format!("1\n{s}").as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn unlisting_an_option_says_where_it_goes() {
+        let f = file("Lobster,Eat,Drop\n");
+        assert_eq!(Edit::Remove { line: 0, opt: 1 }.snack(&f).as_deref(), Some("\"Drop\" back to the game's order"));
     }
     fn csv(f: &SwapFile) -> String {
         String::from_utf8(f.to_bytes().unwrap()).unwrap()

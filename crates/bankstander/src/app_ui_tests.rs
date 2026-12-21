@@ -373,7 +373,7 @@ fn quick_touch_tap_on_chip_opens_the_editor() {
     h.run_steps(2);
     assert!(h.query_by_label("Choose Option").is_none(), "a tap opens no menu");
     assert_eq!(swaps(&h).lines[i].options, before, "a tap moves nothing");
-    assert!(h.query_all_by_label(&format!("Remove {}", before[1])).next().is_some(), "a tap opens the line's editor");
+    assert!(h.query_all_by_label(&format!("Back to the game's order {}", before[1])).next().is_some(), "a tap opens the line's editor");
     assert!(dirty(&h).is_empty());
 }
 

@@ -457,7 +457,7 @@ fn edit_opens_a_page(tag: &str, size: (f32, f32)) {
     assert_eq!(editing(&h), Some(i), "{size:?}");
     assert!(edit_rects(&h).is_empty(), "{size:?}: no other line is on screen");
     assert!(bank_tests::has_button(&h, "Back to swaps") && bank_tests::has_button(&h, "Done"), "{size:?}");
-    assert!(h.query_by_label("Remove Deposit-All").is_some(), "{size:?}: its option rows");
+    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some(), "{size:?}: its option rows");
     let done = h.get_all_by_role_and_label(Role::Button, "Done").count();
     assert_eq!(done, 1, "{size:?}: one Done, in the action bar");
     bank_tests::tap_on(&mut h, "Done", PointerButton::Primary);
@@ -484,7 +484,7 @@ fn medium_from_840_edits_in_a_right_pane() {
     tap_first(&mut h, "Edit Battlestaff");
     assert_eq!(editing(&h), Some(battlestaff(&h)));
     let list = app(&h).swaps_view.list_rect_for_test();
-    let row = points(&h, h.get_by_label("Remove Deposit-All").rect());
+    let row = points(&h, h.get_by_label("Back to the game's order Deposit-All").rect());
     assert!(row.left() >= list.right(), "the editor {row:?} is right of the list {list:?}");
     assert!(edit_rects(&h).len() > 1, "the other lines stay");
     assert!(h.query_by_label("Back to swaps").is_none(), "no page");
@@ -532,7 +532,7 @@ fn expanded_editor_pane_is_capped_beside_the_list() {
     let more = points(&h, h.get_by_label(&format!("More for {name}")).rect());
     assert!(done.right() <= pane.right() + 0.5 && done.right() >= pane.right() - theme::SPACE_M, "Done at the cap's edge: {done:?} in {pane:?}");
     assert!(more.right() <= done.left(), "⋯ then Done: {more:?} {done:?}");
-    let removes: Vec<Rect> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+    let removes: Vec<Rect> = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Back to the game's order "))).map(|n| points(&h, n.rect())).collect();
     assert!(!removes.is_empty(), "the option rows");
     for r in removes {
         assert!(r.right() <= pane.right() + 0.5, "the option rows stay in the cap: {r:?}");
@@ -680,7 +680,7 @@ fn resizing_across_classes_keeps_the_open_line() {
     h.run_steps(3);
     assert_eq!(editing(&h), Some(i), "the same line");
     assert!(bank_tests::has_button(&h, "Back to swaps"), "as the page");
-    assert!(h.query_by_label("Remove Deposit-All").is_some());
+    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some());
     h.set_size(vec2(1000.0, 720.0));
     h.run_steps(3);
     assert_eq!(editing(&h), Some(i));
@@ -688,7 +688,7 @@ fn resizing_across_classes_keeps_the_open_line() {
     h.set_size(vec2(DESKTOP.0, DESKTOP.1));
     h.run_steps(3);
     assert_eq!(editing(&h), Some(i));
-    assert!(h.query_by_label("Remove Deposit-All").is_some() && h.query_by_label("Pick a line, or + New swap").is_none());
+    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some() && h.query_by_label("Pick a line, or + New swap").is_none());
 }
 
 #[test]
@@ -1593,7 +1593,7 @@ fn the_open_line_card_is_gold_edged() {
 fn desktop_option_row_height_is_unchanged() {
     let mut h = swaps_at("adaptive-option-row-desktop", DESKTOP);
     tap_first(&mut h, "Edit Battlestaff");
-    let row = points(&h, h.get_by_label("Remove Deposit-All").rect());
+    let row = points(&h, h.get_by_label("Back to the game's order Deposit-All").rect());
     let font = theme::game_style().resolve(&h.ctx.global_style());
     let text = h.ctx.fonts_mut(|f| f.row_height(&font));
     assert!((row.height() - (text + 12.0).max(28.0)).abs() < 0.5, "{} for a {text} text", row.height());
@@ -2216,7 +2216,7 @@ fn large_desktops_swaps_fit_and_keys_work() {
         }
         let done = points(&h, h.get_by_role_and_label(Role::Button, "Done").rect());
         assert!(pane.expand(0.5).contains_rect(done), "{tag}: Done {done:?} in the pane {pane:?}");
-        let rows: Vec<Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+        let rows: Vec<Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Back to the game's order "))).map(|n| points(&h, n.rect())).collect();
         assert!(!rows.is_empty(), "{tag}: option rows");
         for r in rows {
             assert!((r.right() - done.right()).abs() <= 1.0, "{tag}: the header ends at {} and an option row at {}", done.right(), r.right());
@@ -2409,7 +2409,7 @@ fn every_focusable_widget_draws_a_focus_ring() {
     let o = swaps(&h).lines[i].options[1].clone();
     check(&mut h, &format!("Move {o}"), "option ≡");
     check(&mut h, &format!("Hide {o} in the game's menu"), "option eye");
-    check(&mut h, &format!("Remove {o}"), "option ✕");
+    check(&mut h, &format!("Back to the game's order {o}"), "option ✕");
     assert!(missing.is_empty(), "no focus ring on: {missing:?}");
 }
 

@@ -1382,10 +1382,10 @@ fn bank_panel_chip_tap_opens_editor() {
     let mut h = secateurs_panel("bank-chip-tap", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
     let (before, edited) = (swaps(&h), dirty(&h));
     assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some());
-    assert!(!has_button(&h, "Remove Withdraw-All"));
+    assert!(!has_button(&h, "Back to the game's order Withdraw-All"));
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Remove Withdraw-All") && has_button(&h, "Done"), "the editor is open");
+    assert!(has_button(&h, "Back to the game's order Withdraw-All") && has_button(&h, "Done"), "the editor is open");
     assert!(swaps(&h) == before && dirty(&h) == edited, "nothing moved");
 }
 
@@ -1399,7 +1399,7 @@ fn a_case_variant_line_is_listed_and_editable() {
     assert!(has_button(&h, "Edit magic secateurs"), "the line is listed");
     tap_on(&mut h, "Edit magic secateurs", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Remove Withdraw-1"), "in edit mode");
+    assert!(has_button(&h, "Back to the game's order Withdraw-1"), "in edit mode");
     tap_on(&mut h, "Placeholder", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(lower(&h), ["Withdraw-1,Placeholder"], "edited in place, its name kept");
@@ -1421,7 +1421,7 @@ fn edit_cannot_turn_a_line_into_a_second_of_a_kind() {
     let deposit = *edits.iter().max_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
     tap(&mut h, deposit, PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Remove Deposit-All"), "the deposit line in edit mode");
+    assert!(has_button(&h, "Back to the game's order Deposit-All"), "the deposit line in edit mode");
     assert!(!has_button(&h, "Withdraw-5"), "its own menu only");
     tap_on(&mut h, "+ custom", PointerButton::Primary);
     h.run_steps(2);
@@ -1595,7 +1595,7 @@ fn bank_panel_says_left_click_once() {
     let mut h = secateurs_panel("bank-left-click-once", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Remove Withdraw-All"), "the editor is open");
+    assert!(has_button(&h, "Back to the game's order Withdraw-All"), "the editor is open");
     let says: Vec<String> = h.query_all_by(|_| true).filter_map(|n| { let a = n.accesskit_node(); a.label().or(a.value()).map(|l| l.to_string()) }).filter(|l| l.contains("the left-click")).collect();
     // (A wrapped label is also read out in runs, so the sentences are matched, not counted.)
     assert!(says.iter().any(|l| l == "The first is the left-click."), "the editor's note: {says:?}");

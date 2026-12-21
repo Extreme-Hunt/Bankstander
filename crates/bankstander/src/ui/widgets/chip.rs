@@ -139,9 +139,8 @@ pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
 }
 
 /// One swap option in edit mode, as a full-width framed row: a drag handle (≡), the
-/// name, an eye (hide in the game's menu; crossed out while hidden) and a remove (✕),
-/// plain glyphs inside the row so it
-/// is clear which option they act on. `kind` styles it as a chip would be; `target`: a
+/// name, an eye (hide in the game's menu; crossed out while hidden) and a ✕ (back
+/// to the game's order), plain glyphs inside the row so it is clear which option they act on. `kind` styles it as a chip would be; `target`: a
 /// dragged row would drop here; `lifted`: this row is the one being dragged. Painted
 /// [`theme::CONTROL_L`] tall on the phone (as tall as its text needs on the desktop) in
 /// a slot [`min_touch`] tall; each glyph's hit is [`min_touch`] square within the slot.
@@ -175,7 +174,7 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     let dash_label = format!("{verb} {text} in the game's menu");
     dash.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, hidden, &dash_label));
     let dash = dash.on_hover_text(hover);
-    remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Remove {text}")));
+    remove.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("Back to the game's order {text}")));
     if !ui.is_rect_visible(slot) {
         return OptionRow { rect: slot, handle, dash, remove };
     }

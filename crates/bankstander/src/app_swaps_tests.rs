@@ -84,7 +84,7 @@ fn edit_row_remove_removes_that_option() {
     let before = swaps(&h).lines[i].options.clone();
     // Each option is one framed row holding its own remove button.
     for o in &before {
-        let x = button(&h, &format!("Remove {o}"));
+        let x = button(&h, &format!("Back to the game's order {o}"));
         let row = h
             .get_all_by_label(o)
             .filter(|n| n.accesskit_node().role() == Role::Label)
@@ -92,12 +92,12 @@ fn edit_row_remove_removes_that_option() {
             .find(|r| r.contains(x.center()));
         let row = row.unwrap_or_else(|| panic!("the x of {o:?} is inside its row"));
         assert!(row.height() >= theme::CONTROL_L - 0.5, "{o}: painted {row:?}");
-        for cell in [format!("Move {o}"), format!("Hide {o} in the game's menu"), format!("Remove {o}")] {
+        for cell in [format!("Move {o}"), format!("Hide {o} in the game's menu"), format!("Back to the game's order {o}")] {
             let r = button(&h, &cell);
             assert!(r.width() >= 47.5 && r.height() >= 47.5, "{cell}: {r:?}");
         }
     }
-    let at = button(&h, &format!("Remove {}", before[2])).center();
+    let at = button(&h, &format!("Back to the game's order {}", before[2])).center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     let mut want = before.clone();
@@ -113,13 +113,48 @@ fn edit_row_remove_removes_that_option() {
 }
 
 #[test]
+fn line_editor_explains_unlisted_options() {
+    const HEADING: &str = "Not listed (game's order)";
+    const NOTE: &str = "Options not listed keep the game's order, after these.";
+    let mut h = swaps_harness("swaps-unlisted", vec2(412.0, 915.0), Some(cloak4_menus()));
+    let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
+    search(&mut h, "Ardougne cloak 4");
+    edit_line(&mut h, i);
+    tap_on(&mut h, "Drop", PointerButton::Primary);
+    h.run_steps(2);
+    let before = swaps(&h).lines[i].options.clone();
+    assert_eq!(before, ["Farm Teleport", "Drop"]);
+    assert!(h.query_by_label(HEADING).is_some(), "the section says what it holds");
+    assert!(h.query_by_label("Available").is_none(), "the old heading is gone");
+    let note = points(&h, h.get_by_label(NOTE).rect());
+    let last = button(&h, &format!("Move {}", before.last().unwrap()));
+    let heading = points(&h, h.get_by_label(HEADING).rect());
+    assert!(last.bottom() <= note.top() + 0.5 && note.bottom() <= heading.top() + 0.5, "rows {last:?}, note {note:?}, heading {heading:?}");
+    tap_on(&mut h, "Back to the game's order Drop", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(!swaps(&h).lines[i].options.iter().any(|o| o == "Drop"));
+    let toast = "\"Drop\" back to the game's order";
+    assert!(h.query_by_label(toast).is_some(), "the toast says where it went");
+    tap_on(&mut h, &format!("Undo {toast}"), PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options, before);
+    // The "+ New swap" form says it the same way, once.
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    search(&mut h, "");
+    guided_add(&mut h, "Ardougne cloak 4");
+    assert_eq!(h.query_all_by_label(NOTE).count(), 1, "the form's note");
+    assert!(h.query_by_label_contains("options you remove").is_none(), "the old sentence is gone");
+}
+
+#[test]
 fn available_options_append() {
     let mut h = swaps_harness("swaps-available", vec2(412.0, 915.0), Some(cloak4_menus()));
     let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
     assert_eq!(swaps(&h).lines[i].options, ["Farm Teleport"]);
     search(&mut h, "Ardougne cloak 4");
     edit_line(&mut h, i);
-    assert!(h.query_by_label("Available").is_some());
+    assert!(h.query_by_label("Not listed (game's order)").is_some());
     // The inventory menu (with the client's Use) and Examine; the worn menu is another line.
     for o in ["Wear", "Monastery Teleport", "Use", "Drop", "Examine"] {
         assert!(has_button(&h, o), "{o} is offered");
@@ -154,7 +189,7 @@ fn removing_the_last_option_deletes_the_line() {
     let i = swaps(&h).lines.iter().position(|l| l.name == "Ardougne cloak 4").unwrap();
     search(&mut h, "Ardougne cloak 4");
     edit_line(&mut h, i);
-    let at = button(&h, "Remove Farm Teleport").center();
+    let at = button(&h, "Back to the game's order Farm Teleport").center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     let f = swaps(&h);
@@ -234,7 +269,7 @@ fn rows(h: &AppHarness) -> Vec<String> {
         .get_all_by_role(Role::Button)
         .filter_map(|n| {
             let label = n.accesskit_node().label()?;
-            Some((points(h, n.rect()).center().y, label.strip_prefix("Remove ")?.to_owned()))
+            Some((points(h, n.rect()).center().y, label.strip_prefix("Back to the game's order ")?.to_owned()))
         })
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -253,8 +288,8 @@ fn add_swap_shows_full_menu_and_saves_order() {
     assert!(offered(&h, "Examine"));
     assert!(!offered(&h, "Kandarin Monastery") && !offered(&h, "Remove"));
     assert!(dirty(&h).is_empty(), "nothing saved yet");
-    // Remove Drop and add it back (to the end), then drag Farm Teleport to the top.
-    let at = button(&h, "Remove Drop").center();
+    // Unlist Drop and add it back (to the end), then drag Farm Teleport to the top.
+    let at = button(&h, "Back to the game's order Drop").center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert!(!rows(&h).contains(&"Drop".to_owned()));
@@ -401,7 +436,7 @@ fn bank_panel_withdraw_offers_bank_set() {
     assert_eq!(last_named(&h, "Magic secateurs"), SwapLine::from_csv("Magic secateurs,Withdraw-1"));
     tap_on(&mut h, "Edit Magic secateurs", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "Remove Withdraw-1"), "edit mode rows in the panel");
+    assert!(has_button(&h, "Back to the game's order Withdraw-1"), "edit mode rows in the panel");
     for o in ["Withdraw-5", "Withdraw-10", "Withdraw-X", "Withdraw-All", "Withdraw-All-but-1", "Placeholder", "Examine"] {
         assert!(has_button(&h, o), "{o} is offered");
     }
@@ -440,7 +475,7 @@ fn added_line_lands_sorted() {
     let n = swaps(&h).lines.len();
     // The fixture has `Banker,Bank,Talk-to,Collect`; a shorter menu is another line.
     guided_add(&mut h, "Banker");
-    let at = button(&h, "Remove Collect").center();
+    let at = button(&h, "Back to the game's order Collect").center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     tap_on(&mut h, "Add swap", PointerButton::Primary);
@@ -742,12 +777,12 @@ fn chip_tap_opens_editor() {
     let mut h = scrolling_swaps("swaps-chip-tap");
     let before = swaps(&h);
     let name = before.lines[BANKER].name.clone();
-    assert!(!has_button(&h, &format!("Remove {}", before.lines[BANKER].options[0])), "closed to begin with");
+    assert!(!has_button(&h, &format!("Back to the game's order {}", before.lines[BANKER].options[0])), "closed to begin with");
     let at = line_rects(&h, BANKER).1[1].center();
     tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
     assert!(has_button(&h, "Done") && has_button(&h, &format!("More for {name}")), "the editor is open");
-    assert!(has_button(&h, &format!("Remove {}", before.lines[BANKER].options[1])));
+    assert!(has_button(&h, &format!("Back to the game's order {}", before.lines[BANKER].options[1])));
     assert!(swaps(&h) == before, "nothing moved");
     assert!(dirty(&h).is_empty());
     assert!(h.query_by_label("Choose Option").is_none());
@@ -1334,7 +1369,7 @@ fn option_rows_are_compact() {
     for text in &options {
         let o = text.strip_prefix('-').unwrap_or(text);
         let dash = if text.starts_with('-') { format!("Show {o} in the game's menu") } else { format!("Hide {o} in the game's menu") };
-        let cells = [button(&h, &format!("Move {o}")), button(&h, &dash), button(&h, &format!("Remove {o}"))];
+        let cells = [button(&h, &format!("Move {o}")), button(&h, &dash), button(&h, &format!("Back to the game's order {o}"))];
         let row = option_row_rect(&h, o, cells[0].center());
         assert!((row.height() - theme::CONTROL_L).abs() <= 0.5, "{o}: the row is painted {row:?}");
         let slot = Rect::from_center_size(row.center(), vec2(row.width(), 48.0));
@@ -1403,7 +1438,7 @@ fn editor_notes_and_available_chips() {
     let note = points(&h, h.get_by_label("The first is the left-click.").rect());
     let first = button(&h, "Move Farm Teleport");
     assert!(note.bottom() <= first.top() + 0.5, "the note {note:?} is above the first row {first:?}");
-    assert!(h.query_by_label("Available").is_some(), "the Available label");
+    assert!(h.query_by_label("Not listed (game's order)").is_some(), "the section's label");
     assert!(h.query_by_label("Available options").is_none(), "the old label is gone");
     let custom = button(&h, "+ custom");
     let dashes = super::bank_tests::flat_shapes(&h)

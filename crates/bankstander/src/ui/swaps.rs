@@ -984,7 +984,7 @@ impl NewSwap {
             let hint = if self.order.is_empty() {
                 "Tap options in the order you want; the first is the left-click."
             } else {
-                "Its menu in the game's order. The first is the left-click; options you remove keep the game's order after these."
+                "Its menu in the game's order. The first is the left-click."
             };
             ui.add_space(theme::SPACE_XS);
             widgets::muted(ui, hint);
@@ -1071,10 +1071,13 @@ struct ListDrag {
     pos: Option<Pos2>,
 }
 
+/// Where the options that are not in a list go, under its rows.
+const UNLISTED_NOTE: &str = "Options not listed keep the game's order, after these.";
+
 /// An option list in edit mode: one framed row per option (drag handle, name,
 /// hide-in-the-game's-menu eye, remove; a mixed bank line's under "Deposit" and
-/// "Withdraw" labels), then "Available" (tap to append) and "+ custom" for
-/// free text.
+/// "Withdraw" labels), then "Not listed (game's order)" (tap to append) and
+/// "+ custom" for free text.
 #[derive(Default)]
 pub struct OptionList {
     drag: Option<ListDrag>,
@@ -1163,8 +1166,12 @@ impl OptionList {
         });
         self.rows = rows;
         self.shown = shown;
+        if !options.is_empty() {
+            ui.add_space(theme::SPACE_XS);
+            widgets::muted(ui, UNLISTED_NOTE);
+        }
         ui.add_space(theme::SPACE_S);
-        widgets::muted(ui, "Available");
+        widgets::muted(ui, "Not listed (game's order)");
         ui.horizontal_wrapped(|ui| {
             for s in available {
                 if widgets::chip(ui, s, ChipKind::Normal, false).clicked() {

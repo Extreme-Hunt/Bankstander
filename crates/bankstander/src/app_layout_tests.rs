@@ -916,7 +916,7 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(2);
     // The guided add with a name the menus know (`menus_scenes` installed them).
     super::swaps_tests::guided_add(h, "Ardougne cloak 3");
-    assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
+    assert!(h.query_by_label("Back to the game's order Farm Teleport").is_some(), "the full menu is shown");
     out.extend(overflows(h, "swaps guided add"));
     press_at(h, h.get_by_label("Close").rect(), PointerButton::Primary);
     h.run_steps(3);
@@ -1104,7 +1104,7 @@ fn rows_fit_phone_width() {
         let i = battlestaff_in_edit_mode(&mut h);
         let opts = swaps(&h).lines[i].options.clone();
         for o in &opts {
-            assert!(h.query_by_label(&format!("Remove {o}")).is_some(), "{size:?}: row {o}");
+            assert!(h.query_by_label(&format!("Back to the game's order {o}")).is_some(), "{size:?}: row {o}");
         }
         out.extend(overflows(&h, "swaps edit rows"));
     }
@@ -1163,13 +1163,13 @@ fn landscape_list_has_room_and_bar_does_not_overlap() {
     list_clear_of_bar(&mut h, "view mode");
     assert!(app(&h).swaps_view.pane_rect_for_test().is_none(), "no pane with nothing open");
     battlestaff_in_edit_mode(&mut h);
-    assert!(h.query_by_label("Remove Deposit-All").is_some());
+    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some());
     assert!(app(&h).swaps_view.pane_rect_for_test().is_some(), "edit mode is the pane");
     list_clear_of_bar(&mut h, "edit mode");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(super::sample_menus(2778)));
     super::swaps_tests::guided_add(&mut h, "Ardougne cloak 3");
-    assert!(h.query_by_label("Remove Farm Teleport").is_some(), "the full menu is shown");
+    assert!(h.query_by_label("Back to the game's order Farm Teleport").is_some(), "the full menu is shown");
     list_clear_of_bar(&mut h, "guided add");
 }
 

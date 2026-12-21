@@ -176,6 +176,10 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,
   marks the left-click of each menu (the first shown option of each), and its editor
   lists the options under "Deposit" and "Withdraw". The file is never rewritten for it.
+- **Swaps: ✕ in a line's editor.** ✕ takes an option out of the line, so it keeps the
+  game's order, after the listed ones: the toast says so (`"Drop" back to the game's
+  order`, with Undo), and the option is offered again under "Not listed (game's order)".
+  Taking out a line's only option deletes the line.
 - **Save.** Save writes the changed files into the game's own folder. It first backs up
   all of the account's game files (a snapshot, see Backups… below), in
   `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back

@@ -1895,7 +1895,7 @@ mod tests {
         assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Hid \"Fill\""));
         assert_eq!(snack(&mut s, Edit::Dash { line: 0, opt: 0 }).as_deref(), Some("Showing \"Fill\" again"));
         assert_eq!(snack(&mut s, Edit::Move { line: 0, from: 2, to: 0 }).as_deref(), Some("Moved \"Drop\""));
-        assert_eq!(snack(&mut s, Edit::Remove { line: 0, opt: 1 }).as_deref(), Some("Removed \"Fill\""));
+        assert_eq!(snack(&mut s, Edit::Remove { line: 0, opt: 1 }).as_deref(), Some("\"Fill\" back to the game's order"));
         assert_eq!(snack(&mut s, Edit::Add { line: 0, opt: "Use".into() }), None);
         let st = bank::BankState::from_prefs(s.prefs().ok().unwrap()).unwrap();
         let (tag0, tag1) = (st.tags[0].name.trim_end().to_owned(), st.tags[1].name.trim_end().to_owned());
