@@ -3,7 +3,7 @@
 use eframe::egui::{self, vec2, Align2, Id, Rect, RichText, Sense, Ui, WidgetInfo, WidgetType};
 use osrs_formats::{LAYOUT_ROWS, MAX_TAGS};
 
-use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction, Op, PickFor, Side, Source, TagAction, GAP};
+use super::{item_menu, tag_menu, BankView, Drag, Grid, InspectorTab, ItemAction, Op, PickFor, Reach, Side, Source, TagAction, GAP};
 
 /// Padding between the bank frame's edge and the cells: 5 pt, off the scale (the game's
 /// inventory border, kept so the cells' rows line up with GAP).
@@ -32,7 +32,7 @@ impl BankView {
             _ => None,
         };
         let target = dragged.and_then(|_| self.tag_drop_index());
-        widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let scrolled = widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).bank_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             #[cfg(test)]
             {
                 self.strip_clip = ui.clip_rect();
@@ -40,7 +40,7 @@ impl BankView {
             ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
             // A tag held near the top or bottom edge scrolls the strip (the band: one slot).
             if let (Some(_), Some(p)) = (target, self.drag.and_then(|d| d.pos)) {
-                self.edge_scroll_drag(ui, p.y, side);
+                self.edge_scroll_drag(ui, p.y, side, self.strip_reach);
             }
             let mut rects = Vec::with_capacity(st.tags.len());
             let n = st.tags.len();
@@ -105,6 +105,7 @@ impl BankView {
                 }
             }
         }));
+        self.strip_reach = Reach::of(&scrolled);
         (open, op)
     }
 
@@ -186,12 +187,12 @@ impl BankView {
             Some(Drag { src: Source::Item(i), .. }) => Some(i),
             _ => None,
         };
-        let _scrolled = widgets::hold_bars(ui, hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let scrolled = widgets::hold_bars(ui, hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // An item held near the top or bottom edge scrolls the grid and the list
             // under it (the band: one cell).
             if let Some(Drag { src: Source::Item(_) | Source::New(_), pos: Some(p) }) = self.drag {
                 if ui.clip_rect().x_range().contains(p.x) {
-                    self.edge_scroll_drag(ui, p.y, step);
+                    self.edge_scroll_drag(ui, p.y, step, self.grid_reach);
                 }
             }
             // The game's rows, no more: drops land only in them.
@@ -250,18 +251,16 @@ impl BankView {
             }
             self.below = Some(list);
         }));
-        #[cfg(test)]
-        {
-            self.grid_scroll = _scrolled.state.offset.y;
-        }
+        self.grid_reach = Reach::of(&scrolled);
         op
     }
 
     /// Scrolls the scroll area `ui` is in by this frame's [`edge_scroll`] for a drag at
-    /// height `y`, and keeps frames coming while it does.
-    fn edge_scroll_drag(&self, ui: &Ui, y: f32, band: f32) {
+    /// height `y`, and keeps frames coming while it does; nothing once it can't move that
+    /// way (`reach`: last frame's), so a drag held over a grid shown whole costs no frames.
+    fn edge_scroll_drag(&self, ui: &Ui, y: f32, band: f32, reach: Reach) {
         let d = edge_scroll(y, ui.clip_rect(), band, EDGE_SPEED, ui.input(|i| i.stable_dt));
-        if d != 0.0 {
+        if reach.can_move(d) {
             // Each frame's own step, not eased: the speed is already the one wanted.
             ui.scroll_with_delta_animation(vec2(0.0, d), egui::style::ScrollAnimation::none());
             ui.ctx().request_repaint();
@@ -404,8 +403,13 @@ impl BankView {
 /// How far to scroll this frame (`dt` seconds) for a drag at height `pointer_y` in a scroll
 /// area showing `clip`: nothing outside the `band` along its top and bottom edges; inside
 /// one, growing linearly to `max_speed * dt` at the edge and past it. Positive reveals what
-/// is above (as `Ui::scroll_with_delta` takes it).
+/// is above (as `Ui::scroll_with_delta` takes it). In a view under two bands high each
+/// band is half of it, so the two never overlap.
 pub(super) fn edge_scroll(pointer_y: f32, clip: Rect, band: f32, max_speed: f32, dt: f32) -> f32 {
+    let band = band.min(clip.height() / 2.0);
+    if band <= 0.0 {
+        return 0.0;
+    }
     let depth = if pointer_y < clip.top() + band {
         clip.top() + band - pointer_y
     } else if pointer_y > clip.bottom() - band {
@@ -447,5 +451,17 @@ mod tests {
         assert!((at(420.0) + 90.0).abs() < 1e-3, "{}", at(420.0));
         assert!((at(20.0) - 45.0).abs() < 1e-3, "{}", at(20.0));
         assert!((at(-20.0) - 90.0).abs() < 1e-3, "{}", at(-20.0));
+    }
+
+    /// A view shorter than two bands (a phone in landscape): each band is half of it, so
+    /// the bottom half scrolls down and the top half up, still from 0 at the middle.
+    #[test]
+    fn edge_scroll_halves_the_bands_in_a_short_view() {
+        let clip = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(300.0, 60.0));
+        let at = |y: f32| edge_scroll(y, clip, 40.0, 900.0, 0.1);
+        assert_eq!(at(30.0), 0.0);
+        assert!((at(45.0) + 45.0).abs() < 1e-3, "{}", at(45.0));
+        assert!((at(60.0) + 90.0).abs() < 1e-3, "{}", at(60.0));
+        assert!((at(15.0) - 45.0).abs() < 1e-3, "{}", at(15.0));
     }
 }

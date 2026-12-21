@@ -97,6 +97,28 @@ struct Drag {
     pos: Option<Pos2>,
 }
 
+/// How far a scroll area was scrolled last frame, and how far it could go.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach {
+    offset: f32,
+    max: f32,
+}
+
+impl Reach {
+    fn of<R>(out: &egui::scroll_area::ScrollAreaOutput<R>) -> Reach {
+        Reach { offset: out.state.offset.y, max: (out.content_size.y - out.inner_rect.height()).max(0.0) }
+    }
+
+    /// Can a scroll by `delta` (positive reveals what is above) still move it?
+    fn can_move(&self, delta: f32) -> bool {
+        if delta > 0.0 {
+            self.offset > 0.0
+        } else {
+            delta < 0.0 && self.offset < self.max
+        }
+    }
+}
+
 /// Where the grid was drawn last frame.
 #[derive(Debug, Clone, Copy)]
 struct Grid {
@@ -195,6 +217,10 @@ pub struct BankView {
     below: Option<Grid>,
     /// Where each tag of the strip was drawn last frame.
     strip: Vec<Rect>,
+    /// The grid's and the strip's scroll, last frame (a drag held at an edge scrolls
+    /// them only while they can still move).
+    grid_reach: Reach,
+    strip_reach: Reach,
     /// The item (index in the open tag) shown gold in the grid. By index, since a
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
     selected: Option<usize>,
@@ -217,9 +243,7 @@ pub struct BankView {
     read_only: bool,
     /// An edit was tried while read only, until the session is told.
     tried: bool,
-    /// Tests: the grid's scroll offset and the strip's visible part, last frame.
-    #[cfg(test)]
-    grid_scroll: f32,
+    /// Tests: the strip's visible part, last frame.
     #[cfg(test)]
     strip_clip: Rect,
 }
@@ -241,6 +265,8 @@ impl Default for BankView {
             grid: None,
             below: None,
             strip: Vec::new(),
+            grid_reach: Reach::default(),
+            strip_reach: Reach::default(),
             selected: None,
             renaming: None,
             rename_field: None,
@@ -253,8 +279,6 @@ impl Default for BankView {
             error: None,
             read_only: false,
             tried: false,
-            #[cfg(test)]
-            grid_scroll: 0.0,
             #[cfg(test)]
             strip_clip: Rect::NOTHING,
         }
@@ -634,7 +658,13 @@ impl BankView {
     /// The grid's scroll offset (points from the top) as drawn last frame.
     #[cfg(test)]
     pub(crate) fn grid_scroll_for_test(&self) -> f32 {
-        self.grid_scroll
+        self.grid_reach.offset
+    }
+
+    /// The furthest the grid can scroll, as of last frame.
+    #[cfg(test)]
+    pub(crate) fn grid_max_scroll_for_test(&self) -> f32 {
+        self.grid_reach.max
     }
 
     /// The visible part of the grid's scroll area, last frame.
@@ -717,6 +747,18 @@ impl BankView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A scroll area moves only the way it still can: not up at the top, not down at the
+    /// bottom, not at all when shown whole.
+    #[test]
+    fn reach_moves_only_the_way_it_can() {
+        let top = Reach { offset: 0.0, max: 300.0 };
+        assert!(!top.can_move(5.0) && top.can_move(-5.0));
+        let bottom = Reach { offset: 300.0, max: 300.0 };
+        assert!(bottom.can_move(5.0) && !bottom.can_move(-5.0));
+        let whole = Reach { offset: 0.0, max: 0.0 };
+        assert!(!whole.can_move(5.0) && !whole.can_move(-5.0) && !whole.can_move(0.0));
+    }
 
     use crate::test_support::{session_with, PREFS};
 

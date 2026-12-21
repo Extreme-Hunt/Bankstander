@@ -2088,7 +2088,7 @@ fn autoscroll_stops_when_the_drag_ends_outside() {
     let from = bank(&h).cell_center_for_test(cells[0].0, cells[0].1);
     let clip = bank(&h).grid_clip_for_test();
     finger_pick_up(&mut h, from, egui::pos2(from.x, clip.bottom() - 2.0));
-    h.run_steps(3);
+    h.run_steps(1);
     assert!(bank(&h).grid_scroll_for_test() > 0.0, "it scrolls while held at the edge");
     let off = egui::pos2(from.x, 412.0 + 60.0);
     finger(&h, TouchPhase::Move, off);
@@ -2098,6 +2098,7 @@ fn autoscroll_stops_when_the_drag_ends_outside() {
     assert_eq!(tags(&h), before, "nothing dropped");
     assert!(dirty(&h).is_empty());
     let stopped = bank(&h).grid_scroll_for_test();
+    assert!(stopped < bank(&h).grid_max_scroll_for_test() - 1.0, "room left to scroll: {stopped} of {}", bank(&h).grid_max_scroll_for_test());
     h.run_steps(10);
     assert_eq!(bank(&h).grid_scroll_for_test(), stopped, "no scrolling once let go");
 }
