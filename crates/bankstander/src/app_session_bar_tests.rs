@@ -2102,7 +2102,7 @@ fn account_chip_focus_ring_hugs_its_text() {
     let chip = button_rect(&h, "Test Main · Personal");
     let ring: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.stroke.color == crate::ui::theme::GOLD && r.stroke.width == 2.0 && chip.contains_rect(r.rect)).collect();
     assert_eq!(ring.len(), 1, "one gold ring inside the chip's slot");
-    assert!(ring[0].rect.height() < chip.height() - 8.0, "it hugs the painted box: {:?} in {chip:?}", ring[0].rect);
+    assert!(ring[0].rect.height() < chip.height() - 1.0, "it hugs the painted box (two lines: nearly the slot): {:?} in {chip:?}", ring[0].rect);
 }
 
 /// The chip is read out with the state of the ui it is in, as Save is (a disabled bar is
@@ -2110,13 +2110,118 @@ fn account_chip_focus_ring_hugs_its_text() {
 #[test]
 fn account_chip_reports_the_bars_enabled_state() {
     use crate::ui::session_bar::{bar, Bar};
+    let chip = |name: &str| crate::ui::session_bar::ChipLabel { name: name.into(), place: String::new(), live: true };
     let chip_disabled = |enabled: bool| {
         let mut h = egui_kittest::Harness::new_ui(move |ui| {
-            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: "Test Main", open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false }));
+            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: &chip("Test Main"), open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false }));
         });
         h.run();
         h.get_by_role_and_label(Role::Button, "Test Main").accesskit_node().is_disabled()
     };
     assert!(!chip_disabled(true), "enabled with its bar");
     assert!(chip_disabled(false), "disabled with its bar");
+}
+
+// ---- The account chip on two lines (ACC-M1) --------------------------------------------
+
+/// The painted texts inside the chip read `label`: line 1 (with the arrow), then line 2.
+fn chip_lines(h: &AppHarness, label: &str) -> (String, String) {
+    let chip = button_rect(h, label).expand(0.5);
+    let mut t: Vec<_> = super::visual_tests::texts(h, |_| true)
+        .into_iter()
+        .filter(|t| chip.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))
+        .collect();
+    t.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+    let t: Vec<String> = t.iter().map(|t| t.galley.rows.iter().map(|r| r.text()).collect()).collect();
+    assert_eq!(t.len(), 2, "two lines in the chip: {t:?}");
+    (t[0].clone(), t[1].clone())
+}
+
+/// A 360x800 phone with the phone's touch size, `pct` picked as its Interface size.
+fn phone_360(tag: &str, pct: u16, fs: Arc<MemFs>, l: Layout) -> AppHarness {
+    let mut h = with_app(egui_kittest::Harness::builder().with_size(vec2(360.0, 800.0)), tag);
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    // After the first read, which loads the saved settings.
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(pct);
+    h.run_steps(3);
+    h
+}
+
+/// The open Test Main's chip beside Undo and one change: the profile whole, the name whole
+/// or cut with "…", and nothing overlapping.
+fn assert_profile_whole(h: &AppHarness) {
+    let (name, place) = chip_lines(h, "Test Main · Personal");
+    assert_eq!(place, "Personal");
+    let name = name.strip_suffix(" \u{23f7}").expect("the arrow is on line 1");
+    assert!(name == "Test Main" || name.ends_with('\u{2026}'), "{name:?}");
+    let chip = button_rect(h, "Test Main · Personal");
+    let (count, undo) = (button_rect(h, "• 1 change"), button_rect(h, "Undo"));
+    assert!(chip.left() >= -0.5 && chip.right() <= undo.left().min(count.left()) + 0.5, "{chip:?} {undo:?}");
+    assert!(chip.height() <= crate::ui::theme::TOUCH + 0.5, "{chip:?}");
+}
+
+/// 125 % picked on a 360 dp phone is fitted to the largest step it offers, 110 % (327 pt);
+/// the narrowest screen any step leaves is [`crate::ui::layout::MIN_SCALED_WIDTH`].
+#[test]
+fn profile_line_is_never_cut_at_360_125() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (fs, l) = accounts_fs();
+    let mut h = phone_360("chip-360-125", 125, fs, l);
+    assert_eq!(h.ctx.zoom_factor(), 1.1);
+    open_main_game(&mut h);
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    assert_profile_whole(&h);
+    h.set_size(vec2(crate::ui::layout::MIN_SCALED_WIDTH, 700.0));
+    h.run_steps(3);
+    assert!(h.ctx.content_rect().width() <= crate::ui::layout::MIN_SCALED_WIDTH + 0.5);
+    assert_profile_whole(&h);
+}
+
+#[test]
+fn two_profiles_differ_in_the_chip() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (fs, l) = accounts_fs();
+    // The same account on the second profile too.
+    let work = AccountId::new(Place::U10, &main_id().id);
+    for k in [FileKind::Preferences2, FileKind::EntrySwaps] {
+        let bytes = fs.get(&game_file(&l, k)).unwrap();
+        fs.put(&work.base(&l).unwrap().join(k.file_name()).to_string_lossy().replace('\\', "/"), &bytes);
+    }
+    let mut h = phone_360("chip-two-profiles", 100, fs, l);
+    open_main_game(&mut h);
+    assert_eq!(chip_lines(&h, "Test Main · Personal").1, "Personal");
+    show(&mut h, Screen::Accounts);
+    press_label(&mut h, "Open Test Main · Work");
+    wait_idle(&mut h);
+    show(&mut h, Screen::Bank);
+    assert_eq!(chip_lines(&h, "Test Main · Work").1, "Work");
+}
+
+/// On the desktop the two lines are taller than a control: the bar grows to hold them,
+/// within the touch slot's 48, and stays one row with the tabs.
+#[test]
+fn chip_fits_the_bar_at_desktop() {
+    let (fs, l) = accounts_fs();
+    let mut h = with_app(egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)), "chip-desktop");
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    open_main_game(&mut h);
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    let chip = button_rect(&h, "Test Main · Personal");
+    assert!(chip.height() <= crate::ui::theme::TOUCH, "{chip:?}");
+    assert_eq!(chip_lines(&h, "Test Main · Personal").1, "Personal");
+    let tab = button_rect(&h, "Ground items");
+    for l in ["Test Main · Personal", "• 1 change", "Save"] {
+        let r = button_rect(&h, l);
+        assert!((r.center().y - tab.center().y).abs() < 1.0, "{l} on the tabs' row, centred: {r:?} {tab:?}");
+    }
 }

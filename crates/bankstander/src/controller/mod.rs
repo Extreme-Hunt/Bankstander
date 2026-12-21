@@ -58,6 +58,29 @@ pub(crate) use versions::VersionAsk;
 #[cfg(test)]
 pub(crate) use prompts::{set_time_calls, set_time_calls_reset};
 
+/// The open session as the account chip shows it.
+#[derive(Debug, Clone)]
+pub(crate) struct ChipLabel {
+    /// Line 1, cut when there is no room: the account, or "No account open".
+    pub name: String,
+    /// Line 2, never cut: the profile. Empty: the chip has one line.
+    pub place: String,
+    /// The open session is the game's own files (true too with nothing open).
+    #[allow(dead_code)] // For the label of a session that isn't.
+    pub live: bool,
+}
+
+impl ChipLabel {
+    /// The chip on one line: its accessible name, and how dialogs name the session.
+    pub(crate) fn read_as(&self) -> String {
+        if self.place.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{} · {}", self.name, self.place)
+        }
+    }
+}
+
 /// Runs kept in the log, newest first.
 const LOG_LEN: usize = 12;
 
@@ -640,12 +663,25 @@ impl Controller {
         self.jobs.job.as_ref().map(|(label, _)| label.as_str())
     }
 
-    /// The open session as the session bar names it ("Test Main · Personal"), or "No
-    /// account open".
+    /// The open session as one line ("Test Main · Personal"), or "No account open".
     pub(crate) fn open_label(&self, ws: &Option<Workspace>) -> String {
-        match ws {
-            Some(w) => self.describe(&w.session.source, &w.layout, false),
-            None => "No account open".into(),
+        self.open_chip(ws).read_as()
+    }
+
+    /// The open session as the session bar's account chip shows it: the account and its
+    /// profile, or the folder of a session that is no account's, or "No account open".
+    pub(crate) fn open_chip(&self, ws: &Option<Workspace>) -> ChipLabel {
+        let one_line = |name: String, live| ChipLabel { name, place: String::new(), live };
+        let Some(w) = ws else { return one_line("No account open".into(), true) };
+        let source = &w.session.source;
+        let all = self.accounts.all();
+        let (account, live) = match source {
+            SaveTarget::Game(a) => (Some(a), true),
+            SaveTarget::Folder { .. } => (all.iter().find(|a| source.is_current_of(&w.layout, a)), false),
+        };
+        match account {
+            Some(a) => ChipLabel { name: self.accounts.short(a), place: place_label(a.place).into(), live },
+            None => one_line(self.describe(source, &w.layout, false), live),
         }
     }
 

@@ -150,7 +150,7 @@ fn back_up_now_says_how_many_old_backups_it_deleted() {
     fs.put(&game_file(&l, FileKind::EntrySwaps), b"1\nplayed\n");
     app(&h).ctl.next_second_for_test();
     open_backups(&mut h);
-    press_label(&mut h, &back_up_in_list());
+    press_button(&mut h, &back_up_in_list());
     wait_idle(&mut h);
     assert!(h.query_by_label("Backed up (3 files); 1 older backup removed").is_some(), "the note");
 }
@@ -486,7 +486,7 @@ fn snapshots_screenshots() {
         drop(held);
         wait_idle(&mut h);
         app(&h).ctl.next_second_for_test();
-        press_label(&mut h, &back_up_in_list());
+    press_label(&mut h, &back_up_in_list());
         wait_idle(&mut h);
         shot(&mut h, "backups-list-backed-up");
         let first = restore_rows(&h).remove(0);

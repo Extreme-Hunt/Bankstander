@@ -823,8 +823,14 @@ impl App {
                 app.session_bar(ui);
             }
         };
+        // The account chip's two lines can be taller than the tabs: the row is as tall as
+        // they are from its start, so all of it is centred on one line.
+        let chip_h = session.then(|| session_bar::chip_slot_h(ui, &self.ctl.open_chip(&self.ws)));
         let second_row = ui
             .horizontal(|ui| {
+                if let Some(h) = chip_h {
+                    ui.set_min_height(h);
+                }
                 let mut screen = self.screen;
                 if widgets::segmented(ui, &mut screen, &Screen::ALL) {
                     self.screen = screen;
@@ -880,7 +886,7 @@ impl App {
 
     /// The open account, Undo, its change count and Save (on every screen).
     fn session_bar(&mut self, ui: &mut egui::Ui) {
-        let account = self.ctl.open_label(&self.ws);
+        let account = self.ctl.open_chip(&self.ws);
         let blocker = self.ctl.save_blocker(&self.ws);
         let changes = self.ws.as_ref().map_or(0, |w| w.session.changes());
         let undo = self.ws.as_ref().is_some_and(|w| w.session.can_undo());

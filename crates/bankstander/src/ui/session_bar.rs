@@ -1,8 +1,11 @@
 //! The session bar under the screen tabs (the open account, Undo, its change count and
 //! Save), the change sheet behind the count, the job strip and toasts.
 
-use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Id, Margin, RichText, Stroke};
+use std::sync::Arc;
 
+use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Galley, Id, Margin, RichText, Stroke};
+
+pub(crate) use crate::controller::ChipLabel;
 use crate::controller::{Toast, ToastAction, ToastKind};
 use crate::ui::layout::Room;
 use crate::ui::{theme, widgets};
@@ -22,8 +25,8 @@ pub(crate) enum BarTap {
 
 /// What the bar shows.
 pub(crate) struct Bar<'a> {
-    /// The open account as described, or "No account open".
-    pub account: &'a str,
+    /// The open account.
+    pub account: &'a ChipLabel,
     /// An account is open: the chip opens the account menu (else it goes to the accounts).
     pub open: bool,
     /// The other accounts the menu offers to open, as described.
@@ -70,11 +73,6 @@ pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'sta
         .min_size(vec2(0.0, h))
 }
 
-/// The account chip's text: the account and a down arrow.
-fn chip_text(account: &str) -> String {
-    format!("{account}{ARROW}")
-}
-
 /// What follows the account on the chip.
 const ARROW: &str = " ⏷";
 
@@ -103,39 +101,83 @@ pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
     resp
 }
 
-/// The account as unboxed text and a down arrow, cut with "…" to the room there is, in a
-/// touch-sized slot (a hover fill, a focus ring). Read out as `account`.
-fn account_chip(ui: &mut egui::Ui, account: &str, ink: egui::Color32) -> egui::Response {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    // Only the name is cut: the arrow says the chip opens something, so it stays.
-    let arrow = egui::text::TextFormat::simple(font.clone(), ink);
-    let arrow_w = ui.painter().layout_no_wrap(ARROW.to_owned(), font.clone(), ink).size().x;
-    let room = (ui.available_width() - 2.0 * theme::SPACE_S - arrow_w).max(0.0);
-    let (name, _) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(account.to_owned(), font, ink), room);
-    let mut job = (*name.job).clone();
-    job.wrap = egui::text::TextWrapping::no_max_width();
-    job.append(ARROW, 0.0, arrow);
-    let g = ui.painter().layout_job(job);
-    let visual = vec2(g.size().x + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, g.size().y));
-    let (rect, resp) = widgets::touch_slot(ui, visual, egui::Sense::click());
-    // Read by its account, not its arrow.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), account));
+/// The account chip's two lines, laid out: the account and its arrow, and under them the
+/// profile (none with nothing open).
+struct ChipText {
+    name: Arc<Galley>,
+    place: Option<Arc<Galley>>,
+}
+
+impl ChipText {
+    /// Laid out in `room` points for the whole chip. Only the name is cut, with "…": the
+    /// arrow says the chip opens something, so it stays, and the profile's width is
+    /// reserved first (the name may be as wide as it).
+    fn new(ui: &egui::Ui, label: &ChipLabel, ink: egui::Color32, room: f32) -> ChipText {
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let place = (!label.place.is_empty()).then(|| ui.painter().layout_no_wrap(label.place.clone(), small, ink));
+        let arrow = egui::text::TextFormat::simple(font.clone(), ink);
+        let arrow_w = ui.painter().layout_no_wrap(ARROW.to_owned(), font.clone(), ink).size().x;
+        let reserved = place.as_ref().map_or(0.0, |g| g.size().x);
+        let name_room = (room - 2.0 * theme::SPACE_S).max(reserved) - arrow_w;
+        let (name, _) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(label.name.clone(), font, ink), name_room.max(0.0));
+        let mut job = (*name.job).clone();
+        job.wrap = egui::text::TextWrapping::no_max_width();
+        job.append(ARROW, 0.0, arrow);
+        ChipText { name: ui.painter().layout_job(job), place }
+    }
+
+    /// The painted box.
+    fn size(&self) -> egui::Vec2 {
+        let place = self.place.as_ref().map_or(egui::Vec2::ZERO, |g| g.size());
+        let name = self.name.size();
+        vec2(name.x.max(place.x) + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, name.y + place.y))
+    }
+}
+
+/// The height of the chip's touch slot, which the bar's row is at least: two lines are
+/// taller than a desktop control.
+pub(crate) fn chip_slot_h(ui: &egui::Ui, label: &ChipLabel) -> f32 {
+    if label.place.is_empty() {
+        return widgets::min_touch();
+    }
+    let row = |style: egui::TextStyle| {
+        let font = style.resolve(ui.style());
+        ui.fonts_mut(|f| f.row_height(&font))
+    };
+    widgets::painted_h(theme::CONTROL_S, row(egui::TextStyle::Body) + row(egui::TextStyle::Small)).max(widgets::min_touch())
+}
+
+/// The account as unboxed text and a down arrow over its profile, in a touch-sized slot (a
+/// hover fill, a focus ring). Read out as [`ChipLabel::read_as`].
+fn account_chip(ui: &mut egui::Ui, label: &ChipLabel, ink: egui::Color32) -> egui::Response {
+    let text = ChipText::new(ui, label, ink, ui.available_width());
+    let (rect, resp) = widgets::touch_slot(ui, text.size(), egui::Sense::click());
+    // Read by its account and profile, not its arrow.
+    let name = label.read_as();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &name));
     if ui.is_rect_visible(rect) {
         if resp.hovered() && ui.is_enabled() {
             ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
         }
-        ui.painter().galley(rect.center() - g.size() / 2.0, g, ink);
+        let height = text.name.size().y + text.place.as_ref().map_or(0.0, |g| g.size().y);
+        let top = rect.center() - vec2(rect.width() / 2.0 - theme::SPACE_S, height / 2.0);
+        let under = top + vec2(0.0, text.name.size().y);
+        ui.painter().galley(top, text.name, ink);
+        if let Some(place) = text.place {
+            ui.painter().galley(under, place, ink);
+        }
         widgets::focus_ring(ui, &resp, rect);
     }
     resp
 }
 
-/// `[account ⏷]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
+/// `[account ⏷ / profile]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
 /// the room left. The count shows only when there are changes, Undo only when there is an
 /// edit to undo.
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
-    let h = widgets::min_touch();
+    let h = chip_slot_h(ui, b.account);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
         widgets::disabled_look(ui);
         let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
@@ -154,9 +196,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         }
         let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
         // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut.
-        let font = egui::TextStyle::Body.resolve(ui.style());
-        let whole = ui.painter().layout_no_wrap(chip_text(b.account), font, ink);
-        let chip_w = (whole.size().x + 2.0 * theme::SPACE_S).max(widgets::min_touch());
+        let chip_w = ChipText::new(ui, b.account, ink, f32::INFINITY).size().x.max(widgets::min_touch());
         crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w);
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
             let chip = account_chip(ui, b.account, ink);
@@ -169,7 +209,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             // A Choose Option menu under the chip: the open account (marked), then the others
             // (alone when there are no others; the Accounts tab lists them all).
             let entries = || {
-                let mut v = vec![widgets::MenuEntry::selected(b.account)];
+                let mut v = vec![widgets::MenuEntry::selected(&b.account.read_as())];
                 v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
                 v
             };
@@ -448,7 +488,7 @@ mod tests {
         theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
         let _ = ctx.run_ui(Default::default(), |_| {});
         let body = egui::TextStyle::Body.resolve(&ctx.global_style());
-        for s in [change_count(2), chip_text("Test Main")] {
+        for s in [change_count(2), format!("Test Main{ARROW}")] {
             let missing: String = s.chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&body, c))).collect();
             assert!(missing.is_empty(), "{s:?}: no glyph for {missing:?}");
         }
