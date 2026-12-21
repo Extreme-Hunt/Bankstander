@@ -1316,6 +1316,15 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some(), "the hint still explains the lines");
 }
 
+/// A mixed line (deposit and withdraw options) is the item's swap of both kinds: the
+/// panel shows it as such and offers no "+ New bank swap".
+#[test]
+fn bank_swap_adder_counts_a_mixed_line_as_both_kinds() {
+    let h = secateurs_panel("bank-one-per-kind-mixed", &["Magic secateurs,Deposit-All,Withdraw-1"]);
+    assert!(h.query_by_label("Bank \u{b7} Deposit + Withdraw").is_some(), "the line, labelled");
+    assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
+}
+
 /// "Other option" adds only a bank option of a kind the item doesn't have yet.
 #[test]
 fn other_option_refuses_a_second_kind_and_non_bank_text() {

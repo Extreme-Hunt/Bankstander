@@ -140,8 +140,7 @@ pub fn bank_group(option: &str) -> Option<OptionsKind> {
 /// too)? Such a line (the user's `Bird nest,Deposit-All,…,Withdraw-14,…`) orders both
 /// bank menus, each by its own options; it is shown as such and never rewritten.
 pub fn is_mixed_bank<S: AsRef<str>>(options: &[S]) -> bool {
-    let has = |k| options.iter().any(|o| bank_group(o.as_ref()) == Some(k));
-    has(OptionsKind::BankWithdraw) && has(OptionsKind::BankDeposit)
+    bank_groups(options).len() == 2
 }
 
 /// "withdraw" or "deposit", for notes.
@@ -153,7 +152,14 @@ pub fn bank_word(kind: OptionsKind) -> &'static str {
     }
 }
 
-/// The bank menus `name` (any case) has a line of in `f`, leaving out line `except`.
+/// The bank menus a line with `options` orders: each of withdraw and deposit it names
+/// an amount of (hidden ones too), withdraw first; both for a mixed line.
+fn bank_groups<S: AsRef<str>>(options: &[S]) -> Vec<OptionsKind> {
+    [OptionsKind::BankWithdraw, OptionsKind::BankDeposit].into_iter().filter(|&k| options.iter().any(|o| bank_group(o.as_ref()) == Some(k))).collect()
+}
+
+/// The bank menus `name` (any case) has a line of in `f`, leaving out line `except`:
+/// a mixed line is one of both.
 pub fn bank_kinds(f: &SwapFile, name: &str, except: Option<usize>) -> Vec<OptionsKind> {
     let key = name_key(name);
     let mut out = Vec::new();
@@ -161,8 +167,10 @@ pub fn bank_kinds(f: &SwapFile, name: &str, except: Option<usize>) -> Vec<Option
         if Some(i) == except || name_key(&l.name) != key {
             continue;
         }
-        if let Some(k) = bank_kind(&l.options).filter(|k| !out.contains(k)) {
-            out.push(k);
+        for k in bank_groups(&l.options) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
         }
     }
     out
@@ -172,32 +180,34 @@ pub fn bank_kinds(f: &SwapFile, name: &str, except: Option<usize>) -> Vec<Option
 /// deposit line of a name. Returns the bank menu that a line for `name` with `options`
 /// would be a second line of: added to `f` (`changing: None`), or line `changing`
 /// changed to them. A line that only replaces one of the same options, or keeps its
-/// line's kind, is fine. Files that already hold several lines of a kind keep them (the
-/// game writes one per custom amount); they are only never made here.
+/// line's kinds, is fine. A mixed line ([`is_mixed_bank`]) is a line of both kinds.
+/// Files that already hold several lines of a kind keep them (the game writes one per
+/// custom amount); they are only never made here.
 pub fn second_bank_line(f: &SwapFile, name: &str, options: &[String], changing: Option<usize>) -> Option<OptionsKind> {
-    let kind = bank_kind(options)?;
-    match changing {
-        Some(i) if f.lines.get(i).and_then(|l| bank_kind(&l.options)) == Some(kind) => return None,
+    let kinds = bank_groups(options);
+    let own = match changing {
+        Some(i) => f.lines.get(i).map(|l| bank_groups(&l.options)).unwrap_or_default(),
         None => {
             let line = SwapLine { name: name.trim().to_owned(), options: options.iter().map(|o| o.trim().to_owned()).collect() };
             if f.lines.iter().any(|l| l.same_menu(&line)) {
                 return None;
             }
+            Vec::new()
         }
-        _ => {}
-    }
-    bank_kinds(f, name, changing).contains(&kind).then_some(kind)
+    };
+    let taken = bank_kinds(f, name, changing);
+    kinds.into_iter().find(|k| !own.contains(k) && taken.contains(k))
 }
 
-/// Does `after` have more withdraw (or deposit) lines of some name (any case) than
-/// `before`, and more than one? Then an edit made a second line of a kind, which the
+/// Does `after` have more withdraw (or deposit) lines of some name (any case; a mixed
+/// line counts as one of each) than `before`, and more than one? Then an edit made a second line of a kind, which the
 /// editor refuses (see [`second_bank_line`]).
 pub fn adds_second_bank_line(before: &SwapFile, after: &SwapFile) -> bool {
     use std::collections::HashMap;
     fn counts(f: &SwapFile) -> HashMap<(String, OptionsKind), usize> {
         let mut m = HashMap::new();
         for l in &f.lines {
-            if let Some(k) = bank_kind(&l.options) {
+            for k in bank_groups(&l.options) {
                 *m.entry((name_key(&l.name), k)).or_insert(0) += 1;
             }
         }
@@ -758,6 +768,24 @@ mod tests {
         let shown = |c| SwapsState { category: Some(c), ..Default::default() }.visible(&f, None);
         assert_eq!(shown(LineFilter::Deposit), [0, 2]);
         assert_eq!(shown(LineFilter::Withdraw), [0, 1]);
+        // One bank swap per kind: the mixed line is the name's withdraw and its deposit line.
+        let o = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(bank_kinds(&f, "Bird nest", None), [OptionsKind::BankWithdraw, OptionsKind::BankDeposit]);
+        assert_eq!(second_bank_line(&f, "Bird nest", &o(&["Deposit-5"]), None), Some(OptionsKind::BankDeposit));
+        assert_eq!(second_bank_line(&f, "Bird nest", &o(&["Withdraw-5"]), None), Some(OptionsKind::BankWithdraw));
+        assert_eq!(second_bank_line(&f, "Bird nest", &o(&["Deposit-All", "Deposit-5", "Withdraw-14"]), Some(0)), None, "its own line keeps both");
+        assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-1", "Deposit-1"]), Some(1)), None, "Coal has no deposit line");
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Deposit-All", "Withdraw-1"]), None), Some(OptionsKind::BankDeposit), "a mixed line orders the deposit menu too");
+        let mut h = f.clone();
+        add_short_line(&mut h, "Bird nest", o(&["Deposit-5"]));
+        assert!(adds_second_bank_line(&f, &h), "a second deposit line of Bird nest");
+        let mut h = f.clone();
+        add_option(&mut h, 1, "Deposit-1".into());
+        assert!(!adds_second_bank_line(&f, &h), "Coal's first deposit options");
+        let mut h = f.clone();
+        add_option(&mut h, 2, "Withdraw-1".into());
+        add_short_line(&mut h, "Lobster", o(&["Withdraw-5"]));
+        assert!(adds_second_bank_line(&f, &h), "Lobster's mixed line and a second withdraw line");
     }
 
     #[test]
@@ -772,7 +800,7 @@ mod tests {
         // Adding: a kind the name has is refused, another kind or a non-bank line is not.
         assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-1"]), None), Some(OptionsKind::BankWithdraw));
         assert_eq!(second_bank_line(&f, "Coal", &o(&["Deposit-1"]), None), None);
-        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Withdraw-All", "Deposit-1"]), None), None, "a withdraw line");
+        assert_eq!(second_bank_line(&f, "Lobster", &o(&["Withdraw-All", "Deposit-1"]), None), Some(OptionsKind::BankDeposit), "a mixed line orders its deposit menu too");
         assert_eq!(second_bank_line(&f, "Lobster", &o(&["Deposit-5"]), None), Some(OptionsKind::BankDeposit));
         assert_eq!(second_bank_line(&f, "Lobster", &o(&["Eat", "Drop"]), None), None);
         assert_eq!(second_bank_line(&f, "Coal", &o(&["Withdraw-14"]), None), None, "replaces its own line");
