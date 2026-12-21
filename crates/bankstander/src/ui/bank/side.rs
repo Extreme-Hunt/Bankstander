@@ -40,6 +40,11 @@ const FIND_HINT: &str = "Type a name. Tap a result to add it, or drag it onto th
 /// The bank menus "+ New bank swap" makes a line for.
 const BANK_KINDS: [st::OptionsKind; 2] = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
 
+/// Whether `tag` holds item `id` (the add list's ✓).
+fn in_tag(tag: &BankTag, id: i32) -> bool {
+    tag.items.iter().any(|it| it.id == id)
+}
+
 /// Why "Other option" text (trimmed, not empty) can't be added for an item that has no
 /// line yet of the `free` kinds: it must be a bank amount (`Withdraw-14`) of one of
 /// them. `None` when it can (or when nothing is typed).
@@ -114,8 +119,8 @@ impl BankView {
     }
 
     /// The Add items tab: "Search items to add", the matches (✓ on those already in the
-    /// open tag) and the limit note. A tap on a row adds it at the first free cell (a ✓
-    /// row does nothing); a row dragged onto a cell is added there. Read only, the search
+    /// open tag) and the limit note. A tap on a row adds it at the first free cell (on a
+    /// ✓ row, another copy); a row dragged onto a cell is added there. Read only, the search
     /// is off and the rows look inactive (a tap or drag on one says why).
     fn find_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
         let w = ui.available_width();
@@ -151,7 +156,7 @@ impl BankView {
             }
             for id in ids {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
-                let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: tag.items.iter().any(|it| it.id == id) };
+                let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: in_tag(tag, id) };
                 let ctx = ui.ctx().clone();
                 let sense = widgets::drag_sense(ui, Sense::click_and_drag());
                 let resp = add_dialog::result_row(ui, &mut |id| items.icons.texture(&ctx, items.db, id), &row, sense);
@@ -176,7 +181,7 @@ impl BankView {
                     // With a hold of 0 a tap in place is a tap.
                     let wait = hold.secs();
                     let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| wait > 0.0 && now - t >= wait);
-                    if !held && !row.ticked {
+                    if !held {
                         op = Some(Op::AddItem(id));
                     }
                 }
@@ -261,21 +266,22 @@ impl BankView {
     }
 
     /// The add dialog of "+ Add items" (titled by [`add_heading`]), while it is open: the items matching what is
-    /// typed, a ✓ on those added since it opened. A tapped row is added to the open tag
-    /// (once: a ✓ row does nothing).
+    /// typed, a ✓ on those already in the open tag. A tapped row is added to the tag (on
+    /// a ✓ row, another copy).
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items, st: &BankState) -> Option<Op> {
         if !self.add.is_open() {
             return None;
         }
         // Counted again each frame: it stays open over one add after another.
-        if let Some(t) = st.open_tag() {
+        let tag = st.open_tag();
+        if let Some(t) = tag {
             let (title, hint) = add_heading(t, st.room());
             self.add.set_heading(&title, hint);
         }
         let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
         let rows: Vec<AddRow> = ids
             .iter()
-            .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: self.added.contains(&id) })
+            .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: tag.is_some_and(|t| in_tag(t, id)) })
             .collect();
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| items.icons.texture(ctx, items.db, id)) {
@@ -283,7 +289,7 @@ impl BankView {
                 self.error = None;
             }
             if let AddEvent::Tapped(i) = e {
-                if let Some(AddRow { id: Some(id), ticked: false, .. }) = rows.get(i) {
+                if let Some(AddRow { id: Some(id), .. }) = rows.get(i) {
                     op = Some(Op::AddItem(*id));
                 }
             }

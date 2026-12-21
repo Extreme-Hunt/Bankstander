@@ -202,8 +202,6 @@ pub struct BankView {
     add: AddDialog,
     /// Its results.
     add_search: ItemSearch,
-    /// The items added since it opened (shown with a ✓).
-    added: Vec<i32>,
     /// "+ Add items" was tapped with no item list: say why while there is none.
     items_note: bool,
     lines: LineEditor,
@@ -259,7 +257,6 @@ impl Default for BankView {
             picker: Picker::default(),
             add: AddDialog::default(),
             add_search: ItemSearch::default(),
-            added: Vec::new(),
             items_note: false,
             lines: LineEditor::new(Id::new("bank-swap-lines")),
             new_swap: false,
@@ -310,7 +307,6 @@ impl BankView {
         self.lines.reset();
         // Another file (or account): an open add dialog goes, as if dropped.
         self.add = AddDialog::default();
-        self.added.clear();
         self.items_note = false;
         if matches!(self.side, Side::Picker(PickFor::Icon(_)) | Side::Swaps(_)) {
             self.set_side(Side::None);
@@ -412,10 +408,7 @@ impl BankView {
     pub(crate) fn commit(&mut self, session: &mut Session, op: Op, label: &dyn Fn(i32) -> String) {
         let Ok(cur) = &self.state else { return };
         let next = cur.clone();
-        let added = match op {
-            Op::AddItem(id) | Op::AddItemAt(id, ..) => Some(id),
-            _ => None,
-        };
+        let added = matches!(op, Op::AddItem(..) | Op::AddItemAt(..));
         // The rename row and the new tag's panel stay open (text kept) if the name is refused.
         let renamed = matches!(op, Op::Rename(..));
         let new_tag = matches!(op, Op::AddTag(..));
@@ -439,7 +432,6 @@ impl BankView {
                 // dialog is native and covers the grid).
                 if e == Refusal::Full {
                     self.add = AddDialog::default();
-                    self.added.clear();
                 }
                 self.error = Some(e);
                 return;
@@ -464,10 +456,7 @@ impl BankView {
                 self.set_side(Side::None);
             }
         }
-        if let Some(id) = added {
-            if self.add.is_open() {
-                self.added.push(id);
-            }
+        if added {
             // The new item is appended: show it gold.
             self.selected = self.state.as_ref().ok().and_then(|s| s.open_tag()).and_then(|t| t.items.len().checked_sub(1));
         }
@@ -573,7 +562,6 @@ impl BankView {
                     } else if let Some(t) = st.open_tag() {
                         let (title, hint) = side::add_heading(t, st.room());
                         self.add.open("bank-add", &title, hint);
-                        self.added.clear();
                     }
                 }
             });

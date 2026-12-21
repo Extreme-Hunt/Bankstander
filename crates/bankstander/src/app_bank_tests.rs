@@ -184,8 +184,8 @@ fn add_dialog_names_use_plain_font() {
     assert_plain(&h, "Ranarr weed");
 }
 
-/// One tap on "+ Add items" opens the add dialog; it adds each tapped item to the tag
-/// once, marks it ✓ and stays open.
+/// One tap on "+ Add items" opens the add dialog; it adds each tapped item to the tag,
+/// marks it ✓ and stays open.
 #[test]
 fn bank_add_dialog_adds_and_ticks() {
     use super::add_tests::{dialog_type, ticked};
@@ -213,10 +213,6 @@ fn bank_add_dialog_adds_and_ticks() {
     assert_eq!((added.id, added.col, added.row), (RANARR_SEED, free.0, free.1), "in the first free cell");
     assert!(ticked(&h, "Ranarr seed"), "✓");
     assert!(h.query_by_label(&add_title(&h)).is_some(), "still open");
-    // A ✓ row does nothing.
-    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
-    h.run_steps(2);
-    assert_eq!(tags(&h)[0].items.len(), before.len() + 1);
     tap_on(&mut h, "Ranarr weed", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(tags(&h)[0].items.last().unwrap().id, 257);
@@ -226,11 +222,64 @@ fn bank_add_dialog_adds_and_ticks() {
     assert!(h.query_by_label(&add_title(&h)).is_none(), "closed");
     assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
-    // Opened again: no ✓ from before.
+    // Opened again: still marked, as the tag has it.
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
     let title = add_title(&h);
     dialog_type(&mut h, &title, "ranarr");
-    assert!(!ticked(&h, "Ranarr seed"), "a new dialog session");
+    assert!(ticked(&h, "Ranarr seed"), "in the tag");
+}
+
+/// Items the open tag already has are marked ✓ in the add list, on a fresh dialog too.
+#[test]
+fn add_dialog_marks_items_in_the_tag() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = bank_harness("bank-add-marks", PHONE);
+    to_bank(&mut h);
+    open_bank_add(&mut h, "secateurs");
+    assert!(ticked(&h, "Magic secateurs"), "the tag has it");
+    let title = add_title(&h);
+    dialog_type(&mut h, &title, "rake");
+    assert!(!ticked(&h, "Rake"), "the tag doesn't");
+}
+
+/// The open tag's copies of the secateurs.
+fn secateurs(h: &AppHarness) -> usize {
+    tags(h)[0].items.iter().filter(|i| i.id == MAGIC_SECATEURS).count()
+}
+
+#[test]
+fn a_ticked_row_adds_a_copy() {
+    use super::add_tests::ticked;
+    // The dialog.
+    let mut h = bank_harness("bank-add-copy-dialog", PHONE);
+    to_bank(&mut h);
+    let before = secateurs(&h);
+    open_bank_add(&mut h, "secateurs");
+    assert!(ticked(&h, "Magic secateurs"), "marked before the tap");
+    tap_on(&mut h, "Magic secateurs", PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(secateurs(&h), before + 1, "dialog");
+    assert!(ticked(&h, "Magic secateurs"), "still marked");
+    // The inspector (grid cells have the item's name too: the row is the one under the
+    // search field).
+    let mut h = bank_harness("bank-add-copy-inspector", vec2(1280.0, 800.0));
+    to_bank(&mut h);
+    let before = secateurs(&h);
+    let search = points(&h, h.get_by_role(Role::TextInput).rect());
+    retype(&mut h, search.center(), "secateurs");
+    h.run_steps(3);
+    let row = h
+        .get_all_by_label("Magic secateurs")
+        .find(|n| {
+            let r = points(&h, n.rect());
+            r.left() >= search.left() - 1.0 && r.top() >= search.bottom()
+        })
+        .expect("the row");
+    assert_eq!(row.accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "marked");
+    let pos = points(&h, row.rect()).center();
+    tap(&mut h, pos, PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(secateurs(&h), before + 1, "inspector");
 }
 
 #[test]

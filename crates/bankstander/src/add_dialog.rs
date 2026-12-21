@@ -1,5 +1,5 @@
 //! The add dialog: a title, a text box with live typing, the results for what is typed
-//! (a sprite, the name, the id in muted text, a ✓ once added), then Clear search and Done.
+//! (a sprite, the name, the id in muted text, a ✓ when already there), then Clear search and Done.
 //! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
 //! close it (what was added stays added). With an empty box it shows a short hint.
 //!
@@ -38,7 +38,7 @@ pub struct AddRow {
     /// The sprite's file (the RuneLite icon cache), if it has one yet: for the Android
     /// native dialog, which reads it in Java (the desktop rows draw through [`Icon`]).
     pub icon: Option<PathBuf>,
-    /// Already added: shows a ✓.
+    /// Marked with a ✓: already there (the bank: in the open tag; Ground: already hidden).
     pub ticked: bool,
 }
 
@@ -320,7 +320,7 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
     h.finish()
 }
 
-/// One result row in the picker's look: the sprite's slot, the name, a ✓ when added
+/// One result row in the picker's look: the sprite's slot, the name, a ✓ when ticked
 /// and the id, sensing `sense` (the bank's inspector drags its rows too). Its accessible
 /// name is the label (selected when ticked).
 pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense) -> egui::Response {
