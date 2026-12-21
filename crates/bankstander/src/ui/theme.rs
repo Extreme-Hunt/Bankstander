@@ -711,6 +711,8 @@ mod tests {
         assert!(contrast(HEADING, PRIMARY_HOVER) >= 4.5, "hovered primary label");
         let lum = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
         assert!(lum(PRIMARY_HOVER) > lum(PRIMARY_FILL), "hover is never darker than rest");
+        // The bank's full-tag refusal, over the grid and in the inspector.
+        assert!(contrast(WARNING, BG) >= 4.5 && contrast(WARNING, PANEL) >= 4.5);
         assert!(contrast(WARNING, UNSAVED_FILL) >= 4.5, "unsaved pill");
         // A copy's or a folder's chip: line 2 on the bar, and on the chip's hover fill.
         for fill in [BAR, HOVER_FILL] {

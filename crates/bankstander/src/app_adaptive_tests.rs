@@ -279,7 +279,7 @@ fn a_cut_tag_name_keeps_the_count_and_has_its_tooltip() {
     bank_tests::tap_on(&mut h, "Rename", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(bank_tests::tags(&h)[app(&h).bank.state().unwrap().open].name, long);
-    let count = crate::app::count_label(open.items.len(), "item");
+    let count = format!("{} / 80", open.items.len());
     let counts = painted_rects(&h, &count);
     assert_eq!(counts.len(), 1, "the count {count:?} is painted once");
     assert!(counts[0].right() <= 412.0 + 0.5, "the count {:?} is on screen", counts[0]);

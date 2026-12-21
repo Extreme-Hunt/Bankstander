@@ -3,12 +3,13 @@
 //! tabs are an inline add list and the bank swaps panel.
 
 use eframe::egui::{self, RichText, Sense, Ui};
-use osrs_formats::SwapLine;
+use osrs_formats::{BankTag, SwapLine};
 use osrs_sync::FileKind;
 
+use super::grid::error_label;
 use super::{BankView, Drag, InspectorTab, Op, PickFor, Side, Source};
 use crate::add_dialog::{self, AddEvent, AddRow};
-use crate::bank_state::BankState;
+use crate::bank_state::{BankState, Refusal, FULL};
 use crate::session::{Parsed, Session};
 use crate::swaps_state as st;
 use crate::text_input;
@@ -25,6 +26,13 @@ fn is_bank_line(l: &SwapLine) -> bool {
 
 /// The add dialog's hint, with an empty box.
 pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
+
+/// The add dialog's title and hint for `tag` with `free` cells left: a full tag says so
+/// up front.
+pub(super) fn add_heading(tag: &BankTag, free: usize) -> (String, &'static str) {
+    let title = format!("Add items to {} \u{b7} {free} free", tag.name.trim_end());
+    (title, if free == 0 { FULL } else { ADD_HINT })
+}
 
 /// The inspector's Add items hint, with an empty box.
 const FIND_HINT: &str = "Type a name. Tap a result to add it, or drag it onto the grid.";
@@ -112,9 +120,16 @@ impl BankView {
     fn find_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
         let w = ui.available_width();
         let read_only = self.read_only;
+        let was = self.find.clone();
         let field = ui.add_enabled_ui(!read_only, |ui| text_input::field(ui, "bank-find", &mut self.find, "Search items to add", w)).inner;
+        if self.find != was {
+            self.error = None;
+        }
         if std::mem::take(&mut self.focus_search) && !text_input::uses_native() {
             field.request_focus();
+        }
+        if let Some(e) = self.error.as_ref().filter(|e| **e == Refusal::Full) {
+            error_label(ui, e);
         }
         if items_missing(ui, items) {
             return None;
@@ -227,7 +242,7 @@ impl BankView {
             text_input::field(ui, "bank-new-tag", &mut self.new_tag_name, "Tag name", w);
             widgets::muted(ui, "Then tap an item for the tag's icon.");
             if let Some(e) = &self.error {
-                ui.label(RichText::new(e).color(theme::DANGER));
+                error_label(ui, e);
             }
         }
         let id = self.picker.ui(ui, items)?;
@@ -237,7 +252,7 @@ impl BankView {
                 Some(Op::SetIcon(i, id))
             }
             PickFor::NewTag if self.new_tag_name.trim().is_empty() => {
-                self.error = Some("Type a name for the new tag first.".into());
+                self.error = Some(Refusal::Other("Type a name for the new tag first.".into()));
                 None
             }
             // The panel closes in `commit` once the tag is added.
@@ -245,12 +260,17 @@ impl BankView {
         }
     }
 
-    /// The add dialog of "+ Add items" (titled "Add items to <tag>"), while it is open: the items matching what is
+    /// The add dialog of "+ Add items" (titled by [`add_heading`]), while it is open: the items matching what is
     /// typed, a ✓ on those added since it opened. A tapped row is added to the open tag
     /// (once: a ✓ row does nothing).
-    pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items) -> Option<Op> {
+    pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items, st: &BankState) -> Option<Op> {
         if !self.add.is_open() {
             return None;
+        }
+        // Counted again each frame: it stays open over one add after another.
+        if let Some(t) = st.open_tag() {
+            let (title, hint) = add_heading(t, st.room());
+            self.add.set_heading(&title, hint);
         }
         let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
         let rows: Vec<AddRow> = ids
@@ -259,6 +279,9 @@ impl BankView {
             .collect();
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| items.icons.texture(ctx, items.db, id)) {
+            if matches!(e, AddEvent::Query(_)) {
+                self.error = None;
+            }
             if let AddEvent::Tapped(i) = e {
                 if let Some(AddRow { id: Some(id), ticked: false, .. }) = rows.get(i) {
                     op = Some(Op::AddItem(*id));

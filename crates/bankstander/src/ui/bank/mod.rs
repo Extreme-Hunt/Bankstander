@@ -13,7 +13,7 @@ use osrs_formats::BankTag;
 use osrs_sync::FileKind;
 
 use crate::add_dialog::AddDialog;
-use crate::bank_state::{BankState, Op, GRID_COLS};
+use crate::bank_state::{BankState, Op, Refusal, GRID_COLS};
 use crate::session::{Parsed, Session};
 use crate::ui::layout::Room;
 use crate::ui::picker::{items_missing, ItemSearch, Items, Picker};
@@ -237,7 +237,10 @@ pub struct BankView {
     /// Ctrl+F: show Add items and focus its field (next drawn).
     pub focus_search: bool,
     new_tag_name: String,
-    error: Option<String>,
+    /// Why the last edit of the open tag was not made.
+    error: Option<Refusal>,
+    /// The inspector's search field is on screen this frame (Expanded, Add items tab).
+    find_shown: bool,
     /// preferences2.dat is read only (see `Session::read_only`): edit controls look
     /// inactive, and starting a drag, a rename or a new tag is only noted (`tried`).
     read_only: bool,
@@ -277,6 +280,7 @@ impl Default for BankView {
             focus_search: false,
             new_tag_name: String::new(),
             error: None,
+            find_shown: false,
             read_only: false,
             tried: false,
             #[cfg(test)]
@@ -377,6 +381,7 @@ impl BankView {
             if s.open != i {
                 s.open = i;
                 self.selected = None;
+                self.error = None;
                 // Keep a rename just asked for from this tag's menu.
                 if self.renaming.as_ref().is_some_and(|(r, _)| *r != i) {
                     self.renaming = None;
@@ -432,11 +437,11 @@ impl BankView {
             Err(e) => {
                 // A full tag: the add dialog closes, so the reason shows (on the phone the
                 // dialog is native and covers the grid).
-                if e == crate::bank_state::Refusal::Full {
+                if e == Refusal::Full {
                     self.add = AddDialog::default();
                     self.added.clear();
                 }
-                self.error = Some(e.to_string());
+                self.error = Some(e);
                 return;
             }
         };
@@ -483,6 +488,7 @@ impl BankView {
         if let Some(id) = self.unfocus.take() {
             ui.memory_mut(|m| m.surrender_focus(id));
         }
+        self.find_shown = room.size.expanded() && self.tab == InspectorTab::AddItems && !matches!(self.side, Side::Picker(_));
         let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
         if room.size.expanded() {
             // The inspector, always there; its Add items tab adds (no add bar, so the job
@@ -543,7 +549,7 @@ impl BankView {
         if let Some(o) = self.finish_drag(ui.ctx(), st) {
             op = Some(o);
         }
-        if let Some(o) = self.add_dialog(ui.ctx(), items) {
+        if let Some(o) = self.add_dialog(ui.ctx(), items, st) {
             op = Some(o);
         }
         self.drag_overlay(ui.ctx(), items, st);
@@ -565,7 +571,8 @@ impl BankView {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {
-                        self.add.open("bank-add", &format!("Add items to {}", t.name.trim_end()), side::ADD_HINT);
+                        let (title, hint) = side::add_heading(t, st.room());
+                        self.add.open("bank-add", &title, hint);
                         self.added.clear();
                     }
                 }
@@ -779,7 +786,7 @@ mod tests {
         assert!(s.dirty().is_empty() && v.error.is_none());
         v.commit(&mut s, Op::Rename(0, "farm \u{1f331}".into()), &label);
         assert!(s.dirty().is_empty(), "unencodable name");
-        assert_eq!(v.error, crate::swaps_state::unencodable_note("farm \u{1f331}"), "the same words as Swaps");
+        assert_eq!(v.error, crate::swaps_state::unencodable_note("farm \u{1f331}").map(Refusal::Other), "the same words as Swaps");
         assert_eq!(v.state().unwrap().tags[0].name, "farming ", "view unchanged");
         v.commit(&mut s, Op::Rename(0, "farming  ".into()), &label);
         assert_eq!(s.dirty(), [FileKind::Preferences2]);
@@ -828,10 +835,10 @@ mod tests {
         let s = session();
         let mut v = BankView::default();
         v.reload(Some(&s));
-        v.error = Some("Not changed: grid".into());
+        v.error = Some(Refusal::Other("Not changed: grid".into()));
         v.open_new_tag_picker();
         assert_eq!(v.error, None, "opening");
-        v.error = Some("Type a name for the new tag first.".into());
+        v.error = Some(Refusal::Full);
         v.set_side(Side::None);
         assert_eq!(v.error, None, "closing");
     }
@@ -957,6 +964,12 @@ mod tests {
         assert_eq!(labels(0, 3), ["Rename farming", "Change icon farming", "Move tag down farming", "Delete farming"]);
         assert_eq!(labels(1, 3), ["Rename farming", "Change icon farming", "Move tag up farming", "Move tag down farming", "Delete farming"]);
         assert_eq!(labels(0, 1), ["Rename farming", "Change icon farming", "Delete farming"]);
+    }
+
+    #[test]
+    fn used_label_counts_the_games_cells() {
+        assert_eq!(grid::used_label(49), "49 / 80");
+        assert_eq!(grid::used_label(80), "80 / 80");
     }
 
     #[test]

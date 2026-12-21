@@ -253,6 +253,21 @@ pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Opti
     .is_some()
 }
 
+/// Replaces the title and hint of add dialog `id`.
+pub fn set_add_heading(id: u64, title: &str, hint: &str) {
+    with_bridge("setAddHeading", |env, _, class| {
+        let title = env.new_string(title)?;
+        let hint = env.new_string(hint)?;
+        env.call_static_method(
+            class,
+            "setAddHeading",
+            "(JLjava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Long(id as i64), JValue::Object(&title), JValue::Object(&hint)],
+        )?;
+        Ok(())
+    });
+}
+
 /// Closes add dialog `id` without it reporting back (its owner dropped it).
 pub fn close_add_dialog(id: u64) {
     with_bridge("closeAddDialog", |env, _, class| {

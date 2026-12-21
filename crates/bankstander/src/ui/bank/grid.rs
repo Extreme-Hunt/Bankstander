@@ -11,8 +11,10 @@ const FRAME: f32 = 5.0;
 /// How fast a drag held at the very edge of the grid or the tag strip scrolls it, in
 /// points a second (slower nearer the band's inner side).
 const EDGE_SPEED: f32 = 900.0;
+/// The cells of a tag the game shows.
+const CELLS: usize = (LAYOUT_ROWS * GRID_COLS) as usize;
 use crate::app::count_label;
-use crate::bank_state::{placements, BankState, GRID_COLS};
+use crate::bank_state::{placements, BankState, Refusal, GRID_COLS};
 use crate::text_input;
 use crate::ui::picker::Items;
 use crate::ui::theme;
@@ -134,7 +136,8 @@ impl BankView {
             let font = theme::game_style().resolve(ui.style());
             let whole = tag.name.trim_end();
             // The count keeps its room beside the name; a name too long for the rest is cut.
-            let count = egui::WidgetText::from(RichText::new(count_label(tag.items.len(), "item")).color(theme::MUTED));
+            let used = CELLS - st.room();
+            let count = egui::WidgetText::from(RichText::new(used_label(used)).color(theme::MUTED));
             let count = count.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body);
             let room = ui.available_width() - count.size().x - ui.spacing().item_spacing.x;
             let name = egui::text::LayoutJob::simple_singleline(whole.to_owned(), font, theme::HEADING);
@@ -145,15 +148,17 @@ impl BankView {
             if cut {
                 widgets::game_tooltip(resp, whole, "");
             }
-            ui.add(egui::Label::new(count));
+            let spoken = format!("{used} of {CELLS} cells used");
+            ui.add(egui::Label::new(count)).widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &spoken));
         });
         if let Some(o) = self.rename_row(ui) {
             op = Some(o);
         }
         // The New tag panel shows its own error, beside the field to fix.
+        // A full tag's is under the inspector's search field while that shows.
         if !matches!(self.side, Side::Picker(PickFor::NewTag)) {
-            if let Some(e) = &self.error {
-                ui.label(RichText::new(e).color(theme::DANGER));
+            if let Some(e) = self.error.as_ref().filter(|e| !(self.find_shown && **e == Refusal::Full)) {
+                error_label(ui, e);
             }
         }
         // On touch there is no right-click: the short line.
@@ -398,6 +403,18 @@ impl BankView {
         widgets::paint_slot(&painter, rect, false, true);
         items.paint(ctx, &painter, rect, id);
     }
+}
+
+/// The header's count: `used` cells of the game's rows ("49 / 80").
+pub(super) fn used_label(used: usize) -> String {
+    format!("{used} / {CELLS}")
+}
+
+/// Why the last edit was not made: a full tag is a warning (nothing went wrong), the
+/// rest are errors.
+pub(super) fn error_label(ui: &mut Ui, e: &Refusal) {
+    let color = if *e == Refusal::Full { theme::WARNING } else { theme::DANGER };
+    ui.label(RichText::new(e.to_string()).color(color));
 }
 
 /// How far to scroll this frame (`dt` seconds) for a drag at height `pointer_y` in a scroll

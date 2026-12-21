@@ -164,8 +164,14 @@ fn tag_names_use_the_game_face() {
 pub(super) fn open_bank_add(h: &mut AppHarness, text: &str) {
     tap_on(h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    let title = format!("Add items to {}", bank(h).state().unwrap().open_tag().unwrap().name.trim_end());
+    let title = add_title(h);
     super::add_tests::dialog_type(h, &title, text);
+}
+
+/// The add dialog's title for the open tag as it is now.
+pub(super) fn add_title(h: &AppHarness) -> String {
+    let st = bank(h).state().unwrap();
+    format!("Add items to {} \u{b7} {} free", st.open_tag().unwrap().name.trim_end(), st.room())
 }
 
 #[test]
@@ -190,12 +196,13 @@ fn bank_add_dialog_adds_and_ticks() {
     assert!(h.query_by_role(Role::TextInput).is_none(), "no search field on the screen");
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    assert!(h.query_by_label("Add items to farming").is_some(), "one tap shows the dialog");
+    assert!(h.query_by_label(&add_title(&h)).is_some(), "one tap shows the dialog");
     // The old "Add to <tag>" side panel had its heading, an "Add…" button and "Done adding".
     for old in ["Add to", "Add…", "Done adding"] {
         assert!(h.query_by_label(old).is_none(), "no panel in between: {old:?}");
     }
-    dialog_type(&mut h, "Add items to farming", "ranarr");
+    let title = add_title(&h);
+    dialog_type(&mut h, &title, "ranarr");
     assert!(h.query_by_label("Ranarr weed").is_some(), "both results");
     assert!(!ticked(&h, "Ranarr seed"));
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
@@ -205,7 +212,7 @@ fn bank_add_dialog_adds_and_ticks() {
     let added = items.last().unwrap();
     assert_eq!((added.id, added.col, added.row), (RANARR_SEED, free.0, free.1), "in the first free cell");
     assert!(ticked(&h, "Ranarr seed"), "✓");
-    assert!(h.query_by_label("Add items to farming").is_some(), "still open");
+    assert!(h.query_by_label(&add_title(&h)).is_some(), "still open");
     // A ✓ row does nothing.
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
     h.run_steps(2);
@@ -216,12 +223,13 @@ fn bank_add_dialog_adds_and_ticks() {
     assert!(ticked(&h, "Ranarr weed") && ticked(&h, "Ranarr seed"));
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Add items to farming").is_none(), "closed");
+    assert!(h.query_by_label(&add_title(&h)).is_none(), "closed");
     assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
     // Opened again: no ✓ from before.
     tap_on(&mut h, "+ Add items", PointerButton::Primary);
-    dialog_type(&mut h, "Add items to farming", "ranarr");
+    let title = add_title(&h);
+    dialog_type(&mut h, &title, "ranarr");
     assert!(!ticked(&h, "Ranarr seed"), "a new dialog session");
 }
 
@@ -778,7 +786,7 @@ fn drawing_the_bank_marks_nothing_changed() {
     to_bank(&mut h);
     h.get_by_label("+ Add items").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Add items to farming").is_some());
+    assert!(h.query_by_label(&add_title(&h)).is_some());
     assert!(dirty(&h).is_empty(), "opening the add dialog changes nothing");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
@@ -1852,6 +1860,11 @@ fn eighty() -> Vec<osrs_formats::TagItem> {
     (0..80).map(|n| osrs_formats::TagItem { id: 5341, col: n % 8, row: n / 8 }).collect()
 }
 
+/// 49 cells taken: 31 free.
+fn forty_nine() -> Vec<osrs_formats::TagItem> {
+    eighty().into_iter().take(49).collect()
+}
+
 /// Two farming items moved below row 10, as in the user's game test.
 fn two_below(items: &mut [osrs_formats::TagItem]) {
     let n = items.len();
@@ -1886,7 +1899,7 @@ fn adding_to_a_full_tag_is_refused() {
     h.run_steps(3);
     assert_eq!(tags(&h), before, "nothing added, nothing moved");
     assert!(dirty(&h).is_empty());
-    assert!(h.query_by_label("Add items to farming").is_none(), "the dialog closed");
+    assert!(h.query_by_label(&add_title(&h)).is_none(), "the dialog closed");
     assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the reason shows");
     // Duplicate says the same.
     let cell = bank(&h).cell_center_for_test(0, 0);
@@ -2150,4 +2163,89 @@ fn tag_strip_autoscrolls_while_moving_a_tag() {
     finger(&h, TouchPhase::End, to);
     h.run_steps(2);
     assert_eq!(tags(&h)[19].name, before[0].name, "dropped in the last place");
+}
+
+/// Fills nothing: on a full farming tag, Duplicate is refused and the reason shows.
+fn refuse_on_full_tag(h: &mut AppHarness) {
+    let cell = bank(h).cell_center_for_test(0, 0);
+    tap(h, cell, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Duplicate Rake").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the refusal shows");
+}
+
+/// The refusal is the open tag's: opening another tag clears it.
+#[test]
+fn full_refusal_clears_on_tag_change() {
+    let mut h = bank_with_farming("bank-full-clears", PHONE, |items| *items = eighty());
+    refuse_on_full_tag(&mut h);
+    let other = tags(&h)[1].name.trim_end().to_string();
+    let at = tag_centre(&h, &other);
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label(crate::bank_state::FULL).is_none(), "gone with the tag");
+}
+
+#[test]
+fn full_refusal_is_a_warning() {
+    let mut h = bank_with_farming("bank-full-warning", PHONE, |items| *items = eighty());
+    refuse_on_full_tag(&mut h);
+    assert_eq!(painted(&h, crate::bank_state::FULL), [theme::WARNING]);
+}
+
+/// At Expanded the refusal is under the inspector's search field, and typing another
+/// search clears it. With the Add items tab not shown it stays above the grid.
+#[test]
+fn full_refusal_is_under_the_inspector_search() {
+    let mut h = bank_with_farming("bank-full-inspector", WIDE, |items| *items = eighty());
+    refuse_on_full_tag(&mut h);
+    let search = points(&h, h.get_by_role(Role::TextInput).rect());
+    let note = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
+    assert!(note.top() >= search.bottom() && note.left() >= search.left() - 1.0, "note {note:?} under the search {search:?}");
+    retype(&mut h, search.center(), "ran");
+    h.run_steps(2);
+    assert!(h.query_by_label(crate::bank_state::FULL).is_none(), "a new search clears it");
+    tap_on(&mut h, "Bank swaps", PointerButton::Primary);
+    h.run_steps(2);
+    refuse_on_full_tag(&mut h);
+    let note = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
+    assert!(note.left() < search.left(), "over the grid: {note:?}");
+}
+
+#[test]
+fn header_shows_used_of_80() {
+    let h = bank_with_farming("bank-used-of-80", PHONE, |items| *items = forty_nine());
+    assert!(!painted(&h, "49 / 80").is_empty(), "the count");
+    assert!(h.query_by_label("49 of 80 cells used").is_some(), "its accessible name");
+    // Items below row 10 use none of the 80 cells.
+    let h = bank_with_farming("bank-used-below", PHONE, |i| two_below(i));
+    assert!(!painted(&h, "44 / 80").is_empty(), "46 items, 2 below");
+}
+
+/// The title says how many cells are free, also after an add.
+#[test]
+fn add_dialog_title_says_free_cells() {
+    let mut h = bank_with_farming("bank-add-free", PHONE, |items| *items = forty_nine());
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("Add items to farming \u{b7} 31 free").is_some());
+    super::add_tests::dialog_type(&mut h, "Add items to farming \u{b7} 31 free", "ranarr");
+    tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("Add items to farming \u{b7} 30 free").is_some(), "one fewer");
+}
+
+#[test]
+fn add_dialog_on_a_full_tag_says_so_first() {
+    let mut h = bank_with_farming("bank-add-full-first", PHONE, |items| *items = eighty());
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("Add items to farming \u{b7} 0 free").is_some(), "it still opens");
+    assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the hint");
+    assert!(h.query_by_label("Type a name. Tap a result to add it.").is_none());
+    // Said whole on the phone, not cut.
+    let hint = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
+    let row = points(&h, h.get_by_label("Done").rect()).height();
+    assert!(hint.height() > row / 2.0, "wrapped: {hint:?}");
 }

@@ -575,6 +575,7 @@ public final class AndroidUi {
         EditText edit;
         ScrollView scroll;
         LinearLayout list;
+        TextView title;
         TextView hint;
         /** The "first 50 matches" note under the results; empty text hides it. */
         TextView note;
@@ -629,7 +630,7 @@ public final class AndroidUi {
      * Opens an add dialog on the UI thread: a title, a text box with live typing and the
      * results under it (pushed by {@link #setAddRows}), filling the room from below the
      * status bar to above the keyboard, then Clear and Done; the app behind is dimmed.
-     * With an empty box a one-line {@code hintText} shows instead of the results. Events
+     * With an empty box {@code hintText} shows instead of the results. Events
      * are queued for {@link #poll}: "id:2text" for every change of the box,
      * "id:3itemId:label" when a row is tapped (itemId empty for a row without one; the
      * dialog stays open), then exactly one "id:4" when Done, Back or a tap outside closes
@@ -673,7 +674,8 @@ public final class AndroidUi {
                 dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
                 dialog.setCanceledOnTouchOutside(false);
 
-                panel.addView(look.title(act, title), new LinearLayout.LayoutParams(
+                st.title = look.title(act, title);
+                panel.addView(st.title, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 final EditText edit = look.field(act, query, title);
                 st.edit = edit;
@@ -700,8 +702,6 @@ public final class AndroidUi {
                 st.hint.setTextColor(MUTED);
                 st.hint.setTypeface(look.sans);
                 st.hint.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
-                st.hint.setSingleLine(true);
-                st.hint.setEllipsize(TextUtils.TruncateAt.END);
                 body.addView(st.hint, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
                 st.note = new TextView(act);
@@ -837,6 +837,25 @@ public final class AndroidUi {
                 if (newLabels) {
                     st.scroll.scrollTo(0, 0);
                 }
+            }
+        });
+    }
+
+    /**
+     * Replaces the title (also the box's hint, as at opening) and the empty-box hint of
+     * add dialog {@code id} (ignored once it closed).
+     */
+    public static void setAddHeading(final long id, final String title, final String hintText) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                AddDialog st = ADD.get(id);
+                if (st == null) {
+                    return;
+                }
+                st.title.setText(title);
+                st.edit.setHint(title);
+                st.hint.setText(hintText);
             }
         });
     }

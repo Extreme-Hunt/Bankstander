@@ -1,7 +1,7 @@
 //! The add dialog: a title, a text box with live typing, the results for what is typed
 //! (a sprite, the name, the id in muted text, a ✓ once added), then Clear search and Done.
 //! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
-//! close it (what was added stays added). With an empty box it shows a one-line hint.
+//! close it (what was added stays added). With an empty box it shows a short hint.
 //!
 //! The caller holds an [`AddDialog`], calls [`AddDialog::open`], then [`AddDialog::show`]
 //! every frame while it is open with the rows for the current [`AddDialog::query`]
@@ -76,6 +76,8 @@ struct Open {
     query: String,
     /// Native: the dialog was asked for.
     started: bool,
+    /// Native: the title or hint changed since it was sent.
+    reheaded: bool,
     /// Native: the hash of the rows last sent.
     pushed: Option<u64>,
     /// Desktop: scroll the list back to the top (the query changed).
@@ -90,6 +92,8 @@ trait Native {
     fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
     /// Replaces its rows; `cut`: matches were cut at the limit (see [`limit_note`]).
     fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool);
+    /// Replaces an open one's title and hint.
+    fn set_heading(&mut self, key: u64, title: &str, hint: &str);
     /// Closes it without reporting back (its owner is gone). Only Android has one to
     /// close.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -106,6 +110,9 @@ impl Native for Android {
     }
     fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool) {
         crate::android::set_add_rows(key, rows, cut);
+    }
+    fn set_heading(&mut self, key: u64, title: &str, hint: &str) {
+        crate::android::set_add_heading(key, title, hint);
     }
     fn close(&mut self, key: u64) {
         crate::android::close_add_dialog(key);
@@ -134,10 +141,21 @@ impl AddDialog {
             hint: hint.to_owned(),
             query: String::new(),
             started: false,
+            reheaded: false,
             pushed: None,
             scroll_top: false,
             focus: true,
         });
+    }
+
+    /// Replaces an open dialog's title and hint (nothing to do while closed).
+    pub fn set_heading(&mut self, title: &str, hint: &str) {
+        let Some(o) = self.open.as_mut() else { return };
+        if o.title != title || o.hint != hint {
+            title.clone_into(&mut o.title);
+            hint.clone_into(&mut o.hint);
+            o.reheaded = true;
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -184,6 +202,7 @@ impl AddDialog {
         let mut events = Vec::new();
         if !o.started {
             o.started = true;
+            o.reheaded = false;
             if crate::native_bus::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query) {
                 crate::native_bus::requests().finish(key, None);
             }
@@ -206,6 +225,9 @@ impl AddDialog {
             return events;
         }
         drop(reqs);
+        if std::mem::take(&mut o.reheaded) {
+            native.set_heading(key, &o.title, &o.hint);
+        }
         let hash = rows_hash(rows, cut);
         if o.pushed != Some(hash) {
             native.set_rows(key, rows, cut);
@@ -242,7 +264,7 @@ impl AddDialog {
             ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                 ui.set_min_size(room.size());
                 if o.query.trim().is_empty() {
-                    ui.add(egui::Label::new(RichText::new(&o.hint).small().color(theme::MUTED)).truncate());
+                    ui.add(egui::Label::new(RichText::new(&o.hint).small().color(theme::MUTED)).wrap());
                     return;
                 }
                 let mut list = egui::ScrollArea::vertical().id_salt(id.with("list")).auto_shrink([false, false]);
@@ -341,6 +363,7 @@ mod tests {
         shown: Vec<(u64, String, String, String)>,
         pushes: Vec<Vec<AddRow>>,
         cuts: Vec<bool>,
+        headings: Vec<(String, String)>,
         opens: bool,
     }
 
@@ -352,6 +375,9 @@ mod tests {
         fn set_rows(&mut self, _key: u64, rows: &[AddRow], cut: bool) {
             self.pushes.push(rows.to_vec());
             self.cuts.push(cut);
+        }
+        fn set_heading(&mut self, _key: u64, title: &str, hint: &str) {
+            self.headings.push((title.into(), hint.into()));
         }
         fn close(&mut self, _key: u64) {}
     }
@@ -429,6 +455,22 @@ mod tests {
         // A closed dialog dropped has nothing to forget.
         drop(d);
         assert!(!crate::native_bus::requests().is_pending(new));
+    }
+
+    /// A new title or hint reaches an open native dialog, once.
+    #[test]
+    fn native_dialog_is_sent_a_changed_heading() {
+        let mut native = Fake { opens: true, ..Default::default() };
+        let mut d = AddDialog::default();
+        d.open("native-heading-test", "Add \u{b7} 1 free", "Hint");
+        d.show_native(&mut native, &[], false);
+        d.set_heading("Add \u{b7} 1 free", "Hint");
+        d.show_native(&mut native, &[], false);
+        assert_eq!(native.headings, vec![], "unchanged: nothing sent");
+        d.set_heading("Add \u{b7} 0 free", "Full");
+        d.show_native(&mut native, &[], false);
+        d.show_native(&mut native, &[], false);
+        assert_eq!(native.headings, [("Add \u{b7} 0 free".to_owned(), "Full".to_owned())]);
     }
 
     #[test]

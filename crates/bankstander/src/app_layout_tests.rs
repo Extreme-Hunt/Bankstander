@@ -958,10 +958,12 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     with_long_item(h);
     tap_on(h, "+ Add items", PointerButton::Primary);
     h.run_steps(3);
-    let title = format!("Add items to {}", bank_tag(h, bank(h).state().unwrap().open));
+    let title = super::bank_tests::add_title(h);
     super::add_tests::dialog_type(h, &title, "ranarr");
     tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
     h.run_steps(2);
+    // Counted again after the add.
+    let title = super::bank_tests::add_title(h);
     add_dialog_checks(h, out, "bank add dialog", &title, &[LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
     tap_on(h, "Done", PointerButton::Primary);
     h.remove_cursor();
