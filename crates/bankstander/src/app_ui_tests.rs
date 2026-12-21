@@ -38,7 +38,11 @@ fn scratch_current(tag: &str) -> PathBuf {
 }
 
 fn open(ctx: &egui::Context, tag: &str) -> App {
-    let dir = scratch_current(tag);
+    open_dir(ctx, scratch_current(tag))
+}
+
+/// The app with the copy in `dir` open (as [`open`] makes it).
+fn open_dir(ctx: &egui::Context, dir: PathBuf) -> App {
     let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
     app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });

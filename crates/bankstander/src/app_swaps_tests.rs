@@ -1528,3 +1528,61 @@ fn swap_card_heights_are_measured_again_after_a_font_switch() {
     h.run_steps(1);
     assert!(cached(&h) > 0, "and kept again");
 }
+
+/// The swaps screen at `size` on a copy whose swaps file is the user's mixed Bird nest
+/// line alone (synthetic), read from disk: nothing edited.
+fn bird_nest_harness(tag: &str, size: egui::Vec2) -> AppHarness {
+    let mut h = with_app_made(Harness::builder().with_size(size), |ctx| {
+        let dir = scratch_current(tag);
+        std::fs::write(dir.join("entryswaps.dat"), b"1\nBird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All\n").unwrap();
+        open_dir(ctx, dir)
+    });
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    to_swaps(&mut h);
+    h.remove_cursor();
+    h.run_steps(2);
+    h
+}
+
+/// A line with deposit and withdraw options orders both bank menus: it reads "Bank ·
+/// Deposit + Withdraw", marks the left-click of each menu, shows under both filters,
+/// and its editor says so and labels each menu's options; the file is not rewritten.
+#[test]
+fn mixed_bank_line_reads_as_both() {
+    let dirty = |h: &AppHarness| app(h).ws.as_ref().unwrap().session.dirty();
+    // The phone: one chip row per line, a left-click chip per menu.
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = bird_nest_harness("swaps-mixed-phone", vec2(412.0, 915.0));
+    for chip in ["Deposit-All, left-click", "Withdraw-14, left-click", "Deposit-1", "Withdraw-All"] {
+        assert!(h.query_by_label(chip).is_some(), "chip {chip:?}");
+    }
+    assert!(h.query_by_label("Bank \u{b7} Deposit + Withdraw").is_some(), "its context");
+    for filter in ["Deposit", "Withdraw"] {
+        pick_filter(&mut h, filter);
+        h.run_steps(2);
+        assert!(has_button(&h, "Edit Bird nest"), "under {filter}");
+    }
+    assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+    drop(h);
+    drop(_phone);
+    // The desktop: the dense row names both left-clicks; its editor has the note and
+    // each menu's options under its own label.
+    let mut h = bird_nest_harness("swaps-mixed-desktop", vec2(1280.0, 800.0));
+    let row = h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, "Bird nest"))).next().expect("the dense row");
+    let label = row.accesskit_node().label().unwrap();
+    assert!(label.contains("Bank \u{b7} Deposit + Withdraw"), "{label}");
+    assert!(label.contains("Deposit-All and Withdraw-14 first, then 2 more"), "{label}");
+    let at = points(&h, row.rect()).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("This line orders both bank menus; each has its own left-click.").is_some());
+    assert!(h.query_by_label("The first is the left-click.").is_none());
+    let pane = app(&h).swaps_view.pane_rect_for_test().expect("the editor pane");
+    let top = |label: &str| {
+        let n = h.get_all_by_label(label).find(|n| n.accesskit_node().role() == Role::Label && pane.contains(points(&h, n.rect()).center()));
+        points(&h, n.unwrap_or_else(|| panic!("no {label:?} in the editor")).rect()).top()
+    };
+    let (deposit, withdraw) = (top("Deposit"), top("Withdraw"));
+    assert!(deposit < top("Deposit-All") && top("Deposit-1") < withdraw && withdraw < top("Withdraw-14"), "two labelled groups");
+    assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+}

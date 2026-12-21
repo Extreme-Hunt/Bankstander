@@ -171,6 +171,11 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   item is now below row 10. Copy and Save never move items by themselves. Held near the
   top or bottom edge of the grid (or of the tag strip), a dragged item (or tag) scrolls
   it, faster nearer the edge, so any item reaches any of the 10 rows in one move.
+- **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
+  `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
+  reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,
+  marks the left-click of each menu (the first shown option of each), and its editor
+  lists the options under "Deposit" and "Withdraw". The file is never rewritten for it.
 - **Save.** Save writes the changed files into the game's own folder. It first backs up
   all of the account's game files (a snapshot, see Backups… below), in
   `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back

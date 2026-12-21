@@ -118,18 +118,29 @@ fn line_menu(l: &SwapLine) -> Vec<(LineAction, MenuEntry)> {
 /// What a dense row is read out as: "{name}, {context}: {left-click} first, then {n}
 /// more" (`n` the other options shown in the game's menu), "{name}, {context}:
 /// {left-click}" when it is the only one, and "… all options hidden" when none is shown.
+/// A mixed bank line names the left-click of each menu: "Deposit-All and Withdraw-14 first".
 pub(crate) fn row_name(l: &SwapLine, context: &str) -> String {
-    let shown: Vec<&String> = l.options.iter().filter(|o| !o.starts_with('-')).collect();
-    match shown.split_first() {
-        None => format!("{}, {context}: all options hidden", l.name),
-        Some((first, [])) => format!("{}, {context}: {first}", l.name),
-        Some((first, rest)) => format!("{}, {context}: {first} first, then {} more", l.name, rest.len()),
+    let shown: Vec<usize> = (0..l.options.len()).filter(|&o| chip_kind(&l.options, o) != ChipKind::Hidden).collect();
+    let mut firsts: Vec<usize> = shown.iter().copied().filter(|&o| chip_kind(&l.options, o) == ChipKind::LeftClick).collect();
+    if firsts.is_empty() {
+        // A mixed line showing only options of neither menu: the first of them.
+        firsts.extend(shown.first());
+    }
+    if shown.is_empty() {
+        return format!("{}, {context}: all options hidden", l.name);
+    }
+    let first = firsts.iter().map(|&o| l.options[o].as_str()).collect::<Vec<_>>().join(" and ");
+    match shown.len() - firsts.len() {
+        0 => format!("{}, {context}: {first}", l.name),
+        more => format!("{}, {context}: {first} first, then {more} more", l.name),
     }
 }
 
 /// The Choose Option menu of option `o` of `options` in edit mode: "Move up", "Move
 /// down" and "Make left-click", each only where it changes the order (a hidden option
-/// first would still not be the left-click, so it has no "Make left-click").
+/// first would still not be the left-click, so it has no "Make left-click"). On a mixed
+/// bank line "Make left-click" moves an option to its menu's left-click's place (the
+/// other menu's options stay put); an option of neither menu has none.
 fn option_menu(options: &[String], o: usize) -> Vec<(OptEdit, MenuEntry)> {
     let name = options[o].strip_prefix('-').unwrap_or(&options[o]);
     let mut out = Vec::new();
@@ -139,18 +150,31 @@ fn option_menu(options: &[String], o: usize) -> Vec<(OptEdit, MenuEntry)> {
     if o + 1 < options.len() {
         out.push((OptEdit::Move { from: o, to: o + 1 }, MenuEntry::new("Move down", Some(name))));
     }
-    if chip_kind(options, o) == ChipKind::Normal {
-        out.push((OptEdit::Move { from: o, to: 0 }, MenuEntry::new("Make left-click", Some(name))));
+    let to = if st::is_mixed_bank(options) {
+        st::bank_group(&options[o]).and_then(|g| (0..o).find(|&t| chip_kind(options, t) == ChipKind::LeftClick && st::bank_group(&options[t]) == Some(g)))
+    } else {
+        Some(0)
+    };
+    if let Some(to) = to.filter(|_| chip_kind(options, o) == ChipKind::Normal) {
+        out.push((OptEdit::Move { from: o, to }, MenuEntry::new("Make left-click", Some(name))));
     }
     out
 }
 
 /// How option `o` of `options` (with any `-`) is shown: a `-` option is hidden from the
-/// game's menu; the left-click is the first one that isn't.
+/// game's menu; the left-click is the first one that isn't. A mixed bank line
+/// ([`st::is_mixed_bank`]) has one per menu: the first shown option of each group.
 pub(crate) fn chip_kind(options: &[String], o: usize) -> ChipKind {
-    if options[o].starts_with('-') {
-        ChipKind::Hidden
-    } else if options.iter().position(|t| !t.starts_with('-')) == Some(o) {
+    let shown = |t: &&String| !t.starts_with('-');
+    if !shown(&&options[o]) {
+        return ChipKind::Hidden;
+    }
+    let first = if st::is_mixed_bank(options) {
+        st::bank_group(&options[o]).and_then(|g| options.iter().position(|t| shown(&t) && st::bank_group(t) == Some(g)))
+    } else {
+        options.iter().position(|t| shown(&t))
+    };
+    if first == Some(o) {
         ChipKind::LeftClick
     } else {
         ChipKind::Normal
@@ -483,7 +507,7 @@ impl SwapsView {
                     self.lines.edit(None);
                 }
                 let l = &f.lines[i];
-                let context = RichText::new(st::context_label(l.category(), Some(OptionsKind::of_line(l, menus)))).small().color(theme::MUTED);
+                let context = RichText::new(st::line_context(l, menus)).small().color(theme::MUTED);
                 let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
                 let gap = ui.spacing().item_spacing.x;
                 let room = (ui.available_width() - context_w - widgets::more_width(ui) - 2.0 * gap).max(widgets::min_touch());
@@ -1048,7 +1072,8 @@ struct ListDrag {
 }
 
 /// An option list in edit mode: one framed row per option (drag handle, name,
-/// hide-in-the-game's-menu eye, remove), then "Available" (tap to append) and "+ custom" for
+/// hide-in-the-game's-menu eye, remove; a mixed bank line's under "Deposit" and
+/// "Withdraw" labels), then "Available" (tap to append) and "+ custom" for
 /// free text.
 #[derive(Default)]
 pub struct OptionList {
@@ -1096,7 +1121,15 @@ impl OptionList {
             // On the phone the rows' touch slots abut, what they paint leaving the gaps; on
             // the desktop a row is painted as big as its slot, so SPACE_XS parts them.
             ui.spacing_mut().item_spacing.y = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
+            // A mixed bank line's options under the menu they order: "Deposit", "Withdraw".
+            let mixed = st::is_mixed_bank(options);
+            let mut group = None;
             for (o, text) in options.iter().enumerate() {
+                let g = st::bank_group(text).filter(|_| mixed);
+                if g.is_some() && g != group {
+                    widgets::muted(ui, if g == Some(OptionsKind::BankDeposit) { "Deposit" } else { "Withdraw" });
+                }
+                group = g.or(group);
                 let lifted = self.drag.is_some_and(|d| d.opt == o);
                 let bare = text.strip_prefix('-').unwrap_or(text);
                 let r = widgets::option_row(ui, id.with(o), bare, chip_kind(options, o), target == Some(o) && !lifted, lifted);
@@ -1552,8 +1585,7 @@ impl LineEditor {
         // The band the row is: a card's is a chip row high, a head's a touch high.
         let band = ui.max_rect().height().min(widgets::min_touch());
         // Where the line applies, as the filters and "+ New swap" word it.
-        let kind = OptionsKind::of_line(l, menus);
-        let context = RichText::new(st::context_label(l.category(), Some(kind))).small().color(theme::MUTED);
+        let context = RichText::new(st::line_context(l, menus)).small().color(theme::MUTED);
         let gap = ui.spacing().item_spacing.x;
         let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
         // What is left of this row (a wrapping layout's available width is a new row's).
@@ -1620,6 +1652,7 @@ impl LineEditor {
         }
         let note = match l.options.iter().position(|o| !o.starts_with('-')) {
             None => "All options are hidden.",
+            Some(_) if st::is_mixed_bank(&l.options) => "This line orders both bank menus; each has its own left-click.",
             Some(0) => "The first is the left-click.",
             Some(_) => "The first shown option is the left-click.",
         };
@@ -1657,7 +1690,7 @@ impl LineEditor {
     ) -> (egui::Response, Option<Edit>) {
         let l = &f.lines[i];
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::row_min()), Sense::click());
-        let context = st::context_label(l.category(), Some(OptionsKind::of_line(l, menus)));
+        let context = st::line_context(l, menus);
         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, row_name(l, context)));
         let edit = self.menu(&resp, l, i, false);
         if !ui.is_rect_visible(rect) {
@@ -1807,6 +1840,42 @@ mod tests {
         }
         let hit = ctx.read_response(view.lines.name_id(0)).expect("line 0's name is drawn").rect;
         assert!(hit.height() >= widgets::min_touch(), "{hit:?}");
+    }
+
+    fn owned(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A line with deposit and withdraw options has a left-click in each bank menu: the
+    /// first shown option of each group; the read-out names both.
+    #[test]
+    fn mixed_line_marks_one_left_click_per_group() {
+        let opts = owned(&["Deposit-All", "Deposit-1", "Withdraw-14", "Withdraw-All"]);
+        let kinds: Vec<ChipKind> = (0..opts.len()).map(|o| chip_kind(&opts, o)).collect();
+        assert_eq!(kinds, [ChipKind::LeftClick, ChipKind::Normal, ChipKind::LeftClick, ChipKind::Normal]);
+        let make = |opts: &[String], o| option_menu(opts, o).into_iter().find(|(_, e)| e.verb == "Make left-click").map(|(m, _)| m);
+        assert!(make(&opts, 2).is_none(), "already its menu's left-click");
+        assert!(matches!(make(&opts, 3), Some(OptEdit::Move { from: 3, to: 2 })), "to Withdraw-14's place, after the deposit options");
+        assert!(matches!(make(&opts, 1), Some(OptEdit::Move { from: 1, to: 0 })));
+        let odd = owned(&["Deposit-All", "Withdraw-14", "Placeholder"]);
+        assert!(make(&odd, 2).is_none(), "an option of neither menu");
+        let l = SwapLine { name: "Bird nest".into(), options: opts };
+        assert_eq!(row_name(&l, "Bank \u{b7} Deposit + Withdraw"), "Bird nest, Bank \u{b7} Deposit + Withdraw: Deposit-All and Withdraw-14 first, then 2 more");
+        // Any other line: unchanged.
+        let w = owned(&["Withdraw-1", "Placeholder"]);
+        assert_eq!((chip_kind(&w, 0), chip_kind(&w, 1)), (ChipKind::LeftClick, ChipKind::Normal));
+    }
+
+    /// Every option of one group hidden: that group has no left-click, the other keeps
+    /// its own, and a hidden option is offered no "Make left-click".
+    #[test]
+    fn mixed_line_with_a_hidden_group_marks_only_the_other() {
+        let opts = owned(&["-Deposit-All", "-Deposit-1", "Withdraw-14"]);
+        let kinds: Vec<ChipKind> = (0..opts.len()).map(|o| chip_kind(&opts, o)).collect();
+        assert_eq!(kinds, [ChipKind::Hidden, ChipKind::Hidden, ChipKind::LeftClick]);
+        assert!(option_menu(&opts, 0).iter().all(|(_, e)| e.verb != "Make left-click"));
+        let l = SwapLine { name: "Bird nest".into(), options: opts };
+        assert_eq!(row_name(&l, "Bank \u{b7} Deposit + Withdraw"), "Bird nest, Bank \u{b7} Deposit + Withdraw: Withdraw-14");
     }
 
     fn raw(events: Vec<egui::Event>, t: f64) -> egui::RawInput {

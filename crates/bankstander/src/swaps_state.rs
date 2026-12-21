@@ -123,6 +123,27 @@ pub fn bank_kind<S: AsRef<str>>(options: &[S]) -> Option<OptionsKind> {
     }
 }
 
+/// The bank menu option `option` (with or without its `-`) is in: `Withdraw-*` the
+/// withdraw menu, `Deposit-*` the deposit menu, anything else neither.
+pub fn bank_group(option: &str) -> Option<OptionsKind> {
+    let o = bare(option);
+    if is_withdraw(o) {
+        Some(OptionsKind::BankWithdraw)
+    } else if is_deposit(o) {
+        Some(OptionsKind::BankDeposit)
+    } else {
+        None
+    }
+}
+
+/// Does a line with `options` name both a withdraw and a deposit amount (hidden ones
+/// too)? Such a line (the user's `Bird nest,Deposit-All,…,Withdraw-14,…`) orders both
+/// bank menus, each by its own options; it is shown as such and never rewritten.
+pub fn is_mixed_bank<S: AsRef<str>>(options: &[S]) -> bool {
+    let has = |k| options.iter().any(|o| bank_group(o.as_ref()) == Some(k));
+    has(OptionsKind::BankWithdraw) && has(OptionsKind::BankDeposit)
+}
+
 /// "withdraw" or "deposit", for notes.
 pub fn bank_word(kind: OptionsKind) -> &'static str {
     if kind == OptionsKind::BankDeposit {
@@ -359,7 +380,8 @@ impl LineFilter {
             LineFilter::Item => own && c != Category::NpcObject,
             LineFilter::Worn => kind == OptionsKind::Worn,
             LineFilter::Withdraw => kind == OptionsKind::BankWithdraw,
-            LineFilter::Deposit => kind == OptionsKind::BankDeposit,
+            // A mixed line is a withdraw line by its kind, and a deposit line too.
+            LineFilter::Deposit => kind == OptionsKind::BankDeposit || is_mixed_bank(&l.options),
             LineFilter::Buy => kind == OptionsKind::ShopBuy,
             LineFilter::Sell => kind == OptionsKind::ShopSell,
             LineFilter::NpcObject => own && c == Category::NpcObject,
@@ -383,6 +405,16 @@ pub fn context_label(c: Category, kind: Option<OptionsKind>) -> &'static str {
             Category::NpcObject => "NPC/object",
             Category::Item => "Item",
         },
+    }
+}
+
+/// Where line `l` applies, shown after its name: [`context_label`] of its category and
+/// menu, or "Bank · Deposit + Withdraw" for a line ordering both bank menus.
+pub fn line_context(l: &SwapLine, index: Option<&MenuIndex>) -> &'static str {
+    if is_mixed_bank(&l.options) {
+        "Bank \u{b7} Deposit + Withdraw"
+    } else {
+        context_label(l.category(), Some(OptionsKind::of_line(l, index)))
     }
 }
 
@@ -706,6 +738,26 @@ mod tests {
         let mut f = file("Grimy torstol,Deposit-All,Deposit-5,Deposit-10,Deposit-X,Deposit-1\n");
         add_short_line(&mut f, "Grimy torstol", vec!["Deposit-All".into()]);
         assert_eq!(f.lines.len(), 2);
+    }
+
+    /// A line naming both withdraw and deposit amounts (the user's Bird nest) orders both
+    /// bank menus: its own label, and both bank filters show it.
+    #[test]
+    fn mixed_bank_lines() {
+        assert!(is_mixed_bank(&["Deposit-All", "Deposit-1", "Withdraw-14", "Withdraw-All"]));
+        assert!(is_mixed_bank(&["-Deposit-All", "Withdraw-14"]), "hidden ones count");
+        assert!(!is_mixed_bank(&["Withdraw-1", "Placeholder"]));
+        assert!(!is_mixed_bank(&["Deposit-All", "Deposit-box"]), "an object's option is no amount");
+        assert_eq!(bank_group("Withdraw-14"), Some(OptionsKind::BankWithdraw));
+        assert_eq!(bank_group("-Deposit-All"), Some(OptionsKind::BankDeposit));
+        assert_eq!(bank_group("Placeholder"), None);
+        let f = file("Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All\nCoal,Withdraw-1\nLobster,Deposit-All\n");
+        assert_eq!(line_context(&f.lines[0], None), "Bank \u{b7} Deposit + Withdraw");
+        assert_eq!(line_context(&f.lines[1], None), "Bank \u{b7} Withdraw");
+        assert_eq!(line_context(&f.lines[2], None), "Bank \u{b7} Deposit");
+        let shown = |c| SwapsState { category: Some(c), ..Default::default() }.visible(&f, None);
+        assert_eq!(shown(LineFilter::Deposit), [0, 2]);
+        assert_eq!(shown(LineFilter::Withdraw), [0, 1]);
     }
 
     #[test]
