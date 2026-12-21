@@ -2364,9 +2364,9 @@ fn folder_session_names_its_folder() {
 }
 
 /// Task 4 review: a long name beside Undo and a change: line 1 is cut with "…", line 2
-/// stays whole — the live profile at 360 dp / 125 % (fitted to 110 %, 327 pt), and a
-/// folder's "Folder · not the live game" at 460 pt (whole beside Undo from 428 pt; see
-/// [`a_copys_line_2_at_360_125`] for less room).
+/// stays whole — the live profile, beside Undo, and a folder's "Folder · not the live
+/// game" on the chip's own row (a name too long for even that row), at 360 dp / 125 %
+/// (fitted to 110 %, 327 pt).
 #[test]
 fn a_long_name_is_cut_on_line_1_only() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
@@ -2382,53 +2382,67 @@ fn a_long_name_is_cut_on_line_1_only() {
     assert!(name.ends_with("\u{2026} \u{23f7}"), "line 1 cut: {name:?}");
     assert_eq!(place, "Personal");
     assert_clear_of_undo(&h, &long);
-    let mut h = phone_360("chip-long-folder", 100, fs.clone(), l.clone());
-    h.set_size(vec2(460.0, 800.0));
-    open_mine(&mut h, &fs, &l, "a-folder-with-a-long-name");
+    assert!(same_row(&h, &long, "Undo"), "a live chip stays beside Undo");
+    let name = "a-folder-with-a-very-very-long-name-indeed";
+    open_mine(&mut h, &fs, &l, name);
     edit(&mut h);
     show(&mut h, Screen::Bank);
-    let label = "a-folder-with-a-long-name/ · Folder · not the live game";
-    let (name, place) = chip_lines(&h, label);
-    assert!(name.ends_with("\u{2026} \u{23f7}"), "line 1 cut: {name:?}");
+    let label = format!("{name}/ · Folder · not the live game");
+    let (line1, place) = chip_lines(&h, &label);
+    assert!(line1.ends_with("\u{2026} \u{23f7}"), "line 1 cut: {line1:?}");
     assert_eq!(place, "Folder · not the live game");
-    assert_clear_of_undo(&h, label);
+    assert!(!same_row(&h, &label, "Undo"), "on its own row");
+    assert_clear_of_undo(&h, &label);
 }
 
-/// A copy's line 2 at 360 dp / 125 % (327 pt). With nothing to undo (Save alone beside
-/// it) only the account is cut (C8): the profile and "not the live game" stay whole. Beside
-/// Undo and a change there is no room for that (it needs 440 pt): the chip never overlaps
-/// Undo; the account goes, then the profile, and "not the live game" is cut last, from its
-/// end (still in the warning colour, and read out whole).
+/// A copy's chip at 360 dp / 125 % (327 pt). With nothing to undo it fits beside Save:
+/// only the account may be cut (C8), the profile and "not the live game" whole. Beside
+/// Undo and a change it can't read whole, so it has a full-width row of its own under
+/// them: both lines whole (the account cut only if still needed), nothing overlapping.
 #[test]
 fn a_copys_line_2_at_360_125() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let (fs, l) = accounts_fs();
     let mut h = phone_360("chip-copy-360", 125, fs.clone(), l.clone());
+    assert_eq!(h.ctx.zoom_factor(), 1.1);
     open_main_copy(&mut h, &fs, &l);
     show(&mut h, Screen::Bank);
-    let (_, place) = chip_lines(&h, COPY_CHIP);
-    let whole = "Test Main · Personal · not the live game";
-    let tail = " · Personal · not the live game";
-    assert!(place == whole || (place.ends_with(&format!("\u{2026}{tail}")) && place.len() > tail.len() + 3), "{place:?}");
+    let tail = "Personal · not the live game";
+    let c8 = |place: &str| place == format!("Test Main · {tail}") || place == tail || place.ends_with(&format!("\u{2026} · {tail}"));
+    let (line1, place) = chip_lines(&h, COPY_CHIP);
+    assert_eq!(line1, "Copy 17 Dec 12:58 \u{23f7}");
+    assert!(c8(&place), "{place:?}");
+    assert!(same_row(&h, COPY_CHIP, "Save"), "beside Save");
     let (chip, save) = (button_rect(&h, COPY_CHIP), button_rect(&h, "Save"));
     assert!(chip.right() <= save.left() + 0.5, "{chip:?} {save:?}");
     edit(&mut h);
-    let (_, place) = chip_lines(&h, COPY_CHIP);
-    assert!(place.starts_with("not the") && (place == "not the live game" || place.ends_with('\u{2026}')), "{place:?}");
+    let (line1, place) = chip_lines(&h, COPY_CHIP);
+    assert_eq!(line1, "Copy 17 Dec 12:58 \u{23f7}");
+    assert!(c8(&place) && place.ends_with("not the live game"), "{place:?}");
     assert!(inks(&chip_texts(&h, COPY_CHIP)[1]).iter().all(|&c| c == crate::ui::theme::WARNING));
+    let chip = button_rect(&h, COPY_CHIP);
+    let undo = button_rect(&h, "Undo");
+    assert!(chip.top() >= undo.bottom() - 0.5, "its own row, under Undo: {chip:?} {undo:?}");
+    assert!(chip.left() >= -0.5 && chip.right() <= h.ctx.content_rect().right() + 0.5, "{chip:?}");
     assert_clear_of_undo(&h, COPY_CHIP);
-    // From 440 pt the profile is whole again beside Undo.
-    h.set_size(vec2(440.0 * 1.1, 800.0));
-    h.run_steps(3);
-    assert!(h.ctx.content_rect().width() >= 440.0 - 0.5, "{}", h.ctx.content_rect().width());
-    let place = chip_lines(&h, COPY_CHIP).1;
-    assert!(place == "Personal · not the live game" || place.ends_with(tail), "{place:?}");
-    assert_clear_of_undo(&h, COPY_CHIP);
+    for b in ["Undo", "• 1 change", "Save"] {
+        assert!(same_row(&h, "Undo", b), "{b} with Undo");
+    }
 }
 
-/// The chip labelled `label` beside Undo and one change: nothing overlaps.
+/// Whether the buttons named `a` and `b` share a row (their centres level).
+fn same_row(h: &AppHarness, a: &str, b: &str) -> bool {
+    (button_rect(h, a).center().y - button_rect(h, b).center().y).abs() < 1.0
+}
+
+/// The chip labelled `label`, Undo, one change and Save: on screen, none overlapping.
 fn assert_clear_of_undo(h: &AppHarness, label: &str) {
-    let chip = button_rect(h, label);
-    let (count, undo) = (button_rect(h, "• 1 change"), button_rect(h, "Undo"));
-    assert!(chip.left() >= -0.5 && chip.right() <= undo.left().min(count.left()) + 0.5, "{label}: {chip:?} {undo:?}");
+    let names = [label, "Undo", "• 1 change", "Save"];
+    let rects: Vec<Rect> = names.iter().map(|n| button_rect(h, n)).collect();
+    assert!(rects[0].left() >= -0.5, "{label}: {:?}", rects[0]);
+    for (i, a) in rects.iter().enumerate() {
+        for (j, b) in rects.iter().enumerate().skip(i + 1) {
+            assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{} and {} overlap: {a:?} {b:?}", names[i], names[j]);
+        }
+    }
 }

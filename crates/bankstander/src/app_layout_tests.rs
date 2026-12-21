@@ -18,13 +18,13 @@ use osrs_sync::{AccountId, Place, SaveTarget};
 /// Phone sizes in points: small portrait, the user's phone, and landscape.
 const SIZES: [(f32, f32); 3] = [(360.0, 800.0), (412.0, 915.0), (915.0, 412.0)];
 
-/// The u0 fixtures as the main account's copy at the Android sync folder, with one
-/// real edit so that Save lists a file.
+/// The u0 fixtures as the main account's game files, open live, with one real edit so
+/// that Save lists a file.
 fn phone_workspace() -> Workspace {
     let fs = phone_fs();
     let l = Layout::android_default();
     let main = AccountId::fixture(Place::U0);
-    let target = SaveTarget::current(&l, &main);
+    let target = SaveTarget::Game(main);
     let mut session = Session::load(&fs, &l, target);
     crate::test_support::unsaved_prefs_edit(&mut session, crate::session::Area::GroundItems, |p| {
         p.hidden_ground_items_mut().push("Layout test".into());
@@ -37,13 +37,13 @@ pub(super) fn open_chip(h: &AppHarness) -> String {
     app(h).ctl.open_label(&app(h).ws)
 }
 
-/// The u0 fixtures as the main account's copy at the Android sync folder.
+/// The u0 fixtures as the main account's game files on the phone.
 fn phone_fs() -> MemFs {
     let fs = MemFs::new();
     let l = Layout::android_default();
     let main = AccountId::fixture(Place::U0);
     for k in FileKind::ALL {
-        fs.put(&l.current_path(&main, k).to_string_lossy(), &super::fixture(k.file_name()));
+        fs.put(&main.base(&l).unwrap().join(k.file_name()).to_string_lossy(), &super::fixture(k.file_name()));
     }
     fs
 }
@@ -375,7 +375,8 @@ fn under_button(h: &AppHarness, button: &str) -> f32 {
 fn change_sheet_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     super::open_changes(h);
     h.run_steps(2);
-    assert!(h.query_by_label("Ground items: 1").is_some(), "the sheet is open");
+    // (At Expanded the open account's details also say "Ground items: 1".)
+    assert!(h.query_by_label("Unsaved changes").is_some(), "the sheet is open");
     out.extend(overflows(h, "change sheet"));
     out.extend(buttons_on_screen(h, "change sheet", &["Discard", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
@@ -1185,9 +1186,8 @@ fn session_bar_fits_the_phone() {
     let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-session-bar");
     phone_setup(&mut h);
     h.run_steps(2);
-    // The session is Test Main's copy, so named (its files' times unknown here).
     let chip = open_chip(&h);
-    assert_eq!(chip, "Copy · Test Main · Personal · not the live game");
+    assert_eq!(chip, "Test Main · Personal");
     assert!(h.query_by_role_and_label(Role::Button, &chip).is_some(), "the account, by name");
     let bar = [chip.as_str(), "• 1 change", "Save"];
     assert!(buttons_on_screen(&h, "session bar", &bar).is_empty());

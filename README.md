@@ -159,8 +159,10 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   snapshot in `current/` (opened with Open folder…, or from a draft) reads "Copy 17 Dec
   12:58" (when its files were last written) over "Test Main · Personal · not the live
   game", and its card says "copy open"; another folder reads its name ("mine/") over
-  "Folder · not the live game" (on a narrow bar the account goes first, then the
-  profile). The bar's menu then starts with **Back to the live game**,
+  "Folder · not the live game". Where that can't be read whole beside Undo (a phone),
+  the chip has a full-width row of its own under the bar's buttons (still too narrow:
+  the account goes first, then the profile). The bar's menu then starts with **Back to
+  the live game**,
   which opens the account itself (a folder that is no account's closes), asking first
   about unsaved changes.
 - **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account. **Undo** (the

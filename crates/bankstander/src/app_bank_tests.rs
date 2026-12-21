@@ -860,6 +860,14 @@ fn flick_on_tag_strip_scrolls() {
 #[test]
 fn hold_250_then_move_drags_bank_item() {
     let mut h = scrolling_bank("bank-hold-drag");
+    // An edit already there (to the swaps): the drop's own edit then changes nothing above
+    // the grid (the copy's chip already has its own row beside Undo), so a moved cell
+    // means a scrolled grid.
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
+    h.run_steps(3);
     let target = bank(&h).state().unwrap().first_free_cell().unwrap();
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).cell_center_for_test(target.0, target.1);

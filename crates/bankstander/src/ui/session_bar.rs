@@ -222,61 +222,95 @@ fn account_chip(ui: &mut egui::Ui, label: &ChipLabel) -> egui::Response {
     resp
 }
 
+/// The width a chip of a session that is not the game's own files needs for both its
+/// lines to read whole (only a copy's account may be cut, C8): its name and arrow, and
+/// line 2 without that account. `None` for a live chip (it is cut where it is).
+fn whole_w(ui: &egui::Ui, label: &ChipLabel) -> Option<f32> {
+    if label.live {
+        return None;
+    }
+    let short = ChipLabel { owner: String::new(), ..label.clone() };
+    Some(ChipText::new(ui, &short, ui.is_enabled(), f32::INFINITY).size().x)
+}
+
 /// `[account ⏷ / profile]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
 /// the room left. The count shows only when there are changes, Undo only when there is an
-/// edit to undo.
+/// edit to undo. A copy's or a folder's chip that can't read whole beside them (beside
+/// Undo on a phone) has a full-width row of its own under them, cut only when even that
+/// is too narrow.
 pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut tap = None;
-    let h = chip_slot_h(ui, b.account);
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
-        widgets::disabled_look(ui);
-        let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
-        let save = match b.blocker {
-            Some(why) => save.on_disabled_hover_text(why),
-            None => save,
-        };
-        if save.clicked() {
-            tap = Some(BarTap::Save);
-        }
-        if b.changes > 0 && changes_pill(ui, b.changes).clicked() {
-            tap = Some(BarTap::Changes);
-        }
-        if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
-            tap = Some(BarTap::Undo);
-        }
-        // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut
-        // and at its narrowest (line 2 whole but a copy's account).
-        let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room).size().x.max(widgets::min_touch());
-        crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w(f32::INFINITY), chip_w(0.0));
-        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            let chip = account_chip(ui, b.account);
-            if !b.open {
-                if chip.clicked() {
-                    tap = Some(BarTap::Account);
-                }
-                return;
+    let gap = ui.spacing().item_spacing.x;
+    let whole = whole_w(ui, b.account);
+    let mut own_row = false;
+    ui.vertical(|ui| {
+        // The buttons first: the room they leave decides where the chip goes.
+        let h = chip_slot_h(ui, b.account);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
+            widgets::disabled_look(ui);
+            let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
+            let save = match b.blocker {
+                Some(why) => save.on_disabled_hover_text(why),
+                None => save,
+            };
+            if save.clicked() {
+                tap = Some(BarTap::Save);
             }
-            // A Choose Option menu under the chip: "Back to the live game" first when the
-            // session is not the game's own files, the open session (marked), then the other
-            // accounts (alone when there are no others; the Accounts tab lists them all).
-            let back = usize::from(!b.account.live);
-            let entries = || {
-                let mut v = Vec::new();
-                if back == 1 {
-                    v.push(widgets::MenuEntry::new(BACK_TO_LIVE, None));
-                }
-                v.push(widgets::MenuEntry::selected(&b.account.read_as()));
-                v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
-                v
-            };
-            tap = match widgets::dropdown_menu(&chip, entries) {
-                Some(0) if back == 1 => Some(BarTap::BackToLive),
-                Some(i) if i > back => Some(BarTap::Switch(i - back - 1)),
-                _ => tap,
-            };
+            if b.changes > 0 && changes_pill(ui, b.changes).clicked() {
+                tap = Some(BarTap::Changes);
+            }
+            if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
+                tap = Some(BarTap::Undo);
+            }
+            // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut
+            // and at its narrowest (a copy's or a folder's: whole but a copy's account, so the
+            // top bar gives it a row of its own rather than cut it).
+            let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room).size().x.max(widgets::min_touch());
+            let least = whole.unwrap_or_else(|| chip_w(0.0));
+            crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w(f32::INFINITY), least);
+            own_row = whole.is_some_and(|need| ui.available_width() - gap < need);
+            if !own_row {
+                ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| chip_and_menu(ui, b, &mut tap));
+            }
         });
+        if own_row {
+            let h = chip_slot_h(ui, b.account);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::left_to_right(Align::Center), |ui| {
+                widgets::disabled_look(ui);
+                chip_and_menu(ui, b, &mut tap);
+            });
+        }
     });
     tap
+}
+
+/// The account chip, and its Choose Option menu: "Back to the live game" first when the
+/// session is not the game's own files, the open session (marked), then the other accounts
+/// (alone when there are no others; the Accounts tab lists them all). With nothing open the
+/// chip goes to the accounts.
+fn chip_and_menu(ui: &mut egui::Ui, b: &Bar, tap: &mut Option<BarTap>) {
+    let chip = account_chip(ui, b.account);
+    if !b.open {
+        if chip.clicked() {
+            *tap = Some(BarTap::Account);
+        }
+        return;
+    }
+    let back = usize::from(!b.account.live);
+    let entries = || {
+        let mut v = Vec::new();
+        if back == 1 {
+            v.push(widgets::MenuEntry::new(BACK_TO_LIVE, None));
+        }
+        v.push(widgets::MenuEntry::selected(&b.account.read_as()));
+        v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
+        v
+    };
+    match widgets::dropdown_menu(&chip, entries) {
+        Some(0) if back == 1 => *tap = Some(BarTap::BackToLive),
+        Some(i) if i > back => *tap = Some(BarTap::Switch(i - back - 1)),
+        _ => {}
+    }
 }
 
 /// What Swaps, Bank and Ground items show with no account open: one line and "Choose
