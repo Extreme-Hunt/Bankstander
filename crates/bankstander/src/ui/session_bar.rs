@@ -42,6 +42,9 @@ pub(crate) struct Bar<'a> {
     pub undo: bool,
     /// A job runs: Undo is disabled, as Save is.
     pub busy: bool,
+    /// The chip's menu may offer "Back to the live game" (for a session that is not the
+    /// game's own files): only while nothing runs, as it offers [`Bar::others`].
+    pub back: bool,
 }
 
 /// Whether `name` is a [`change_count`] (the pill's accessible name).
@@ -296,7 +299,7 @@ fn chip_and_menu(ui: &mut egui::Ui, b: &Bar, tap: &mut Option<BarTap>) {
         }
         return;
     }
-    let back = usize::from(!b.account.live);
+    let back = usize::from(b.back && !b.account.live);
     let entries = || {
         let mut v = Vec::new();
         if back == 1 {

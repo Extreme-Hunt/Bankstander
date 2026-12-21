@@ -2113,7 +2113,7 @@ fn account_chip_reports_the_bars_enabled_state() {
     let chip = |name: &str| crate::ui::session_bar::ChipLabel::one_line(name.into());
     let chip_disabled = |enabled: bool| {
         let mut h = egui_kittest::Harness::new_ui(move |ui| {
-            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: &chip("Test Main"), open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false }));
+            ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: &chip("Test Main"), open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false, back: true }));
         });
         h.run();
         h.get_by_role_and_label(Role::Button, "Test Main").accesskit_node().is_disabled()
@@ -2445,4 +2445,100 @@ fn assert_clear_of_undo(h: &AppHarness, label: &str) {
             assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{} and {} overlap: {a:?} {b:?}", names[i], names[j]);
         }
     }
+}
+
+/// While a job runs the chip's menu offers no "Back to the live game" (as it offers no
+/// other account): it would start a job over the running one.
+#[test]
+fn back_to_the_live_game_waits_for_a_job() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-back-busy", fs.clone(), l.clone());
+    open_main_copy(&mut h, &fs, &l);
+    show(&mut h, Screen::Bank);
+    let hold = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
+    h.run_steps(2);
+    press_button(&mut h, COPY_CHIP);
+    h.run_steps(2);
+    assert!(account_menu_open(&h), "the menu is open");
+    assert!(h.query_by_role_and_label(Role::Button, "Back to the live game").is_none(), "not offered while a job runs");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    drop(hold);
+    wait_idle(&mut h);
+    press_button(&mut h, COPY_CHIP);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Back to the live game").is_some(), "offered again once it ended");
+}
+
+/// A folder with a change: Back to the live game, then "Save first": saved, then closed.
+#[test]
+fn back_to_the_live_game_saves_first_then_closes() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-back-save", fs.clone(), l.clone());
+    open_mine(&mut h, &fs, &l, "mine");
+    let before = fs.get("/tmp/mine/entryswaps.dat").unwrap();
+    edit(&mut h);
+    let label = "mine/ · Folder · not the live game";
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    press_button(&mut h, "Save first");
+    // An account the game made meanwhile: the accounts are read again after it all.
+    let new = AccountId::new(Place::U10, "33333333333333333");
+    let prefs = new.base(&l).unwrap().join(FileKind::Preferences2.file_name()).to_string_lossy().replace('\\', "/");
+    fs.put(&prefs, &super::accounts_tests::prefs_named("Brand New"));
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert_ne!(fs.get("/tmp/mine/entryswaps.dat").unwrap(), before, "saved");
+    assert!(app(&h).ws.is_none(), "then closed");
+    wait_idle(&mut h);
+    show(&mut h, Screen::Accounts);
+    // Listed (by its id: its name is read in a later job).
+    assert!(h.query_by_label("Open \u{2026} 3333 · Work").is_some(), "the accounts were read again");
+}
+
+/// "Save first" whose save fails (its folder can't be written): nothing is closed, the
+/// change is kept.
+#[test]
+fn back_to_the_live_game_keeps_the_session_when_the_save_fails() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-back-save-fails", fs.clone(), l.clone());
+    open_mine(&mut h, &fs, &l, "mine");
+    edit(&mut h);
+    fs.fail_writes_under("/tmp/mine");
+    let label = "mine/ · Folder · not the live game";
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    press_button(&mut h, "Save first");
+    wait_idle(&mut h);
+    h.run_steps(3);
+    let ws = app(&h).ws.as_ref().expect("still open");
+    assert!(!ws.session.dirty().is_empty(), "the change is kept");
+}
+
+/// "Discard and close" drops the session's draft with its change.
+#[test]
+fn back_to_the_live_game_discard_drops_the_draft() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-back-draft", fs.clone(), l.clone());
+    open_mine(&mut h, &fs, &l, "mine");
+    edit(&mut h);
+    let source = app(&h).ws.as_ref().unwrap().session.source.clone();
+    let draft = crate::drafts::dir_for(&app(&h).cache_dir).join(crate::drafts::file_name_of(&source));
+    // Written as the window's close does.
+    eframe::App::on_exit(h.state_mut().as_mut().unwrap());
+    assert!(draft.exists(), "a draft of the change");
+    let label = "mine/ · Folder · not the live game";
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    press_button(&mut h, "Discard and close");
+    wait_idle(&mut h);
+    h.run_steps(2);
+    assert!(app(&h).ws.is_none(), "closed");
+    assert!(!draft.exists(), "its draft is gone");
 }

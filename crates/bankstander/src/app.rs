@@ -894,7 +894,8 @@ impl App {
         let others: Vec<osrs_sync::AccountId> = if self.ctl.idle() { crate::ui::accounts::openable(&self.ctl, &self.ws) } else { Vec::new() };
         let names: Vec<String> = others.iter().map(|a| self.ctl.accounts.label(a)).collect();
         let open = self.ws.is_some();
-        let bar = session_bar::Bar { account: &account, open, others: &names, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy() };
+        let back = self.ctl.idle();
+        let bar = session_bar::Bar { account: &account, open, others: &names, changes, blocker: blocker.as_deref(), undo, busy: self.ctl.busy(), back };
         match session_bar::bar(ui, &bar) {
             Some(BarTap::Account) => self.screen = Screen::Accounts,
             // Never the live account (`openable` leaves it out), so this always starts an

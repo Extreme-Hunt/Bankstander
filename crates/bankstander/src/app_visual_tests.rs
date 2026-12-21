@@ -458,7 +458,7 @@ fn chip(name: &str) -> crate::ui::session_bar::ChipLabel {
 fn bar_harness<'a>(rs: &Fonts, changes: usize, enabled: bool) -> Harness<'a> {
     themed(rs, move |ui| {
         ui.add_enabled_ui(enabled, |ui| {
-            crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: &chip("Test Main"), open: true, others: &[], changes, blocker: None, undo: false, busy: false });
+            crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: &chip("Test Main"), open: true, others: &[], changes, blocker: None, undo: false, busy: false, back: true });
         });
     })
 }
@@ -737,7 +737,7 @@ fn long_account_keeps_its_arrow_at_360() {
         let mut h = themed(&rs, |ui| {
             ui.scope(|ui| {
                 ui.set_max_width(360.0 - 16.0);
-                crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: &chip("A very long account name, Personal copy two"), open: true, others: &[], changes: 3, blocker: None, undo: true, busy: false });
+                crate::ui::session_bar::bar(ui, &crate::ui::session_bar::Bar { account: &chip("A very long account name, Personal copy two"), open: true, others: &[], changes: 3, blocker: None, undo: true, busy: false, back: true });
             });
         });
         h.run_steps(2);

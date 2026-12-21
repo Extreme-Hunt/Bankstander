@@ -420,6 +420,11 @@ impl Controller {
             self.finish_run_toasted(out, c, toast);
         }
         match next {
+            // Closing starts no job of its own: the accounts are read again now.
+            Some(Then::Close) => {
+                self.go_on(ws, Then::Close);
+                true
+            }
             Some(next) => {
                 self.go_on(ws, next);
                 false
