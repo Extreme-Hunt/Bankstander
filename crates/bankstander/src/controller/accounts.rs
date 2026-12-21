@@ -124,3 +124,12 @@ pub(super) fn describe_folder(dir: &Path, base: Option<&Path>) -> String {
         _ => dir.display().to_string(),
     }
 }
+
+/// A folder by its own name, as the chip names a folder session: "mine/" (the full path
+/// for a folder with no name of its own, a drive's root).
+pub(super) fn folder_name(dir: &Path) -> String {
+    match dir.file_name() {
+        Some(n) => format!("{}/", n.to_string_lossy()),
+        None => dir.display().to_string(),
+    }
+}

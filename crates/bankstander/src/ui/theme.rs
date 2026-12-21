@@ -712,6 +712,10 @@ mod tests {
         let lum = |c: Color32| c.r() as u32 + c.g() as u32 + c.b() as u32;
         assert!(lum(PRIMARY_HOVER) > lum(PRIMARY_FILL), "hover is never darker than rest");
         assert!(contrast(WARNING, UNSAVED_FILL) >= 4.5, "unsaved pill");
+        // A copy's or a folder's chip: line 2 on the bar, and on the chip's hover fill.
+        for fill in [BAR, HOVER_FILL] {
+            assert!(contrast(WARNING, fill) >= 4.5, "not the live game on {fill:?}");
+        }
         for fill in [BG, PANEL] {
             assert!(contrast(EDGE_CONTROL, fill) >= 3.0, "control edges are 3:1 on {fill:?}");
         }

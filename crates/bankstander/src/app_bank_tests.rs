@@ -1228,7 +1228,7 @@ fn locked_entryswaps_keeps_tags_editable() {
     );
     let mut a = App::styled(&h.ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
-    a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    a.ws = Some(Workspace::load(&osrs_sync::LocalFs, layout, target));
     a.session_changed();
     a.items.db = bank_db();
     *h.state_mut() = Some(a);
@@ -1826,7 +1826,7 @@ fn open_with_tags(ctx: &egui::Context, tag: &str, edit: impl FnOnce(&mut Vec<Ban
     std::fs::write(&path, p.to_bytes().unwrap()).unwrap();
     let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
-    app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    app.ws = Some(Workspace::load(&osrs_sync::LocalFs, layout, target));
     app.session_changed();
     app
 }

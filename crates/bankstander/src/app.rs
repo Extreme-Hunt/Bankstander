@@ -903,6 +903,11 @@ impl App {
                 self.stay_on = Some(self.screen);
                 crate::ui::accounts::open_account(&mut self.ctl, &self.ws, others[i].clone());
             }
+            // As a switch: the screen stays.
+            Some(BarTap::BackToLive) => {
+                self.stay_on = Some(self.screen);
+                crate::ui::accounts::back_to_live(&mut self.ctl, &self.ws);
+            }
             Some(BarTap::Changes) => self.sheet = true,
             Some(BarTap::Save) => self.ctl.save_now(&mut self.ws),
             Some(BarTap::Undo) => self.undo(false),
@@ -1332,7 +1337,7 @@ mod ui_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Parsed, Session};
+    use crate::session::Parsed;
     use crate::ui::bank::state_of;
     use osrs_sync::{AccountId, FileKind, Layout, MemFs, Place, SaveTarget};
 
@@ -1365,7 +1370,7 @@ mod tests {
             fs.put(&layout.current_path(&main, k).to_string_lossy(), bytes);
         }
         let target = SaveTarget::current(&layout, &main);
-        Workspace { session: Session::load(&fs, &layout, target), layout }
+        Workspace::load(&fs, layout, target)
     }
 
     #[test]

@@ -338,7 +338,7 @@ impl OpenAtStart {
         if !result.as_ref().is_ok_and(|r| wrote_to(r, &self.source, &self.layout)) {
             return None;
         }
-        let ws = self.clean.then(|| Box::new(Workspace { session: Session::load(fs, &self.layout, self.source), layout: self.layout }));
+        let ws = self.clean.then(|| Box::new(Workspace::load(fs, self.layout, self.source)));
         Some(Reread { revision: self.revision, ws })
     }
 }
@@ -394,7 +394,7 @@ pub(super) fn stamp() -> String {
 
 /// `w`'s files read again from disk.
 pub(super) fn reread(fs: &dyn Fs, w: &Workspace) -> Box<Workspace> {
-    Box::new(Workspace { session: Session::load(fs, &w.layout, w.session.source.clone()), layout: w.layout.clone() })
+    Box::new(Workspace::load(fs, w.layout.clone(), w.session.source.clone()))
 }
 
 /// Saves `w`, and reads it back from disk if every write succeeded (an old backup that

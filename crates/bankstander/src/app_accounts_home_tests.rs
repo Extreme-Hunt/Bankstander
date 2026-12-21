@@ -555,3 +555,32 @@ fn a_game_folder_changed_in_the_settings_file_is_followed() {
     assert_eq!(app(&h).ctl.layout_pc_users_for_test(), Some(auto.users.clone()), "read again with Auto's");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Accounts at 1920 x 1080 (cards and details) with Test Main's copy in `current/` open:
+/// its card says "copy open", nothing says "editing", and the details say what is open,
+/// with "Back to the live game", which opens the account live.
+#[test]
+fn copy_open_marks_its_card() {
+    let (fs, l) = accounts_fs();
+    let mut h = super::harness("home-copy-open", egui::vec2(1920.0, 1080.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs.clone(), l.clone());
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    let main = AccountId::fixture(Place::U0);
+    super::accounts_tests::make_copies(&mut h, &fs, &l);
+    super::accounts_tests::open_copy_folder(&mut h, &l, &main);
+    show(&mut h, Screen::Accounts);
+    assert!(shown(&h, "copy open"), "the card's mark");
+    assert!(!shown(&h, "editing"), "not the account being edited");
+    let card = h.get_by_role_and_label(Role::Button, "Open Test Main · Personal").rect();
+    let mark = h.get_by_label("copy open").rect();
+    assert!(card.contains_rect(mark), "on Test Main's card: {mark:?} {card:?}");
+    assert!(shown(&h, "Open: Copy (not the live game)."), "the details: {:?}", visible_texts(&h).iter().filter(|t| t.starts_with("Open")).collect::<Vec<_>>());
+    press_button(&mut h, "Back to the live game");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main));
+    show(&mut h, Screen::Accounts);
+    assert!(shown(&h, "editing") && !shown(&h, "copy open"), "live now");
+}

@@ -1492,7 +1492,7 @@ fn backups_only_account_listed() {
 fn session_edited_during_restore_is_not_reloaded() {
     let (mut h, fs, l) = main_with_backups("acct-backups-edited-meanwhile");
     let main = AccountId::fixture(Place::U0);
-    let reloaded = Workspace { session: bankstander_session_load(&fs, &l, &main), layout: l.clone() };
+    let reloaded = Workspace { session: bankstander_session_load(&fs, &l, &main), layout: l.clone(), copy_at: None };
     let a = h.state_mut().as_mut().unwrap();
     let revision = a.ws.as_ref().unwrap().session.revision();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));

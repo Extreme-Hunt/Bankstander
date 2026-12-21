@@ -451,7 +451,7 @@ fn controls_use_edge_control() {
 
 /// A one-line account chip reading `name`.
 fn chip(name: &str) -> crate::ui::session_bar::ChipLabel {
-    crate::ui::session_bar::ChipLabel { name: name.into(), place: String::new(), live: true }
+    crate::ui::session_bar::ChipLabel::one_line(name.into())
 }
 
 /// The session bar's pill and its Save, with `changes` edits.

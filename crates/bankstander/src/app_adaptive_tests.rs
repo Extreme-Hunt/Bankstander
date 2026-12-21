@@ -6,7 +6,7 @@
 use super::bank_tests::{self, centre_of, tap};
 use crate::ui::theme;
 use eframe::egui::accesskit::Role;
-use super::layout_tests::{accounts_scenes, bank_scenes, ground_scenes, menus_scenes, overflows, phone_harness, swaps_scenes, tags0_cell};
+use super::layout_tests::{accounts_scenes, bank_scenes, ground_scenes, menus_scenes, open_chip, overflows, phone_harness, swaps_scenes, tags0_cell};
 use super::*;
 use crate::ui::layout::SizeClass;
 
@@ -951,7 +951,10 @@ fn expanded_accounts_has_two_columns() {
 
 #[test]
 fn expanded_accounts_without_an_open_account() {
-    let h = accounts_at("adaptive-accounts-none", DESKTOP);
+    let mut h = accounts_at("adaptive-accounts-none", DESKTOP);
+    // Nothing open (the harness starts with a copy open, which the details name).
+    h.state_mut().as_mut().unwrap().ws = None;
+    h.run_steps(2);
     let note = rightmost(&h, "No account open. Tap an account to edit it.").expect("the details say nothing is open");
     let card = points(&h, h.get_by_label("Open Test Main · Personal").rect());
     assert!(card.right() <= note.left(), "beside the cards: {card:?} {note:?}");
@@ -1453,7 +1456,7 @@ fn adaptive_screenshots() {
 /// the account chip is whole or keeps 80 pt; and the room the chip had.
 fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
     let tab = button_rect(h, "Ground items");
-    let chip = button_rect(h, "Test Main · Personal");
+    let chip = button_rect(h, &open_chip(h));
     let save = button_rect(h, "Save");
     let new = button_rect(h, "+ New swap");
     let screen = h.ctx.content_rect();
@@ -1468,7 +1471,8 @@ fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
         assert!(whole || chip.width() >= crate::ui::layout::CHIP_MIN_W, "{what}: the account chip is cut to {:.0}", chip.width());
     }
     let mut rects = Vec::new();
-    for l in ["Accounts", "Ground items", "Settings", "+ New swap", "Test Main · Personal", "Undo", "• 2 changes", "Save"] {
+    let chip_label = open_chip(h);
+    for l in ["Accounts", "Ground items", "Settings", "+ New swap", &chip_label, "Undo", "• 2 changes", "Save"] {
         let r = button_rect(h, l);
         assert!(screen.expand(0.5).contains_rect(r), "{what}: {l:?} {r:?} on screen");
         rects.push((l, r));
@@ -1503,7 +1507,7 @@ fn top_bar_one_row_edges_hold() {
         let mut h = phone_harness(&format!("adaptive-one-row-{height}"), (1400.0, height));
         with_an_edit(&mut h);
         // The chip uncut (Expanded, all the room it wants).
-        let whole = button_rect(&h, "Test Main · Personal").width();
+        let whole = button_rect(&h, &open_chip(&h)).width();
         let mut first = None;
         for w in (600..=1020).step_by(10).map(|w| w as f32) {
             h.set_size(vec2(w, height));
@@ -1540,7 +1544,7 @@ fn landscape_phone_top_bar_is_one_row_when_it_fits() {
     // What the row needs: the tabs and the gear, the slot, the chip (whole or 80 pt) and
     // the session bar's buttons from `first` to Save, with the gaps.
     let need = |h: &AppHarness, first: &str| {
-        let chip = button_rect(h, "Test Main · Personal").width().min(crate::ui::layout::CHIP_MIN_W);
+        let chip = button_rect(h, &open_chip(h)).width().min(crate::ui::layout::CHIP_MIN_W);
         let buttons = button_rect(h, "Save").right() - button_rect(h, first).left();
         button_rect(h, "Settings").right() - edge + gap + crate::ui::layout::TOP_SLOT_W + gap + chip + gap + buttons
     };

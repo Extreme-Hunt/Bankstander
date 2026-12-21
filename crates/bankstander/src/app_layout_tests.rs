@@ -29,7 +29,12 @@ fn phone_workspace() -> Workspace {
     crate::test_support::unsaved_prefs_edit(&mut session, crate::session::Area::GroundItems, |p| {
         p.hidden_ground_items_mut().push("Layout test".into());
     });
-    Workspace { session, layout: l }
+    Workspace { session, layout: l, copy_at: None }
+}
+
+/// The open session as the account chip is read out.
+pub(super) fn open_chip(h: &AppHarness) -> String {
+    app(h).ctl.open_label(&app(h).ws)
 }
 
 /// The u0 fixtures as the main account's copy at the Android sync folder.
@@ -306,7 +311,7 @@ fn copy_fs(h: &mut AppHarness, fs: std::sync::Arc<MemFs>, l: Layout, edited: boo
         crate::test_support::edit_prefs(&mut session, crate::session::Area::GroundItems, |p| {
             p.hidden_ground_items_mut().push("Layout test".into());
         });
-        a.ws = Some(Workspace { session, layout: l });
+        a.ws = Some(Workspace { session, layout: l, copy_at: None });
         a.session_changed();
     }
     a.ctl.refresh_accounts();
@@ -1180,8 +1185,11 @@ fn session_bar_fits_the_phone() {
     let mut h = with_app(Harness::builder().with_size(vec2(412.0, 915.0)).with_pixels_per_point(2.625), "fit-session-bar");
     phone_setup(&mut h);
     h.run_steps(2);
-    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account, by name");
-    let bar = ["Test Main · Personal", "• 1 change", "Save"];
+    // The session is Test Main's copy, so named (its files' times unknown here).
+    let chip = open_chip(&h);
+    assert_eq!(chip, "Copy · Test Main · Personal · not the live game");
+    assert!(h.query_by_role_and_label(Role::Button, &chip).is_some(), "the account, by name");
+    let bar = [chip.as_str(), "• 1 change", "Save"];
     assert!(buttons_on_screen(&h, "session bar", &bar).is_empty());
     // One row on top, the screens in the navigation at the bottom.
     let rows: Vec<Rect> = bar.iter().map(|l| points(&h, h.get_by_role_and_label(Role::Button, l).rect())).collect();
@@ -1203,7 +1211,7 @@ fn session_bar_fits_at_600() {
     assert!(out.is_empty(), "{}", out.join("\n"));
     assert!(buttons_on_screen(&h, "session bar at 600", &["Save", "Settings"]).is_empty());
     let rect = |l: &str| points(&h, h.get_by_role_and_label(Role::Button, l).rect());
-    let (save, gear, chip) = (rect("Save"), rect("Settings"), rect("Test Main · Personal"));
+    let (save, gear, chip) = (rect("Save"), rect("Settings"), rect(&open_chip(&h)));
     let tab = points(&h, h.get_by_label("Swaps").rect());
     assert!(save.top() >= tab.bottom() && chip.top() >= gear.bottom(), "a row under the tabs: {save:?} {chip:?} {tab:?}");
 }

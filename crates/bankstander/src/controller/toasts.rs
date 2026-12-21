@@ -23,6 +23,20 @@ where
     when.to_string()
 }
 
+/// `at` in zone `tz` in the one short form times are shown in: "17 Dec 12:58", today too;
+/// with the year when it isn't this year's (as of `now`), "17 Dec 2025 12:58"; with
+/// `seconds`, "17 Dec 12:58:04".
+pub(crate) fn when_stamp<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz, seconds: bool) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike;
+    let at = at.with_timezone(tz);
+    let day = if at.year() == now.with_timezone(tz).year() { "%-d %b" } else { "%-d %b %Y" };
+    let time = if seconds { "%H:%M:%S" } else { "%H:%M" };
+    at.format(&format!("{day} {time}")).to_string()
+}
+
 /// What a finished "Back up now" says when it went through: "Backed up (3 files)", or
 /// "Already backed up (same as 21:40)" when the newest set already held the same files
 /// (none made); then "; 2 older backups removed" when Keep backups deleted some.
@@ -274,5 +288,25 @@ impl Controller {
         };
         actions.push(("Details", ToastAction::ShowResults));
         self.toasts.push(Toast::new(text, ToastKind::Failed, actions));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::when_stamp;
+    use chrono::{FixedOffset, TimeZone, Utc};
+
+    /// One form for every time shown: the day and the time, today too; the year only when
+    /// it isn't this year's (in the zone); seconds when asked for.
+    #[test]
+    fn when_stamp_forms() {
+        let cet = FixedOffset::east_opt(3600).unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+        assert_eq!(when_stamp(Utc.with_ymd_and_hms(2026, 12, 21, 8, 5, 0).unwrap(), now, &cet, false), "21 Dec 09:05", "today");
+        assert_eq!(when_stamp(Utc.with_ymd_and_hms(2026, 12, 17, 11, 58, 4).unwrap(), now, &cet, false), "17 Dec 12:58", "another day");
+        assert_eq!(when_stamp(Utc.with_ymd_and_hms(2025, 12, 17, 11, 58, 4).unwrap(), now, &cet, false), "17 Dec 2025 12:58", "another year");
+        assert_eq!(when_stamp(Utc.with_ymd_and_hms(2026, 12, 17, 11, 58, 4).unwrap(), now, &cet, true), "17 Dec 12:58:04", "seconds");
+        // The year in the zone: 23:30 UTC on 31 Dec 2025 is already 2026 there.
+        assert_eq!(when_stamp(Utc.with_ymd_and_hms(2025, 12, 31, 23, 30, 0).unwrap(), now, &cet, false), "1 Jan 00:30");
     }
 }

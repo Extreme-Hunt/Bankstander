@@ -48,7 +48,7 @@ use report::{line_text, refusal_line};
 pub(crate) use accounts::{place_label, Accounts};
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]
 pub(crate) use jobs::jobs_running;
-pub(crate) use toasts::short_when;
+pub(crate) use toasts::{short_when, when_stamp};
 #[cfg(test)]
 pub(crate) use prompts::size_text;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
@@ -61,22 +61,48 @@ pub(crate) use prompts::{set_time_calls, set_time_calls_reset};
 /// The open session as the account chip shows it.
 #[derive(Debug, Clone)]
 pub(crate) struct ChipLabel {
-    /// Line 1, cut when there is no room: the account, or "No account open".
+    /// Line 1, cut when there is no room: the account, a copy's "Copy 17 Dec 12:58", a
+    /// folder's name ("mine/"), or "No account open".
     pub name: String,
-    /// Line 2, never cut: the profile. Empty: the chip has one line.
+    /// Line 2's start, before [`Self::place`]: the account a copy is of. Empty for every
+    /// other session.
+    pub owner: String,
+    /// Line 2 (after the owner): the profile, or "Folder" for a folder that is no
+    /// account's. Empty: the chip has one line.
     pub place: String,
-    /// The open session is the game's own files (true too with nothing open).
-    #[allow(dead_code)] // For the label of a session that isn't.
+    /// The open session is the game's own files (true too with nothing open). Else line 2
+    /// ends in [`NOT_LIVE`], in the warning colour, and the chip's menu offers "Back to the
+    /// live game".
     pub live: bool,
 }
 
+/// The end of line 2 of a session that is not the game's own files.
+const NOT_LIVE: &str = "not the live game";
+
 impl ChipLabel {
+    /// A chip of one line, live: `name`.
+    pub(crate) fn one_line(name: String) -> ChipLabel {
+        ChipLabel { name, owner: String::new(), place: String::new(), live: true }
+    }
+
+    /// Line 2's parts, in order: the owner, the place, and [`NOT_LIVE`] when not live.
+    pub(crate) fn line2_parts(&self) -> Vec<&str> {
+        let not_live = (!self.live).then_some(NOT_LIVE);
+        [self.owner.as_str(), self.place.as_str()].into_iter().filter(|s| !s.is_empty()).chain(not_live).collect()
+    }
+
+    /// Line 2 whole: its parts, " · " between them.
+    pub(crate) fn line2(&self) -> String {
+        self.line2_parts().join(" · ")
+    }
+
     /// The chip on one line: its accessible name, and how dialogs name the session.
     pub(crate) fn read_as(&self) -> String {
-        if self.place.is_empty() {
+        let line2 = self.line2();
+        if line2.is_empty() {
             self.name.clone()
         } else {
-            format!("{} · {}", self.name, self.place)
+            format!("{} · {line2}", self.name)
         }
     }
 }
@@ -176,6 +202,10 @@ enum Action {
     SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<FileKind> },
     /// Save the open session, then (only if every write succeeded) open that.
     SaveThenOpen(SaveTarget, Layout),
+    /// Close the open session (nothing open after it), its unsaved changes dropped.
+    Close,
+    /// Save the open session, then (only if every write succeeded) close it.
+    SaveThenClose,
     /// The conflict dialog's answer for the first file of `resolve`: keep my edits
     /// (`keep`) or use the game's version.
     Conflict { keep: bool, resolve: Resolve },
@@ -237,6 +267,8 @@ enum Then {
     CheckCopy(CopyDialog),
     /// Opening that.
     Open(SaveTarget, Layout),
+    /// Closing the session.
+    Close,
     /// That copy ("Save and copy"): saved and copied in one job (see `start_save_then_copy`).
     Copy(SyncOp),
 }
@@ -248,6 +280,7 @@ impl Then {
             Then::Restore(..) => "Not restored",
             Then::CheckCopy(_) | Then::Copy(_) => "Not copied",
             Then::Open(..) => "Not opened",
+            Then::Close => "Not closed",
         }
     }
 }
@@ -349,6 +382,9 @@ struct Deferred {
     fonts: bool,
     /// The game folder changed in the settings file: the accounts are read again.
     accounts: bool,
+    /// A close asked for (with nothing to save, or "Save first" saved): the session
+    /// closes, unless it has unsaved changes by then (edited meanwhile).
+    close: bool,
 }
 
 /// The app's controller (see the module doc). The app owns it and hands it the open
@@ -669,19 +705,29 @@ impl Controller {
     }
 
     /// The open session as the session bar's account chip shows it: the account and its
-    /// profile, or the folder of a session that is no account's, or "No account open".
+    /// profile; a copy of an account in `current/` as "Copy 17 Dec 12:58" over "Test Main ·
+    /// Personal · not the live game" (when its files were last written, if known); another
+    /// folder by its name over "Folder · not the live game"; or "No account open".
     pub(crate) fn open_chip(&self, ws: &Option<Workspace>) -> ChipLabel {
-        let one_line = |name: String, live| ChipLabel { name, place: String::new(), live };
-        let Some(w) = ws else { return one_line("No account open".into(), true) };
-        let source = &w.session.source;
-        let all = self.accounts.all();
-        let (account, live) = match source {
-            SaveTarget::Game(a) => (Some(a), true),
-            SaveTarget::Folder { .. } => (all.iter().find(|a| source.is_current_of(&w.layout, a)), false),
+        let Some(w) = ws else { return ChipLabel::one_line("No account open".into()) };
+        let live = |a: &AccountId| ChipLabel { name: self.accounts.short(a), owner: String::new(), place: place_label(a.place).into(), live: true };
+        let dir = match &w.session.source {
+            SaveTarget::Game(a) => return live(a),
+            SaveTarget::Folder { dir, .. } => dir,
         };
-        match account {
-            Some(a) => ChipLabel { name: self.accounts.short(a), place: place_label(a.place).into(), live },
-            None => one_line(self.describe(source, &w.layout, false), live),
+        // A folder that is an account's game folder is that account, live.
+        if let Some(a) = self.accounts.all().into_iter().find(|a| Self::is_game_of(w, a)) {
+            return live(&a);
+        }
+        match self.copy_of(ws) {
+            Some(a) => {
+                let name = match w.copy_at {
+                    Some(at) => format!("Copy {}", when_stamp(at, chrono::Utc::now(), &chrono::Local, false)),
+                    None => "Copy".into(),
+                };
+                ChipLabel { name, owner: self.accounts.short(&a), place: place_label(a.place).into(), live: false }
+            }
+            None => ChipLabel { name: folder_name(dir), owner: String::new(), place: "Folder".into(), live: false },
         }
     }
 
@@ -773,7 +819,7 @@ impl Controller {
                 self.start("Checking the unsaved edits…", move |fs| {
                     let settings = settings_dir.and_then(|dir| osrs_sync::settings::read_in(fs, &dir).map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
                     let d = &stored.draft;
-                    let ws = Box::new(Workspace { session: Session::load(fs, &d.layout, d.restore_target()), layout: d.layout.clone() });
+                    let ws = Box::new(Workspace::load(fs, d.layout.clone(), d.restore_target()));
                     Job::DraftChecked { stored, ws, settings }
                 });
             }

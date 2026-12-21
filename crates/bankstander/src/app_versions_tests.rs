@@ -399,7 +399,7 @@ fn scratch_v2(tag: &str, size: egui::Vec2) -> AppHarness {
     let (source, layout) = (w.session.source.clone(), w.layout.clone());
     let SaveTarget::Folder { dir, .. } = &source else { panic!("a folder") };
     std::fs::write(dir.join("entryswaps.dat"), SWAPS_V2).unwrap();
-    a.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, source), layout });
+    a.ws = Some(Workspace::load(&osrs_sync::LocalFs, layout, source));
     a.session_changed();
     a.screen = Screen::Swaps;
     h.run_steps(3);
@@ -456,7 +456,7 @@ fn versions_screenshots() {
             a.install_fonts(&ctx, rs);
             use crate::test_support::{session_with, PREFS, SWAPS_ALT};
             let session = session_with(&[(FileKind::EntrySwaps, SWAPS_V2), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]);
-            a.ws = Some(Workspace { session, layout: Layout::android_default() });
+            a.ws = Some(Workspace { session, layout: Layout::android_default(), copy_at: None });
             a.session_changed();
             a.screen = Screen::Swaps;
             let shot = |h: &mut AppHarness, what: &str| {

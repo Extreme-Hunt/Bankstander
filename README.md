@@ -155,6 +155,14 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   the Personal and the Work profile, on the PC the PC client). Tap a card to open that
   account's game files. The app opens the account you edited last, and the bar at the top
   of every screen says which account is open and how many changes it has.
+  A session that is not the game's own files says so on that bar, in amber: an account's
+  snapshot in `current/` (opened with Open folder…, or from a draft) reads "Copy 17 Dec
+  12:58" (when its files were last written) over "Test Main · Personal · not the live
+  game", and its card says "copy open"; another folder reads its name ("mine/") over
+  "Folder · not the live game" (on a narrow bar the account goes first, then the
+  profile). The bar's menu then starts with **Back to the live game**,
+  which opens the account itself (a folder that is no account's closes), asking first
+  about unsaved changes.
 - **Edit.** **Swaps**, **Bank** and **Ground items** edit the open account. **Undo** (the
   bar's button, or Ctrl+Z; Ctrl+Shift+Z redoes) takes back an edit. On a touch screen,
   with a hold above 0 (Settings › Display), scrolling never moves anything: hold an item
@@ -369,7 +377,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   Any folder shaped like an account's (`users/<id>`) is saved only with the game closed,
   whether or not it is the client in use. A folder in `osrs_backups/` (a backup set) is
   never opened, as a Save would write over that backup: "This is a backup folder. Use
-  Backups › Restore to bring a backup back."
+  Backups › Restore to bring a backup back." Any other opened folder is named on the
+  session bar by its own name, as not the live game (see Accounts above).
 - **Results**: the last runs, with every line of what they did.
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.

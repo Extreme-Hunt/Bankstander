@@ -267,6 +267,29 @@ impl Merge {
 pub struct Workspace {
     pub session: Session,
     pub layout: Layout,
+    /// A folder session's newest game file time, when it was read: when the copy was
+    /// last written ("Copy 17 Dec 12:58"). `None` for the game's own files, and when no
+    /// time is known.
+    pub copy_at: Option<DateTime<Utc>>,
+}
+
+impl Workspace {
+    /// Reads `source` (see [`Session::load`]); a folder's file times too, in one batch.
+    pub fn load(fs: &dyn Fs, layout: Layout, source: SaveTarget) -> Workspace {
+        let copy_at = match &source {
+            SaveTarget::Game(_) => None,
+            SaveTarget::Folder { .. } => {
+                let paths: Vec<PathBuf> = FileKind::ALL.into_iter().filter_map(|k| file_path(&layout, &source, k)).collect();
+                fs.stat_many(&paths).into_iter().filter_map(|i| i.ok()??.modified).max().map(DateTime::<Utc>::from)
+            }
+        };
+        Workspace { session: Session::load(fs, &layout, source), layout, copy_at }
+    }
+
+    /// The same session without its undo steps ([`Session::snapshot`]), for a job.
+    pub fn snapshot(&self) -> Workspace {
+        Workspace { session: self.session.snapshot(), layout: self.layout.clone(), copy_at: self.copy_at }
+    }
 }
 
 /// A new revision, never given out before in this run.

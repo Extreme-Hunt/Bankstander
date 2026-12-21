@@ -103,6 +103,18 @@ pub(crate) fn open_account(ctl: &mut Controller, ws: &Option<Workspace>, a: Acco
     false
 }
 
+/// "Back to the live game", for a session that is not the game's own files: a copy's
+/// account is opened live when its game folder is here (as its card's tap does, asking
+/// first about unsaved changes); else the session closes (asking first too).
+pub(crate) fn back_to_live(ctl: &mut Controller, ws: &Option<Workspace>) {
+    match ctl.copy_of(ws).filter(|a| ctl.accounts.found.contains(a)) {
+        Some(a) => {
+            open_account(ctl, ws, a);
+        }
+        None => ctl.request_close(ws),
+    }
+}
+
 /// The accounts whose card a tap opens (a game folder here), listed as on the Accounts
 /// screen, but the one open live.
 pub(crate) fn openable(ctl: &Controller, ws: &Option<Workspace>) -> Vec<AccountId> {
@@ -117,6 +129,9 @@ pub(crate) fn button_if(ui: &mut egui::Ui, enabled: bool, text: &str) -> bool {
 fn named_button_if(ui: &mut egui::Ui, enabled: bool, text: &str, name: &str) -> bool {
     ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::button_named(ui, text, name)).clicked()
 }
+
+/// The mark on the card of the account whose copy in `current/` is open.
+const COPY_OPEN: &str = "copy open";
 
 /// Space between sections.
 const GAP: f32 = theme::SPACE_S;
@@ -185,10 +200,19 @@ impl AccountsScreen {
     /// one is the chip's), where it is, its status lines and its unsaved changes per area,
     /// then the card's ⋯ actions that act on it as a whole: "Copy settings to accounts…",
     /// "Back up now" and "Backups…" (Remove and Delete stay in ⋯). With nothing open, says
-    /// how to open one.
+    /// how to open one; with a copy or a folder open, says so, with "Back to the live game".
     fn details(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>, idle: bool) {
         let Some(a) = ctl.accounts.listed().into_iter().find(|a| Controller::live_for(ws, a)) else {
-            widgets::muted(ui, "No account open. Tap an account to edit it.");
+            let chip = ctl.open_chip(ws);
+            if ws.is_none() || chip.live {
+                widgets::muted(ui, "No account open. Tap an account to edit it.");
+                return;
+            }
+            ui.label(RichText::new(format!("Open: {} (not the live game).", chip.name)).color(theme::TEXT));
+            ui.add_space(GAP);
+            if button_if(ui, idle, crate::ui::session_bar::BACK_TO_LIVE) {
+                back_to_live(ctl, ws);
+            }
             return;
         };
         let found = ctl.accounts.found.contains(&a);
@@ -286,12 +310,15 @@ impl AccountsScreen {
         }
     }
 
-    /// `a`'s card: its name, where it is, "editing" (and a gold edge) when it is open, and
+    /// `a`'s card: its name, where it is, "editing" (and a gold edge) when it is open
+    /// ("copy open", muted, when its copy in `current/` is), and
     /// a status line when one is due; ⋯ at the right end. Only an account with its game
     /// folder here can be tapped (opened).
     fn card(&self, ui: &mut egui::Ui, ctl: &Controller, ws: &Option<Workspace>, a: &AccountId, idle: bool) -> Option<CardTap> {
         let label = ctl.accounts.label(a);
         let open = Controller::live_for(ws, a);
+        // Its copy in `current/` is open: marked, but not as the account being edited.
+        let copy_open = !open && ctl.copy_of(ws).as_ref() == Some(a);
         let found = ctl.accounts.found.contains(a);
         let status = self.card_status(ctl, a, open, found);
         let saved = ctl.accounts.last_backup.get(a).map(|&at| last_backup(at, chrono::Utc::now(), &chrono::Local));
@@ -314,8 +341,10 @@ impl AccountsScreen {
                     // when they all fit, else on a row of their own under them, so the name is
                     // never cut for them (a phone).
                     // Shown as "• n changes  editing", in a row's own direction.
+                    let (mark, mark_ink) = if open { ("editing", theme::GOLD_INK) } else { (COPY_OPEN, theme::MUTED) };
+                    let marked = open || copy_open;
                     let marks = |ui: &mut egui::Ui, rtl: bool| {
-                        let editing = |ui: &mut egui::Ui| text(ui, RichText::new("editing").color(theme::GOLD_INK));
+                        let editing = |ui: &mut egui::Ui| text(ui, RichText::new(mark).color(mark_ink));
                         if rtl {
                             editing(ui);
                         }
@@ -331,12 +360,12 @@ impl AccountsScreen {
                     };
                     let name = ctl.accounts.short(a);
                     let place = place_label(a.place);
-                    let marks_inline = open && {
+                    let marks_inline = marked && {
                         let font = egui::TextStyle::Body.resolve(ui.style());
                         let w = |t: &str| ui.painter().layout_no_wrap(t.to_owned(), font.clone(), theme::TEXT).size().x;
                         let gap = ui.spacing().item_spacing.x;
                         let pill = if changes > 0 { w(&crate::ui::session_bar::change_count(changes)) + 2.0 * ui.spacing().button_padding.x + gap } else { 0.0 };
-                        let need = w(&name) + w(place) + w("editing") + pill + widgets::min_touch() + 3.0 * gap;
+                        let need = w(&name) + w(place) + w(mark) + pill + widgets::min_touch() + 3.0 * gap;
                         need <= ui.available_width()
                     };
                     let row = egui::vec2(ui.available_width(), widgets::min_touch());
@@ -352,7 +381,7 @@ impl AccountsScreen {
                             text(ui, RichText::new(name).color(theme::HEADING));
                         });
                     });
-                    if open && !marks_inline {
+                    if marked && !marks_inline {
                         ui.horizontal(|ui| marks(ui, false));
                     }
                     if let Some((line, color)) = status {

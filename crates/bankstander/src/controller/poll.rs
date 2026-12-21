@@ -28,6 +28,12 @@ impl Controller {
         if self.idle() && std::mem::take(&mut self.due.accounts) {
             self.refresh_accounts();
         }
+        if self.idle() && std::mem::take(&mut self.due.close) {
+            // A session edited since it was asked (on another screen) stays open.
+            if ws.as_ref().is_some_and(|w| w.session.dirty().is_empty()) {
+                self.close(ws, &mut out);
+            }
+        }
         if self.due.disk_check && self.idle() {
             self.due.disk_check = false;
             self.check_disk(ws, false);

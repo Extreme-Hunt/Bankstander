@@ -17,6 +17,9 @@ pub(crate) enum BarTap {
     Account,
     /// The account chip's menu: open [`Bar::others`]`[i]`.
     Switch(usize),
+    /// The account chip's menu, for a session that is not the game's own files: back to
+    /// them (the copy's account, or nothing open after a plain folder).
+    BackToLive,
     /// The change count: open the change sheet.
     Changes,
     Save,
@@ -73,6 +76,10 @@ pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'sta
         .min_size(vec2(0.0, h))
 }
 
+/// The chip menu's first entry for a session that is not the game's own files, and the
+/// Accounts details' button for it.
+pub(crate) const BACK_TO_LIVE: &str = "Back to the live game";
+
 /// What follows the account on the chip.
 const ARROW: &str = " ⏷";
 
@@ -101,25 +108,36 @@ pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
     resp
 }
 
-/// The account chip's two lines, laid out: the account and its arrow, and under them the
-/// profile (none with nothing open).
+/// The account chip's two lines, laid out: the account (or what else is open) and its
+/// arrow, and under them line 2: the profile, after the account a copy is of, and "not the
+/// live game" for a session that is not the game's own files, in the warning colour (none
+/// with nothing open).
 struct ChipText {
     name: Arc<Galley>,
     place: Option<Arc<Galley>>,
 }
 
 impl ChipText {
-    /// Laid out in `room` points for the whole chip. Only the name is cut, with "…": the
-    /// arrow says the chip opens something, so it stays, and the profile's width is
-    /// reserved first (the name may be as wide as it).
-    fn new(ui: &egui::Ui, label: &ChipLabel, ink: egui::Color32, room: f32) -> ChipText {
+    /// Laid out in `room` points for the whole chip, in the inks of an `enabled` chip. Line
+    /// 2 is laid out first, and its width is kept for line 1 (the name may be as wide as
+    /// it): a live session's profile is never cut; on a copy's or a folder's line 2 the
+    /// copy's account is cut first, then the profile, and "not the live game" only when
+    /// nothing else is left (see [`fit_line2`]). Then the name is cut, with "…": the arrow
+    /// says the chip opens something, so it stays.
+    fn new(ui: &egui::Ui, label: &ChipLabel, enabled: bool, room: f32) -> ChipText {
+        let ink = if enabled { theme::TEXT } else { theme::DISABLED_INK };
         let font = egui::TextStyle::Body.resolve(ui.style());
         let small = egui::TextStyle::Small.resolve(ui.style());
-        let place = (!label.place.is_empty()).then(|| ui.painter().layout_no_wrap(label.place.clone(), small, ink));
+        let inner = room - 2.0 * theme::SPACE_S;
+        let place = match label.line2_parts() {
+            parts if parts.is_empty() => None,
+            parts if label.live => Some(ui.painter().layout_no_wrap(parts.join(SEP), small, ink)),
+            parts => Some(fit_line2(ui, &parts, small, if enabled { theme::WARNING } else { ink }, inner)),
+        };
         let arrow = egui::text::TextFormat::simple(font.clone(), ink);
         let arrow_w = ui.painter().layout_no_wrap(ARROW.to_owned(), font.clone(), ink).size().x;
         let reserved = place.as_ref().map_or(0.0, |g| g.size().x);
-        let name_room = (room - 2.0 * theme::SPACE_S).max(reserved) - arrow_w;
+        let name_room = inner.max(reserved) - arrow_w;
         let (name, _) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(label.name.clone(), font, ink), name_room.max(0.0));
         let mut job = (*name.job).clone();
         job.wrap = egui::text::TextWrapping::no_max_width();
@@ -133,6 +151,37 @@ impl ChipText {
         let name = self.name.size();
         vec2(name.x.max(place.x) + 2.0 * theme::SPACE_S, widgets::painted_h(theme::CONTROL_S, name.y + place.y))
     }
+}
+
+/// Between the parts of the chip's line 2.
+const SEP: &str = " \u{b7} ";
+
+/// `parts` on one line in `room` points, " · " between them: whole when they fit; else the
+/// first is cut with "…", and left out when not even one letter and "…" fit (then the next
+/// is cut, and so on); the last is cut only when it is all that is left, and never to less
+/// than a letter and "…".
+fn fit_line2(ui: &egui::Ui, parts: &[&str], font: egui::FontId, ink: egui::Color32, room: f32) -> Arc<Galley> {
+    let layout = |t: String| ui.painter().layout_no_wrap(t, font.clone(), ink);
+    for (i, part) in parts.iter().enumerate() {
+        let rest: String = parts[i + 1..].iter().map(|p| format!("{SEP}{p}")).collect();
+        let rest_w = layout(rest.clone()).size().x;
+        let job = egui::text::LayoutJob::simple_singleline((*part).to_owned(), font.clone(), ink);
+        let left = (room - rest_w).max(0.0);
+        // Cut, it keeps at least a letter, and can come out wider than asked (its "…" is
+        // measured apart): cut again by the excess, while that leaves more than a letter.
+        let (mut cut, mut ask) = (widgets::one_row(ui, job.clone(), left).0, left);
+        while cut.size().x > left && ask > 0.0 {
+            ask = (ask - (cut.size().x - left).max(1.0)).max(0.0);
+            cut = widgets::one_row(ui, job.clone(), ask).0;
+        }
+        if cut.size().x <= left || i + 1 == parts.len() {
+            let mut job = (*cut.job).clone();
+            job.wrap = egui::text::TextWrapping::no_max_width();
+            job.append(&rest, 0.0, egui::text::TextFormat::simple(font.clone(), ink));
+            return ui.painter().layout_job(job);
+        }
+    }
+    layout(String::new())
 }
 
 /// The height of the chip's touch slot, which the bar's row is at least: two lines are
@@ -150,8 +199,9 @@ pub(crate) fn chip_slot_h(ui: &egui::Ui, label: &ChipLabel) -> f32 {
 
 /// The account as unboxed text and a down arrow over its profile, in a touch-sized slot (a
 /// hover fill, a focus ring). Read out as [`ChipLabel::read_as`].
-fn account_chip(ui: &mut egui::Ui, label: &ChipLabel, ink: egui::Color32) -> egui::Response {
-    let text = ChipText::new(ui, label, ink, ui.available_width());
+fn account_chip(ui: &mut egui::Ui, label: &ChipLabel) -> egui::Response {
+    let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
+    let text = ChipText::new(ui, label, ui.is_enabled(), ui.available_width());
     let (rect, resp) = widgets::touch_slot(ui, text.size(), egui::Sense::click());
     // Read by its account and profile, not its arrow.
     let name = label.read_as();
@@ -194,27 +244,34 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
         if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
             tap = Some(BarTap::Undo);
         }
-        let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-        // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut.
-        let chip_w = ChipText::new(ui, b.account, ink, f32::INFINITY).size().x.max(widgets::min_touch());
-        crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w);
+        // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut
+        // and at its narrowest (line 2 whole but a copy's account).
+        let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room).size().x.max(widgets::min_touch());
+        crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w(f32::INFINITY), chip_w(0.0));
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
-            let chip = account_chip(ui, b.account, ink);
+            let chip = account_chip(ui, b.account);
             if !b.open {
                 if chip.clicked() {
                     tap = Some(BarTap::Account);
                 }
                 return;
             }
-            // A Choose Option menu under the chip: the open account (marked), then the others
-            // (alone when there are no others; the Accounts tab lists them all).
+            // A Choose Option menu under the chip: "Back to the live game" first when the
+            // session is not the game's own files, the open session (marked), then the other
+            // accounts (alone when there are no others; the Accounts tab lists them all).
+            let back = usize::from(!b.account.live);
             let entries = || {
-                let mut v = vec![widgets::MenuEntry::selected(&b.account.read_as())];
+                let mut v = Vec::new();
+                if back == 1 {
+                    v.push(widgets::MenuEntry::new(BACK_TO_LIVE, None));
+                }
+                v.push(widgets::MenuEntry::selected(&b.account.read_as()));
                 v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
                 v
             };
             tap = match widgets::dropdown_menu(&chip, entries) {
-                Some(i) if i > 0 => Some(BarTap::Switch(i - 1)),
+                Some(0) if back == 1 => Some(BarTap::BackToLive),
+                Some(i) if i > back => Some(BarTap::Switch(i - back - 1)),
                 _ => tap,
             };
         });

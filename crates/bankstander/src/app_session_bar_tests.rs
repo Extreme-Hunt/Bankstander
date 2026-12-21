@@ -2110,7 +2110,7 @@ fn account_chip_focus_ring_hugs_its_text() {
 #[test]
 fn account_chip_reports_the_bars_enabled_state() {
     use crate::ui::session_bar::{bar, Bar};
-    let chip = |name: &str| crate::ui::session_bar::ChipLabel { name: name.into(), place: String::new(), live: true };
+    let chip = |name: &str| crate::ui::session_bar::ChipLabel::one_line(name.into());
     let chip_disabled = |enabled: bool| {
         let mut h = egui_kittest::Harness::new_ui(move |ui| {
             ui.add_enabled_ui(enabled, |ui| bar(ui, &Bar { account: &chip("Test Main"), open: true, others: &[], changes: 0, blocker: None, undo: false, busy: false }));
@@ -2224,4 +2224,211 @@ fn chip_fits_the_bar_at_desktop() {
         let r = button_rect(&h, l);
         assert!((r.center().y - tab.center().y).abs() < 1.0, "{l} on the tabs' row, centred: {r:?} {tab:?}");
     }
+}
+
+// ---- A copy or a folder is named as one (ACC-M2) ---------------------------------------
+
+/// What Test Main's copy in `current/` is read out as, its files last written at
+/// [`copy_time`].
+const COPY_CHIP: &str = "Copy 17 Dec 12:58 · Test Main · Personal · not the live game";
+
+/// 17 Dec 12:58, local time, this year.
+fn copy_time() -> std::time::SystemTime {
+    use chrono::{Datelike, TimeZone};
+    chrono::Local.with_ymd_and_hms(chrono::Local::now().year(), 12, 17, 12, 58, 0).unwrap().into()
+}
+
+/// Makes Test Main's copy in `current/` (each file; one written two minutes before the
+/// newest, at [`copy_time`]) and opens it.
+fn open_main_copy(h: &mut AppHarness, fs: &MemFs, l: &Layout) {
+    super::accounts_tests::make_copies(h, fs, l);
+    for (i, k) in FileKind::ALL.into_iter().enumerate() {
+        let p = l.current_path(&main_id(), k).to_string_lossy().replace('\\', "/");
+        let earlier = std::time::Duration::from_secs(if i == 0 { 120 } else { 0 });
+        fs.set_modified(&p, copy_time() - earlier);
+    }
+    super::accounts_tests::open_copy_folder(h, l, &main_id());
+}
+
+/// The painted texts inside the chip labelled `label`, top first.
+fn chip_texts(h: &AppHarness, label: &str) -> Vec<egui::epaint::TextShape> {
+    let chip = button_rect(h, label).expand(0.5);
+    let mut t: Vec<_> = super::visual_tests::texts(h, |_| true)
+        .into_iter()
+        .filter(|t| chip.contains_rect(egui::Rect::from_min_size(t.pos, t.galley.size())))
+        .collect();
+    t.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+    t
+}
+
+/// The inks of a painted text's sections (the shape's own where a section has none).
+fn inks(t: &egui::epaint::TextShape) -> Vec<egui::Color32> {
+    t.galley.job.sections.iter().map(|s| if s.format.color == egui::Color32::PLACEHOLDER { t.fallback_color } else { s.format.color }).collect()
+}
+
+#[test]
+fn snapshot_session_has_its_own_chip() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-copy", fs.clone(), l.clone());
+    open_main_copy(&mut h, &fs, &l);
+    show(&mut h, Screen::Bank);
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), COPY_CHIP);
+    assert!(h.query_by_role_and_label(Role::Button, COPY_CHIP).is_some(), "the chip is read out so");
+    assert_eq!(chip_lines(&h, COPY_CHIP), ("Copy 17 Dec 12:58 \u{23f7}".to_string(), "Test Main · Personal · not the live game".to_string()));
+    let t = chip_texts(&h, COPY_CHIP);
+    assert!(inks(&t[1]).iter().all(|&c| c == crate::ui::theme::WARNING), "line 2 in the warning colour: {:?}", inks(&t[1]));
+    assert!(inks(&t[0]).iter().all(|&c| c == crate::ui::theme::TEXT), "line 1 as ever: {:?}", inks(&t[0]));
+}
+
+#[test]
+fn back_to_the_live_game_opens_the_account() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-back-live", fs.clone(), l.clone());
+    open_main_copy(&mut h, &fs, &l);
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, COPY_CHIP);
+    h.run_steps(2);
+    // The menu: back to the live game first, then the copy (marked), then the others.
+    let back = points(&h, h.get_by_role_and_label(Role::Button, "Back to the live game").rect());
+    let open = points(&h, h.get_by_role_and_label(Role::Label, COPY_CHIP).rect());
+    assert!(back.top() < open.top(), "first: {back:?} {open:?}");
+    press_button(&mut h, "Back to the live game");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()));
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), "Test Main · Personal");
+    assert_eq!(app(&h).screen, Screen::Bank, "the screen stays");
+    // With an unsaved change in the copy, the switch question comes first.
+    super::accounts_tests::open_copy_folder(&mut h, &l, &main_id());
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    press_button(&mut h, COPY_CHIP);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    assert!(modal_open(&h), "the unsaved-changes question");
+    assert!(h.query_by_label(&format!("{COPY_CHIP} has unsaved edits")).is_some(), "naming the copy as the chip does");
+    assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_some());
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), COPY_CHIP, "not switched yet");
+    press_button(&mut h, "Discard and open");
+    wait_idle(&mut h);
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()));
+}
+
+/// A folder of game files opened with Open folder…: `/tmp/mine` (a game file in it).
+fn open_mine(h: &mut AppHarness, fs: &MemFs, l: &Layout, name: &str) {
+    let dir = Path::new("/tmp").join(name);
+    let bytes = fs.get(&game_file(l, FileKind::EntrySwaps)).unwrap();
+    fs.put(&format!("/tmp/{name}/entryswaps.dat"), &bytes);
+    let (target, layout) = SaveTarget::for_folder(&dir, Some(&l.sync_dir), None).unwrap();
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.open_for_test(&a.ws, target, layout);
+    wait_idle(h);
+}
+
+#[test]
+fn folder_session_names_its_folder() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("chip-folder", fs.clone(), l.clone());
+    open_mine(&mut h, &fs, &l, "mine");
+    show(&mut h, Screen::Bank);
+    let label = "mine/ · Folder · not the live game";
+    assert_eq!(app(&h).ctl.open_label(&app(&h).ws), label);
+    assert_eq!(chip_lines(&h, label), ("mine/ \u{23f7}".to_string(), "Folder · not the live game".to_string()));
+    assert!(inks(&chip_texts(&h, label)[1]).iter().all(|&c| c == crate::ui::theme::WARNING), "line 2 in the warning colour");
+    // Back to the live game closes it: there is no account of its own to open.
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(3);
+    assert!(app(&h).ws.is_none(), "closed");
+    assert!(h.query_by_role_and_label(Role::Button, "No account open").is_some());
+    // With an unsaved change, it asks first.
+    open_mine(&mut h, &fs, &l, "mine");
+    edit(&mut h);
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    assert!(modal_open(&h), "the unsaved-changes question");
+    assert!(h.query_by_label(&format!("{label} has unsaved edits")).is_some());
+    press_button(&mut h, "Cancel");
+    h.run_steps(2);
+    assert!(app(&h).ws.is_some(), "Cancel keeps it open");
+    press_button(&mut h, label);
+    h.run_steps(2);
+    press_button(&mut h, "Back to the live game");
+    h.run_steps(2);
+    press_button(&mut h, "Discard and close");
+    h.run_steps(3);
+    assert!(app(&h).ws.is_none(), "closed, its change dropped");
+}
+
+/// Task 4 review: a long name beside Undo and a change: line 1 is cut with "…", line 2
+/// stays whole — the live profile at 360 dp / 125 % (fitted to 110 %, 327 pt), and a
+/// folder's "Folder · not the live game" at 460 pt (whole beside Undo from 428 pt; see
+/// [`a_copys_line_2_at_360_125`] for less room).
+#[test]
+fn a_long_name_is_cut_on_line_1_only() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (fs, l) = accounts_fs();
+    let mut h = phone_360("chip-long-360", 125, fs.clone(), l.clone());
+    assert_eq!(h.ctx.zoom_factor(), 1.1);
+    let long = format!("{} 6789 · Personal", super::accounts_tests::LONG);
+    press_label(&mut h, &format!("Open {long}"));
+    wait_idle(&mut h);
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    let (name, place) = chip_lines(&h, &long);
+    assert!(name.ends_with("\u{2026} \u{23f7}"), "line 1 cut: {name:?}");
+    assert_eq!(place, "Personal");
+    assert_clear_of_undo(&h, &long);
+    let mut h = phone_360("chip-long-folder", 100, fs.clone(), l.clone());
+    h.set_size(vec2(460.0, 800.0));
+    open_mine(&mut h, &fs, &l, "a-folder-with-a-long-name");
+    edit(&mut h);
+    show(&mut h, Screen::Bank);
+    let label = "a-folder-with-a-long-name/ · Folder · not the live game";
+    let (name, place) = chip_lines(&h, label);
+    assert!(name.ends_with("\u{2026} \u{23f7}"), "line 1 cut: {name:?}");
+    assert_eq!(place, "Folder · not the live game");
+    assert_clear_of_undo(&h, label);
+}
+
+/// A copy's line 2 at 360 dp / 125 % (327 pt). With nothing to undo (Save alone beside
+/// it) only the account is cut (C8): the profile and "not the live game" stay whole. Beside
+/// Undo and a change there is no room for that (it needs 440 pt): the chip never overlaps
+/// Undo; the account goes, then the profile, and "not the live game" is cut last, from its
+/// end (still in the warning colour, and read out whole).
+#[test]
+fn a_copys_line_2_at_360_125() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (fs, l) = accounts_fs();
+    let mut h = phone_360("chip-copy-360", 125, fs.clone(), l.clone());
+    open_main_copy(&mut h, &fs, &l);
+    show(&mut h, Screen::Bank);
+    let (_, place) = chip_lines(&h, COPY_CHIP);
+    let whole = "Test Main · Personal · not the live game";
+    let tail = " · Personal · not the live game";
+    assert!(place == whole || (place.ends_with(&format!("\u{2026}{tail}")) && place.len() > tail.len() + 3), "{place:?}");
+    let (chip, save) = (button_rect(&h, COPY_CHIP), button_rect(&h, "Save"));
+    assert!(chip.right() <= save.left() + 0.5, "{chip:?} {save:?}");
+    edit(&mut h);
+    let (_, place) = chip_lines(&h, COPY_CHIP);
+    assert!(place.starts_with("not the") && (place == "not the live game" || place.ends_with('\u{2026}')), "{place:?}");
+    assert!(inks(&chip_texts(&h, COPY_CHIP)[1]).iter().all(|&c| c == crate::ui::theme::WARNING));
+    assert_clear_of_undo(&h, COPY_CHIP);
+    // From 440 pt the profile is whole again beside Undo.
+    h.set_size(vec2(440.0 * 1.1, 800.0));
+    h.run_steps(3);
+    assert!(h.ctx.content_rect().width() >= 440.0 - 0.5, "{}", h.ctx.content_rect().width());
+    let place = chip_lines(&h, COPY_CHIP).1;
+    assert!(place == "Personal · not the live game" || place.ends_with(tail), "{place:?}");
+    assert_clear_of_undo(&h, COPY_CHIP);
+}
+
+/// The chip labelled `label` beside Undo and one change: nothing overlaps.
+fn assert_clear_of_undo(h: &AppHarness, label: &str) {
+    let chip = button_rect(h, label);
+    let (count, undo) = (button_rect(h, "• 1 change"), button_rect(h, "Undo"));
+    assert!(chip.left() >= -0.5 && chip.right() <= undo.left().min(count.left()) + 0.5, "{label}: {chip:?} {undo:?}");
 }

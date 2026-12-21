@@ -45,7 +45,7 @@ fn open(ctx: &egui::Context, tag: &str) -> App {
 fn open_dir(ctx: &egui::Context, dir: PathBuf) -> App {
     let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
     let (target, layout) = osrs_sync::SaveTarget::for_folder(&dir, None, None).unwrap();
-    app.ws = Some(Workspace { session: Session::load(&osrs_sync::LocalFs, &layout, target), layout });
+    app.ws = Some(Workspace::load(&osrs_sync::LocalFs, layout, target));
     app.session_changed();
     app
 }

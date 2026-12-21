@@ -524,7 +524,7 @@ impl Keeper {
         if let Some(w) = ws.filter(|w| (!w.session.dirty().is_empty() || kept(w, &st)) && w.session.revision() > st.floor) {
             let rev = w.session.revision();
             if st.pending.as_ref().map(|p| p.ws.session.revision()) != Some(rev) {
-                st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown: shown(w) });
+                st.pending = Some(Snapshot { ws: w.snapshot(), shown: shown(w) });
             }
         }
         let new = st.pending.as_ref().is_some_and(|p| st.stale || st.last != Some(p.ws.session.revision()));
@@ -721,7 +721,7 @@ impl Keeper {
             d.files.retain(|f| !kinds.contains(&f.kind));
         }
         st.held.retain(|d| !d.files.is_empty());
-        st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown });
+        st.pending = Some(Snapshot { ws: w.snapshot(), shown });
         st.stale = true;
     }
 
@@ -776,7 +776,7 @@ impl Keeper {
     pub(crate) fn write_now(&self, w: &Workspace, shown: String) {
         {
             let mut st = self.state();
-            st.pending = Some(Snapshot { ws: Workspace { session: w.session.snapshot(), layout: w.layout.clone() }, shown });
+            st.pending = Some(Snapshot { ws: w.snapshot(), shown });
             st.stale = true;
         }
         self.flush();
@@ -972,7 +972,7 @@ pub(crate) mod tests {
 
     /// The u0 fixtures as the open session, in a layout whose game folder is the fixtures'.
     pub(crate) fn open() -> Workspace {
-        Workspace { session: session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]), layout: Layout::android_default() }
+        Workspace { session: session_with(&[(FileKind::EntrySwaps, SWAPS), (FileKind::EntrySwapsAlt, SWAPS_ALT), (FileKind::Preferences2, PREFS)]), layout: Layout::android_default(), copy_at: None }
     }
 
     pub(crate) fn edit(w: &mut Workspace, name: &str) {

@@ -486,7 +486,7 @@ fn snapshots_screenshots() {
         drop(held);
         wait_idle(&mut h);
         app(&h).ctl.next_second_for_test();
-    press_label(&mut h, &back_up_in_list());
+        press_label(&mut h, &back_up_in_list());
         wait_idle(&mut h);
         shot(&mut h, "backups-list-backed-up");
         let first = restore_rows(&h).remove(0);

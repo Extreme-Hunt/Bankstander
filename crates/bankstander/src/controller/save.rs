@@ -171,6 +171,8 @@ impl Controller {
             Then::Restore(a, set, only) => self.start_restore(ws, a, set, only),
             Then::CheckCopy(d) => self.check_copy(d),
             Then::Open(target, layout) => self.run(ws, Action::Open(target, layout)),
+            // Closing needs the session itself: `poll` does it (if no edit came meanwhile).
+            Then::Close => self.due.close = true,
             Then::Copy(op) => self.run(ws, Action::Sync(op)),
         }
     }
@@ -229,7 +231,7 @@ impl Controller {
 /// The open workspace for a job that reads it again: its session's snapshot (no undo
 /// history; see `Session::snapshot`).
 fn snapshot(ws: &Option<Workspace>) -> Option<Workspace> {
-    ws.as_ref().map(|w| Workspace { session: w.session.snapshot(), layout: w.layout.clone() })
+    ws.as_ref().map(|w| w.snapshot())
 }
 
 /// The save of `w` refused before it read anything (`r`: the game runs, or no root), as

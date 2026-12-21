@@ -631,6 +631,7 @@ impl Controller {
                     self.start_open(ws, target, layout, &label, format!("Discard changes to {shown}"), false);
                 }
             }
+            Action::Close => self.close(ws, out),
             Action::DiscardThenCheckCopy(d) => {
                 // The edits go now; the copy reads the target again once it has run.
                 if let Some(w) = ws {

@@ -11,8 +11,8 @@ impl Controller {
         if dirty.is_empty() {
             self.run(ws, Action::Open(target, layout));
         } else {
-            let w = ws.as_ref().unwrap();
-            let shown = self.describe(&w.session.source, &w.layout, true);
+            // As the chip names it: a copy or a folder is not taken for the live game.
+            let shown = self.open_label(ws);
             let mut lines = vec![format!("Unsaved changes in {shown}:")];
             lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
             lines.push(format!("Opening {} discards them unless you save first.", self.describe(&target, &layout, true)));
@@ -30,19 +30,57 @@ impl Controller {
         }
     }
 
+    /// Closes the open session: nothing is open after it. If it has unsaved changes, asks
+    /// first: "Save first" (then close), "Discard and close" (red) or Cancel.
+    pub(crate) fn request_close(&mut self, ws: &Option<Workspace>) {
+        let Some(w) = ws.as_ref() else { return };
+        let dirty = w.session.dirty();
+        if dirty.is_empty() {
+            // Closing needs the session itself: `poll` does it.
+            self.due.close = true;
+            return;
+        }
+        let shown = self.open_label(ws);
+        let mut lines = vec![format!("Unsaved changes in {shown}:")];
+        lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
+        lines.push("Closing it discards them unless you save first.".into());
+        self.prompts.confirm = Some(Confirm {
+            title: format!("{shown} has unsaved edits"),
+            lines,
+            folded: Vec::new(),
+            button: "Save first",
+            action: Action::SaveThenClose,
+            alt: Some(("Discard and close", Action::Close)),
+            can_confirm: true,
+            danger: false,
+            red_alt: true,
+        });
+    }
+
+    /// Closes the open session now, its unsaved changes (if any) and their draft dropped.
+    pub(super) fn close(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        if let Some(w) = ws.take() {
+            if !w.session.dirty().is_empty() {
+                self.drafts.discarded(&w.session.source, w.session.revision());
+            }
+            out.opened = true;
+        }
+    }
+
     pub(super) fn run(&mut self, ws: &Option<Workspace>, action: Action) {
         match action {
             Action::Open(target, layout) => {
                 let shown = self.describe(&target, &layout, true);
                 self.start_open(ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"), true);
             }
-            // Needs the workspace itself: `confirm_dialog` does it.
-            Action::Discard => {}
+            // Need the workspace itself: `confirm_answered` does them.
+            Action::Discard | Action::Close => {}
             Action::Restore { account, set, only } => self.start_restore(ws, account, set, only),
             // "Save first": the save checks the game's files first, as Save does.
             Action::SaveThenRestore { account, set, only } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only)))),
             Action::SaveThenCheckCopy(d) => self.check_disk_for(ws, Check::Save(Some(Then::CheckCopy(d)))),
             Action::SaveThenOpen(target, layout) => self.check_disk_for(ws, Check::Save(Some(Then::Open(target, layout)))),
+            Action::SaveThenClose => self.check_disk_for(ws, Check::Save(Some(Then::Close))),
             Action::SaveThen(next) => self.check_disk_for(ws, Check::Save(Some(Then::Copy(next)))),
             // `confirm_dialog` drops the edits (it has the workspace); then the check.
             Action::DiscardThenCheckCopy(d) => self.check_copy(d),
@@ -76,7 +114,7 @@ impl Controller {
     pub(super) fn start_open(&mut self, ws: &Option<Workspace>, target: SaveTarget, layout: Layout, label: &str, title: String, edit: bool) {
         let revision = ws.as_ref().map(|w| w.session.revision());
         self.start(label, move |fs| {
-            let ws = Box::new(Workspace { session: Session::load(fs, &layout, target), layout });
+            let ws = Box::new(Workspace::load(fs, layout, target));
             Job::Opened { ws, revision, title, edit }
         });
     }
@@ -219,6 +257,12 @@ impl Controller {
         format!("Delete {}", self.accounts.label(a))
     }
 
+    /// The account whose copy in `current/` is the open session, if one's is.
+    pub(crate) fn copy_of(&self, ws: &Option<Workspace>) -> Option<AccountId> {
+        let w = ws.as_ref()?;
+        self.accounts.all().into_iter().find(|a| w.session.source.is_current_of(&w.layout, a))
+    }
+
     /// The open session if it is `a`'s: its game folder, or its copy in `current/`.
     pub(super) fn open_for<'w>(ws: &'w Option<Workspace>, a: &AccountId) -> Option<&'w Workspace> {
         ws.as_ref().filter(|w| match &w.session.source {
@@ -315,7 +359,7 @@ impl Controller {
         let revision = open.map(|w| w.session.revision()).unwrap_or_default();
         // R3-UI-6: only the restored files are read again (their edits, if any, were
         // asked about); the others keep theirs.
-        let reload = open.map(|w| Workspace { session: w.session.snapshot(), layout: w.layout.clone() });
+        let reload = open.map(|w| w.snapshot());
         let Some(l) = self.known_layout() else { return };
         // The name may come from the restored preferences2.dat.
         self.names_next = true;
