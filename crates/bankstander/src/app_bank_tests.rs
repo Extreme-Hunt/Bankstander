@@ -1803,11 +1803,16 @@ fn label_length_is_named() {
 /// The app on a scratch copy whose farming tag's items `edit` changed on disk first, as
 /// a file the game (or an older editor) wrote: the session starts with nothing changed.
 fn open_with_farming(ctx: &egui::Context, tag: &str, edit: impl FnOnce(&mut Vec<osrs_formats::TagItem>)) -> App {
+    open_with_tags(ctx, tag, |t| edit(&mut t[0].items))
+}
+
+/// [`open_with_farming`] with the whole list of tags as `edit` leaves it.
+fn open_with_tags(ctx: &egui::Context, tag: &str, edit: impl FnOnce(&mut Vec<BankTag>)) -> App {
     let dir = scratch_current(tag);
     let path = dir.join(FileKind::Preferences2.file_name());
     let mut p = Prefs::parse(&std::fs::read(&path).unwrap()).unwrap();
     let mut t = osrs_formats::read_tags(&p).unwrap();
-    edit(&mut t[0].items);
+    edit(&mut t);
     osrs_formats::write_tags(&mut p, &t).unwrap();
     std::fs::write(&path, p.to_bytes().unwrap()).unwrap();
     let mut app = App::styled(ctx, dir.parent().unwrap().join("cache"), None, crate::icons::offline);
@@ -1940,12 +1945,15 @@ fn one_item_below_row_10() {
 /// one listed below row 10 dragged onto a free cell moves there.
 #[test]
 fn drops_land_only_in_the_games_rows() {
-    let mut h = bank_with_farming("bank-below-drops", WIDE, |i| two_below(i));
+    // Tall enough to show the list whole: at 1080 it sits at the view's bottom edge,
+    // where a held drag scrolls the grid (see the auto-scroll tests below).
+    let mut h = bank_with_farming("bank-below-drops", vec2(1920.0, 1300.0), |i| two_below(i));
     let before = tags(&h);
     let n = before[0].items.len();
     // A grid item dropped on the list under the grid: nothing.
     let from = bank(&h).cell_center_for_test(0, 2);
     let to = bank(&h).below_center_for_test(0);
+    assert!(bank(&h).grid_clip_for_test().contains(to), "the list in view");
     drag(&mut h, from, to);
     assert_eq!(tags(&h), before, "no drop below row 9");
     // A listed item dragged up onto a free cell.
@@ -1976,4 +1984,152 @@ fn below_row_10_screenshots() {
         h.run_steps(2);
         save(&mut h, name);
     }
+}
+
+// ---- Auto-scroll while dragging -------------------------------------------------------
+
+/// Steps (at most 120) while a held drag scrolls, until `read` has moved and then stops
+/// moving; returns how far it moved.
+fn scroll_until_still(h: &mut AppHarness, read: impl Fn(&AppHarness) -> f32) -> f32 {
+    let start = read(h);
+    let mut last = start;
+    for _ in 0..120 {
+        h.run_steps(1);
+        let now = read(h);
+        if now == last && now != start {
+            return now - start;
+        }
+        last = now;
+    }
+    panic!("still scrolling (or never scrolled) after 120 steps: {start} -> {last}");
+}
+
+/// A finger held on `from` past the drag hold, then moved to `to` (no lift).
+fn finger_pick_up(h: &mut AppHarness, from: egui::Pos2, to: egui::Pos2) {
+    finger(h, TouchPhase::Start, from);
+    h.run_steps(3); // 0.3 s: past the default 250 ms hold
+    finger(h, TouchPhase::Move, from + vec2(0.0, 12.0));
+    h.run_steps(1);
+    finger(h, TouchPhase::Move, to);
+    h.run_steps(1);
+}
+
+/// A phone in landscape shows a few of the 10 rows: an item held near the grid's bottom
+/// edge scrolls it down, so row 10 is reached in the same move.
+#[test]
+fn bank_drag_autoscrolls_to_row_10_in_landscape() {
+    let mut h = bank_harness("bank-autoscroll-landscape", vec2(915.0, 412.0));
+    to_bank(&mut h);
+    let cells = crate::bank_state::placements(&tags(&h)[0].items);
+    assert_ne!(cells[0], (3, 9));
+    let from = bank(&h).cell_center_for_test(cells[0].0, cells[0].1);
+    let clip = bank(&h).grid_clip_for_test();
+    assert!(bank(&h).cell_rect_for_test(3, 9).top() > clip.bottom(), "row 10 starts out of view");
+    finger_pick_up(&mut h, from, egui::pos2(from.x, clip.bottom() - 2.0));
+    let moved = scroll_until_still(&mut h, |h| bank(h).grid_scroll_for_test());
+    assert!(moved > 0.0, "scrolled down: {moved}");
+    let to = bank(&h).cell_center_for_test(3, 9);
+    assert!(clip.contains(to), "row 10 in view: {to:?} in {clip:?}");
+    finger(&h, TouchPhase::Move, to);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, to);
+    h.run_steps(2);
+    let it = &tags(&h)[0].items[0];
+    assert_eq!((it.col, it.row), (3, 9));
+}
+
+/// An item listed below row 10, with the bank swaps panel open on the phone: held at the
+/// top edge, the grid scrolls up to row 0 and the item drops there.
+#[test]
+fn below_row_10_item_dragged_up_to_row_0() {
+    let mut h = bank_with_farming("bank-autoscroll-below", PHONE, |i| two_below(i));
+    let n = tags(&h)[0].items.len();
+    let at = bank(&h).cell_center_for_test(0, 2);
+    finger(&h, TouchPhase::Start, at);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, at);
+    h.run_steps(3);
+    assert!(bank(&h).swaps_open_for_test().is_some(), "the bank swaps panel is open");
+    // Scroll down to the list under the grid.
+    for _ in 0..10 {
+        let clip = bank(&h).grid_clip_for_test();
+        if bank(&h).below_center_for_test(1).y < clip.bottom() - 60.0 {
+            break;
+        }
+        let c = clip.center();
+        flick(&mut h, c, c - vec2(0.0, 150.0));
+        h.run_steps(5);
+    }
+    let clip = bank(&h).grid_clip_for_test();
+    let from = bank(&h).below_center_for_test(1);
+    assert!(clip.contains(from), "the listed item in view: {from:?} in {clip:?}");
+    assert!(!clip.contains(bank(&h).cell_center_for_test(0, 0)), "row 0 out of view");
+    finger_pick_up(&mut h, from, egui::pos2(from.x, clip.top() + 2.0));
+    let moved = scroll_until_still(&mut h, |h| bank(h).grid_scroll_for_test());
+    assert!(moved < 0.0, "scrolled up: {moved}");
+    let to = bank(&h).cell_center_for_test(0, 0);
+    assert!(clip.contains(to), "row 0 in view: {to:?} in {clip:?}");
+    finger(&h, TouchPhase::Move, to);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, to);
+    h.run_steps(2);
+    let it = &tags(&h)[0].items[n - 1];
+    assert_eq!((it.col, it.row), (0, 0));
+}
+
+/// Review focus: a drag taken to the bottom edge, then off the window and let go there,
+/// drops nothing, and the grid stops scrolling.
+#[test]
+fn autoscroll_stops_when_the_drag_ends_outside() {
+    let mut h = bank_harness("bank-autoscroll-outside", vec2(915.0, 412.0));
+    to_bank(&mut h);
+    let before = tags(&h);
+    let cells = crate::bank_state::placements(&before[0].items);
+    let from = bank(&h).cell_center_for_test(cells[0].0, cells[0].1);
+    let clip = bank(&h).grid_clip_for_test();
+    finger_pick_up(&mut h, from, egui::pos2(from.x, clip.bottom() - 2.0));
+    h.run_steps(3);
+    assert!(bank(&h).grid_scroll_for_test() > 0.0, "it scrolls while held at the edge");
+    let off = egui::pos2(from.x, 412.0 + 60.0);
+    finger(&h, TouchPhase::Move, off);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, off);
+    h.run_steps(2);
+    assert_eq!(tags(&h), before, "nothing dropped");
+    assert!(dirty(&h).is_empty());
+    let stopped = bank(&h).grid_scroll_for_test();
+    h.run_steps(10);
+    assert_eq!(bank(&h).grid_scroll_for_test(), stopped, "no scrolling once let go");
+}
+
+/// 20 tags overflow the strip on the phone: a tag held at the strip's bottom edge scrolls
+/// it, so it can be dropped in the last place.
+#[test]
+fn tag_strip_autoscrolls_while_moving_a_tag() {
+    let mut h = with_app_made(Harness::builder().with_size(PHONE), |ctx| {
+        open_with_tags(ctx, "bank-autoscroll-strip", |t| {
+            let model = t.last().unwrap().clone();
+            for k in t.len()..osrs_formats::MAX_TAGS {
+                t.push(BankTag { slot: None, name: format!("tag {k}"), ..model.clone() });
+            }
+        })
+    });
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    to_bank(&mut h);
+    let before = tags(&h);
+    assert_eq!(before.len(), 20);
+    let (first, last) = (before[0].name.trim_end().to_owned(), before[19].name.trim_end().to_owned());
+    let clip = bank(&h).strip_clip_for_test();
+    assert!(tag_centre(&h, &last).y > clip.bottom(), "the last tag starts out of view");
+    let from = tag_centre(&h, &first);
+    finger_pick_up(&mut h, from, egui::pos2(from.x, clip.bottom() - 2.0));
+    let moved = scroll_until_still(&mut h, |h| tag_centre(h, &last).y);
+    assert!(moved < 0.0, "the strip scrolled: {moved}");
+    let to = tag_centre(&h, &last);
+    assert!(clip.contains(to), "the last tag in view: {to:?} in {clip:?}");
+    finger(&h, TouchPhase::Move, to);
+    h.run_steps(1);
+    finger(&h, TouchPhase::End, to);
+    h.run_steps(2);
+    assert_eq!(tags(&h)[19].name, before[0].name, "dropped in the last place");
 }

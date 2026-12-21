@@ -168,7 +168,9 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   dragged up, removed or duplicated; **Move them up** puts them into the first free cells
   (one edit, one Undo), and says how many still don't fit when the tag is too full. A
   listed item dragged onto an item of a full tag swaps with it, and the toast says that
-  item is now below row 10. Copy and Save never move items by themselves.
+  item is now below row 10. Copy and Save never move items by themselves. Held near the
+  top or bottom edge of the grid (or of the tag strip), a dragged item (or tag) scrolls
+  it, faster nearer the edge, so any item reaches any of the 10 rows in one move.
 - **Save.** Save writes the changed files into the game's own folder. It first backs up
   all of the account's game files (a snapshot, see Backups… below), in
   `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back

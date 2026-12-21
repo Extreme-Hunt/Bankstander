@@ -217,6 +217,11 @@ pub struct BankView {
     read_only: bool,
     /// An edit was tried while read only, until the session is told.
     tried: bool,
+    /// Tests: the grid's scroll offset and the strip's visible part, last frame.
+    #[cfg(test)]
+    grid_scroll: f32,
+    #[cfg(test)]
+    strip_clip: Rect,
 }
 
 impl Default for BankView {
@@ -248,6 +253,10 @@ impl Default for BankView {
             error: None,
             read_only: false,
             tried: false,
+            #[cfg(test)]
+            grid_scroll: 0.0,
+            #[cfg(test)]
+            strip_clip: Rect::NOTHING,
         }
     }
 }
@@ -620,6 +629,24 @@ impl BankView {
     #[cfg(test)]
     pub(crate) fn cell_center_for_test(&self, c: i32, r: i32) -> Pos2 {
         self.grid.expect("grid drawn").cell_rect(c, r).center()
+    }
+
+    /// The grid's scroll offset (points from the top) as drawn last frame.
+    #[cfg(test)]
+    pub(crate) fn grid_scroll_for_test(&self) -> f32 {
+        self.grid_scroll
+    }
+
+    /// The visible part of the grid's scroll area, last frame.
+    #[cfg(test)]
+    pub(crate) fn grid_clip_for_test(&self) -> Rect {
+        self.grid.expect("grid drawn").clip
+    }
+
+    /// The visible part of the tag strip's scroll area, last frame.
+    #[cfg(test)]
+    pub(crate) fn strip_clip_for_test(&self) -> Rect {
+        self.strip_clip
     }
 
     /// The rect of grid cell (`c`, `r`) as drawn last frame.
