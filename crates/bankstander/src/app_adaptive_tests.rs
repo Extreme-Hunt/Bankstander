@@ -91,7 +91,7 @@ fn bank_at(tag: &str, size: (f32, f32)) -> AppHarness {
 }
 
 /// The inspector's left edge: its first sub-tab's.
-fn inspector_left(h: &AppHarness) -> f32 {
+pub(super) fn inspector_left(h: &AppHarness) -> f32 {
     points(h, h.get_by_label("Add items").rect()).left() - theme::SPACE_M - 1.0
 }
 
@@ -161,7 +161,13 @@ fn inspector_adds_without_a_modal() {
 
 #[test]
 fn drag_from_inspector_places_item_at_cell() {
-    let mut h = bank_at("adaptive-bank-inspector-drag", DESKTOP);
+    drag_from_inspector_to_cell("adaptive-bank-inspector-drag", DESKTOP);
+}
+
+/// A row of the inspector dragged onto (4, 0) of the farming tag is added there, at
+/// `size`.
+pub(super) fn drag_from_inspector_to_cell(tag: &str, size: (f32, f32)) {
+    let mut h = bank_at(tag, size);
     let tag = bank_tests::tags(&h)[0].clone();
     let cells = crate::bank_state::placements(&tag.items);
     // (4, 0): the farming tag's first filled cell in row 0 ((3, 0) is free).
@@ -495,7 +501,7 @@ fn medium_from_840_edits_in_a_right_pane() {
 #[test]
 fn expanded_has_list_and_editor_panes() {
     let mut h = swaps_at("adaptive-swaps-expanded", DESKTOP);
-    assert!(h.query_by_label("Pick a line, or + New swap").is_some());
+    assert!(h.query_by_label("Pick a line, or start a new one.").is_some());
     let rows = edit_rects(&h);
     assert!(rows.len() > 5, "dense rows");
     let max = crate::ui::widgets::row_min() + 1.0;
@@ -509,7 +515,7 @@ fn expanded_has_list_and_editor_panes() {
     assert_eq!(app(&h).swaps_view.selected_for_test(), Some(2));
     let more = points(&h, h.get_by_label(&format!("More for {name}")).rect());
     assert!(more.left() >= pane.right(), "the editor {more:?} is right of the list {pane:?}");
-    assert!(h.query_by_label("Pick a line, or + New swap").is_none());
+    assert!(h.query_by_label("Pick a line, or start a new one.").is_none());
     let out = overflows(&h, "expanded swaps");
     assert!(out.is_empty(), "{}", out.join("\n"));
 }
@@ -688,7 +694,7 @@ fn resizing_across_classes_keeps_the_open_line() {
     h.set_size(vec2(DESKTOP.0, DESKTOP.1));
     h.run_steps(3);
     assert_eq!(editing(&h), Some(i));
-    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some() && h.query_by_label("Pick a line, or + New swap").is_none());
+    assert!(h.query_by_label("Back to the game's order Deposit-All").is_some() && h.query_by_label("Pick a line, or start a new one.").is_none());
 }
 
 #[test]
@@ -958,7 +964,7 @@ fn expanded_accounts_without_an_open_account() {
     // Nothing open (the harness starts with a copy open, which the details name).
     h.state_mut().as_mut().unwrap().ws = None;
     h.run_steps(2);
-    let note = rightmost(&h, "No account open. Tap an account to edit it.").expect("the details say nothing is open");
+    let note = rightmost(&h, "No account open.").expect("the details say nothing is open");
     let card = points(&h, h.get_by_label("Open Test Main · Personal").rect());
     assert!(card.right() <= note.left(), "beside the cards: {card:?} {note:?}");
 }

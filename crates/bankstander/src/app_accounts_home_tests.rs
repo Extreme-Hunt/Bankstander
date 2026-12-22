@@ -584,3 +584,25 @@ fn copy_open_marks_its_card() {
     show(&mut h, Screen::Accounts);
     assert!(shown(&h, "editing") && !shown(&h, "copy open"), "live now");
 }
+
+/// On a wide desktop window with no account open, the details say so and how to open one,
+/// in the desktop's word; the first card, the one to click, also takes the keyboard focus.
+#[test]
+fn empty_details_say_click_on_desktop() {
+    let (fs, l) = accounts_fs();
+    let mut h = harness("home-details-empty", vec2(1280.0, 800.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.set_phone_for_test();
+    a.ctl.use_fs_for_test(fs, l);
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    h.state_mut().as_mut().unwrap().ws = None;
+    h.run_steps(2);
+    let card = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Open "))).next().expect("the first card");
+    let card_rect = points(&h, card.rect());
+    assert!(card.accesskit_node().data().supports_action(eframe::egui::accesskit::Action::Focus), "the first card is focusable");
+    let note = points(&h, h.get_by_label("No account open.").rect());
+    let how = points(&h, h.get_by_label("Click an account to edit it.").rect());
+    assert!(card_rect.right() <= note.left() && how.top() >= note.bottom() - 0.5, "beside the cards, the how under it: {card_rect:?} {note:?} {how:?}");
+    assert!(h.query_by_label_contains("Tap an account").is_none(), "no phone word on the desktop");
+}

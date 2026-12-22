@@ -209,6 +209,8 @@ impl BankView {
             Some(Drag { src: Source::Item(i), .. }) => Some(i),
             _ => None,
         };
+        // What the cells are sized to fit next pass (see [`cell_step`]).
+        self.grid_room = Some(ui.available_height());
         let scrolled = widgets::hold_bars(ui, hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // An item held near the top or bottom edge scrolls the grid and the list
             // under it (the band: one cell).
@@ -219,7 +221,7 @@ impl BankView {
             }
             // The game's rows, no more: drops land only in them.
             let rows = LAYOUT_ROWS;
-            let size = vec2(step * GRID_COLS as f32 - GAP, step * rows as f32 - GAP) + vec2(2.0 * FRAME, 2.0 * FRAME);
+            let size = vec2(frame_width(step), step * rows as f32 - GAP + 2.0 * FRAME);
             let (outer, _) = ui.allocate_exact_size(size, Sense::hover());
             // The bank frame: the cells sit in a bordered panel.
             ui.painter().rect(outer, theme::RADIUS, theme::PANEL, egui::Stroke::new(1.0, theme::BORDER), egui::StrokeKind::Inside);
@@ -478,14 +480,25 @@ fn rail_min(touch: bool) -> f32 {
 /// `width` (the bank's panels at their margins): the rail's slot is a cell, so the width
 /// is cut in nine columns (ruling C2); where that slot would be under the rail's floor
 /// (`touch`: the phone's 40), the floored rail is taken first and the rest cut in eight.
-/// 20 to 80 (a cell of 77 holds a sprite at 2x).
-pub(super) fn cell_step(width: f32, touch: bool) -> f32 {
+/// 20 to 80 (a cell of 77 holds a sprite at 2x). With a `height` (the desktop: the height
+/// left under the header lines) it is also cut so the game's 10 rows fit it, but never
+/// below 40 (or the width's step, if smaller): below that the grid scrolls.
+pub(super) fn cell_step(width: f32, height: Option<f32>, touch: bool) -> f32 {
     // The central panel's margins and the bank frame around the cells.
     let central = 2.0 * theme::SPACE_S + 2.0 * FRAME;
     let cols = GRID_COLS as f32;
     let step = ((width - 2.0 * theme::SPACE_XS - central + 2.0 * GAP) / (cols + 1.0)).floor();
     let step = if step - GAP < rail_min(touch) { ((width - rail_width(rail_min(touch)) - central + GAP) / cols).floor() } else { step };
-    step.clamp(20.0, 80.0)
+    let step = step.clamp(20.0, 80.0);
+    match height {
+        Some(h) => step.min(((h - 2.0 * FRAME + GAP) / LAYOUT_ROWS as f32).floor()).max(step.min(40.0)),
+        None => step,
+    }
+}
+
+/// The bank frame's width around the 8 columns of cells `step` apart.
+pub(super) fn frame_width(step: f32) -> f32 {
+    GRID_COLS as f32 * step - GAP + 2.0 * FRAME
 }
 
 /// The side of a tag slot in the rail for the grid's `step`: a cell, never under the
@@ -589,7 +602,7 @@ mod tests {
     #[test]
     fn cell_step_shares_the_width_with_the_rail() {
         for (w, touch, cell) in [(360.0, true, 33.0), (412.0, true, 39.0), (412.0, false, 39.0), (420.0, false, 40.0), (1000.0, false, 77.0)] {
-            let step = cell_step(w, touch);
+            let step = cell_step(w, None, touch);
             let side = rail_side(step, touch);
             assert_eq!(step - GAP, cell, "{w} {touch}: the cell");
             assert!(side >= if touch { 40.0 } else { 28.0 }, "{w} {touch}: rail slot {side}");
@@ -597,6 +610,25 @@ mod tests {
             let used = rail_width(side) + 2.0 * theme::SPACE_S + 2.0 * FRAME + GRID_COLS as f32 * step - GAP;
             assert!(used <= w, "{w} {touch}: {used} wide");
         }
+    }
+
+    /// On the desktop the step is also capped so the game's 10 rows fit the height under
+    /// the header lines (the bank frame's padding inside it), but never under 40 (below that
+    /// the grid scrolls) nor over the width's step.
+    #[test]
+    fn cell_step_caps_to_the_height() {
+        let wide = cell_step(1000.0, None, false);
+        assert_eq!(wide, 80.0);
+        // (600 - 2 * FRAME + GAP) / 10 = 59.3: 59.
+        assert_eq!(cell_step(1000.0, Some(600.0), false), 59.0);
+        let step = cell_step(1000.0, Some(600.0), false);
+        assert!(LAYOUT_ROWS as f32 * step - GAP + 2.0 * FRAME <= 600.0, "the 10 rows fit");
+        assert_eq!(cell_step(1000.0, Some(2000.0), false), wide, "room to spare: the width's step");
+        assert_eq!(cell_step(1000.0, Some(200.0), false), 40.0, "too low: 40, and it scrolls");
+        // A width's step already under 40 is kept.
+        let narrow = cell_step(360.0, None, false);
+        assert!(narrow < 40.0, "{narrow}");
+        assert_eq!(cell_step(360.0, Some(200.0), false), narrow);
     }
 
     /// A view shorter than two bands (a phone in landscape): each band is half of it, so

@@ -198,6 +198,14 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   in (under the finger, outlined) stays in sight. The tag strip's slots are the grid's
   cells (at least 40 pt on the phone, each still a 48 pt tap target there), so the strip
   takes no more width than it needs and the grid gets the rest.
+- **Bank on the desktop.** The cells are sized so all 10 rows fit the window's height
+  under the tag's header (down to 40 pt cells; a lower window scrolls the grid), and the
+  tag strip's slots shrink with them, so more tags show. On a wide window the inspector
+  (**Add items** and **Bank swaps**) sits right beside the grid instead of at the
+  window's edge.
+- **Empty panes.** On a wide window, Swaps with no line open says "Pick a line, or start
+  a new one." with its own **+ New swap**; Accounts with no account open says "No account
+  open." and how to open one ("Click an account to edit it." on the desktop).
 - **Swaps on the phone.** Upright (Compact), each line is one row, a tap high: its name
   (and where it applies), and under it its options in the game's order, the left-click
   in gold (one per menu on a mixed bank line), the rest muted, hidden ones struck through.

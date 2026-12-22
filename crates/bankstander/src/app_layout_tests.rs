@@ -916,7 +916,8 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     super::swaps_tests::search(h, "");
     // Its add dialog, with suggestions (one with a long name).
     with_long_item(h);
-    press_at(h, h.get_by_label("+ New swap").rect(), PointerButton::Primary);
+    // The list's (at Expanded the empty editor pane has one too).
+    press_at(h, h.get_all_by_label("+ New swap").next().expect("+ New swap").rect(), PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::swaps::ADD_TITLE;
     super::add_tests::dialog_type(h, title, "ranarr");

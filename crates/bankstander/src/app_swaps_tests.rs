@@ -1954,3 +1954,23 @@ fn missing_alt_with_unknown_version_explains() {
     assert!(h.query_by_label("This account has no Shift-click swaps yet. Set one in the game first, then come back.").is_some());
     assert!(!has_button(&h, START));
 }
+
+/// On a wide window with no line open, the editor pane says what to do near its top and
+/// has its own "+ New swap", which asks for the name as the list's does.
+#[test]
+fn empty_pane_offers_new_swap() {
+    let mut h = swaps_harness("swaps-empty-pane", vec2(1280.0, 800.0), None);
+    let pane = app(&h).swaps_view.pane_rect_for_test().expect("the editor pane");
+    let text = points(&h, h.get_by_label("Pick a line, or start a new one.").rect());
+    assert!(pane.contains_rect(text) && text.top() < pane.top() + 3.0 * theme::SPACE_L, "near the pane's top: {text:?} in {pane:?}");
+    assert_eq!(super::bank_tests::painted(&h, "Pick a line, or start a new one."), [theme::LABEL], "in LABEL");
+    let new = h
+        .query_all_by_role_and_label(Role::Button, "+ New swap")
+        .map(|n| points(&h, n.rect()))
+        .find(|r| pane.contains_rect(*r))
+        .expect("a + New swap in the pane");
+    assert!(new.top() >= text.bottom(), "under the text: {new:?} {text:?}");
+    tap(&mut h, new.center(), PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "asks for the name");
+}

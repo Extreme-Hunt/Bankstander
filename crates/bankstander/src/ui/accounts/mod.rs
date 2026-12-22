@@ -200,12 +200,15 @@ impl AccountsScreen {
     /// one is the chip's), where it is, its status lines and its unsaved changes per area,
     /// then the card's ⋯ actions that act on it as a whole: "Copy settings to accounts…",
     /// "Back up now" and "Backups…" (Remove and Delete stay in ⋯). With nothing open, says
-    /// how to open one; with a copy or a folder open, says so, with "Back to the live game".
+    /// so and how to open one (click a card on the desktop, tap one on the phone); with a
+    /// copy or a folder open, says so, with "Back to the live game".
     fn details(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>, idle: bool) {
         let Some(a) = ctl.accounts.listed().into_iter().find(|a| Controller::live_for(ws, a)) else {
             let chip = ctl.open_chip(ws);
             if ws.is_none() || chip.live {
-                widgets::muted(ui, "No account open. Tap an account to edit it.");
+                ui.label(RichText::new("No account open.").color(theme::TEXT));
+                let how = if widgets::finger_sized() { "Tap an account to edit it." } else { "Click an account to edit it." };
+                widgets::muted(ui, how);
                 return;
             }
             ui.label(RichText::new(format!("Open: {} (not the live game).", chip.name)).color(theme::TEXT));

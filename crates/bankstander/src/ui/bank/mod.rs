@@ -1,8 +1,10 @@
 //! The bank editor: a vertical tag strip beside an 8-column grid of the open tag,
 //! "+ Add items" (the add dialog), the item picker (tag icons) and the bank swaps
 //! panel of the tapped item. At Expanded the side panel is a persistent inspector
-//! instead (tags | grid | inspector): its "Add items" tab adds by tap or by drag onto
-//! a cell, its "Bank swaps" tab shows the tapped item's.
+//! instead (tags | grid | inspector, the inspector right beside the grid): its "Add
+//! items" tab adds by tap or by drag onto a cell, its "Bank swaps" tab shows the tapped
+//! item's. On the desktop the cells are sized so the game's 10 rows fit the window's
+//! height.
 //!
 //! `BankState` is view state derived from the session's prefs (see [`BankView::reload`]).
 //! Drawing works out at most one [`Op`]; it is tried on copies and only applied through
@@ -221,6 +223,9 @@ pub struct BankView {
     /// The grid's and the strip's scroll, last frame (a drag held at an edge scrolls
     /// them only while they can still move).
     grid_reach: Reach,
+    /// The height left under the grid's header lines, last pass: on the desktop the cells
+    /// are sized so the game's 10 rows fit it (see [`grid::cell_step`]).
+    grid_room: Option<f32>,
     strip_reach: Reach,
     /// The item (index in the open tag) shown gold in the grid. By index, since a
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
@@ -280,6 +285,7 @@ impl Default for BankView {
             #[cfg(test)]
             strip_slots: Vec::new(),
             grid_reach: Reach::default(),
+            grid_room: None,
             strip_reach: Reach::default(),
             selected: None,
             add_at: None,
@@ -518,13 +524,11 @@ impl BankView {
         }
         self.find_shown = room.size.expanded() && self.tab == InspectorTab::AddItems && !matches!(self.side, Side::Picker(_));
         let frame = Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8));
-        if room.size.expanded() {
-            // The inspector, always there; its Add items tab adds (no add bar, so the job
-            // strip on its own).
+        let expanded = room.size.expanded();
+        if expanded {
+            // The inspector, always there, beside the grid (drawn in the central panel);
+            // its Add items tab adds (no add bar, so the job strip on its own).
             session_bar::job_strip(ui, room);
-            egui::Panel::right("bank-inspector").exact_size(inspector_width(room.size.width)).frame(frame).resizable(false).show(ui, |ui| {
-                op = self.inspector_ui(ui, session, items, st);
-            });
         } else {
             self.add_bar(ui, room, items, st, self.read_only);
             if self.side != Side::None {
@@ -554,10 +558,15 @@ impl BankView {
                 }
             }
         }
-        // The tag rail and the grid share what is left: the rail's slots are the grid's
-        // cells (the phone's at least 40), the rest goes to the grid.
+        // The tag rail and the grid share what is left (at Expanded, beside the inspector
+        // and the SPACE_L before it): the rail's slots are the grid's cells (the phone's
+        // at least 40), the rest goes to the grid. On the desktop the cells are also
+        // sized so the game's 10 rows fit the height under the header.
         let touch = widgets::finger_sized();
-        let step = grid::cell_step(ui.available_width(), touch);
+        let inspector_w = inspector_width(room.size.width);
+        let width = if expanded { ui.available_width() - inspector_w - theme::SPACE_L } else { ui.available_width() };
+        let height = if touch { None } else { self.grid_room };
+        let step = grid::cell_step(width, height, touch);
         let side = grid::rail_side(step, touch);
         egui::Panel::left("bank-tags")
             // Its rows span the rail (their hit areas too); SPACE_XS above and below.
@@ -572,14 +581,41 @@ impl BankView {
                 }
             });
         egui::CentralPanel::default().frame(Frame::new().fill(theme::BG).inner_margin(Margin::same(theme::SPACE_S as i8))).show(ui, |ui| {
-            // "+ Add items" in the top bar: its note goes over the grid.
-            if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
-                ui.add_space(theme::SPACE_XS);
+            if !expanded {
+                if let Some(o) = self.grid_column(ui, room, items, st, step, false) {
+                    op = Some(o);
+                }
+                return;
             }
-            if let Some(o) = self.grid(ui, items, st, step, room.size.expanded()) {
-                op = Some(o);
-            }
+            // [the grid's column][SPACE_L][the inspector], full height, from the left; the
+            // rest of the width stays empty.
+            let full = ui.available_rect_before_wrap();
+            let left = Rect::from_min_size(full.min, vec2(grid::frame_width(step), full.height()));
+            let right = Rect::from_min_size(Pos2::new(left.right() + theme::SPACE_L, full.top()), vec2(inspector_w, full.height()));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                frame.show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    if let Some(o) = self.inspector_ui(ui, session, items, st) {
+                        op = Some(o);
+                    }
+                });
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                // Its cells are hit, and the grid edge-scrolls, only over the column.
+                ui.shrink_clip_rect(left);
+                if let Some(o) = self.grid_column(ui, room, items, st, step, true) {
+                    op = Some(o);
+                }
+            });
         });
+        // Sized from last pass's room under the header: when that changed (the window
+        // resized, a note shown) the pass is drawn again at once with the cells it fits.
+        if !touch && self.grid_room.is_some_and(|now| height.is_none_or(|h| (now - h).abs() > 0.5)) {
+            ui.ctx().request_discard("bank grid height");
+            if !ui.ctx().will_discard() {
+                ui.ctx().request_repaint();
+            }
+        }
         if let Some(o) = self.finish_drag(ui.ctx(), st) {
             op = Some(o);
         }
@@ -588,6 +624,15 @@ impl BankView {
         }
         self.drag_overlay(ui.ctx(), items, st);
         (op, open)
+    }
+
+    /// The grid's column: the items note (with "+ Add items" in the top bar) over the
+    /// open tag's header and grid (see [`Self::grid`]).
+    fn grid_column(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState, step: f32, expanded: bool) -> Option<Op> {
+        if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
+            ui.add_space(theme::SPACE_XS);
+        }
+        self.grid(ui, items, st, step, expanded)
     }
 
     /// The action bar below Expanded: "+ Add items" opens the add dialog (the native one

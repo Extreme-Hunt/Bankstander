@@ -509,10 +509,10 @@ fn tag_tabs_are_sunken_cells() {
     assert!(flat_shapes(&h).iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == open && r.stroke.color == theme::GOLD)), "its gold box");
 }
 
-/// On a wide desktop window the cells grow to 77 pt, room for a sprite at 2x.
+/// On a wide (and tall) desktop window the cells grow to 77 pt, room for a sprite at 2x.
 #[test]
 fn wide_window_cells_fit_double_sprites() {
-    let mut h = bank_harness("bank-wide-cells", vec2(1600.0, 720.0));
+    let mut h = bank_harness("bank-wide-cells", vec2(1600.0, 1080.0));
     wait_sync_idle(&mut h);
     to_bank(&mut h);
     let it = tags(&h)[0].items[0].clone();
@@ -538,7 +538,7 @@ fn wide_window_cells_fit_double_sprites() {
 /// the grid's items are (B14).
 #[test]
 fn wide_window_tag_slots_fit_double_sprites() {
-    let mut h = bank_harness("bank-wide-tag-slots", vec2(1600.0, 720.0));
+    let mut h = bank_harness("bank-wide-tag-slots", vec2(1600.0, 1080.0));
     wait_sync_idle(&mut h);
     to_bank(&mut h);
     let icon = tags(&h)[0].icon;
@@ -2193,6 +2193,9 @@ fn below_row_10_item_dragged_up_to_row_0() {
 /// drops nothing, and the grid stops scrolling.
 #[test]
 fn autoscroll_stops_when_the_drag_ends_outside() {
+    // A phone in landscape (on the desktop the cells would shrink to fit the height,
+    // leaving too little to scroll to see it stop short of the end).
+    let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = bank_harness("bank-autoscroll-outside", vec2(915.0, 412.0));
     to_bank(&mut h);
     let before = tags(&h);
@@ -2391,6 +2394,8 @@ fn empty_cell_is_named_and_touch_sized() {
 /// A phone in landscape: a copy made in row 10 (out of view) is scrolled into view.
 #[test]
 fn duplicate_scrolls_to_the_copy() {
+    // The phone's cells (the desktop's shrink to fit the height: a short scroll).
+    let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = bank_with_farming("bank-dup-reveal", vec2(915.0, 412.0), |items| *items = eighty().into_iter().take(72).collect());
     let clip = bank(&h).grid_clip_for_test();
     assert!(bank(&h).cell_rect_for_test(0, 9).top() > clip.bottom(), "row 10 starts out of view");
@@ -2497,4 +2502,40 @@ fn rail_slot_matches_the_cell() {
     let mut h = bank_harness("bank-rail-slot-desktop", vec2(420.0, 560.0));
     to_bank(&mut h);
     check(&h, vec2(420.0, 560.0), false);
+}
+
+// ---- The bank on the desktop: the 10 rows fit the window, Add items beside the grid --
+
+/// On the desktop the cells are sized so the game's 10 rows fit the window's height under
+/// the header: the last cell is in view without scrolling (the default window, and the
+/// one a 1366x768 monitor gets).
+#[test]
+fn whole_grid_fits_at_1280x800() {
+    for size in [vec2(1280.0, 800.0), vec2(1280.0, 672.0)] {
+        let mut h = bank_harness(&format!("bank-fits-{}", size.y), size);
+        to_bank(&mut h);
+        let clip = bank(&h).grid_clip_for_test();
+        let last = bank(&h).cell_rect_for_test(7, 9);
+        assert!(clip.contains_rect(last), "{size:?}: row 10 in view: {last:?} in {clip:?}");
+        assert_eq!(bank(&h).grid_max_scroll_for_test(), 0.0, "{size:?}: nothing to scroll");
+    }
+}
+
+/// At 1920x1080 the inspector sits right beside the grid's frame (SPACE_L between), not
+/// at the window's edge, and all 10 rows show.
+#[test]
+fn inspector_sits_beside_the_grid_at_1920() {
+    let h = bank_with_farming("bank-inspector-beside", WIDE, |_| {});
+    // The bank frame's padding around the cells (grid::FRAME).
+    let frame_right = bank(&h).cell_rect_for_test(7, 0).right() + 5.0;
+    let inspector = super::adaptive_tests::inspector_left(&h);
+    let gap = inspector - frame_right;
+    assert!((0.0..=theme::SPACE_L + 1.0).contains(&gap), "grid frame ends at {frame_right}, the inspector starts at {inspector}");
+    assert!(bank(&h).grid_clip_for_test().contains_rect(bank(&h).cell_rect_for_test(7, 9)), "all 10 rows show");
+}
+
+/// The inspector beside the grid still adds a row dragged onto a cell, at 1920x1080.
+#[test]
+fn inspector_drag_still_adds_at_the_cell() {
+    super::adaptive_tests::drag_from_inspector_to_cell("bank-inspector-drag-1920", (WIDE.x, WIDE.y));
 }

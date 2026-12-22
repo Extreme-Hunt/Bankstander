@@ -715,7 +715,13 @@ impl SwapsView {
                     self.pane_rect = Some(ui.max_rect());
                 }
                 if self.lines.editing().is_none() && !self.new_swap.open {
-                    widgets::muted(ui, "Pick a line, or + New swap");
+                    // Nothing open: what to do, and the way to start one, near the top.
+                    ui.add_space(theme::SPACE_S);
+                    ui.label(RichText::new("Pick a line, or start a new one.").text_style(egui::TextStyle::Body).color(theme::LABEL));
+                    ui.add_space(theme::SPACE_S);
+                    if ui.add_enabled(!self.read_only, |ui: &mut egui::Ui| widgets::button(ui, "+ New swap")).clicked() {
+                        self.new_swap.begin(self.state.category);
+                    }
                     return;
                 }
                 if let Some(e) = self.pane(ui, f, menus, sprites.db, "swaps-pane") {
