@@ -2409,3 +2409,34 @@ fn inspector_tap_empty_cell_aims_the_search() {
     let it = tags(&h)[0].items.last().unwrap().clone();
     assert_eq!((it.id, it.col, it.row), (952, 5, 3), "in the clicked cell");
 }
+
+const EMPTY_HINT_PHONE: &str = "Tap an empty cell to add an item there.";
+const EMPTY_HINT_DESKTOP: &str = "Click an empty cell to add an item there.";
+
+/// With no hover on the phone, a line under the hint says an empty cell adds there (the
+/// one-line hint above it unchanged); on the desktop it says click.
+#[test]
+fn empty_cell_hint_is_said_on_both_layouts() {
+    {
+        let _phone = crate::ui::widgets::phone_touch_for_test();
+        let mut h = bank_harness("bank-empty-hint-phone", vec2(360.0, 800.0));
+        to_bank(&mut h);
+        let hint = points(&h, h.get_by_label("Tap an item for its swaps; hold for more.").rect());
+        let line = points(&h, h.get_by_label(EMPTY_HINT_PHONE).rect());
+        assert!(line.top() >= hint.bottom() - 0.5, "under the hint: {line:?} {hint:?}");
+        assert!(h.query_by_label(EMPTY_HINT_DESKTOP).is_none());
+    }
+    let mut h = bank_harness("bank-empty-hint-desktop", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    assert!(h.query_by_label(EMPTY_HINT_DESKTOP).is_some());
+    assert!(h.query_by_label(EMPTY_HINT_PHONE).is_none());
+}
+
+/// A full tag has no empty cell: no line about one.
+#[test]
+fn empty_cell_hint_is_absent_on_a_full_tag() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let h = bank_with_farming("bank-empty-hint-full", PHONE, |items| *items = eighty());
+    assert!(h.query_by_label("Tap an item for its swaps; hold for more.").is_some(), "the hint stays");
+    assert!(h.query_by_label(EMPTY_HINT_PHONE).is_none());
+}

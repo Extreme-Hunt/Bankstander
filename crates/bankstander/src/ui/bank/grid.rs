@@ -166,6 +166,11 @@ impl BankView {
         // On touch there is no right-click: the short line.
         let hint = if widgets::finger_sized() { "Tap an item for its swaps; hold for more." } else { "Tap an item for its bank swaps; hold or right-click a tag or item for more." };
         widgets::muted(ui, hint);
+        // A tap on an empty cell adds there: said, as the gold "+" shows only once hovered
+        // (on the phone, pressed). Not on a full tag, nor read only.
+        if st.room() > 0 && !self.read_only {
+            widgets::muted(ui, if widgets::finger_sized() { "Tap an empty cell to add an item there." } else { "Click an empty cell to add an item there." });
+        }
         // A tag from a file reaching below the game's rows: said, with the fix.
         let below = st.below();
         if !below.is_empty() {
