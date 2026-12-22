@@ -909,10 +909,10 @@ fn failed_font_rebuild_keeps_the_old_fonts_quietly() {
 fn bring_into_view(h: &mut AppHarness, label: &str) -> Rect {
     let mut screen = h.ctx.content_rect();
     let panel = |id: &str| egui::PanelState::load(&h.ctx, egui::Id::new(id)).map(|p| p.outer_rect);
-    // Only the panels drawn now (a panel's state outlives it): on Compact the navigation,
-    // and the top bar unless on Settings.
+    // Only the panels drawn now (a panel's state outlives it): the top bar, and on Compact
+    // the navigation.
     let compact = app(h).room_for_test().size.compact();
-    if let Some(bar) = panel("top").filter(|_| !(compact && app(h).screen == Screen::Settings)) {
+    if let Some(bar) = panel("top") {
         screen.min.y = screen.min.y.max(bar.bottom());
     }
     if let Some(nav) = panel("nav").filter(|_| compact) {
@@ -993,9 +993,10 @@ fn keep_backups_waits_for_apply() {
     press_label(&mut h, "Custom");
     h.run_steps(2);
     let field = |h: &mut AppHarness| {
-        let (top, bottom) = (bring_into_view(h, "Forever").top(), bring_into_view(h, "Apply").top());
-        let f = h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| (top..bottom).contains(&points(h, n.rect()).top())).unwrap();
-        points(h, f.rect()).center()
+        // The number field is the last text field above Apply (one scroll, so the rects agree).
+        let apply = bring_into_view(h, "Apply").top();
+        let f = h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| points(h, n.rect())).filter(|r| r.top() < apply).max_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
+        f.center()
     };
     let at = field(&mut h);
     bank_tests::retype(&mut h, at, "3");

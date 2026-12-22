@@ -1171,10 +1171,33 @@ fn nav_switches_screens_and_shows_ground_short() {
     press_button(&mut h, "Settings");
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Settings);
-    assert!(h.query_by_role_and_label(Role::Button, "Save").is_none(), "no session bar on Settings");
-    // The first section's title (painted text, not an AccessKit node).
+    assert!(h.query_by_role_and_label(Role::Button, "Save").is_some(), "the session bar on Settings too");
+    // The first section's title (painted text, not an AccessKit node), under the top bar.
     let top = painted_rects(&h, "Game folder")[0].top();
-    assert!(top < 2.0 * theme::SPACE_M, "no top bar: Settings starts at {top}");
+    assert!(top >= panel_rect(&h, "top").bottom() - 0.5, "Settings starts under the top bar: {top}");
+}
+
+/// Switching screens never moves the top bar, so nothing under it jumps: Settings shows
+/// the session bar too, and the bar is as tall as the account chip's two lines on every
+/// screen, at every size class.
+#[test]
+fn switching_screens_keeps_the_top_bar_still() {
+    for size in [PHONE, LANDSCAPE, (1000.0, 720.0), DESKTOP] {
+        let mut h = harness(&format!("adaptive-still-bar-{}", size.0), vec2(size.0, size.1));
+        bank_tests::wait_sync_idle(&mut h);
+        let mut seen: Vec<(Screen, Rect)> = Vec::new();
+        for screen in [Screen::Accounts, Screen::Swaps, Screen::Bank, Screen::Ground, Screen::Settings, Screen::Swaps] {
+            h.state_mut().as_mut().unwrap().screen = screen;
+            h.run_steps(3);
+            // The panel's last rect stays stored while it isn't drawn: the bar must show.
+            assert!(h.query_by_role_and_label(Role::Button, "Save").is_some(), "{size:?} {screen:?}: no session bar");
+            seen.push((screen, panel_rect(&h, "top")));
+        }
+        let first = seen[0].1;
+        for (screen, r) in &seen {
+            assert!((r.top() - first.top()).abs() < 0.5 && (r.bottom() - first.bottom()).abs() < 0.5, "{size:?} {screen:?}: the top bar moved: {seen:?}");
+        }
+    }
 }
 
 #[test]

@@ -193,11 +193,9 @@ fn fit_line2(ui: &egui::Ui, parts: &[&str], font: egui::FontId, ink: egui::Color
 }
 
 /// The height of the chip's touch slot, which the bar's row is at least: two lines are
-/// taller than a desktop control.
-pub(crate) fn chip_slot_h(ui: &egui::Ui, label: &ChipLabel) -> f32 {
-    if label.place.is_empty() {
-        return widgets::min_touch();
-    }
+/// taller than a desktop control. Two lines even while the chip has one (no account
+/// open), so opening one doesn't move the bar.
+pub(crate) fn chip_slot_h(ui: &egui::Ui) -> f32 {
     let row = |style: egui::TextStyle| {
         let font = style.resolve(ui.style());
         ui.fonts_mut(|f| f.row_height(&font))
@@ -254,7 +252,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     let mut own_row = false;
     ui.vertical(|ui| {
         // The buttons first: the room they leave decides where the chip goes.
-        let h = chip_slot_h(ui, b.account);
+        let h = chip_slot_h(ui);
         ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::right_to_left(Align::Center), |ui| {
             widgets::disabled_look(ui);
             let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
@@ -283,7 +281,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             }
         });
         if own_row {
-            let h = chip_slot_h(ui, b.account);
+            let h = chip_slot_h(ui);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::left_to_right(Align::Center), |ui| {
                 widgets::disabled_look(ui);
                 chip_and_menu(ui, b, &mut tap);

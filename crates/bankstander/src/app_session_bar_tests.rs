@@ -1697,16 +1697,16 @@ fn save_first_says_when_it_does_not_go_on() {
     assert!(h.query_by_label("Not opened: changes were made while saving").is_some(), "the toast says so");
 }
 
-/// Settings has no session bar.
+/// Settings keeps the session bar, as every screen does, so going there moves nothing.
 #[test]
-fn settings_has_no_session_bar() {
+fn settings_keeps_the_session_bar() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bar-settings", fs, l);
     open_main_game(&mut h);
     assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the bar on Accounts");
     to_settings(&mut h);
-    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_none(), "no account chip");
-    assert!(h.query_by_role_and_label(Role::Button, "Save").is_none(), "no Save");
+    assert!(h.query_by_role_and_label(Role::Button, "Test Main · Personal").is_some(), "the account chip");
+    assert!(h.query_by_role_and_label(Role::Button, "Save").is_some(), "Save");
 }
 
 /// A save that wrote some files and failed on others: the files it wrote are what was
@@ -1886,15 +1886,13 @@ fn undo_button_undoes_across_screens() {
     assert_eq!((undo_buttons(&h).len(), snack(&h)), (1, 1), "the bar's and the snack's, named apart");
     h.run_steps(55);
     assert_eq!((undo_buttons(&h).len(), snack(&h)), (1, 0), "the snack is gone; the bar's stays");
-    // On every screen that shows the session bar, touch-sized; not on Settings.
-    for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps] {
+    // On every screen, touch-sized.
+    for screen in [Screen::Accounts, Screen::Ground, Screen::Bank, Screen::Swaps, Screen::Settings] {
         show(&mut h, screen);
         let bar = undo_buttons(&h);
         assert_eq!(bar.len(), 1, "{screen:?}: the bar's Undo");
         assert!(bar[0].height() >= crate::ui::widgets::min_touch() - 0.5, "{screen:?}: {:?}", bar[0]);
     }
-    to_settings(&mut h);
-    assert!(undo_buttons(&h).is_empty(), "no session bar on Settings");
     show(&mut h, Screen::Swaps);
     let r = undo_buttons(&h)[0];
     click(&h, r.center(), PointerButton::Primary);

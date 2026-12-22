@@ -107,20 +107,18 @@ pub fn note_session_bar(ctx: &egui::Context, fixed: f32, chip: f32, least: f32) 
 
 /// The top bar (Medium, Expanded) is one row when, in the `left` points after the tabs and
 /// the gear (as drawn this frame), the action's `slot` (if it is there) and the session
-/// bar (`session`) fit, `gap` apart: its buttons as it measured them last frame, and its
+/// bar fit, `gap` apart: its buttons as it measured them last frame, and its
 /// account chip whole or at least [`CHIP_MIN_W`] of it (or its narrowest, when wider). Else they are a second row under
 /// the tabs. Before the session bar was first measured: two rows (it measures itself
 /// there, and the next frame lays the bar out again). Nothing measured depends on the
 /// choice, so it never flickers.
-pub fn one_row_top_bar(ctx: &egui::Context, left: f32, gap: f32, slot: bool, session: bool) -> bool {
+pub fn one_row_top_bar(ctx: &egui::Context, left: f32, gap: f32, slot: bool) -> bool {
     let mut need = 0.0;
     if slot {
         need += TOP_SLOT_W + gap;
     }
-    if session {
-        let Some((fixed, chip, least)) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(session_bar_id())) else { return false };
-        need += chip.min(CHIP_MIN_W.max(least)) + gap + fixed;
-    }
+    let Some((fixed, chip, least)) = ctx.data(|d| d.get_temp::<(f32, f32, f32)>(session_bar_id())) else { return false };
+    need += chip.min(CHIP_MIN_W.max(least)) + gap + fixed;
     need <= left
 }
 
@@ -356,25 +354,22 @@ mod tests {
     fn one_row_top_bar_fits_what_was_measured() {
         let ctx = egui::Context::default();
         let gap = 8.0;
-        // Unmeasured: two rows, unless there is no session bar to place.
-        assert!(!one_row_top_bar(&ctx, 2000.0, gap, false, true));
-        assert!(one_row_top_bar(&ctx, 0.0, gap, false, false));
-        assert!(one_row_top_bar(&ctx, TOP_SLOT_W + gap, gap, true, false));
-        assert!(!one_row_top_bar(&ctx, TOP_SLOT_W + gap - 1.0, gap, true, false));
+        // Unmeasured: two rows.
+        assert!(!one_row_top_bar(&ctx, 2000.0, gap, false));
         // A short account name needs only its own width.
         note_session_bar(&ctx, 200.0, 50.0, 50.0);
-        assert!(one_row_top_bar(&ctx, 50.0 + gap + 200.0, gap, false, true));
-        assert!(!one_row_top_bar(&ctx, 50.0 + gap + 199.0, gap, false, true));
+        assert!(one_row_top_bar(&ctx, 50.0 + gap + 200.0, gap, false));
+        assert!(!one_row_top_bar(&ctx, 50.0 + gap + 199.0, gap, false));
         note_session_bar(&ctx, 200.0, 300.0, 60.0);
         let bar = CHIP_MIN_W + gap + 200.0;
-        assert!(one_row_top_bar(&ctx, bar, gap, false, true));
-        assert!(!one_row_top_bar(&ctx, bar - 1.0, gap, false, true));
-        assert!(one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap, gap, true, true));
-        assert!(!one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap - 1.0, gap, true, true));
+        assert!(one_row_top_bar(&ctx, bar, gap, false));
+        assert!(!one_row_top_bar(&ctx, bar - 1.0, gap, false));
+        assert!(one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap, gap, true));
+        assert!(!one_row_top_bar(&ctx, bar + TOP_SLOT_W + gap - 1.0, gap, true));
         // A chip whose narrowest is wider (a copy's line 2) keeps that.
         note_session_bar(&ctx, 200.0, 300.0, 170.0);
-        assert!(one_row_top_bar(&ctx, 170.0 + gap + 200.0, gap, false, true));
-        assert!(!one_row_top_bar(&ctx, 170.0 + gap + 199.0, gap, false, true));
+        assert!(one_row_top_bar(&ctx, 170.0 + gap + 200.0, gap, false));
+        assert!(!one_row_top_bar(&ctx, 170.0 + gap + 199.0, gap, false));
     }
 
     #[test]
