@@ -565,10 +565,15 @@ fn guided_add_refuses_a_second_bank_line_of_a_kind() {
 
 #[test]
 fn swap_line_shows_item_sprite_not_for_npc() {
-    let rake = osrs_menus::ItemMenus::from_ops(["", "Rake", "", "", "Drop"], &[]);
-    let menus = osrs_menus::MenuIndex::from_parts(1, None, [("Rake".into(), rake)], [("Rake".into(), vec!["Talk-to".into()])]);
-    for (tag, menus) in [("with-menus", Some(menus)), ("no-menus", None)] {
-        let mut h = swaps_harness(&format!("swaps-sprite-{tag}"), CARDS, menus);
+    let menus = || {
+        let rake = osrs_menus::ItemMenus::from_ops(["", "Rake", "", "", "Drop"], &[]);
+        osrs_menus::MenuIndex::from_parts(1, None, [("Rake".into(), rake)], [("Rake".into(), vec!["Talk-to".into()])])
+    };
+    // The chip cards (Medium) and the phone's read rows.
+    let cases = [("with-menus", Some(menus()), CARDS), ("no-menus", None, CARDS), ("with-menus-phone", Some(menus()), vec2(412.0, 915.0)), ("no-menus-phone", None, vec2(412.0, 915.0))];
+    for (tag, menus, size) in cases {
+        let _phone = (size.x < 600.0).then(crate::ui::widgets::phone_touch_for_test);
+        let mut h = swaps_harness(&format!("swaps-sprite-{tag}"), size, menus);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
         // "Rake" is an item and an NPC; Spade an item; Zzz unknown.
@@ -584,7 +589,7 @@ fn swap_line_shows_item_sprite_not_for_npc() {
         assert!(h.query_by_label("Zzz sprite").is_none(), "{tag}: unknown name");
         assert!(h.query_by_label("Ranarr seed sprite").is_some(), "{tag}: bank line");
         // Names line up with or without a sprite.
-        let left = |h: &AppHarness, n: &str| points(h, h.get_all_by_label(n).next().unwrap().rect()).left();
+        let left = |h: &AppHarness, n: &str| super::visual_tests::texts(h, |t| t == n).first().unwrap_or_else(|| panic!("{tag}: {n:?} painted")).pos.x;
         assert_eq!(left(&h, "Rake"), left(&h, "Spade"), "{tag}: aligned");
         assert_eq!(left(&h, "Zzz"), left(&h, "Spade"), "{tag}: aligned");
     }
@@ -1129,6 +1134,9 @@ fn wrapped_rows_are_40_apart() {
             assert!(!a.shrink(0.5).intersects(b.shrink(0.5)), "{a:?} and {b:?} overlap");
         }
     }
+    // The filter pills, on the phone's width (they wrap there).
+    drop(h);
+    let mut h = swaps_harness("swaps-rows-40-pills", vec2(412.0, 915.0), None);
     show_filters(&mut h);
     let pills = rects_of(&h, crate::ui::swaps::CATEGORIES.iter().map(|(_, l)| format!("Show {l}")));
     let rows = row_centres(&pills);
@@ -1776,11 +1784,23 @@ fn phone_row_tap_opens_the_editor_with_chips() {
     let mut h = phone_rows_harness("swaps-phone-row-tap", &lines);
     let (before, was) = (swaps(&h), dirty(&h));
     let (_, row) = read_rows(&h).into_iter().find(|(l, _)| is_row_of(l, "Banker")).expect("Banker's row");
-    tap(&mut h, row.center(), PointerButton::Secondary);
+    // A finger held still on the row opens its menu; letting go is no tap.
+    let pos = row.center();
+    let touch = |phase| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+    let button = |pressed| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.event(touch(egui::TouchPhase::Start));
+    h.event(egui::Event::PointerMoved(pos));
+    h.event(button(true));
+    h.run_steps(6); // 0.6 s held still: past the long press
+    assert!(h.query_by_label("Choose Option").is_some(), "the hold opens the line's menu");
+    h.event(touch(egui::TouchPhase::End));
+    h.event(button(false));
+    h.event(egui::Event::PointerGone);
     h.run_steps(2);
     for entry in ["Edit Banker", "Hide Bank", "Delete line Banker"] {
         assert!(h.query_by_label(entry).is_some(), "the line's menu has {entry:?}");
     }
+    assert!(app(&h).swaps_view.editing_for_test().is_none(), "the release opened no editor");
     tap_on(&mut h, "Cancel", PointerButton::Primary);
     h.run_steps(2);
     assert!(app(&h).swaps_view.editing_for_test().is_none());
