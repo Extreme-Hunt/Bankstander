@@ -407,6 +407,8 @@ pub struct BackupSet {
     /// What made it, from its origin marker ([`Origin`]); `None` for a set without one
     /// (an older set) or whose marker doesn't parse.
     pub origin: Option<Origin>,
+    /// The names of its origin markers (`.origin-…`), parsed or not: they go with it.
+    pub markers: Vec<String>,
     /// Each file: what it is a backup of, where it is, its size in bytes. In
     /// `FileKind::ALL` order.
     pub files: Vec<(FileKind, PathBuf, u64)>,
@@ -447,7 +449,8 @@ pub(crate) fn grouped(dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<Backu
                 kids.iter().filter(|k| k.kind == EntryKind::File).filter_map(|k| Some((kind_named(&k.name)?, folder.join(&k.name), k.size))).collect();
             files.sort_by_key(|f| order(&f.0));
             let origin = kids.iter().filter(|k| k.kind == EntryKind::File).find_map(|k| Origin::of_marker(&k.name));
-            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, origin, files })
+            let markers = kids.iter().filter(|k| k.kind == EntryKind::File && is_origin_marker(&k.name)).map(|k| k.name.clone()).collect();
+            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, origin, markers, files })
         })
         .collect();
     sets.sort_by_key(|s| std::cmp::Reverse((s.at, s.round)));

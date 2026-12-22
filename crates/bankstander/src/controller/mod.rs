@@ -260,7 +260,7 @@ impl Conflict {
 #[derive(Debug, Clone)]
 enum Then {
     /// That restore (the set's time as shown last).
-    Restore(AccountId, BackupSet, Vec<FileKind>, String),
+    Restore(AccountId, Box<BackupSet>, Vec<FileKind>, String),
     /// The copy's change check and confirm.
     CheckCopy(CopyDialog),
     /// Opening that.

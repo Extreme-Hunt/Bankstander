@@ -141,7 +141,7 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.copy_for_test(&a.ws, AccountId::fixture(Place::U10), vec![main_account()]);
     wait_idle(&mut h);
-    let set = BackupSet { at: chrono::Utc::now(), round: 1, dir: std::path::PathBuf::new(), origin: None, files: Vec::new() };
+    let set = BackupSet { at: chrono::Utc::now(), round: 1, dir: std::path::PathBuf::new(), origin: None, markers: Vec::new(), files: Vec::new() };
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.restore_for_test(&a.ws, main_account(), set);
     wait_idle(&mut h);

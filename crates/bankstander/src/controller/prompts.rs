@@ -950,7 +950,7 @@ mod tests {
     /// one entryswaps.dat of `size` bytes.
     fn set_at(at: &str, round: u32, origin: Option<osrs_sync::Origin>) -> BackupSet {
         let at = osrs_sync::parse_backup_folder(at).unwrap().0;
-        BackupSet { at, round, dir: std::path::PathBuf::from("b"), origin, files: vec![(FileKind::EntrySwaps, std::path::PathBuf::from("b/entryswaps.dat"), 10)] }
+        BackupSet { at, round, dir: std::path::PathBuf::from("b"), origin, markers: Vec::new(), files: vec![(FileKind::EntrySwaps, std::path::PathBuf::from("b/entryswaps.dat"), 10)] }
     }
 
     /// Seconds only on the rows whose minute (in the zone) another row shares; a second

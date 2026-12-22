@@ -68,7 +68,7 @@ impl Controller {
             Action::Close => {}
             Action::Restore { account, set, only, time } => self.start_restore(ws, account, set, only, time),
             // "Save first": the save checks the game's files first, as Save does.
-            Action::SaveThenRestore { account, set, only, time } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only, time)))),
+            Action::SaveThenRestore { account, set, only, time } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, Box::new(set), only, time)))),
             Action::SaveThenCheckCopy(d) => self.check_disk_for(ws, Check::Save(Some(Then::CheckCopy(d)))),
             Action::SaveThenOpen(target, layout) => self.check_disk_for(ws, Check::Save(Some(Then::Open(target, layout)))),
             Action::SaveThenClose => self.check_disk_for(ws, Check::Save(Some(Then::Close))),

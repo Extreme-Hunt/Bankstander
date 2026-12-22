@@ -115,8 +115,8 @@ pub(crate) fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
     settings::update(fs, l, |d| d.set(KEY, &[keep.text()])).map(|_| ())
 }
 
-/// One backup file: whose, of which file, when (and its `_N` round), where, and what
-/// its set records as having made it (whose marker goes with the set).
+/// One backup file: whose, of which file, when (and its `_N` round), where, and the
+/// names of its set's origin markers (which go with the set).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backup {
     pub account: AccountId,
@@ -124,7 +124,7 @@ pub struct Backup {
     pub at: DateTime<Utc>,
     pub round: u32,
     pub path: PathBuf,
-    pub origin: Option<crate::backup::Origin>,
+    pub markers: Vec<String>,
 }
 
 /// The backups of `accounts`: every file of a set in their `osrs_backups/<key>/` (see
@@ -134,7 +134,7 @@ pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backu
     for a in accounts {
         for set in crate::backup::list_backups(fs, l, a) {
             for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, origin: set.origin.clone() });
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, markers: set.markers.clone() });
             }
         }
     }
@@ -225,13 +225,12 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
         }
     }
     // All in one batch: on the phone a few bounded root commands, however many (P3-2).
-    // With them each set's completion mark (`fs::SET_COMPLETE`) and origin marker
-    // (`fs::ORIGIN_PREFIX`; an older set may have neither), so its folder can go: what
-    // becomes of a mark is not said.
+    // With them each set's completion mark (`fs::SET_COMPLETE`) and origin markers
+    // (`fs::ORIGIN_PREFIX`, whether their token parses or not; an older set may have
+    // neither), so its folder can go: what becomes of a mark is not said.
     let mut paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
-    let origin = |b: &&Backup| b.origin.as_ref().map(|o| format!("{}{}", crate::fs::ORIGIN_PREFIX, o.token()));
     let mut marks: Vec<PathBuf> =
-        go.iter().filter_map(|b| b.path.parent().map(|d| std::iter::once(crate::fs::SET_COMPLETE.to_string()).chain(origin(b)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
+        go.iter().filter_map(|b| b.path.parent().map(|d| std::iter::once(crate::fs::SET_COMPLETE).chain(b.markers.iter().map(String::as_str)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
     marks.sort();
     marks.dedup();
     paths.extend(marks);
@@ -420,7 +419,7 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
         let dir = l.backup_dir_for(&a);
         for set in crate::backup::grouped(&dir, entries_deep_strict(fs, &dir).map_err(unreadable)?) {
             for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, origin: set.origin.clone() });
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, markers: set.markers.clone() });
             }
         }
     }
@@ -507,7 +506,7 @@ mod tests {
 
     fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: DateTime<Utc>, round: u32) -> Backup {
         let (folder, file) = name(kind, t, round).split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
-        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file), origin: None }
+        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file), markers: Vec::new() }
     }
 
     /// `n` backups of `kind` for `acct`, one a day from 1 November, put in `fs`.
@@ -653,6 +652,28 @@ mod tests {
         let rep = crate::delete::delete_account(&fs, &l, &a(), crate::delete::DeleteParts { game: false, copy: false, backups: true }).unwrap();
         assert_eq!(rep.failures, 0, "{:?}", rep.lines);
         assert!(!fs.is_dir(&dir).unwrap(), "the backups folder went whole");
+    }
+
+    /// A marker whose token doesn't parse (`.origin-x`) is still a marker: Keep backups
+    /// removes it with its set, so it never keeps the folder alive.
+    #[test]
+    fn retention_removes_an_unparseable_origin_marker() {
+        let fs = MemFs::new();
+        let l = layout();
+        put_setting(&fs, &l, "last 5");
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 6);
+        let set_dir = |b: &Backup| norm(b.path.parent().unwrap());
+        for b in &swaps {
+            fs.put(&format!("{}/{}", set_dir(b), crate::fs::SET_COMPLETE), b"");
+            fs.put(&format!("{}/.origin-x", set_dir(b)), b"");
+        }
+        assert!(crate::backup::list_backups(&fs, &l, &a()).iter().all(|s| s.origin.is_none()), "x is no origin");
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(swaps[5].path.clone())) });
+        after(&fs, &l, &mut rep);
+        assert_eq!(rep.prune_failures, 0, "{:?}", rep.lines);
+        assert!(!fs.is_dir(Path::new(&set_dir(&swaps[0]))).unwrap(), "{} is gone", set_dir(&swaps[0]));
+        assert!(fs.get(&format!("{}/.origin-x", set_dir(&swaps[1]))).is_some(), "a kept set keeps its marker");
     }
 
     /// N counts snapshot sets per account (the backups of one instant and round, of any
