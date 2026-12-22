@@ -304,14 +304,14 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   (a message says so once): Save keeps them.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
-  a tablet: the lists and their editors sit side by side). Settings is the gear. The
+  a tablet: the lists and their editors sit side by side). Settings is the gear, the last tab. The
   desktop window opens at 1280×800 (Expanded), smaller where the monitor hasn't room,
   and after that keeps the size you give it.
 - **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+, shows
   Settings, Ctrl+F searches, Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- /
   Ctrl+0 make the interface bigger, smaller or 100 %, Escape closes the innermost open
   thing, and Shift+F10 opens the focused thing's menu (⌘ for Ctrl on macOS). Save, Undo,
-  the screen tabs and the gear name their key when hovered. In **Swaps** at Expanded, ↓
+  the screen tabs (the gear too) name their key when hovered. In **Swaps** at Expanded, ↓
   and ↑ move through the lines, Enter opens the selected line and Delete deletes it
   (with Undo). In the **Bank**, with an item selected, the arrow keys select the next
   item that way, Alt+arrow moves it one cell and Delete removes it (with Undo). Tab

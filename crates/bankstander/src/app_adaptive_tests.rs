@@ -1214,6 +1214,30 @@ fn medium_and_expanded_keep_top_tabs() {
     }
 }
 
+/// Settings is the fifth tab, the gear, in the same group as the other four: read out as
+/// "Settings", selected while it shows, no separate button; and the bar still fits one row
+/// on a phone in landscape.
+#[test]
+fn settings_is_a_tab_with_the_others() {
+    for size in [LANDSCAPE, DESKTOP] {
+        let mut h = harness(&format!("adaptive-settings-tab-{}", size.0), vec2(size.0, size.1));
+        bank_tests::wait_sync_idle(&mut h);
+        let ground = points(&h, h.get_by_label("Ground items").rect());
+        let settings = h.get_by_label("Settings");
+        assert_eq!(h.query_all_by_label("Settings").count(), 1, "{size:?}: one Settings control, the tab");
+        assert!(settings.accesskit_node().toggled().is_some(), "{size:?}: a tab (it has a selected state)");
+        let tab = points(&h, settings.rect());
+        assert!((tab.top() - ground.top()).abs() < 0.5 && (tab.left() - ground.right()).abs() < 0.5, "{size:?}: right after Ground items in its row: {tab:?} {ground:?}");
+        assert!(!toggled(&settings), "{size:?}: not selected on another screen");
+        h.get_by_label("Settings").click();
+        h.run_steps(3);
+        assert_eq!(app(&h).screen, Screen::Settings, "{size:?}");
+        assert!(toggled(&h.get_by_label("Settings")), "{size:?}: selected while Settings shows");
+        let save = button_rect(&h, "Save");
+        assert!(save.center().y > tab.top() && save.center().y < tab.bottom(), "{size:?}: one row: {save:?} {tab:?}");
+    }
+}
+
 #[test]
 fn short_medium_moves_the_action_into_the_top_bar() {
     let mut h = phone_harness("adaptive-short-action", LANDSCAPE);

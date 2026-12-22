@@ -104,11 +104,11 @@ pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options
     segments(ui, value, options, name, &[])
 }
 
-/// [`segmented`] whose segments say their keyboard shortcut when hovered on the desktop
-/// (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs.
-pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], keys: &[&str]) -> bool {
+/// [`segmented_named`] whose segments say their keyboard shortcut when hovered on the
+/// desktop (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs.
+pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str]) -> bool {
     let before = *value;
-    segments(ui, value, options, str::to_owned, keys).is_some_and(|v| v != before)
+    segments(ui, value, options, name, keys).is_some_and(|v| v != before)
 }
 
 /// [`segmented_tapped`], segment `i` with the shortcut `keys[i]` if there is one.
@@ -146,7 +146,7 @@ fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
         let resp = match keys.get(i) {
-            Some(k) => shortcut_tip(resp, options[i].1, k),
+            Some(k) => shortcut_tip(resp, &name(options[i].1), k),
             None => resp,
         };
         if resp.clicked() {

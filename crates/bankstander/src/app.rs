@@ -62,14 +62,21 @@ pub enum Screen {
     Swaps,
     Bank,
     Ground,
-    /// Behind the gear, not a tab.
+    /// A tab on Medium and Expanded; the ⚙ cell of the phone's navigation.
     Settings,
 }
 
 impl Screen {
-    /// The screen tabs (Medium and Expanded; the gear is beside them).
-    const ALL: [(Screen, &'static str); 4] =
-        [(Screen::Accounts, "Accounts"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items")];
+    /// The screen tabs (Medium and Expanded), Settings one of them, shown as its gear (as
+    /// in the phone's navigation, and narrow enough that the bar stays one row on a phone
+    /// in landscape) and read out by [`Screen::tab_name`].
+    const ALL: [(Screen, &'static str); 5] =
+        [(Screen::Accounts, "Accounts"), (Screen::Swaps, "Swaps"), (Screen::Bank, "Bank"), (Screen::Ground, "Ground items"), (Screen::Settings, "⚙")];
+
+    /// A tab's name: its label, but "Settings" for the gear.
+    fn tab_name(label: &str) -> String {
+        if label == "⚙" { "Settings".to_owned() } else { label.to_owned() }
+    }
 
     /// The phone's bottom navigation (Compact): what each cell shows, and its name.
     const NAV: [(Screen, &'static str, &'static str); 5] = [
@@ -820,7 +827,7 @@ impl App {
         }
     }
 
-    /// The top bar. Medium and Expanded: the screen tabs and the gear, then the action's slot
+    /// The top bar. Medium and Expanded: the screen tabs (Settings one of them), then the action's slot
     /// (when short, on every screen, empty where the screen has no action; see `Size::action_on_top`) and the session
     /// bar, in the same row when they fit beside the tabs (`layout::one_row_top_bar`), else
     /// in a second row. Compact (the screens are in the bottom navigation): the session bar.
@@ -847,13 +854,8 @@ impl App {
             .horizontal(|ui| {
                 ui.set_min_height(chip_h);
                 let mut screen = self.screen;
-                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, &["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]) {
+                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, Screen::tab_name, &["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+,"]) {
                     self.screen = screen;
-                }
-                // Not a tab, but selected while Settings shows, as a tab would be.
-                let gear = widgets::place_button(ui, "⚙", "Settings", self.screen == Screen::Settings);
-                if widgets::shortcut_tip(gear, "Settings", "Ctrl+,").clicked() {
-                    self.screen = Screen::Settings;
                 }
                 self.close_note(ui);
                 // For this frame's screen: the one just picked. The bank's action is in its

@@ -105,8 +105,8 @@ pub fn note_session_bar(ctx: &egui::Context, fixed: f32, chip: f32, least: f32) 
     }
 }
 
-/// The top bar (Medium, Expanded) is one row when, in the `left` points after the tabs and
-/// the gear (as drawn this frame), the action slot's room (`slot`: kept when short) and the session
+/// The top bar (Medium, Expanded) is one row when, in the `left` points after the tabs (as drawn
+/// this frame), the action slot's room (`slot`: kept when short) and the session
 /// bar fit, `gap` apart: its buttons as it measured them last frame, and its
 /// account chip whole or at least [`CHIP_MIN_W`] of it (or its narrowest, when wider). Else they are a second row under
 /// the tabs. Before the session bar was first measured: two rows (it measures itself

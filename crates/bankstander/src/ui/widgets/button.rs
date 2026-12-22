@@ -50,9 +50,6 @@ enum Look {
     Primary,
     /// Destroys something for good: red.
     Danger,
-    /// A plain button that stands for a place, selected (as a selected segment) while
-    /// that place shows: the gear on Settings. Read out with its state.
-    Place(bool),
 }
 
 /// The ui's painter, but without the fade `Ui::disable` puts on everything: a disabled
@@ -116,10 +113,7 @@ fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32,
     if size != Size::Full {
         note_painted(ui, name, rect);
     }
-    resp.widget_info(|| match look {
-        Look::Place(selected) => WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, name),
-        _ => WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name),
-    });
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
         return (rect, resp);
     }
@@ -132,7 +126,7 @@ fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32,
     // A disabled button's edge at full strength: a primary's gold is for selection and
     // focus only, so a disabled primary gets the plain control edge.
     let disabled_edge = match look {
-        Look::Plain | Look::Primary | Look::Place(_) => EDGE_CONTROL,
+        Look::Plain | Look::Primary => EDGE_CONTROL,
         Look::Danger => DANGER,
     };
     let (fill, border, ink) = match (enabled, look) {
@@ -145,9 +139,8 @@ fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32,
         (true, _) if pressed => (INSET, LABEL, if primary { HEADING } else { GOLD_INK }),
         (true, Look::Primary) if hovered => (PRIMARY_HOVER, LABEL, HEADING),
         (true, Look::Primary) => (PRIMARY_FILL, PRIMARY_EDGE, HEADING),
-        (true, Look::Place(true)) => (SELECTED_FILL, GOLD, GOLD_INK),
-        (true, Look::Plain | Look::Place(false)) if hovered => (HOVER_FILL, LABEL, GOLD_INK),
-        (true, Look::Plain | Look::Place(false)) => (BG, EDGE_CONTROL, LABEL),
+        (true, Look::Plain) if hovered => (HOVER_FILL, LABEL, GOLD_INK),
+        (true, Look::Plain) => (BG, EDGE_CONTROL, LABEL),
     };
     let p = paint_as_is(ui);
     p.rect(rect, RADIUS, fill, edge(border), StrokeKind::Inside);
@@ -199,12 +192,6 @@ pub fn action_button(ui: &mut Ui, text: &str) -> Response {
 /// as "Open Test Main · u0 game folder" in a list of accounts.
 pub fn button_named(ui: &mut Ui, text: &str, name: &str) -> Response {
     any_button(ui, text, name, Look::Plain, 0.0)
-}
-
-/// A [`button_named`] for a place (the gear for Settings), drawn and read out
-/// selected while `here`, that place, shows.
-pub fn place_button(ui: &mut Ui, text: &str, name: &str, here: bool) -> Response {
-    any_button(ui, text, name, Look::Place(here), 0.0)
 }
 
 /// The pencil button's text: room for the painted pencil.
