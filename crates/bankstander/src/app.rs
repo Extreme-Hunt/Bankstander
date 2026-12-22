@@ -1066,7 +1066,7 @@ impl App {
         // Points at 100 %, as the monitor's size is; half a point of rounding slack.
         let zoom = ctx.zoom_factor();
         let window = ctx.viewport_rect().size() * zoom;
-        let most = monitor - egui::Vec2::splat(layout::WINDOW_MARGIN - 0.5);
+        let most = monitor - layout::WINDOW_MARGIN + egui::Vec2::splat(0.5);
         if window.x > most.x || window.y > most.y {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(layout::first_window_size(Some(monitor)) / zoom));
         }

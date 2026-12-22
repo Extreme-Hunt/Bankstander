@@ -568,11 +568,14 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
         widgets::muted(ui, "The RuneScape fonts aren't built yet: Noto Sans is used until they are.");
     } else if s.font == FontChoice::RuneScape && !theme::rs_crisp(ui.ctx()) {
         let ppp = theme::native_ppp(ui.ctx());
-        let steps: Vec<String> = theme::crisp_steps(ppp, &layout::offered_scales(ui.ctx())).iter().map(|p| format!("{p} %")).collect();
-        widgets::muted(ui, if steps.is_empty() {
-            format!("At your display scaling ({:.0} %) the RuneScape font can't sit on whole pixels; Noto Sans is sharper.", ppp * 100.0)
-        } else {
-            format!("RuneScape text is crisp at {}; Noto Sans is sharper at this size.", steps.join(" and "))
+        let mut steps: Vec<String> = theme::crisp_steps(ppp, &layout::offered_scales(ui.ctx())).iter().map(|p| format!("{p} %")).collect();
+        widgets::muted(ui, match steps.pop() {
+            None => format!("At your display scaling ({:.0} %) the RuneScape font can't sit on whole pixels; Noto Sans is sharper.", ppp * 100.0),
+            Some(last) => {
+                // "a", "a and b", "a, b and c".
+                let list = if steps.is_empty() { last } else { format!("{} and {last}", steps.join(", ")) };
+                format!("RuneScape text is crisp at {list}; Noto Sans is sharper at this size.")
+            }
         });
     }
     ui.add_space(theme::SPACE_S);

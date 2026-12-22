@@ -184,9 +184,8 @@ fn rs_cap_px(noto: f32, cap: f32, lo: f32, hi: f32) -> f32 {
 /// monospace 14.8 pt (not crisp) and every other role 18.3 pt.
 ///
 /// Interface size is not in `native_ppp`: it scales these sizes by exactly its factor
-/// (egui's zoom), so the crisp ones stay crisp at 100 % and 200 % and are a little soft
-/// at 125 % and 150 %; where no size is crisp (1.25, 1.5 px per point) they are soft at
-/// every step (see [`rs_crisp_at`]). The sizes change with `native_ppp`, so they are recomputed when
+/// (egui's zoom), so they are crisp at the steps [`crisp_steps`] returns, which may be
+/// none, and a little soft at the others. The sizes change with `native_ppp`, so they are recomputed when
 /// it changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RsSizes {

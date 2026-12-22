@@ -666,6 +666,9 @@ fn font_note_names_the_crisp_steps() {
     let both = "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.";
     let h = font_settings("font-note-soft", 1.0, 125);
     assert!(h.query_by_label(both).is_some());
+    let three = "RuneScape text is crisp at 100 %, 150 % and 200 %; Noto Sans is sharper at this size.";
+    let h = font_settings("font-note-three", 2.0, 125);
+    assert!(h.query_by_label(three).is_some());
     for (ppp, pct) in [(1.0, 100), (2.0, 100)] {
         let h = font_settings(&format!("font-note-{ppp}"), ppp, pct);
         assert!(h.query_by_label_contains("sharper").is_none(), "{ppp} at {pct} %");
@@ -1581,15 +1584,28 @@ fn window_resizes(h: &mut AppHarness, window: egui::Vec2, monitor: egui::Vec2, m
 fn window_is_clamped_to_the_monitor_once() {
     let small = vec2(1366.0, 768.0);
     let mut h = harness("window-clamp", vec2(1280.0, 800.0));
-    assert_eq!(window_resizes(&mut h, vec2(1280.0, 800.0), small, false), [vec2(1280.0, 720.0)]);
+    assert_eq!(window_resizes(&mut h, vec2(1280.0, 800.0), small, false), [vec2(1280.0, 672.0)]);
     assert_eq!(window_resizes(&mut h, vec2(1360.0, 760.0), small, false), [egui::Vec2::ZERO; 0], "once");
     for (tag, window, monitor, maximized) in [
-        ("window-fits", vec2(1800.0, 1000.0), vec2(1920.0, 1080.0), false),
+        ("window-fits", vec2(1800.0, 980.0), vec2(1920.0, 1080.0), false),
         ("window-maximized", vec2(1920.0, 1001.0), vec2(1920.0, 1080.0), true),
     ] {
         let mut h = harness(tag, window);
         assert_eq!(window_resizes(&mut h, window, monitor, maximized), [egui::Vec2::ZERO; 0], "{tag}");
     }
+    // At Interface size 125 % egui-winit gives the window and the monitor in zoomed
+    // points, and takes the size asked for in them.
+    let mut h = harness("window-zoomed", vec2(1280.0, 800.0));
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(125);
+    h.run_steps(3);
+    assert_eq!(h.ctx.zoom_factor(), 1.25);
+    // A window that fits at 100 % (1250×650) is left alone: its 1000×520 zoomed points
+    // are not mistaken for its size, nor the monitor's for the monitor's.
+    assert_eq!(window_resizes(&mut h, vec2(1000.0, 520.0), small / 1.25, false), [egui::Vec2::ZERO; 0], "fits");
+    let mut h = harness("window-zoomed-large", vec2(1280.0, 800.0));
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(125);
+    h.run_steps(3);
+    assert_eq!(window_resizes(&mut h, vec2(1024.0, 640.0), small / 1.25, false), [vec2(1280.0, 672.0) / 1.25]);
 }
 
 /// One edit on the open session, so there is something to save.

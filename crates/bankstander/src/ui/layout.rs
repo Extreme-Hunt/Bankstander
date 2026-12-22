@@ -169,16 +169,17 @@ pub const PHONE_BARS: f32 = 56.0;
 
 /// The size the desktop window opens at, in points: 1280×800 (Expanded), less where the
 /// monitor (points at 100 %; `None` while unknown) is not that much larger, by
-/// [`WINDOW_MARGIN`] each way.
+/// [`WINDOW_MARGIN`].
 #[cfg(not(target_os = "android"))]
 pub fn first_window_size(monitor: Option<Vec2>) -> Vec2 {
     let first = vec2(1280.0, 800.0);
-    monitor.map_or(first, |m| first.min(m - Vec2::splat(WINDOW_MARGIN)))
+    monitor.map_or(first, |m| first.min(m - WINDOW_MARGIN))
 }
 
-/// How much smaller than its monitor a desktop window is kept, each way, in points.
+/// How much smaller than its monitor a desktop window is kept, in points: the height's
+/// share covers a title bar (about 40) and a taskbar (about 48).
 #[cfg(not(target_os = "android"))]
-pub const WINDOW_MARGIN: f32 = 48.0;
+pub const WINDOW_MARGIN: Vec2 = vec2(48.0, 96.0);
 
 /// The "Interface size" steps for a screen `size` points at 100 %: those that leave it at
 /// least [`MIN_SCALED_WIDTH`] wide and [`MIN_SCALED_HEIGHT`] tall, and 100 % always.
@@ -418,8 +419,8 @@ mod tests {
     fn first_window_size_fits_the_monitor() {
         assert_eq!(first_window_size(None), vec2(1280.0, 800.0));
         assert_eq!(first_window_size(Some(vec2(1920.0, 1080.0))), vec2(1280.0, 800.0));
-        assert_eq!(first_window_size(Some(vec2(1366.0, 768.0))), vec2(1280.0, 720.0));
-        assert_eq!(first_window_size(Some(vec2(1024.0, 768.0))), vec2(976.0, 720.0));
+        assert_eq!(first_window_size(Some(vec2(1366.0, 768.0))), vec2(1280.0, 672.0));
+        assert_eq!(first_window_size(Some(vec2(1024.0, 768.0))), vec2(976.0, 672.0));
     }
 
     /// `w` points wide and tall enough for every step.
