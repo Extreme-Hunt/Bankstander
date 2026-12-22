@@ -119,6 +119,12 @@ pub(super) fn show(h: &mut AppHarness, screen: Screen) {
     h.run_steps(2);
 }
 
+/// Shows Settings with Results (closed until then) open, as a toast's Details does.
+pub(super) fn show_results(h: &mut AppHarness) {
+    h.state_mut().as_mut().unwrap().ctl.show_results();
+    show(h, Screen::Settings);
+}
+
 /// Dismisses the toasts that stay (a refusal's): they could cover what a test taps next. Ok
 /// toasts (an Undo, say) are left: they have a close button too, but a test may still use them.
 pub(super) fn dismiss_failed_toasts(h: &mut AppHarness) {
@@ -162,7 +168,7 @@ pub(super) fn more(h: &mut AppHarness, label: &str, entry: &str) {
 /// Whether Settings' Results show a line `text` (Accounts is shown again afterwards).
 fn in_results(h: &mut AppHarness, text: &str) -> bool {
     let back = app(h).screen;
-    show(h, Screen::Settings);
+    show_results(h);
     let found = shown(h, text);
     show(h, back);
     found
@@ -329,7 +335,7 @@ fn results_use_display_names() {
     ] {
         assert!(in_results(&mut h, &line), "{line}");
     }
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(!h.query_all_by_label_contains("…5555").any(|_| true), "no stand-in ids");
 }
 
@@ -346,7 +352,7 @@ fn old_flat_copies_are_left_alone() {
     // A copy runs as usual and leaves it where it is.
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     assert_eq!(results(&mut h), ["Copy Test Main · Personal to 1 account"]);
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(!h.query_all_by_label_contains("Refused").any(|_| true));
     assert_eq!(fs.get(&flat).unwrap(), b"old flat");
 }
@@ -429,7 +435,7 @@ fn run_title(s: &str) -> Option<String> {
 
 fn results(h: &mut AppHarness) -> Vec<String> {
     let back = app(h).screen;
-    show(h, Screen::Settings);
+    show_results(h);
     let v = h.query_all_by(|n| n.role() == Role::Label).filter_map(|n| run_title(&n.accesskit_node().value()?)).collect();
     show(h, back);
     v
@@ -963,7 +969,7 @@ fn refused_game_running_shows_force_close_button() {
     refuse_delete_while_running(&mut h, &fs);
     assert!(shown(&h, "Refused: The game is running; close it first"), "the toast");
     assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some(), "the toast offers it");
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(force_button(&h), "and Results");
     assert_eq!(fs.stops(), 0, "showing the button stops nothing");
 }
@@ -974,7 +980,7 @@ fn force_close_needs_confirm() {
     let mut h = phone_on("acct-force-confirm", fs.clone(), l.clone());
     refuse_delete_while_running(&mut h, &fs);
     dismiss_failed_toasts(&mut h);
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     press_label(&mut h, FORCE);
     h.run_steps(2);
     assert!(shown(&h, FORCE_TITLE));
@@ -1133,7 +1139,7 @@ fn desktop_refusal_has_no_force_close() {
     wait_idle(&mut h);
     assert!(shown(&h, "Refused: The game is running; close it first"));
     assert!(h.query_by_role_and_label(Role::Button, "Force close").is_none(), "not in the toast");
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(!force_button(&h), "nor in Results");
 }
 
@@ -2625,12 +2631,12 @@ fn no_pull_or_push_left() {
     let mut h = phone_on("copy-no-pull-phone", fs, l);
     h.run_steps(2);
     assert!(said(&h).is_empty(), "phone: {:#?}", said(&h));
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(said(&h).is_empty(), "phone, Settings: {:#?}", said(&h));
     let mut h = harness("copy-no-pull-desktop", vec2(1000.0, 900.0));
     h.run_steps(2);
     assert!(said(&h).is_empty(), "desktop: {:#?}", said(&h));
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     assert!(said(&h).is_empty(), "desktop, Settings: {:#?}", said(&h));
 }
 
@@ -2931,4 +2937,34 @@ fn copy_from_copy_screenshots() {
         h.render().expect("wgpu render").save(&path).unwrap();
         eprintln!("wrote {}", path.display());
     }
+}
+
+/// Accounts' "Open Settings" (desktop without the PC client) lands on Game folder at the
+/// top, wherever Settings was scrolled, also when Results waits to be scrolled to.
+#[test]
+fn open_settings_shows_game_folder() {
+    let mut h = harness("open-settings-game-folder", vec2(1000.0, 500.0));
+    let a = h.state_mut().as_mut().unwrap();
+    a.ctl.use_fs_for_test(Arc::new(MemFs::new()), Layout::desktop("/s".into(), None));
+    a.ctl.refresh_accounts();
+    wait_idle(&mut h);
+    let header = |h: &AppHarness| super::adaptive_tests::painted_rects(h, "Game folder")[0].top();
+    show(&mut h, Screen::Settings);
+    let at_top = header(&h);
+    h.hover_at(egui::pos2(500.0, 300.0));
+    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default() });
+    h.run_steps(20);
+    assert!(header(&h) < 0.0, "scrolled away: {}", header(&h));
+    show(&mut h, Screen::Accounts);
+    h.state_mut().as_mut().unwrap().ctl.show_results();
+    press_button(&mut h, "Open Settings");
+    h.run_steps(20);
+    assert_eq!(app(&h).screen, Screen::Settings);
+    assert!((header(&h) - at_top).abs() < 12.0, "Game folder at the top: {} (was {at_top})", header(&h));
+    assert!(h.query_by_label("Copy log").is_some(), "the waiting Results are open");
+    // Asked once: a later scroll stays.
+    h.hover_at(egui::pos2(500.0, 300.0));
+    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -3000.0), phase: TouchPhase::Move, modifiers: Default::default() });
+    h.run_steps(20);
+    assert!(header(&h) < 0.0, "stays scrolled: {}", header(&h));
 }

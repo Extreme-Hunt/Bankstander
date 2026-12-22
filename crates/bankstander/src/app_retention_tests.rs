@@ -267,7 +267,7 @@ fn copy_prunes_to_the_setting() {
     let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
     let want = format!("Test Alt · Work: deleted 2 old backups, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
-    show(&mut h, Screen::Settings);
+    super::accounts_tests::show_results(&mut h);
     assert!(shown(&h, &want), "in Results");
 }
 

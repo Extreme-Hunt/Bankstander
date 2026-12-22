@@ -388,49 +388,6 @@ way the other way round: a PC account's copy goes to the phone's accounts.
 
 ### Settings
 
-- **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
-  number of backups to keep (5 or more, digits only), kept in the backups folder's
-  `settings.txt` so the phone and the PC share it. The number counts backups per account,
-  a backup being a set (the files one Save, Copy settings, Restore or Back up now backed
-  up together, of whatever kinds): a set is kept or deleted whole, never split. The newest
-  backup of each file (preferences2, entryswaps, entryswapsalt) is always kept too, so a
-  run of saves of one file never deletes the last backup of another. Choosing a
-  smaller number lists what it would delete (per account how many backups, from which
-  date) and deletes only that after "Delete old backups". After that, Save, Copy
-  settings, Restore and Back up now delete the oldest sets beyond that number of the
-  accounts they backed up; never a set holding a backup the run made, nor the set a
-  restore came from (also the files you left unticked), never a removed account's, and
-  none of an account whose fresh set is named older than the ones kept (a clock set
-  back). A backup that can't be deleted is a failed line in Results, but the run itself
-  still succeeded.
-- **Item list, fonts and menus**: a row each, with its status and its own button:
-  **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
-  game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
-  is out, offered on a line under the row). The menus load at start-up and are
-  checked against OpenRS2 at most once a week, as the game updates weekly (asking whether
-  its cache list changed, when the server says how; OpenRS2 does not yet, so the ~1.4 MB
-  list is fetched); **Refresh** or **Update** works any time. A newer cache is never
-  downloaded unasked. The newest complete cache is used.
-- **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
-  RuneScape fonts are built Noto Sans is used either way; where the pixel font can't be
-  crisp at the size in use, a note names the sizes at which it is, or says that at your
-  display scaling, such as Windows' 125 % or 150 %, it is crisp at none), **Interface size** (the steps
-  of 100/110/125/150/200 % that leave the screen at least 320 pt wide and 270 pt tall: on
-  the phone of its shorter side, the same steps either way up (a 360 or 384 dp phone
-  100/110 %, a 412 dp phone up to 125 %, a tablet more); on the desktop of the monitor's
-  size, so all five on a usual monitor, also Ctrl+= / Ctrl+- / Ctrl+0; with only 100 %
-  room a note says so; on the phone default 100 %; a size the screen has no room for now
-  is shown at the largest step offered under it and kept for later), herb labels on item
-  slots, and **Bank: / Swaps: hold before dragging (ms)**
-  (touch screens): how long a touch is held still before it drags instead of scrolling,
-  0 to 1000 ms (default 250; 0 drags at once). On the desktop, until a size is picked,
-  the default comes from the monitor's width in points at the system's scale (its pixels
-  over Windows' scale, never over the app's own size): 2200 pt or more starts at 125 %,
-  else 100 %. Without a monitor size the window's width is used. The default is decided
-  once at start; resizing never changes it.
-- At start, while the RuneScape fonts aren't built and the offer was never answered, a
-  toast offers to build the fonts and game menus (about 3 MB download): **Build** or
-  **Not now**; either answer is kept.
 - **Game folder** (desktop): where the PC client keeps its accounts, the
   `Old School Runescape` folder holding `users/<id>/`. **Auto** (the default) uses the
   first folder it finds (see "Where the app finds the game") and says which, or "Auto:
@@ -458,7 +415,52 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   never opened, as a Save would write over that backup: "This is a backup folder. Use
   Backups › Restore to bring a backup back." Any other opened folder is named on the
   session bar by its own name, as not the live game (see Accounts above).
-- **Results**: the last runs, with every line of what they did.
+- **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
+  RuneScape fonts are built Noto Sans is used either way; where the pixel font can't be
+  crisp at the size in use, a note names the sizes at which it is, or says that at your
+  display scaling, such as Windows' 125 % or 150 %, it is crisp at none), **Interface size** (the steps
+  of 100/110/125/150/200 % that leave the screen at least 320 pt wide and 270 pt tall: on
+  the phone of its shorter side, the same steps either way up (a 360 or 384 dp phone
+  100/110 %, a 412 dp phone up to 125 %, a tablet more); on the desktop of the monitor's
+  size, so all five on a usual monitor, also Ctrl+= / Ctrl+- / Ctrl+0; with only 100 %
+  room a note says so; on the phone default 100 %; a size the screen has no room for now
+  is shown at the largest step offered under it and kept for later), herb labels on item
+  slots, and **Bank: / Swaps: hold before dragging (ms)**
+  (touch screens): how long a touch is held still before it drags instead of scrolling,
+  0 to 1000 ms (default 250; 0 drags at once). On the desktop, until a size is picked,
+  the default comes from the monitor's width in points at the system's scale (its pixels
+  over Windows' scale, never over the app's own size): 2200 pt or more starts at 125 %,
+  else 100 %. Without a monitor size the window's width is used. The default is decided
+  once at start; resizing never changes it.
+- **Item list, fonts and menus**: a row each, with its status and its own button:
+  **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
+  game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
+  is out, offered on a line under the row). The menus load at start-up and are
+  checked against OpenRS2 at most once a week, as the game updates weekly (asking whether
+  its cache list changed, when the server says how; OpenRS2 does not yet, so the ~1.4 MB
+  list is fetched); **Refresh** or **Update** works any time. A newer cache is never
+  downloaded unasked. The newest complete cache is used.
+- At start, while the RuneScape fonts aren't built and the offer was never answered, a
+  toast offers to build the fonts and game menus (about 3 MB download): **Build** or
+  **Not now**; either answer is kept.
+- **Keep backups**: "Forever" (the default: no backup is ever deleted) or "Custom", a
+  number of backups to keep (5 or more, digits only), kept in the backups folder's
+  `settings.txt` so the phone and the PC share it. The number counts backups per account,
+  a backup being a set (the files one Save, Copy settings, Restore or Back up now backed
+  up together, of whatever kinds): a set is kept or deleted whole, never split. The newest
+  backup of each file (preferences2, entryswaps, entryswapsalt) is always kept too, so a
+  run of saves of one file never deletes the last backup of another. Choosing a
+  smaller number lists what it would delete (per account how many backups, from which
+  date) and deletes only that after "Delete old backups". After that, Save, Copy
+  settings, Restore and Back up now delete the oldest sets beyond that number of the
+  accounts they backed up; never a set holding a backup the run made, nor the set a
+  restore came from (also the files you left unticked), never a removed account's, and
+  none of an account whose fresh set is named older than the ones kept (a clock set
+  back). A backup that can't be deleted is a failed line in Results, but the run itself
+  still succeeded.
+- **Results** (last, closed at first; a message's **Details** opens it, as does a finished
+  run that has no message of its own): **Copy log**, and the last runs, with every line of
+  what they did.
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.
 

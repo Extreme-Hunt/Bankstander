@@ -303,7 +303,7 @@ pub(crate) struct Outcome {
     pub reloaded: Vec<FileKind>,
     /// An account (or folder) was opened as asked: show its swaps.
     pub edit: bool,
-    /// Show Settings (desktop without the PC client: "Open folder…" is there).
+    /// Show Settings at Game folder (desktop without the PC client).
     pub settings: bool,
     pub refresh_items: bool,
     /// Freshly built RuneScape fonts to install.

@@ -868,6 +868,7 @@ pub(super) fn menus_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let line = |ok, text: &str| osrs_sync::ReportLine { ok, text: text.into(), subject: None };
     let report = osrs_sync::Report { lines: vec![line(false, e), line(true, "The current menus are kept; Refresh menus tries again.")], failures: 1, prune_failures: 0, record_failures: 0 };
     a.ctl.add_result("Refresh menus", report, false);
+    a.ctl.show_results();
     h.run_steps(2);
     assert!(h.query_by_label("Building the game menus…").is_some(), "the busy line is shown");
     assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled());

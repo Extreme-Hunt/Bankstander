@@ -335,6 +335,12 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
     resp
 }
 
+/// Opens the [`collapsible`] salted `id_salt`: call it in the same `Ui`, before it.
+pub fn open_collapsible(ui: &mut Ui, id_salt: &str) {
+    let id = ui.make_persistent_id(id_salt);
+    ui.data_mut(|d| d.insert_temp(id, true));
+}
+
 /// The screen's action: in the top bar's slot when `room` has one (`add` gets a `Ui` of
 /// that rect), else in a bottom bar in BAR colour (inside `ui`, so it respects the safe
 /// area). Then the job strip, if a job runs: directly above the bar.

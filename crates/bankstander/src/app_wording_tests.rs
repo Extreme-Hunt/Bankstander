@@ -2,7 +2,7 @@
 //! Pull, Push, current/, u0, u10, Game folder, Alt swaps or Sync screen. Driven headless
 //! with egui_kittest on an in-memory phone layout.
 
-use super::accounts_tests::{accounts_fs, dismiss_failed_toasts, open_copy, open_game, phone_on, show};
+use super::accounts_tests::{accounts_fs, dismiss_failed_toasts, open_copy, open_game, phone_on, show, show_results};
 use super::*;
 use eframe::egui::accesskit::Role;
 
@@ -83,6 +83,9 @@ fn close_dialog(h: &mut AppHarness) {
 fn plain_screens(h: &mut AppHarness, size: &str, out: &mut Vec<String>) {
     for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Settings, "settings")] {
         show(h, screen);
+        if screen == Screen::Settings {
+            show_results(h);
+        }
         h.run_steps(2);
         old_words(h, &format!("{size} {name}"), out);
         if screen == Screen::Swaps {
@@ -141,7 +144,7 @@ fn visible_text_has_no_old_words() {
     h.run_steps(3);
     old_words(&h, "force close", &mut out);
     close_dialog(&mut h);
-    show(&mut h, Screen::Settings);
+    show_results(&mut h);
     old_words(&h, "settings after a refusal", &mut out);
     fs.set_running(false);
     // A settings file the editor doesn't understand: Bank and Ground items say so.

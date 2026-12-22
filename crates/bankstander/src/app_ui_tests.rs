@@ -526,6 +526,8 @@ fn copy_log_copies_the_last_lines() {
     to_swaps(&mut h);
     press_button(&mut h, "Settings");
     h.run_steps(2);
+    let at = bring_into_view(&mut h, "Results").center();
+    click(&h, at, PointerButton::Primary);
     let at = bring_into_view(&mut h, "Copy log").center();
     click(&h, at, PointerButton::Primary);
     h.step();
@@ -548,6 +550,7 @@ fn copy_log_says_copied_only_when_the_phone_did() {
     to_swaps(&mut h);
     press_button(&mut h, "Settings");
     h.run_steps(2);
+    accounts_tests::show_results(&mut h);
     let key = 0x00c0_9e10_9001_u64;
     h.state_mut().as_mut().unwrap().settings.await_copy_for_test(key, 200);
     h.run_steps(2);
@@ -1738,3 +1741,25 @@ mod versions_tests;
 
 #[path = "app_visual_tests.rs"]
 mod visual_tests;
+
+/// Settings: setup first (the folders), then the appearance sections, Results last and
+/// closed; on the phone, without the folders, Display first.
+#[test]
+fn settings_puts_folders_first_and_results_last() {
+    const PHONE: [&str; 4] = ["Display", "Item list, fonts and menus", "Keep backups", "Results"];
+    let in_order = |h: &AppHarness, headers: &[&str]| {
+        // Section titles are painted text, not all AccessKit nodes.
+        let tops: Vec<f32> = headers.iter().map(|l| adaptive_tests::painted_rects(h, l).first().unwrap_or_else(|| panic!("no {l:?}")).top()).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{headers:?}: {tops:?}");
+        assert!(h.query_by_label("Copy log").is_none(), "Results starts closed");
+    };
+    let mut h = harness("settings-order", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    accounts_tests::show(&mut h, Screen::Settings);
+    in_order(&h, &[["Game folder", "Backups folder"].as_slice(), &PHONE].concat());
+    let (fs, l) = accounts_tests::accounts_fs();
+    let mut h = accounts_tests::phone_on("settings-order-phone", fs, l);
+    accounts_tests::show(&mut h, Screen::Settings);
+    assert!(["Game folder", "Backups folder"].iter().all(|l| adaptive_tests::painted_rects(&h, l).is_empty()));
+    in_order(&h, &PHONE);
+}

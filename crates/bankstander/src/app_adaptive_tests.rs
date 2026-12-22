@@ -894,7 +894,7 @@ fn a_chip_drag_ends_when_the_chips_go() {
 // ---- Accounts and Ground at Expanded; width caps --------------------------------------
 
 /// The last frame's painted texts reading exactly `text`, as rects (points).
-fn painted_rects(h: &AppHarness, text: &str) -> Vec<Rect> {
+pub(super) fn painted_rects(h: &AppHarness, text: &str) -> Vec<Rect> {
     fn walk(s: &egui::Shape, text: &str, out: &mut Vec<Rect>) {
         match s {
             egui::Shape::Text(t) if t.galley.text() == text => out.push(t.galley.rect.translate(t.pos.to_vec2())),
@@ -1165,10 +1165,8 @@ fn nav_switches_screens_and_shows_ground_short() {
     h.run_steps(2);
     assert_eq!(app(&h).screen, Screen::Settings);
     assert!(h.query_by_role_and_label(Role::Button, "Save").is_none(), "no session bar on Settings");
-    let top = h
-        .query_all_by(|n| n.label().is_some() && !matches!(n.role(), Role::Window | Role::GenericContainer | Role::ScrollView))
-        .map(|n| points(&h, n.rect()).top())
-        .fold(f32::INFINITY, f32::min);
+    // The first section's title (painted text, not an AccessKit node).
+    let top = painted_rects(&h, "Game folder")[0].top();
     assert!(top < 2.0 * theme::SPACE_M, "no top bar: Settings starts at {top}");
 }
 

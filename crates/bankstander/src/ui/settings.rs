@@ -1,6 +1,7 @@
-//! Settings, behind the gear: what is app-wide rather than per account. The item list,
-//! fonts and menus; Display; Keep backups; the Results log; on the desktop the backups
-//! folder and "Open folder…"; the build and Licences.
+//! Settings, behind the gear: what is app-wide rather than per account. Setup first (on
+//! the desktop the game folder, then the backups folder and "Open folder…"); Display; the
+//! item list, fonts and menus; Keep backups; the Results log, closed at first; the build and
+//! Licences.
 //!
 //! The jobs, the Results log and "Keep backups" belong to the [`Controller`], which runs
 //! them; Settings shows them, and keeps only what is being typed.
@@ -71,6 +72,12 @@ pub struct MenusInfo {
     pub available: Option<u32>,
 }
 
+/// A section Settings can be asked to show (see [`SettingsScreen::scroll_to`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsSection {
+    GameFolder,
+}
+
 /// Item-list state shown in Settings.
 pub struct ItemsInfo<'a> {
     pub count: usize,
@@ -98,6 +105,8 @@ pub struct SettingsScreen {
     licences: bool,
     /// "Keep backups" being changed, when it differs from the saved setting.
     keep_edit: Option<KeepEdit>,
+    /// The section to scroll to the top when Settings is next drawn.
+    pub(crate) scroll_to: Option<SettingsSection>,
 }
 
 /// The log lines "Copy log" copies, the newest last.
@@ -106,7 +115,7 @@ const LOG_LINES: usize = 200;
 impl SettingsScreen {
     /// Settings whose "Copy log" reads the log in `log_dir`.
     pub fn new(log_dir: std::path::PathBuf) -> SettingsScreen {
-        SettingsScreen { log_dir, log_note: None, copying: None, licences: false, keep_edit: None }
+        SettingsScreen { log_dir, log_note: None, copying: None, licences: false, keep_edit: None, scroll_to: None }
     }
 
     /// Waits for the phone's answer to copy request `id` of `n` lines, as an Android
@@ -120,19 +129,21 @@ impl SettingsScreen {
     #[cfg_attr(target_os = "android", allow(unused_variables))]
     pub fn ui(&mut self, ui: &mut egui::Ui, _room: &Room, ctl: &mut Controller, ws: &Option<Workspace>, items: ItemsInfo) -> Outcome {
         let mut out = Outcome::default();
+        let to_game_folder = self.scroll_to.take() == Some(SettingsSection::GameFolder);
         // One readable column at every size: the whole width when narrower.
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             layout::readable(ui, READABLE_W, |ui| {
                 error_line(ui, ctl);
-                items_section(ui, ctl, &items, &mut out);
-                ui.add_space(GAP);
+                #[cfg(not(target_os = "android"))]
+                folders_section(ui, ctl, ws, to_game_folder);
                 display_section(ui, items.display, items.fonts.usable(), &mut out);
                 ui.add_space(GAP);
-                self.retention_section(ui, ctl);
-                self.log_section(ui, ctl, &mut out);
+                items_section(ui, ctl, &items, &mut out);
                 ui.add_space(GAP);
-                #[cfg(not(target_os = "android"))]
-                folders_section(ui, ctl, ws);
+                self.retention_section(ui, ctl);
+                ui.add_space(GAP);
+                self.log_section(ui, ctl, &mut out, !to_game_folder);
+                ui.add_space(GAP);
                 ui.horizontal_wrapped(|ui| {
                     widgets::muted(ui, crate::BUILD_LABEL);
                     if button_if(ui, true, "Licences") {
@@ -157,7 +168,7 @@ impl SettingsScreen {
                     let text = if no_folder {
                         "Choose the Backups folder first: the setting is kept there."
                     } else {
-                        "Not read yet: Refresh reads it."
+                        "Not read yet: Refresh on Accounts reads it."
                     };
                     widgets::muted(ui, text);
                     return;
@@ -206,56 +217,62 @@ impl SettingsScreen {
 pub(crate) const ITEM_DATA_LINE: &str = "Item data: OSRS Wiki (CC BY-NC-SA 3.0). Item icons and herb labels: RuneLite.";
 
 impl SettingsScreen {
-    /// "Results": "Copy log", then the last runs, newest first. A finished run (or a toast's
-    /// Details) scrolls it into view.
-    fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, out: &mut Outcome) {
-        ui.add_space(GAP);
+    /// "Results": "Copy log", then the last runs, newest first; closed at first. A finished
+    /// run without a toast of its own (or a toast's Details) opens it and, if `may_scroll`,
+    /// scrolls it into view.
+    fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, out: &mut Outcome, may_scroll: bool) {
         self.take_copy_answer(out);
+        let show = ctl.take_scroll();
         let accounts = &ctl.accounts;
         let label = |a: &AccountId| accounts.label(a);
         // The game's process is often still cached after the user left it: offer to stop it.
         let (phone, idle) = (ctl.phone(), !ctl.busy() && !ctl.prompts.force_close);
         let mut ask_force = false;
-        let r = widgets::panel(ui, Some("Results"), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if button_if(ui, self.copying.is_none(), "Copy log") {
-                    self.copy_log(ui.ctx(), out);
-                }
-                if let Some(note) = &self.log_note {
-                    widgets::muted(ui, note);
+        let r = widgets::panel(ui, None, |ui| {
+            if show {
+                widgets::open_collapsible(ui, "sync-results");
+            }
+            widgets::collapsible(ui, "sync-results", "Results", false, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if button_if(ui, self.copying.is_none(), "Copy log") {
+                        self.copy_log(ui.ctx(), out);
+                    }
+                    if let Some(note) = &self.log_note {
+                        widgets::muted(ui, note);
+                    }
+                });
+                for run in ctl.results().iter() {
+                    ui.separator();
+                    ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
+                    match &run.result {
+                        Err(r) => {
+                            ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
+                            if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
+                                ask_force = true;
+                            }
+                        }
+                        Ok(rep) => {
+                            for l in &rep.lines {
+                                // Backups and skips are the quieter lines; copies and failures stand out.
+                                let color = match (&l.subject, l.ok) {
+                                    (_, false) => FAIL,
+                                    (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
+                                    _ => theme::TEXT,
+                                };
+                                ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
+                            }
+                            if rep.failures > 0 {
+                                ui.label(RichText::new(format!("{} failed or missing", rep.failures)).color(FAIL));
+                            } else {
+                                ui.label(RichText::new("Done").color(OK));
+                            }
+                        }
+                    }
                 }
             });
-            for run in ctl.results().iter() {
-                ui.separator();
-                ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
-                match &run.result {
-                    Err(r) => {
-                        ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
-                        if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
-                            ask_force = true;
-                        }
-                    }
-                    Ok(rep) => {
-                        for l in &rep.lines {
-                            // Backups and skips are the quieter lines; copies and failures stand out.
-                            let color = match (&l.subject, l.ok) {
-                                (_, false) => FAIL,
-                                (Some(Subject::Backup(_) | Subject::BackupThere(_) | Subject::Skipped { .. }), true) => theme::MUTED,
-                                _ => theme::TEXT,
-                            };
-                            ui.label(RichText::new(line_text(l, &run.base, &label)).color(color));
-                        }
-                        if rep.failures > 0 {
-                            ui.label(RichText::new(format!("{} failed or missing", rep.failures)).color(FAIL));
-                        } else {
-                            ui.label(RichText::new("Done").color(OK));
-                        }
-                    }
-                }
-            }
         });
         ctl.prompts.force_close |= ask_force;
-        if ctl.take_scroll() {
+        if show && may_scroll {
             r.scroll_to_me(Some(egui::Align::TOP));
         }
     }
@@ -294,16 +311,19 @@ impl SettingsScreen {
     }
 }
 
-/// Desktop: "Game folder", where the PC client keeps its accounts (Auto, or one chosen);
-/// the folder holding the backups (and the copies), "Backups folder", with its "Choose…";
-/// and "Open folder…", to edit any folder holding the three files.
+/// Desktop: "Game folder", where the PC client keeps its accounts (Auto, or one chosen),
+/// scrolled to the top if `show_game_folder`; the folder holding the backups (and the
+/// copies), "Backups folder", with its "Choose…"; and "Open folder…", to edit any folder holding the three files.
 #[cfg(not(target_os = "android"))]
-fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>) {
+fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspace>, show_game_folder: bool) {
     if ctl.phone() {
         return;
     }
     let idle = ctl.idle();
-    game_folder_panel(ui, ctl, idle);
+    let game_folder = game_folder_panel(ui, ctl, idle);
+    if show_game_folder {
+        game_folder.scroll_to_me(Some(egui::Align::Min));
+    }
     ui.add_space(GAP);
     widgets::panel(ui, Some("Backups folder"), |ui| {
         if let Some(n) = ctl.sync_dir_note() {
@@ -330,10 +350,10 @@ fn folders_section(ui: &mut egui::Ui, ctl: &mut Controller, ws: &Option<Workspac
 /// "Game folder": the PC client's folder in use (Auto's find, or the one chosen, with why
 /// it isn't used when it isn't), "Choose game folder…" and "Use Auto".
 #[cfg(not(target_os = "android"))]
-fn game_folder_panel(ui: &mut egui::Ui, ctl: &mut Controller, idle: bool) {
+fn game_folder_panel(ui: &mut egui::Ui, ctl: &mut Controller, idle: bool) -> egui::Response {
     let g = ctl.game_folder();
     let (mut choose, mut auto) = (false, false);
-    widgets::panel(ui, Some("Game folder"), |ui| {
+    let r = widgets::panel(ui, Some("Game folder"), |ui| {
         widgets::muted(ui, "Where the game client keeps its accounts: the Old School Runescape folder, holding users/.");
         match &g.chosen {
             None => match g.found.split_first() {
@@ -373,6 +393,7 @@ fn game_folder_panel(ui: &mut egui::Ui, ctl: &mut Controller, idle: bool) {
     } else if auto {
         ctl.auto_game_folder();
     }
+    r
 }
 
 /// "Open folder…": picks a folder of game files (desktop) and opens it.

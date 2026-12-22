@@ -27,7 +27,7 @@ use crate::session::{Area, Workspace};
 use crate::settings::{self, DisplaySettings};
 use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
-use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen};
+use crate::ui::settings::{ItemsInfo, MenusInfo, SettingsScreen, SettingsSection};
 use crate::ui::{theme, widgets};
 
 /// Storage key of the desktop sync folder.
@@ -720,6 +720,7 @@ impl App {
         }
         if out.settings {
             self.screen = Screen::Settings;
+            self.settings.scroll_to = Some(SettingsSection::GameFolder);
         }
         if out.refresh_items && !self.items_busy() {
             self.load_db(ctx, true);
