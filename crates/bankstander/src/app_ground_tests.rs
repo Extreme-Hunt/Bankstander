@@ -359,19 +359,30 @@ fn save_finishing_keeps_the_open_add_dialog() {
     assert_eq!(typed(&h), 1, "with its text");
 }
 
-/// The hint says what a hold (a right-click on the desktop) does here: remove (there is
-/// no "more" menu to promise).
+/// T23 (SG-16): each row ends in a quiet × (no "Remove" text button), at one right edge
+/// down the list, read out as "Remove <name>"; the hint sentence is gone, the count stays.
 #[test]
-fn ground_hint_drops_more() {
-    let mut h = harness("ground-hint", vec2(412.0, 915.0));
+fn remove_is_a_quiet_cross_at_one_edge() {
+    let mut h = harness("ground-cross", vec2(412.0, 915.0));
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    assert!(h.query_by_label_contains("Right-click a name to remove it.").is_some());
-    assert!(h.query_by_label_contains("for more").is_none());
+    let crosses: Vec<egui::Rect> = h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Remove "))).map(|n| points(&h, n.rect())).collect();
+    assert!(crosses.len() > 3, "{crosses:?}");
+    for r in &crosses {
+        assert_eq!(r.right(), crosses[0].right(), "one right edge: {crosses:?}");
+        assert!(r.width() <= crate::ui::widgets::min_touch() + 0.5, "a cross's slot, not a text button: {r:?}");
+    }
+    assert!(h.query_by_label_contains("96\u{a0}hidden names").is_some(), "the count stays");
+    assert!(h.query_by_label_contains("a name to remove it").is_none(), "no hint sentence");
     let _phone = crate::ui::widgets::phone_touch_for_test();
     h.run_steps(2);
-    assert!(h.query_by_label_contains(". Hold a name to remove it.").is_some(), "the phone's word");
+    assert!(h.query_by_label_contains("a name to remove it").is_none(), "nor on the phone");
+    // A row further down, searched for.
+    let search = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(&mut h, search, "gold ring");
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove Gold ring").is_some(), "named by its row");
 }
 
 /// A row icon without a sprite (its first letters) shows the item's id on a finger's hold

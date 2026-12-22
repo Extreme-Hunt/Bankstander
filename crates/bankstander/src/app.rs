@@ -1299,7 +1299,10 @@ impl App {
 
     /// The open screen, below the bars.
     fn layout_screen(&mut self, ui: &mut egui::Ui) {
-        let frame = egui::Frame::new().fill(theme::BG).inner_margin(theme::SPACE_S);
+        // On the phone the screens' content starts one gutter in (Swaps and Ground items
+        // keep it in their own frames, under a full-width action bar).
+        let sides = if self.room.size.compact() { theme::SCREEN_GUTTER } else { theme::SPACE_S };
+        let frame = egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(sides as i8, theme::SPACE_S as i8));
         if self.screen.edits() && self.ws.is_none() {
             session_bar::job_strip(ui, &self.room);
             egui::CentralPanel::default().frame(frame).show(ui, |ui| {

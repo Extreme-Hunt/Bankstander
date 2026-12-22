@@ -103,8 +103,13 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     assert!(apply_enabled(&h));
     for low in ["4", "0"] {
         set_n(&mut h, low);
+        // Said once the number is done with (see `keep_backups_waits_for_apply`): Apply
+        // then refuses it.
+        assert!(!shown(&h, "Keep at least 5 backups."), "{low:?}: not while typing");
+        press_label(&mut h, "Apply");
+        h.run_steps(2);
         assert!(shown(&h, "Keep at least 5 backups."), "{low:?}");
-        assert!(!apply_enabled(&h), "{low:?}: can't be applied");
+        assert_eq!(app(&h).ctl.keep_for_test(), Some(Keep::Forever), "{low:?}: can't be applied");
     }
     // Emptied with its ×: the hint shows (AccessKit reports it only then), and empty
     // can't be applied either.
@@ -112,7 +117,7 @@ fn keep_backups_is_forever_by_default_and_custom_is_at_least_5() {
     h.run_steps(2);
     assert_eq!(keep_field(&h).unwrap().value().as_deref(), Some(""));
     assert_eq!(keep_field(&h).unwrap().accesskit_node().placeholder(), Some("5 or more"), "the hint");
-    assert!(shown(&h, "Keep at least 5 backups.") && !apply_enabled(&h));
+    assert!(shown(&h, "Keep at least 5 backups."));
     set_n(&mut h, "5");
     assert!(!shown(&h, "Keep at least 5 backups.") && apply_enabled(&h));
     // No backups to lose: saved at once, no confirm.

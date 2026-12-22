@@ -69,8 +69,8 @@ fn paint_as_is(ui: &Ui) -> egui::Painter {
     p
 }
 
-/// Makes the egui widgets added to a disabled `ui` look like a disabled [`button`]: no
-/// fill, the control edge at half strength, the disabled ink, and no fade on top. egui
+/// Makes the egui widgets added to a disabled `ui` look like a disabled [`button`]: the
+/// disabled fill, the control edge at half strength, the disabled ink, and no fade on top. egui
 /// disables a ui by halving the opacity of everything and still draws its widgets in
 /// their usual (`inactive`) colours, so those are set here, and the fade is switched
 /// off. Does nothing in an enabled ui.
@@ -81,8 +81,8 @@ pub fn disabled_look(ui: &mut Ui) {
     ui.set_opacity(1.0);
     let w = &mut ui.visuals_mut().widgets;
     for v in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active] {
-        v.bg_fill = Color32::TRANSPARENT;
-        v.weak_bg_fill = Color32::TRANSPARENT;
+        v.bg_fill = theme::DISABLED_FILL;
+        v.weak_bg_fill = theme::DISABLED_FILL;
         v.bg_stroke = edge(theme::EDGE_CONTROL.gamma_multiply(0.5));
         v.fg_stroke = edge(theme::DISABLED_INK);
     }
@@ -136,9 +136,9 @@ fn sized_button(ui: &mut Ui, text: &str, name: &str, look: Look, min_width: f32,
         Look::Danger => DANGER,
     };
     let (fill, border, ink) = match (enabled, look) {
-        // Disabled, whatever the look: no fill, the edge at half strength, the disabled
-        // ink.
-        (false, _) => (Color32::TRANSPARENT, disabled_edge.gamma_multiply(0.5), DISABLED_INK),
+        // Disabled, whatever the look: the disabled fill (the ink reads on it, also on
+        // the bar), the edge at half strength, the disabled ink.
+        (false, _) => (DISABLED_FILL, disabled_edge.gamma_multiply(0.5), DISABLED_INK),
         (true, Look::Danger) if pressed => (INSET, DANGER, DANGER),
         (true, Look::Danger) if hovered => (DANGER_HOVER, DANGER, HEADING),
         (true, Look::Danger) => (DANGER_FILL, DANGER, HEADING),
@@ -321,20 +321,36 @@ pub fn close_button(ui: &mut Ui, centre: egui::Pos2, name: &str) -> Response {
     let slot = Rect::from_center_size(centre, egui::Vec2::splat(close_width()));
     let rect = Rect::from_center_size(centre, egui::Vec2::splat(CLOSE_VISUAL));
     let resp = ui.interact(slot, ui.id().with(("close", name)), Sense::click());
+    paint_cross(ui, &resp, rect, name, theme::TEXT);
+    resp
+}
+
+/// A quiet "×" that removes something, read out as `name` ("Remove Gold ring"): the
+/// [`close_button`]'s cross in muted ink, laid out in a [`touch_slot`]. A list puts it at
+/// each row's right end, so the crosses line up.
+pub fn remove_cross(ui: &mut Ui, name: &str) -> Response {
+    let (rect, resp) = touch_slot(ui, egui::Vec2::splat(CLOSE_VISUAL), Sense::click());
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    paint_cross(ui, &resp, rect, name, theme::muted_on(hot));
+    resp
+}
+
+/// Names `resp` as a button and paints a cross in `ink` in `rect`, with the hover and
+/// press fill behind it and the focus ring.
+fn paint_cross(ui: &Ui, resp: &Response, rect: Rect, name: &str, ink: Color32) {
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), name));
     if !ui.is_rect_visible(rect) {
-        return resp;
+        return;
     }
     let p = paint_as_is(ui);
     if resp.hovered() || resp.is_pointer_button_down_on() {
         p.rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
-    focus_ring(ui, &resp, rect);
-    let d = CLOSE_VISUAL * 0.25;
-    let stroke = Stroke::new(1.5, theme::TEXT);
-    p.line_segment([centre + vec2(-d, -d), centre + vec2(d, d)], stroke);
-    p.line_segment([centre + vec2(-d, d), centre + vec2(d, -d)], stroke);
-    resp
+    focus_ring(ui, resp, rect);
+    let (c, d) = (rect.center(), CLOSE_VISUAL * 0.25);
+    let stroke = Stroke::new(1.5, ink);
+    p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+    p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
 }
 
 /// A "⋯" button (for a [`more_menu`]), read out as `name`. The dots are painted: the

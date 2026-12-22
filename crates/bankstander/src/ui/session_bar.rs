@@ -66,13 +66,14 @@ pub(crate) fn change_words(n: usize) -> String {
 }
 
 /// The one unsaved-changes look: "• n changes" in amber on [`theme::UNSAVED_FILL`], a pill
-/// at least `h` tall (disabled: no fill, a half-strength edge, the disabled ink). The
+/// at least `h` tall (disabled: the disabled fill, a half-strength edge, the disabled
+/// ink). The
 /// session bar taps it; the open account's card shows it as a marker (`Sense::hover`, read out as "Unsaved: n changes").
 pub(crate) fn unsaved_pill(enabled: bool, n: usize, h: f32) -> egui::Button<'static> {
     let (ink, fill, edge) = if enabled {
         (theme::WARNING, theme::UNSAVED_FILL, theme::WARNING)
     } else {
-        (theme::DISABLED_INK, egui::Color32::TRANSPARENT, theme::WARNING.gamma_multiply(0.5))
+        (theme::DISABLED_INK, theme::DISABLED_FILL, theme::WARNING.gamma_multiply(0.5))
     };
     egui::Button::new(RichText::new(change_count(n)).color(ink))
         .fill(fill)
@@ -95,7 +96,7 @@ pub(crate) fn changes_pill(ui: &mut egui::Ui, n: usize) -> egui::Response {
     let (ink, fill, edge) = if enabled {
         (theme::WARNING, theme::UNSAVED_FILL, theme::WARNING)
     } else {
-        (theme::DISABLED_INK, egui::Color32::TRANSPARENT, theme::WARNING.gamma_multiply(0.5))
+        (theme::DISABLED_INK, theme::DISABLED_FILL, theme::WARNING.gamma_multiply(0.5))
     };
     let name = change_count(n);
     let font = egui::TextStyle::Button.resolve(ui.style());

@@ -237,15 +237,16 @@ impl BankView {
     /// lower half of the screen, where the panel's fields are in portrait, so it ends
     /// with room to scroll them up above the keyboard while typing.
     pub(super) fn picker_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, f: PickFor) -> Option<Op> {
-        egui::ScrollArea::vertical()
+        let out = egui::ScrollArea::vertical()
             .id_salt("bank-picker-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let op = self.picker_content(ui, items, st, f);
                 ui.add_space(text_input::keyboard_room(ui.ctx()));
                 op
-            })
-            .inner
+            });
+        self.side_overflow = Some(out.content_size.y - out.inner_rect.height());
+        out.inner
     }
 
     fn picker_content(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, f: PickFor) -> Option<Op> {
@@ -352,7 +353,7 @@ impl BankView {
         if read_only {
             self.new_swap = false;
         }
-        widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let out = widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // A mouse drags at once; a finger holds first.
             let how = if widgets::finger_sized() { "hold to drag" } else { "drag to reorder" };
             let hint = if rows.is_empty() {
@@ -417,6 +418,7 @@ impl BankView {
             // Room to scroll "Other option" up above the phone's keyboard while typing.
             ui.add_space(text_input::keyboard_room(ui.ctx()));
         }));
+        self.side_overflow = Some(out.content_size.y - out.inner_rect.height());
         self.lines.overlay(ui, f);
         if self.lines.take_tried() {
             session.tried_read_only(FileKind::EntrySwaps);

@@ -452,8 +452,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   100/110 %, a 412 dp phone up to 125 %, a tablet more); on the desktop of the monitor's
   size, so all five on a usual monitor, also Ctrl+= / Ctrl+- / Ctrl+0; with only 100 %
   room a note says so; on the phone default 100 %; a size the screen has no room for now
-  is shown at the largest step offered under it and kept for later), herb labels on item
-  slots, and **Bank: / Swaps: hold before dragging (ms)**
+  is shown at the largest step offered under it and kept for later), **Item labels** (herb
+  labels on item slots and their length), and **Bank: / Swaps: hold before dragging (ms)**
   (touch screens): how long a touch is held still before it drags instead of scrolling,
   0 to 1000 ms (default 250; 0 drags at once). On the desktop, until a size is picked,
   the default comes from the monitor's width in points at the system's scale (its pixels

@@ -154,12 +154,12 @@ pub fn one_row(ui: &Ui, mut job: LayoutJob, max_w: f32) -> (Arc<Galley>, bool) {
 
 /// One swap option in edit mode, as a full-width framed row: a drag handle (≡), the
 /// name, an eye (hide in the game's menu; crossed out while hidden) and a ✕ (back
-/// to the game's order), plain glyphs inside the row so it is clear which option they act on. `kind` styles it as a chip would be; `target`: a
-/// dragged row would drop here; `lifted`: this row is the one being dragged. Painted
+/// to the game's order), plain glyphs inside the row so it is clear which option they act on. `kind` styles it as a chip would be; `lifted`:
+/// this row is the one being dragged (where it would drop, the list draws a line). Painted
 /// [`theme::CONTROL_L`] tall on the phone (as tall as its text needs on the desktop) in
 /// a slot [`min_touch`] tall; each glyph's hit is [`min_touch`] square within the slot.
 /// `rect` is the slot; the row's Label node is the painted box.
-pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool, lifted: bool) -> OptionRow {
+pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, lifted: bool) -> OptionRow {
     let t = min_touch();
     let mut format = TextFormat { font_id: font(ui, game_style()), color: Color32::PLACEHOLDER, ..Default::default() };
     if kind == ChipKind::Hidden {
@@ -194,7 +194,6 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     }
     use theme::*;
     let (fill, border) = match kind {
-        _ if target => (SELECTED_FILL, GOLD),
         _ if lifted => (INSET, BORDER),
         ChipKind::Hidden => (INSET, EDGE_CONTROL),
         _ => (BG, EDGE_CONTROL),
@@ -219,9 +218,9 @@ pub fn option_row(ui: &mut Ui, id: Id, text: &str, kind: ChipKind, target: bool,
     p.line_segment([c + vec2(-5.0, -5.0), c + vec2(5.0, 5.0)], s);
     p.line_segment([c + vec2(-5.0, 5.0), c + vec2(5.0, -5.0)], s);
     let ink = match kind {
-        _ if lifted => muted_on(target),
+        _ if lifted => MUTED,
         ChipKind::LeftClick => GOLD_INK,
-        ChipKind::Hidden => muted_on(target),
+        ChipKind::Hidden => MUTED,
         ChipKind::Add => MUTED,
         ChipKind::Normal => TEXT,
     };

@@ -980,6 +980,59 @@ fn press_label(h: &mut AppHarness, label: &str) {
     h.run_steps(1);
 }
 
+/// T23 (ACC-L12): "Keep at least 5 backups." waits until the number is done with: not
+/// while it is typed, but once the field loses focus or Apply is pressed (Apply then
+/// keeps the setting as it was).
+#[test]
+fn keep_backups_waits_for_apply() {
+    let (fs, l) = accounts_tests::accounts_fs();
+    let mut h = accounts_tests::phone_on("keep-waits", fs, l);
+    accounts_tests::show(&mut h, Screen::Settings);
+    const RULE: &str = "Keep at least 5 backups.";
+    let shown = |h: &AppHarness| h.query_all_by_label(RULE).next().is_some();
+    press_label(&mut h, "Custom");
+    h.run_steps(2);
+    let field = |h: &mut AppHarness| {
+        let (top, bottom) = (bring_into_view(h, "Forever").top(), bring_into_view(h, "Apply").top());
+        let f = h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| (top..bottom).contains(&points(h, n.rect()).top())).unwrap();
+        points(h, f.rect()).center()
+    };
+    let at = field(&mut h);
+    bank_tests::retype(&mut h, at, "3");
+    assert!(!shown(&h), "not while typing");
+    // Apply: refused, and now it says why.
+    press_label(&mut h, "Apply");
+    h.run_steps(2);
+    assert!(shown(&h), "after Apply");
+    assert_eq!(app(&h).ctl.keep_for_test(), Some(osrs_sync::retention::Keep::Forever), "nothing applied");
+    // Typing again: it waits again, then shows when the field loses focus.
+    let at = field(&mut h);
+    bank_tests::retype(&mut h, at, "4");
+    assert!(!shown(&h), "typing again");
+    h.key_press(egui::Key::Tab);
+    h.run_steps(2);
+    assert!(shown(&h), "after the field loses focus");
+    // A valid number takes it away.
+    let at = field(&mut h);
+    bank_tests::retype(&mut h, at, "6");
+    assert!(!shown(&h));
+}
+
+/// T23 (ACC-L7): "Item labels" heads the herb and plant ticks and Label length in
+/// Display, after Interface size and before the hold settings.
+#[test]
+fn item_labels_head_their_settings() {
+    let mut h = harness("item-labels", vec2(1000.0, 720.0));
+    to_settings(&mut h);
+    let top = |h: &AppHarness, l: &str| points(h, h.get_by_label(l).rect()).top();
+    let head = top(&h, "Item labels");
+    assert!(top(&h, "Interface size") < head);
+    for l in ["Herb seeds", "Tree seedlings and saplings", "Label length"] {
+        assert!(head < top(&h, l), "{l} under the heading");
+    }
+    assert!(top(&h, "Label length") < h.query_all_by_label_contains("hold before dragging").map(|n| points(&h, n.rect()).top()).fold(f32::INFINITY, f32::min));
+}
+
 const STATUS_2778: &str = "Game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
 
 #[test]

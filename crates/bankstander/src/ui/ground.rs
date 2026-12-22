@@ -1,5 +1,5 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable A-Z list with a remove button per row, and "+ Hide items…", which opens the add dialog
+//! searchable A-Z list with a remove × per row, and "+ Hide items…", which opens the add dialog
 //! (the matching items, then the typed name exactly and every name containing it). Only
 //! the tail of `preferences2.dat` changes.
 //!
@@ -97,7 +97,7 @@ impl GroundView {
                 ui.add_enabled_ui(enabled, |ui| self.add_bar(ui));
             });
         });
-        let margin = Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_S as i8, bottom: 0 };
+        let margin = Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_S as i8, bottom: 0 };
         // Columns of names on the desktop; one readable column below. The list scrolls
         // from the window's edge (its scroll bar there), the names in that column.
         let cols = columns(room);
@@ -109,7 +109,7 @@ impl GroundView {
         let new = self.reveal.as_ref().and_then(|n| hidden.iter().rposition(|h| h == n));
         let max_w = if cols > 1 { f32::INFINITY } else { READABLE_W };
         let shown = layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
-            let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
+            let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width());
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
@@ -124,7 +124,7 @@ impl GroundView {
             } else {
                 format!("{} of {}", shown.len(), count_label(hidden.len(), "hidden name"))
             };
-            widgets::muted(ui, format!("{summary}. {} a name to remove it.", widgets::capitalised(widgets::more_word())));
+            widgets::muted(ui, summary);
             ui.separator();
             if shown.is_empty() {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
@@ -150,7 +150,7 @@ impl GroundView {
                     let mut cells = (0..cols).filter_map(|c| shown.get(c * rows + r).copied());
                     if cols == 1 {
                         if let Some(i) = cells.next() {
-                            if let Some(o) = row(ui, i, &hidden[i], &mut sprites, false, !enabled, new == Some(i)) {
+                            if let Some(o) = row(ui, i, &hidden[i], &mut sprites, !enabled, new == Some(i)) {
                                 op = Some(o);
                             }
                         }
@@ -160,7 +160,7 @@ impl GroundView {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_M;
                         let w = (ui.available_width() - theme::SPACE_M * (cols - 1) as f32) / cols as f32;
                         for i in cells {
-                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true, !enabled, new == Some(i))).inner {
+                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, !enabled, new == Some(i))).inner {
                                 op = Some(o);
                             }
                         }
@@ -282,10 +282,10 @@ fn columns(room: &Room) -> usize {
     }
 }
 
-/// One hidden name and its Remove button, at the row's right end or, `beside`, right
-/// after the name (a column's cell: the name and its button read together); the name
-/// also opens a Choose Option menu. A `new` name has the selected fill.
-fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool, read_only: bool, new: bool) -> Option<Op> {
+/// One hidden name and its remove ×, at the row's right end (so the crosses line up down
+/// the list); the name also opens a Choose Option menu. A `new` name has the selected
+/// fill.
+fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, read_only: bool, new: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     let mut op = None;
@@ -311,14 +311,12 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(name.to_owned(), font, theme::TEXT);
     let pos = egui::pos2(slot.right() + widgets::ROW_ICON_GAP, rect.center().y - g.size().y / 2.0);
-    let right = if beside { (pos.x + g.size().x + theme::SPACE_S + widgets::button_width(ui, "Remove")).min(rect.right()) } else { rect.right() };
-    let room = egui::Rect::from_min_max(rect.min, egui::pos2(right, rect.max.y));
-    let button = ui.scope_builder(UiBuilder::new().max_rect(room).layout(Layout::right_to_left(Align::Center)), |ui| {
+    let button = ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)), |ui| {
         // Read only it looks inactive; a tap on it says why (see `GroundView::commit`).
         if read_only {
             ui.multiply_opacity(ui.visuals().disabled_alpha());
         }
-        widgets::button_named(ui, "Remove", &format!("Remove {name}"))
+        widgets::remove_cross(ui, &format!("Remove {name}"))
     });
     let clip = egui::Rect::from_min_max(rect.min, egui::pos2(button.inner.rect.left() - theme::SPACE_S, rect.max.y));
     let painter = ui.painter().with_clip_rect(clip);

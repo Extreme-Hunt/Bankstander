@@ -533,7 +533,7 @@ impl SwapsView {
     }
 
     fn margin() -> Margin {
-        Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 }
+        Margin { left: theme::SCREEN_GUTTER as i8, right: theme::SCREEN_GUTTER as i8, top: theme::SPACE_XS as i8, bottom: 0 }
     }
 
     /// The phone's page for the open line: ← and its name on top, the editor scrolling
@@ -555,13 +555,19 @@ impl SwapsView {
                 let context = RichText::new(st::line_context(l, menus)).small().color(theme::MUTED);
                 let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
                 let gap = ui.spacing().item_spacing.x;
-                let room = (ui.available_width() - context_w - widgets::more_width(ui) - 2.0 * gap).max(widgets::min_touch());
+                // The name's room first (what is left of the row by the ⋯); the context
+                // has the rest: cut, or dropped when not even a few letters fit.
+                let room = (ui.available_width() - widgets::more_width(ui) - gap).max(widgets::min_touch());
                 let name = RichText::new(&l.name).text_style(egui::TextStyle::Body).color(theme::HEADING);
                 let whole = egui::WidgetText::from(name.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
                 // Truncated, the whole name is in its tooltip.
                 let centred = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(vec2(whole.min(room), widgets::min_touch()), centred, |ui| ui.add(egui::Label::new(name).truncate()));
-                ui.label(context);
+                let name_w = whole.min(room);
+                ui.allocate_ui_with_layout(vec2(name_w, widgets::min_touch()), centred, |ui| ui.add(egui::Label::new(name).truncate()));
+                let rest = room - name_w - gap;
+                if rest >= widgets::min_touch() {
+                    ui.allocate_ui_with_layout(vec2(context_w.min(rest), widgets::min_touch()), centred, |ui| ui.add(egui::Label::new(context).truncate()));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(e) = self.lines.more(ui, l, i) {
                         edit = Some(e);
@@ -1278,10 +1284,11 @@ impl OptionList {
         let target = self.drag.and_then(|_| self.drop_target(ui));
         let mut edit = None;
         let (mut rows, mut shown) = (Vec::new(), Vec::new());
+        // On the phone the rows' touch slots abut, what they paint leaving the gaps; on the
+        // desktop a row is painted as big as its slot, so SPACE_XS parts them.
+        let row_gap = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
         ui.scope(|ui| {
-            // On the phone the rows' touch slots abut, what they paint leaving the gaps; on
-            // the desktop a row is painted as big as its slot, so SPACE_XS parts them.
-            ui.spacing_mut().item_spacing.y = if widgets::finger_sized() { 0.0 } else { theme::SPACE_XS };
+            ui.spacing_mut().item_spacing.y = row_gap;
             // A mixed bank line's options under the menu they order: "Deposit", "Withdraw".
             let mixed = st::is_mixed_bank(options);
             let mut group = None;
@@ -1293,7 +1300,7 @@ impl OptionList {
                 group = g.or(group);
                 let lifted = self.drag.is_some_and(|d| d.opt == o);
                 let bare = text.strip_prefix('-').unwrap_or(text);
-                let r = widgets::option_row(ui, id.with(o), bare, chip_kind(options, o), target == Some(o) && !lifted, lifted);
+                let r = widgets::option_row(ui, id.with(o), bare, chip_kind(options, o), lifted);
                 rows.push(r.rect);
                 let vis = r.rect.intersect(ui.clip_rect());
                 if vis.is_positive() {
@@ -1322,6 +1329,15 @@ impl OptionList {
                 }
             }
         });
+        // Where a dragged row would go: a 2 px line at the target's edge on the side it
+        // comes in from (below it when moving down, above it when moving up), midway in
+        // the gap to the next row.
+        if let (Some(d), Some(t)) = (self.drag, target.filter(|&t| self.drag.is_some_and(|d| d.opt != t))) {
+            if let Some(r) = rows.get(t) {
+                let y = if t > d.opt { r.bottom() + row_gap / 2.0 } else { r.top() - row_gap / 2.0 };
+                ui.painter().hline(r.x_range(), y, Stroke::new(2.0, theme::GOLD));
+            }
+        }
         self.rows = rows;
         self.shown = shown;
         if !options.is_empty() {
@@ -1345,14 +1361,16 @@ impl OptionList {
             let mut note = None;
             ui.horizontal_wrapped(|ui| {
                 let w = ui.available_width().min(220.0);
-                text_input::field(ui, salt, &mut self.text, "Option name", w);
+                let field = text_input::field(ui, salt, &mut self.text, "Option name", w);
+                // Enter (which ends typing) adds too.
+                let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let text = self.text.trim();
                 note = st::unencodable_note(&self.text);
                 if note.is_none() && !text.is_empty() {
                     note = refuse(text);
                 }
                 let ok = !text.is_empty() && !text.contains(',') && note.is_none();
-                if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() {
+                if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::button(ui, "Add")).clicked() || (ok && entered) {
                     edit = Some(OptEdit::Add(text.to_owned()));
                     self.text.clear();
                     self.custom = false;
@@ -1362,7 +1380,7 @@ impl OptionList {
         }
         if let Some(text) = self.drag.and_then(|d| options.get(d.opt)) {
             if let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(self.drag.and_then(|d| d.pos)) {
-                drag_label(ui, text, p);
+                drag_label(ui, text, p, widgets::finger_sized());
             }
         }
         edit
@@ -1384,14 +1402,23 @@ pub(crate) fn show_note(ui: &mut egui::Ui, note: Option<&str>) {
     }
 }
 
-/// The dragged option, following the finger/pointer on top of everything.
-fn drag_label(ui: &egui::Ui, text: &str, p: Pos2) {
+/// The dragged option, following the finger/pointer on top of everything, as its row
+/// shows it (a hidden option's "-" is its strike-through there, so it goes). It is kept
+/// off what it would drop on: above and left of the pointer, or on `touch` wholly above
+/// the finger (a touch target's height over it), centred across.
+fn drag_label(ui: &egui::Ui, text: &str, p: Pos2, touch: bool) {
+    let text = text.strip_prefix('-').unwrap_or(text);
     let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("swap-drag")));
     let font = egui::TextStyle::Body.resolve(ui.style());
     let galley = painter.layout_no_wrap(text.to_owned(), font.clone(), theme::GOLD_INK);
-    let rect = Rect::from_center_size(p, galley.size() + vec2(24.0, 16.0));
+    let size = galley.size() + vec2(24.0, 16.0);
+    let rect = if touch {
+        Rect::from_min_size(egui::pos2(p.x - size.x / 2.0, p.y - widgets::min_touch() - size.y), size)
+    } else {
+        Rect::from_min_size(p - size - vec2(theme::SPACE_S, theme::SPACE_S), size)
+    };
     painter.rect(rect, theme::RADIUS, theme::SELECTED_FILL, Stroke::new(1.0, theme::GOLD), egui::StrokeKind::Inside);
-    painter.text(p, Align2::CENTER_CENTER, text, font, theme::GOLD_INK);
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, theme::GOLD_INK);
 }
 
 /// How [`LineEditor::editor_with`] heads the editor.
@@ -2009,7 +2036,7 @@ impl LineEditor {
         let Some(d) = self.drag else { return };
         let Some(text) = f.lines.get(d.line).and_then(|l| l.options.get(d.opt)) else { return };
         let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos()).or(d.pos) else { return };
-        drag_label(ui, text, p);
+        drag_label(ui, text, p, widgets::finger_sized());
     }
 }
 

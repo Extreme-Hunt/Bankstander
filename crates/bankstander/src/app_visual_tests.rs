@@ -144,7 +144,7 @@ fn chips_use_the_game_face() {
     for (case, rs) in both() {
         let h = themed(&rs, |ui| {
             widgets::chip(ui, "Talk-to", ChipKind::Normal, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false, false);
+            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false);
         });
         assert_pixel(&h, "Talk-to", "game", "rs_plain12", &rs, case);
         assert_pixel(&h, "Pickpocket", "game", "rs_plain12", &rs, case);
@@ -362,7 +362,7 @@ fn primary_button_colours() {
 }
 
 #[test]
-fn disabled_button_is_transparent_with_disabled_ink() {
+fn disabled_button_has_the_disabled_fill_and_ink() {
     type Add = fn(&mut egui::Ui, &str);
     let looks: [(&str, Add, Color32); 3] = [
         ("Plain", |ui, t| { widgets::button(ui, t); }, theme::EDGE_CONTROL),
@@ -378,7 +378,7 @@ fn disabled_button_is_transparent_with_disabled_ink() {
             });
             assert_eq!(ink_of(&h, text), (theme::DISABLED_INK, 1.0), "{case}: {text} ink, unfaded");
             let own: Vec<(Color32, Color32)> = rects(&h).iter().filter(|r| r.stroke.width > 0.0).map(|r| (r.fill, r.stroke.color)).collect();
-            assert_eq!(own, vec![(Color32::TRANSPARENT, normal.gamma_multiply(0.5))], "{case}: {text}: no fill, half-strength edge");
+            assert_eq!(own, vec![(theme::DISABLED_FILL, normal.gamma_multiply(0.5))], "{case}: {text}: the disabled fill, half-strength edge");
             let shapes: Vec<_> = h.output().shapes.iter().map(|s| format!("{:?}", s.shape)).collect();
             assert!(shapes.iter().all(|s| !s.contains(&format!("{:?}", theme::PRIMARY_TOP))), "{case}: {text}: no top highlight");
         }
@@ -420,7 +420,7 @@ fn hovered_control_edges_are_brighter_than_idle() {
         assert!(contrast(theme::LABEL, theme::BG) > contrast(theme::EDGE_CONTROL, theme::BG));
         let h = themed(&rs, |ui| {
             widgets::chip(ui, "Pickpocket", ChipKind::Hidden, false);
-            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Hidden, false, false);
+            widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Hidden, false);
         });
         let edges: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == theme::INSET).map(|r| r.stroke.color).collect();
         assert!(edges.contains(&theme::EDGE_CONTROL), "{case}: hidden row edge {edges:?}");
@@ -434,7 +434,7 @@ fn controls_use_edge_control() {
     let controls: [(&str, Add); 6] = [
         ("button", |ui| { widgets::button(ui, "Refresh"); }),
         ("chip", |ui| { widgets::chip(ui, "Talk-to", ChipKind::Normal, false); }),
-        ("option row", |ui| { widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false, false); }),
+        ("option row", |ui| { widgets::option_row(ui, egui::Id::new("row"), "Pickpocket", ChipKind::Normal, false); }),
         ("segmented", |ui| { widgets::segmented(ui, &mut 0, &[(0, "One"), (1, "Two")]); }),
         ("desktop field", |ui| { crate::text_input::field_in(ui, false, "f", &mut String::new(), "Name", 200.0); }),
         ("phone field", |ui| { crate::text_input::field_in(ui, true, "g", &mut String::new(), "Name", 200.0); }),
@@ -479,8 +479,8 @@ fn disabled_session_bar_chip_matches_disabled_buttons() {
         let h = bar_harness(&rs, 0, false);
         let chip = "Test Main ⏷";
         assert_eq!(ink_of(&h, chip), (theme::DISABLED_INK, 1.0), "{case}");
-        let transparent: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == Color32::TRANSPARENT).map(|r| r.stroke.color).collect();
-        assert!(transparent.contains(&theme::EDGE_CONTROL.gamma_multiply(0.5)), "{case}: {transparent:?}");
+        let disabled: Vec<Color32> = rects(&h).iter().filter(|r| r.fill == theme::DISABLED_FILL).map(|r| r.stroke.color).collect();
+        assert!(disabled.contains(&theme::EDGE_CONTROL.gamma_multiply(0.5)), "{case}: {disabled:?}");
     }
 }
 

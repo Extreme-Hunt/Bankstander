@@ -57,8 +57,13 @@ pub const DANGER: Color32 = Color32::from_rgb(0xcf, 0x71, 0x5f);
 /// A destructive button's fill, and when hovered.
 pub const DANGER_FILL: Color32 = Color32::from_rgb(0x3a, 0x1d, 0x16);
 pub const DANGER_HOVER: Color32 = Color32::from_rgb(0x4d, 0x25, 0x1c);
-/// A disabled control's ink (about 2.9:1, on purpose: it reads as unavailable).
+/// A disabled control's ink: about 2.9:1 on DISABLED_FILL, on purpose (it reads as
+/// unavailable; disabled controls are exempt from WCAG's contrast rules). On BAR it
+/// would read lower, so a disabled button always paints DISABLED_FILL under it (Save on
+/// the top bar included): `widgets::button`.
 pub const DISABLED_INK: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
+/// A disabled button's fill: the screen's own, wherever the button sits.
+pub const DISABLED_FILL: Color32 = BG;
 pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xb4, 0x6e);
 
 /// Muted ink for text on a row that may be `hot` (hovered or selected): MUTED reads at
@@ -107,6 +112,10 @@ pub const SPACE_M: f32 = 12.0;
 pub const SPACE_L: f32 = 16.0;
 pub const SPACE_XL: f32 = 24.0;
 pub const SPACE_XXL: f32 = 32.0;
+/// The space between the window's edges and a screen's content on the phone (Compact):
+/// Accounts, Swaps, Ground items and Settings all start this far in. The bank keeps its
+/// own margins: its tag rail is flush with the edge.
+pub const SCREEN_GUTTER: f32 = SPACE_M;
 
 // Compact controls (painted heights on the phone; a control's hit slot stays at least
 // `TOUCH`; see `widgets::painted_h`).
@@ -729,6 +738,18 @@ mod tests {
         for fill in [BG, PANEL, BAR, PRIMARY_FILL, SELECTED_FILL] {
             assert!(contrast(FOCUS, fill) >= 3.0, "{fill:?}: {}", contrast(FOCUS, fill));
         }
+    }
+
+    /// T23 (L10): a disabled button paints its own fill, so on the bar (Save) its ink
+    /// reads as on the screen, not darker. Disabled controls are exempt from WCAG's
+    /// contrast rules (1.4.3, 1.4.11) and their ink is dimmed on purpose (see
+    /// DISABLED_INK): 2.9:1 is the floor kept here, not AA. The approved ink reads
+    /// 2.8995:1 on BG, 2.9 to one decimal, which is how the floor is compared.
+    #[test]
+    fn disabled_save_reads_on_its_fill() {
+        let to_tenths = |r: f32| (r * 10.0).round() / 10.0;
+        assert!(to_tenths(contrast(DISABLED_INK, DISABLED_FILL)) >= 2.9, "{}", contrast(DISABLED_INK, DISABLED_FILL));
+        assert!(contrast(DISABLED_INK, BAR) < 2.9, "on the bar it would not: hence the fill");
     }
 
     /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.

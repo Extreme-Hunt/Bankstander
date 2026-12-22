@@ -1957,3 +1957,63 @@ fn compact_288_screenshots() {
         shot(&mut h, "licences-scrolled");
     }
 }
+
+/// T23: one screen gutter on the phone. The leftmost content of Accounts, Swaps, Ground
+/// and Settings (below the top bar, above the navigation: a widget, a text, or a painted
+/// box such as a card or a panel) starts 12 pt from the window's edge. The bank keeps its
+/// own margins (its rail is flush).
+#[test]
+fn screens_share_one_gutter() {
+    let mut h = phone_harness("gutter", (412.0, 915.0));
+    let first_x = |h: &AppHarness| -> (f32, String) {
+        // Between the top bar, if shown, and the navigation. The top bar's panel keeps its
+        // state once shown, so its top is told by the screen's own panel: the lowest-topped
+        // BG box across the window that reaches down to the navigation.
+        let nav = egui::PanelState::load(&h.ctx, egui::Id::new("nav")).unwrap().outer_rect.top();
+        let width = h.ctx.content_rect().width();
+        let top = h
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                Shape::Rect(r) if r.fill == crate::ui::theme::BG && r.rect.width() >= width - 0.5 && r.rect.bottom() >= nav - 0.5 => Some(r.rect.top()),
+                _ => None,
+            })
+            .fold(0.0, f32::max);
+        let within = |r: Rect| r.top() >= top - 0.5 && r.bottom() <= nav + 0.5 && r.width() > 0.0;
+        let mut found: Vec<(f32, String)> = h
+            .query_all_by(|n| interactive(n.role()) || n.role() == Role::Label)
+            .map(|n| (points(h, n.rect()), n.accesskit_node().label().unwrap_or_default().to_string()))
+            .filter(|(r, _)| within(*r))
+            .map(|(r, l)| (r.left(), l))
+            .collect();
+        // Painted boxes and text: a panel's or a card's edge is content too. A box from the
+        // window's edge (a panel's own fill) is not.
+        fn walk(s: &Shape, clip: Rect, acc: &mut Vec<(Rect, String)>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, acc)),
+                Shape::Text(t) => acc.push((t.visual_bounding_rect().intersect(clip), format!("text {:?}", t.galley.text()))),
+                Shape::Rect(r) => acc.push((r.visual_bounding_rect().intersect(clip), "box".into())),
+                _ => {}
+            }
+        }
+        for cs in &h.output().shapes {
+            let mut acc = Vec::new();
+            walk(&cs.shape, cs.clip_rect, &mut acc);
+            found.extend(acc.into_iter().filter(|(r, _)| r.is_positive() && within(*r) && r.left() > 0.5).map(|(r, l)| (r.left(), l)));
+        }
+        found.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    };
+    let mut seen = Vec::new();
+    screen_tab(&mut h, "Accounts", Screen::Accounts);
+    seen.push(("Accounts", first_x(&h)));
+    screen_tab(&mut h, "Swaps", Screen::Swaps);
+    seen.push(("Swaps", first_x(&h)));
+    screen_tab(&mut h, "Ground items", Screen::Ground);
+    seen.push(("Ground", first_x(&h)));
+    super::to_settings(&mut h);
+    seen.push(("Settings", first_x(&h)));
+    for (screen, (x, what)) in &seen {
+        assert!((x - crate::ui::theme::SCREEN_GUTTER).abs() <= 0.5, "{screen}: first content {what:?} at x {x}: {seen:?}");
+    }
+}

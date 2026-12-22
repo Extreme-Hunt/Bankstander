@@ -105,6 +105,9 @@ pub struct SettingsScreen {
     licences: bool,
     /// "Keep backups" being changed, when it differs from the saved setting.
     keep_edit: Option<KeepEdit>,
+    /// Apply was pressed on a number too small: "Keep at least 5 backups." shows (until
+    /// the number is fine), even while the field is still being typed into.
+    keep_refused: bool,
     /// The section to scroll to the top when Settings is next drawn.
     pub(crate) scroll_to: Option<SettingsSection>,
 }
@@ -115,7 +118,7 @@ const LOG_LINES: usize = 200;
 impl SettingsScreen {
     /// Settings whose "Copy log" reads the log in `log_dir`.
     pub fn new(log_dir: std::path::PathBuf) -> SettingsScreen {
-        SettingsScreen { log_dir, log_note: None, copying: None, licences: false, keep_edit: None, scroll_to: None }
+        SettingsScreen { log_dir, log_note: None, copying: None, licences: false, keep_edit: None, keep_refused: false, scroll_to: None }
     }
 
     /// Waits for the phone's answer to copy request `id` of `n` lines, as an Android
@@ -157,7 +160,9 @@ impl SettingsScreen {
     }
 
     /// "Keep backups": "Forever" or "Custom" (keep that many, at least 5), and Apply. A
-    /// setting that would delete backups asks first (see `ask_retention`).
+    /// setting that would delete backups asks first (see `ask_retention`). A number too
+    /// small says so once it is done with: when the field loses focus, or Apply (which
+    /// then changes nothing) is pressed.
     fn retention_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller) {
         let idle = ctl.idle();
         let no_folder = ctl.layout().is_none();
@@ -178,14 +183,20 @@ impl SettingsScreen {
                 widgets::segmented(ui, &mut edit.last, &[(false, "Forever"), (true, "Custom")]);
                 if edit.last {
                     let hint = format!("{} or more", retention::MIN_KEEP);
-                    crate::text_input::number_field(ui, "sync-keep-n", &mut edit.n, &hint, 90.0, KEEP_DIGITS);
-                    if edit.keep().is_none() {
+                    let r = crate::text_input::number_field(ui, "sync-keep-n", &mut edit.n, &hint, 90.0, KEEP_DIGITS);
+                    let typing = crate::text_input::typing_in(ui, "sync-keep-n", &r);
+                    if edit.keep().is_none() && (self.keep_refused || !typing) {
                         ui.label(RichText::new(format!("Keep at least {} backups.", retention::MIN_KEEP)).color(FAIL));
                     }
                 }
                 let chosen = edit.keep();
-                if button_if(ui, idle && chosen.is_some_and(|k| k != saved), "Apply") {
+                // A number too small can be applied: Apply then says why it can't.
+                if button_if(ui, idle && chosen != Some(saved), "Apply") {
                     apply = chosen;
+                    self.keep_refused = chosen.is_none();
+                }
+                if chosen.is_some() {
+                    self.keep_refused = false;
                 }
                 self.keep_edit = (edit != KeepEdit::of(saved)).then_some(edit);
             });
@@ -612,13 +623,17 @@ fn font_choice(ui: &mut egui::Ui, s: &mut DisplaySettings, rs_usable: bool) {
     ui.add_space(theme::SPACE_S);
 }
 
-/// "Display": the font, the interface size and the herb labels on item slots.
+/// "Display": the font, the interface size, "Item labels" (the herb labels on item slots
+/// and their length) and the drag holds.
 fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool, out: &mut Outcome) {
     widgets::panel(ui, None, |ui| {
         widgets::collapsible(ui, "sync-display", "Display", true, |ui| {
             let mut s = display;
             font_choice(ui, &mut s, rs_usable);
             interface_size(ui, &mut s);
+            // A group of its own: the labels' ticks and their length.
+            ui.add_space(theme::SPACE_S);
+            ui.label(RichText::new("Item labels").strong().color(theme::HEADING));
             widgets::muted(ui, "Labels on item slots for herbs, herb seeds and potted trees, like RuneLite's Item Identification.");
             widgets::checkbox(ui, &mut s.seeds, "Herb seeds");
             widgets::checkbox(ui, &mut s.herbs, "Herbs");
@@ -626,6 +641,7 @@ fn display_section(ui: &mut egui::Ui, display: DisplaySettings, rs_usable: bool,
             widgets::checkbox(ui, &mut s.plants, "Tree seedlings and saplings");
             ui.label(RichText::new("Label length").color(theme::TEXT));
             widgets::segmented_named(ui, &mut s.length, &[(LabelLength::Short, "Short"), (LabelLength::Medium, "Medium")], |l| format!("Label length {l}"));
+            ui.add_space(theme::SPACE_S);
             hold_setting(ui, "Bank", "How long to hold a bank item or tag still before moving it drags it.", &mut s.bank_drag_hold);
             hold_setting(ui, "Swaps", "How long to hold a swap option still before moving it drags it.", &mut s.swaps_drag_hold);
             if s != display {

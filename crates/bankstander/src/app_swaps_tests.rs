@@ -2002,3 +2002,100 @@ fn empty_pane_offers_new_swap() {
     h.run_steps(2);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "asks for the name");
 }
+
+// ---- Polish (Task 23) -------------------------------------------------------------------
+
+/// SG-10: the phone's page head keeps the line's name whole; the context gives way (cut,
+/// then dropped) at 360 wide and 125 %.
+#[test]
+fn page_head_keeps_the_name() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    // Whole, it fits the head row on its own, but not with its context.
+    let name = "Toxic blowpipe (empty)";
+    let mut h = swaps_harness("swaps-page-head-name", vec2(360.0, 800.0), None);
+    let a = h.state_mut().as_mut().unwrap();
+    a.display.settings.ui_scale = Some(125);
+    crate::test_support::edit_swaps(&mut a.ws.as_mut().unwrap().session, false, |f| {
+        f.lines = vec![SwapLine::from_csv(&format!("{name},Withdraw-1,Withdraw-All")), SwapLine::from_csv("Coal,Withdraw-5")];
+    });
+    h.remove_cursor();
+    h.run_steps(3);
+    edit_line(&mut h, 0);
+    assert!(has_button(&h, "Back to swaps"), "the editor's page is open");
+    let back = button(&h, "Back to swaps");
+    let on_head = |t: &egui::epaint::TextShape| (t.visual_bounding_rect().center().y - back.center().y).abs() <= 2.0;
+    let names: Vec<_> = super::visual_tests::texts(&h, |t| t.starts_with("Toxic")).into_iter().filter(|t| on_head(t)).collect();
+    assert_eq!(names.len(), 1, "the name on the head row");
+    assert!(names[0].galley.text() == name && !names[0].galley.elided, "the name is whole");
+    let context: Vec<_> = super::visual_tests::texts(&h, |t| t.starts_with("Bank")).into_iter().filter(|t| on_head(t)).collect();
+    assert!(context.iter().all(|t| t.galley.elided), "the context is cut or dropped: {:?}", context.iter().map(|t| t.visual_bounding_rect()).collect::<Vec<_>>());
+    let out = super::layout_tests::overflows(&h, "page head");
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// SG-14/15: a dragged option's label shows it without the "-" of a hidden option (the
+/// row shows that struck through), drawn above the finger, clear of the row it would
+/// drop on; that row shows a 2 px insertion line, not a fill.
+#[test]
+fn drag_label_hides_the_dash_and_clears_the_target() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (mut h, i) = battlestaff_page("swaps-drag-label");
+    let options = swaps(&h).lines[i].options.clone();
+    // Hide the third option, then drag it up onto the first.
+    let bare = options[2].clone();
+    let at = button(&h, &format!("Hide {bare} in the game's menu")).center();
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options[2], format!("-{bare}"));
+    let from = button(&h, &format!("Move {bare}")).center();
+    let to = button(&h, &format!("Move {}", options[0])).center();
+    let target = option_row_rect(&h, &options[0], to);
+    finger(&h, TouchPhase::Start, from);
+    h.run_steps(3);
+    for k in 1..=3 {
+        finger(&h, TouchPhase::Move, from + (to - from) * (k as f32 / 3.0));
+        h.run_steps(1);
+    }
+    assert!(super::visual_tests::texts(&h, |t| t.starts_with('-')).is_empty(), "no \"-\" painted");
+    let label = super::visual_tests::texts(&h, |t| t == bare).last().cloned().expect("the drag label");
+    let r = label.visual_bounding_rect();
+    assert!(r.bottom() < to.y && !r.intersects(target), "above the finger, clear of the target {target:?}: {r:?}");
+    let shapes = super::bank_tests::flat_shapes(&h);
+    let filled = shapes.iter().any(|s| matches!(s, egui::Shape::Rect(b) if b.fill == theme::SELECTED_FILL && b.rect.intersects(target.shrink(2.0))));
+    assert!(!filled, "the target is not filled");
+    let line = shapes.iter().any(|s| {
+        matches!(s, egui::Shape::LineSegment { points: [a, b], stroke } if stroke.width == 2.0 && stroke.color == theme::GOLD && (a.y - b.y).abs() < 0.5 && (target.top() - 8.0..=target.top()).contains(&a.y))
+    });
+    assert!(line, "a 2 px insertion line just above the target (between the rows)");
+    finger(&h, TouchPhase::End, to);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[i].options[0], format!("-{bare}"), "dropped there");
+}
+
+/// The "+ custom" text field (its hint is "Option name").
+fn custom_field(h: &AppHarness) -> egui::Pos2 {
+    let n = h.query_all_by_role(Role::TextInput).find(|n| n.accesskit_node().placeholder() == Some("Option name")).expect("the + custom field");
+    points(h, n.rect()).center()
+}
+
+/// SG-17: Enter in "+ custom" adds the typed option (when it can be added).
+#[test]
+fn enter_adds_a_custom_option() {
+    let mut h = swaps_harness("swaps-custom-enter", vec2(1000.0, 720.0), None);
+    edit_line(&mut h, BANKER);
+    tap_on(&mut h, "+ custom", PointerButton::Primary);
+    h.run_steps(2);
+    let field = custom_field(&h);
+    retype(&mut h, field, "Trade");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[BANKER].options, ["Bank", "Talk-to", "Collect", "Trade"]);
+    // A comma can't be added: Enter does nothing.
+    tap_on(&mut h, "+ custom", PointerButton::Primary);
+    h.run_steps(2);
+    let field = custom_field(&h);
+    retype(&mut h, field, "A,B");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert_eq!(swaps(&h).lines[BANKER].options.len(), 4);
+}

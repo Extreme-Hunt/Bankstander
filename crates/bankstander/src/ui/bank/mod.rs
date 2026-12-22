@@ -37,11 +37,21 @@ const NO_SESSION: &str = "No account open";
 /// inspector (360 to 480, [`inspector_width`]), since it sits beside an 8-column grid
 /// whose cells must stay touch-sized.
 const BANK_SIDE_W: f32 = 340.0;
-/// Below the grid, the side panel's share of the height, its least height, and the
-/// least room it leaves above itself while the keyboard is up.
+/// Below the grid, the side panel's most share of the height (more while a swap line is
+/// edited), its least height, and the least room it leaves above itself while the
+/// keyboard is up.
 const SIDE_SHARE: f32 = 0.45;
+const SIDE_SHARE_EDITING: f32 = 0.6;
 const SIDE_MIN_H: f32 = 200.0;
 const ABOVE_KEYBOARD_MIN: f32 = 100.0;
+
+/// The height of the side panel below the grid: its `content`, at least [`SIDE_MIN_H`]
+/// and at most its share of the `available` height ([`SIDE_SHARE`], or
+/// [`SIDE_SHARE_EDITING`] while the line editor is open).
+fn side_panel_height(content: f32, available: f32, editing: bool) -> f32 {
+    let share = if editing { SIDE_SHARE_EDITING } else { SIDE_SHARE };
+    content.min(available * share).max(SIDE_MIN_H)
+}
 
 /// The bank tags of `s`'s prefs, or why there are none.
 pub fn state_of(s: &Session) -> Result<BankState, String> {
@@ -227,6 +237,12 @@ pub struct BankView {
     /// are sized so the game's 10 rows fit it (see [`grid::cell_step`]).
     grid_room: Option<f32>,
     strip_reach: Reach,
+    /// The height the side panel below the grid needs for all it shows, last pass (see
+    /// [`side_panel_height`]); `None` until it has been drawn.
+    side_content: Option<f32>,
+    /// While the side panel is drawn: how much more (or, negative, less) its scrolled
+    /// content needs than its scroll area shows.
+    side_overflow: Option<f32>,
     /// The item (index in the open tag) shown gold in the grid. By index, since a
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
     selected: Option<usize>,
@@ -289,6 +305,8 @@ impl Default for BankView {
             grid_reach: Reach::default(),
             grid_room: None,
             strip_reach: Reach::default(),
+            side_content: None,
+            side_overflow: None,
             selected: None,
             ring: None,
             add_at: None,
@@ -543,14 +561,17 @@ impl BankView {
                 let panel = if room.size.bank_side_beside() {
                     egui::Panel::right("bank-side").exact_size(BANK_SIDE_W)
                 } else {
-                    // While typing on the phone it reaches well above the keyboard, so its
-                    // fields can be scrolled into view there.
+                    // As tall as what it shows, within its share (its share until that is
+                    // known). While typing on the phone it reaches well above the
+                    // keyboard, so its fields can be scrolled into view there.
                     let h = ui.available_height();
+                    let content = side_panel_height(self.side_content.unwrap_or(f32::INFINITY), h, self.lines.editing().is_some());
                     let keyboard = crate::text_input::keyboard_room(ui.ctx());
-                    let size = (h * SIDE_SHARE).max(SIDE_MIN_H).max((keyboard + KEYBOARD_GAP).min(h - ABOVE_KEYBOARD_MIN));
+                    let size = content.max((keyboard + KEYBOARD_GAP).min(h - ABOVE_KEYBOARD_MIN));
                     egui::Panel::bottom("bank-side").exact_size(size)
                 };
                 let below = !room.size.bank_side_beside();
+                self.side_overflow = None;
                 let r = panel.frame(frame).resizable(false).show(ui, |ui| {
                     if below {
                         widgets::note_chrome(ui);
@@ -558,10 +579,20 @@ impl BankView {
                     if let Some(o) = self.side_ui(ui, session, items, st) {
                         op = Some(o);
                     }
+                    // The room it took, and the room its scroll area had spare.
+                    (ui.min_rect().height(), ui.max_rect().height())
                 });
                 // Below the grid it is bottom chrome: the toasts keep above it.
-                if !room.size.bank_side_beside() {
+                if below {
                     widgets::claim_bottom(ui.ctx(), r.response.rect.top());
+                    // What it needs: the panel as drawn, less the room it left unused, plus
+                    // what its scroll area could not show.
+                    let (used, had) = r.inner;
+                    let need = r.response.rect.height() - had + used + self.side_overflow.unwrap_or(0.0);
+                    if self.side_content.is_none_or(|c| (c - need).abs() > 0.5) {
+                        self.side_content = Some(need);
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
         }
@@ -916,6 +947,18 @@ mod tests {
         assert!(bottom.can_move(5.0) && !bottom.can_move(-5.0));
         let whole = Reach { offset: 0.0, max: 0.0 };
         assert!(!whole.can_move(5.0) && !whole.can_move(-5.0) && !whole.can_move(0.0));
+    }
+
+    /// T23 (B11): the panel below the grid is as tall as what it shows, at least
+    /// SIDE_MIN_H and at most its share of the height (more while a line is edited).
+    #[test]
+    fn side_panel_height_follows_content() {
+        assert_eq!(side_panel_height(120.0, 800.0, false), SIDE_MIN_H, "short content: the least height");
+        assert_eq!(side_panel_height(300.0, 800.0, false), 300.0, "as tall as its content");
+        assert_eq!(side_panel_height(500.0, 800.0, false), 800.0 * SIDE_SHARE, "at most its share");
+        assert_eq!(side_panel_height(450.0, 800.0, true), 450.0, "the line editor gets more");
+        assert_eq!(side_panel_height(700.0, 800.0, true), 800.0 * 0.6);
+        assert_eq!(side_panel_height(700.0, 300.0, false), SIDE_MIN_H, "a short screen: still the least height");
     }
 
     use crate::test_support::{session_with, PREFS};

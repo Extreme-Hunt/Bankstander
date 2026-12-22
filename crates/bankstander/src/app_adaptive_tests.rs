@@ -1036,14 +1036,21 @@ fn ground_uses_columns_on_desktop() {
     let names = bank_tests::session_prefs(&h).hidden_ground_items().to_vec();
     assert_eq!(names.len(), 10);
     let mut lefts: Vec<i32> = Vec::new();
+    // Each column's crosses: (the column's left, the cross's right).
+    let mut crosses: Vec<(i32, i32)> = Vec::new();
     for name in &names {
         let row = h.get_all_by_label(name).find(|n| n.accesskit_node().role() == Role::Label).unwrap_or_else(|| panic!("no row {name:?}"));
-        lefts.push(points(&h, row.rect()).left().round() as i32);
+        let row = points(&h, row.rect());
+        lefts.push(row.left().round() as i32);
         let text = painted_rects(&h, name);
         let text = text.first().unwrap_or_else(|| panic!("{name:?} is painted"));
         let remove = points(&h, h.get_by_label(&format!("Remove {name}")).rect());
-        let gap = remove.left() - text.right();
-        assert!((0.0..120.0).contains(&gap), "{name:?}: Remove {remove:?} is {gap:.0} from its name {text:?}");
+        assert!(remove.left() >= text.right() && remove.right() <= row.right() + 0.5, "{name:?}: its × {remove:?} after its name {text:?}, in its cell {row:?}");
+        crosses.push((row.left().round() as i32, remove.right().round() as i32));
+    }
+    // A column's crosses line up at its right edge.
+    for &(col, right) in &crosses {
+        assert!(crosses.iter().filter(|c| c.0 == col).all(|c| c.1 == right), "one right edge per column: {crosses:?}");
     }
     lefts.sort_unstable();
     lefts.dedup();

@@ -539,6 +539,13 @@ pub fn number_field(ui: &mut egui::Ui, id_salt: &str, text: &mut String, hint: &
     field_with(ui, phone, id_salt, text, hint, width, Input::Digits(max_digits))
 }
 
+/// Is field `id_salt` being typed into: focused on the desktop, or the phone's own
+/// field open over it.
+pub(crate) fn typing_in(ui: &egui::Ui, id_salt: &str, resp: &egui::Response) -> bool {
+    let field = egui::Id::new(("text-field", id_salt)).value();
+    resp.has_focus() || editing(ui.ctx()).session.is_some_and(|s| s.field == field)
+}
+
 /// [`field`], with `phone` choosing the platform's form (tests and the desktop add
 /// dialog use either).
 pub(crate) fn field_in(ui: &mut egui::Ui, phone: bool, id_salt: &str, text: &mut String, hint: &str, width: f32) -> egui::Response {
