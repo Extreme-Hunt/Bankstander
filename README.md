@@ -218,6 +218,9 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   when the game doesn't know it) and `Hide all containing "ranarr" (*ranarr*)`, which hides
   every name with "ranarr" in it. Typed text with a `*` is one row, `Hide "Rune *"`. A name
   already hidden in another case is marked ✓ and isn't added again.
+  The list reads A–Z, down each column on a wide window (the file keeps its own order). A
+  name just added is scrolled into view and highlighted for a moment; a search that would
+  hide it is cleared.
 - **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
   `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,

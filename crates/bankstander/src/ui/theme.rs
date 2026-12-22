@@ -532,6 +532,12 @@ mod tests {
         }
     }
 
+    /// A hidden ground name just added is drawn on the selected fill.
+    #[test]
+    fn text_reads_at_aa_on_the_selected_fill() {
+        assert!(contrast(TEXT, SELECTED_FILL) >= 4.5, "{}", contrast(TEXT, SELECTED_FILL));
+    }
+
     /// The bank's sunken cells: a fill a little darker than the panel, a dark top/left
     /// edge and a light bottom/right one. On the panel this dark, no darker edge can
     /// reach 1.5:1 (black is 1.24:1), so the light edge carries the cell's outline. The

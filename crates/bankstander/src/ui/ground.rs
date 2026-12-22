@@ -1,5 +1,5 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable list with a remove button per row, and "+ Hide items", which opens the add dialog
+//! searchable A-Z list with a remove button per row, and "+ Hide items", which opens the add dialog
 //! (the matching items, then the typed name exactly and every name containing it). Only
 //! the tail of `preferences2.dat` changes.
 //!
@@ -41,6 +41,10 @@ pub struct GroundView {
     error: Option<String>,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
+    /// The name just added: scrolled into view on the next frame and drawn selected.
+    reveal: Option<String>,
+    /// When its selected fill ends (`None` until it has been scrolled to).
+    reveal_until: Option<f64>,
 }
 
 impl GroundView {
@@ -48,6 +52,7 @@ impl GroundView {
     pub fn reset(&mut self) {
         self.add = AddDialog::default();
         self.error = None;
+        self.reveal = None;
     }
 
     /// Back (or Escape): this screen has no mode of its own to close (its add dialog is
@@ -93,6 +98,12 @@ impl GroundView {
         // Columns of names on the desktop; one readable column below. The list scrolls
         // from the window's edge (its scroll bar there), the names in that column.
         let cols = columns(room);
+        let now = ui.input(|i| i.time);
+        if self.reveal_until.is_some_and(|t| now >= t) {
+            self.reveal = None;
+        }
+        // File index of the name just added.
+        let new = self.reveal.as_ref().and_then(|n| hidden.iter().rposition(|h| h == n));
         let max_w = if cols > 1 { f32::INFINITY } else { READABLE_W };
         let shown = layout::readable(ui, max_w, |ui| Frame::new().inner_margin(margin).show(ui, |ui| {
             let r = text_input::field(ui, "ground-search", &mut self.filter, "Search hidden items", ui.available_width().min(320.0));
@@ -103,8 +114,8 @@ impl GroundView {
                 self.add_error(ui);
             }
             let needle = self.filter.trim().to_lowercase();
-            let shown: Vec<usize> =
-                (0..hidden.len()).filter(|&i| needle.is_empty() || hidden[i].to_lowercase().contains(&needle)).collect();
+            let mut shown = display_order(hidden);
+            shown.retain(|&i| needle.is_empty() || hidden[i].to_lowercase().contains(&needle));
             let summary = if needle.is_empty() {
                 count_label(hidden.len(), "hidden name")
             } else {
@@ -119,21 +130,34 @@ impl GroundView {
             shown
         }).inner);
         let sides = Margin { top: 0, ..margin };
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), shown.len().div_ceil(cols), |ui, range| {
+        // The columns are read top to bottom: row `r` holds every `rows`th name from `r`.
+        let rows = shown.len().div_ceil(cols);
+        // The row to scroll to, once, for a name just added.
+        let scroll_to = new.filter(|_| self.reveal_until.is_none()).and_then(|i| shown.iter().position(|&s| s == i)).map(|p| p % rows);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, row_height(), rows, |ui, range| {
             layout::readable(ui, max_w, |ui| Frame::new().inner_margin(sides).show(ui, |ui| {
+                if let Some(r) = scroll_to {
+                    // The row may not be drawn: its place follows from the first one that is.
+                    let pitch = row_height() + ui.spacing().item_spacing.y;
+                    let top = ui.max_rect().top() + (r as f32 - range.start as f32) * pitch;
+                    let rect = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + row_height());
+                    ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+                }
                 for r in range {
-                    let cells = &shown[r * cols..shown.len().min((r + 1) * cols)];
+                    let mut cells = (0..cols).filter_map(|c| shown.get(c * rows + r).copied());
                     if cols == 1 {
-                        if let Some(o) = row(ui, cells[0], &hidden[cells[0]], &mut sprites, false, !enabled) {
-                            op = Some(o);
+                        if let Some(i) = cells.next() {
+                            if let Some(o) = row(ui, i, &hidden[i], &mut sprites, false, !enabled, new == Some(i)) {
+                                op = Some(o);
+                            }
                         }
                         continue;
                     }
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = theme::SPACE_M;
                         let w = (ui.available_width() - theme::SPACE_M * (cols - 1) as f32) / cols as f32;
-                        for &i in cells {
-                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true, !enabled)).inner {
+                        for i in cells {
+                            if let Some(o) = ui.allocate_ui(vec2(w, row_height()), |ui| row(ui, i, &hidden[i], &mut sprites, true, !enabled, new == Some(i))).inner {
                                 op = Some(o);
                             }
                         }
@@ -141,11 +165,18 @@ impl GroundView {
                 }
             }));
         });
+        if new.is_some() {
+            // The fill's time starts with the scroll; wake up when it ends.
+            let until = *self.reveal_until.get_or_insert(now + REVEAL_SECS);
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64((until - now).max(0.0)));
+        }
         if let Some(o) = self.add_dialog(ui.ctx(), hidden, menus, db, icons) {
             op = Some(o);
         }
         if let Some(op) = op {
             self.commit(session, op);
+            // An add is scrolled to on the next frame.
+            ui.ctx().request_repaint();
         }
     }
 
@@ -216,7 +247,16 @@ impl GroundView {
         if session.prefs().ok().is_none() {
             return;
         }
-        self.error = crate::ground_state::commit(session, &op).err();
+        let done = crate::ground_state::commit(session, &op);
+        if let (Op::Add(name), Ok(true)) = (op, &done) {
+            // A search that would hide the new name goes.
+            if !name.to_lowercase().contains(&self.filter.trim().to_lowercase()) {
+                self.filter.clear();
+            }
+            self.reveal = Some(name);
+            self.reveal_until = None;
+        }
+        self.error = done.err();
     }
 }
 
@@ -226,6 +266,9 @@ fn row_height() -> f32 {
 
 /// The width a column of names takes at Expanded (see [`columns`]).
 const GROUND_COLUMN_W: f32 = 360.0;
+
+/// How long a name just added keeps the selected fill.
+const REVEAL_SECS: f64 = 1.5;
 
 /// How many columns of names: `clamp(floor(w / GROUND_COLUMN_W), 2, 3)` at Expanded, else one.
 fn columns(room: &Room) -> usize {
@@ -238,8 +281,8 @@ fn columns(room: &Room) -> usize {
 
 /// One hidden name and its Remove button, at the row's right end or, `beside`, right
 /// after the name (a column's cell: the name and its button read together); the name
-/// also opens a Choose Option menu.
-fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool, read_only: bool) -> Option<Op> {
+/// also opens a Choose Option menu. A `new` name has the selected fill.
+fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, beside: bool, read_only: bool, new: bool) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_height()), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, name));
     let mut op = None;
@@ -249,7 +292,9 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     if !ui.is_rect_visible(rect) {
         return op;
     }
-    if resp.hovered() {
+    if new {
+        ui.painter().rect_filled(rect, theme::RADIUS, theme::SELECTED_FILL);
+    } else if resp.hovered() {
         ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
     }
     widgets::focus_ring(ui, &resp, rect);
@@ -282,4 +327,25 @@ fn row(ui: &mut Ui, i: usize, name: &str, sprites: &mut widgets::RowIcons, besid
     }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
     op
+}
+
+/// The order the names are listed in, as file indices: A-Z without case, then as
+/// spelled. Only the list is sorted; the file keeps its order.
+fn display_order(hidden: &[String]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..hidden.len()).collect();
+    order.sort_by_cached_key(|&i| (hidden[i].to_lowercase(), hidden[i].as_str()));
+    order
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_order_is_a_to_z() {
+        let names: Vec<String> = ["bones", "Zzz", "Ashes", "Bones", "*ranarr*", "bones"].map(str::to_owned).to_vec();
+        // Without case, then as spelled ("Bones" before "bones"); equal names in file order.
+        assert_eq!(display_order(&names), [4, 2, 3, 0, 5, 1]);
+        assert!(display_order(&[]).is_empty());
+    }
 }

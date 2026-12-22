@@ -61,11 +61,14 @@ fn ground_hand_check() {
     // 3. Remove the first row with its button, and another through its menu.
     let first = before[0].clone();
     assert_eq!(first, "Gold ring");
+    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(&mut h, field, &first);
     let remove = points(&h, h.get_all_by_label(&format!("Remove {first}")).next().unwrap().rect()).center();
     tap(&mut h, remove, PointerButton::Primary);
     h.run_steps(2);
     assert!(!hidden(&h).contains(&first));
     let second = before[1].clone();
+    retype(&mut h, field, &second);
     let row = centre_of(&h, &second);
     tap(&mut h, row, PointerButton::Secondary);
     h.run_steps(2);
@@ -273,7 +276,7 @@ fn sprite_db() -> osrs_items::ItemDb {
     osrs_items::ItemDb::from_items(vec![item(1925, "Bucket"), item(1, "Gold")])
 }
 
-/// Ground screen with "Bucket", "Gold*" and "Zzz" hidden at the top, the item list
+/// Ground screen with only "  bucket ", "Gold*", "Zzz" and "Bucket" hidden, the item list
 /// known and (with `loaded`) Bucket's icon ready, so nothing goes to the network.
 fn sprite_harness(tag: &str, loaded: bool) -> AppHarness {
     let mut h = harness(tag, vec2(360.0, 800.0));
@@ -281,7 +284,7 @@ fn sprite_harness(tag: &str, loaded: bool) -> AppHarness {
     let a = h.state_mut().as_mut().unwrap();
     a.items.db = sprite_db();
     crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| {
-        p.hidden_ground_items_mut().splice(0..0, ["  bucket ".to_owned(), "Gold*".to_owned(), "Zzz".to_owned()]);
+        *p.hidden_ground_items_mut() = ["  bucket ", "Gold*", "Zzz", "Bucket"].map(str::to_owned).to_vec();
     });
     if loaded {
         a.icons.insert_for_test(&ctx, 1925);
@@ -307,7 +310,7 @@ fn ground_row_shows_item_sprite() {
     // Matching ignores case and surrounding spaces.
     assert!(h.query_by_label("bucket sprite").is_some(), "sprite for Bucket");
     let names: Vec<_> = h.query_all_by_label_contains(" sprite").map(|n| n.accesskit_node().label()).collect();
-    assert_eq!(names.len(), 2, "the typed row and the fixture's own Bucket row, no other: {names:?}");
+    assert_eq!(names.len(), 2, "the two Bucket rows, no other: {names:?}");
     assert!(h.query_by_label("Gold* sprite").is_none(), "wildcard");
     assert!(h.query_by_label("Zzz sprite").is_none(), "unknown name");
 }
@@ -335,7 +338,7 @@ fn ground_names_use_plain_font() {
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    let first = hidden(&h)[0].clone();
+    let first = a_to_z(&h)[0].clone();
     assert_plain(&h, &first);
 }
 
@@ -393,4 +396,109 @@ fn row_icon_letters_tooltip_on_touch() {
     finger(&h, TouchPhase::End, at);
     h.run_steps(2);
     assert_eq!(h.query_all_by_role(Role::Button).count(), buttons, "no new button");
+}
+
+// ---- A-Z, read down the columns, the new name shown (Task 13) -------------------------
+
+/// The hidden names as the screen should list them.
+fn a_to_z(h: &AppHarness) -> Vec<String> {
+    let mut names = hidden(h);
+    names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+    names
+}
+
+/// The screen's row of `name`, if it is drawn.
+fn name_row(h: &AppHarness, name: &str) -> Option<egui::Rect> {
+    h.query_all_by_role_and_label(Role::Label, name).next().map(|n| points(h, n.rect()))
+}
+
+/// Is a selected fill painted behind the row at `row`?
+fn selected_at(h: &AppHarness, row: egui::Rect) -> bool {
+    super::visual_tests::rects(h).iter().any(|r| r.fill == crate::ui::theme::SELECTED_FILL && r.rect.contains(row.center()) && r.rect.height() <= row.height() + 1.0)
+}
+
+fn add_exactly(h: &mut AppHarness, name: &str) {
+    super::add_tests::dialog_type(h, ADD_TITLE, name);
+    tap_on(h, &format!("Hide exactly \"{name}\""), PointerButton::Primary);
+    // The frames that scroll to it and draw it there.
+    h.run_steps(5);
+}
+
+#[test]
+fn names_read_down_the_columns() {
+    let mut h = harness("ground-columns", vec2(1920.0, 1080.0));
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    let sorted = a_to_z(&h);
+    assert_ne!(sorted, hidden(&h), "the fixture isn't sorted already");
+    let rows: Vec<egui::Rect> = sorted[..3].iter().map(|n| name_row(&h, n).unwrap_or_else(|| panic!("{n} drawn"))).collect();
+    for w in rows.windows(2) {
+        assert!((w[0].left() - w[1].left()).abs() < 1.0, "the same column: {rows:?}");
+        assert!(w[1].top() >= w[0].bottom() - 1.0 && w[1].top() - w[0].bottom() < w[0].height(), "directly below: {rows:?}");
+    }
+    // Three columns: the second starts a third of the way down the list, level with the first.
+    let second = name_row(&h, &sorted[sorted.len().div_ceil(3)]).expect("the second column's first name");
+    assert!(second.left() > rows[0].right() - 1.0 && (second.top() - rows[0].top()).abs() < 1.0, "{second:?} {rows:?}");
+}
+
+#[test]
+fn added_name_is_scrolled_into_view() {
+    for (tag, size) in [("ground-reveal-phone", vec2(412.0, 915.0)), ("ground-reveal-wide", vec2(1280.0, 500.0))] {
+        let mut h = harness(tag, size);
+        h.state_mut().as_mut().unwrap().items.db = bank_db();
+        wait_sync_idle(&mut h);
+        to_ground(&mut h);
+        assert!(name_row(&h, "Zombie axe").is_none());
+        tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+        h.run_steps(3);
+        add_exactly(&mut h, "Zombie axe");
+        assert_eq!(hidden(&h).len(), 97);
+        let row = name_row(&h, "Zombie axe").unwrap_or_else(|| panic!("{tag}: scrolled to"));
+        let top = points(&h, h.get_all_by_role(Role::TextInput).next().unwrap().rect()).bottom();
+        let bar = points(&h, h.get_all_by_label("+ Hide items").next().unwrap().rect());
+        let bottom = if bar.top() > top + row.height() { bar.top() } else { size.y };
+        assert!(row.top() >= top && row.bottom() <= bottom + 0.5, "{tag}: in the list's clip {top}..{bottom}: {row:?}");
+        assert!(selected_at(&h, row), "{tag}: drawn selected");
+        // 1.5 s later it is a row like any other, still where it was scrolled to.
+        h.run_steps(20);
+        let row = name_row(&h, "Zombie axe").expect("still in view");
+        assert!(!selected_at(&h, row), "{tag}: the fill is gone");
+    }
+}
+
+/// A search that would hide the new name is cleared; one that shows it stays.
+#[test]
+fn added_name_is_shown_past_the_search() {
+    let mut h = harness("ground-reveal-search", vec2(412.0, 915.0));
+    h.state_mut().as_mut().unwrap().items.db = bank_db();
+    wait_sync_idle(&mut h);
+    to_ground(&mut h);
+    let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
+    retype(&mut h, field, "gold");
+    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+    h.run_steps(3);
+    add_exactly(&mut h, "Golden thing");
+    assert!(h.query_by_label_contains(" of 97").is_some(), "the search stays");
+    add_exactly(&mut h, "Zombie axe");
+    assert!(h.query_by_label_contains("98\u{a0}hidden names").is_some(), "the search is cleared");
+    assert!(name_row(&h, "Zombie axe").is_some());
+}
+
+/// The list is only drawn A-Z: the file keeps its order, a new name at its end.
+#[test]
+fn file_order_is_kept() {
+    let mut h = ground_add_harness("ground-file-order");
+    let before = hidden(&h);
+    add_exactly(&mut h, "Aaa first");
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    let save = centre_of(&h, "Save");
+    tap(&mut h, save, PointerButton::Primary);
+    wait_sync_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "saved");
+    let raw = std::fs::read(scratch_dir(&h).join("preferences2.dat")).unwrap();
+    let mut expect = before;
+    expect.push("Aaa first".to_owned());
+    assert_eq!(Prefs::parse(&raw).unwrap().hidden_ground_items(), expect);
 }
