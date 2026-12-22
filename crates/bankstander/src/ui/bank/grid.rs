@@ -124,7 +124,9 @@ impl BankView {
 
     // ---- Grid ---------------------------------------------------------------------
 
-    pub(super) fn grid(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
+    /// The open tag's header, notes and grid; `expanded`: the inspector is shown (a tapped
+    /// empty cell aims its search, not the add dialog).
+    pub(super) fn grid(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, expanded: bool) -> Option<Op> {
         let mut op = None;
         let Some(tag) = st.open_tag() else {
             self.grid = None;
@@ -211,12 +213,16 @@ impl BankView {
             // Only the rows in view are drawn, and only their items take part.
             let shown = grid.visible_rows();
             let taken: std::collections::HashSet<(i32, i32)> = cells.iter().copied().filter(|c| shown.contains(&c.1)).collect();
+            let mut aim = None;
             for r in shown.clone() {
                 for c in 0..GRID_COLS {
-                    if !taken.contains(&(c, r)) {
-                        widgets::paint_bank_cell(ui, grid.cell_rect(c, r), drop_cell == Some((c, r)), false, |_, _| {});
+                    if !taken.contains(&(c, r)) && self.empty_cell(ui, st, grid.cell_rect(c, r), (c, r), drop_cell == Some((c, r))) {
+                        aim = Some((c, r));
                     }
                 }
+            }
+            if let Some(cell) = aim {
+                self.aim_add(ui.ctx(), items, st, cell, expanded);
             }
             for (idx, &(c, r)) in cells.iter().enumerate().filter(|(_, c)| c.1 < LAYOUT_ROWS) {
                 if let Some(o) = self.item_cell(ui, items, st, idx, grid.cell_rect(c, r), drop_cell == Some((c, r))) {
@@ -224,6 +230,10 @@ impl BankView {
                 }
             }
             self.grid = Some(grid);
+            // One just added or duplicated: scrolled into view.
+            if let Some(&(c, r)) = self.reveal.take().and_then(|i| cells.get(i)).filter(|c| c.1 < LAYOUT_ROWS) {
+                ui.scroll_to_rect(grid.cell_rect(c, r), None);
+            }
             // Those below the game's rows, listed under the grid in item order: they can
             // be dragged up or removed, but nothing is dropped among them.
             self.below = None;
@@ -270,6 +280,29 @@ impl BankView {
             ui.scroll_with_delta_animation(vec2(0.0, d), egui::style::ScrollAnimation::none());
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Empty cell `cell` (column, row) at `rect` (`hovered`: a drop would land on it): a
+    /// button named by its place, a gold "+" while hovered, focused or pressed and on the
+    /// cell picks are aimed at. True when tapped.
+    fn empty_cell(&self, ui: &mut Ui, st: &BankState, rect: Rect, (c, r): (i32, i32), hovered: bool) -> bool {
+        // Hit areas meet, as the items' do.
+        let hit = rect.expand(GAP / 2.0);
+        if !ui.is_rect_visible(hit) {
+            return false;
+        }
+        let resp = ui.interact(hit, Id::new(("bank-empty", st.open, c, r)), Sense::click());
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, !self.read_only, format!("Add to row {}, column {}", r + 1, c + 1)));
+        let hot = self.drag.is_none() && (resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on());
+        let aimed = self.add_at == Some((c, r)) && (self.add.is_open() || self.find_shown);
+        let plus = !self.read_only && (hot || aimed);
+        widgets::paint_bank_cell(ui, rect, hovered || (hot && !self.read_only), false, |p, cell| {
+            if plus {
+                p.text(cell.center(), Align2::CENTER_CENTER, "+", egui::FontId::proportional(theme::TITLE_SIZE), theme::GOLD_INK);
+            }
+        });
+        widgets::focus_ring(ui, &resp, rect);
+        resp.clicked()
     }
 
     /// Item `idx` of the open tag in its cell `rect` (`hovered`: a drop would land on

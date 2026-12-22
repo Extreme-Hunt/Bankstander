@@ -721,6 +721,11 @@ mod tests {
         for fill in [BG, PANEL] {
             assert!(contrast(EDGE_CONTROL, fill) >= 3.0, "control edges are 3:1 on {fill:?}");
         }
+        // A bank cell's "+" (an empty cell tapped to add there), at rest and hovered, and
+        // the inspector's line naming that cell.
+        for fill in [SLOT_FILL, HOVER_FILL, PANEL] {
+            assert!(contrast(GOLD_INK, fill) >= 4.5, "gold + on {fill:?}");
+        }
     }
 
     /// The cap heights the sizes are picked by are the fonts' own: Noto Sans's always

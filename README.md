@@ -176,7 +176,12 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   The count over the grid reads "49 / 80" (cells used, of the game's 80); the add dialog's
   title says how many are free ("Add items to farming · 31 free"), and on a full tag it says
   so before anything is typed. Add items marks (✓) the items the tag already has, on the
-  phone as on the desktop; a tap on one adds another copy. The refusal is a warning (on a
+  phone as on the desktop; a tap on one adds another copy. A tap on an empty cell (a gold
+  "+" under the pointer) adds there: the add dialog opens titled by the cell ("Add to row
+  4, col 6 of farming · 31 free"; on a wide window the inspector's search takes the focus,
+  the cell named under it), the first item picked lands in that cell and the next ones in
+  the free cells after it, row by row. An added or duplicated item is scrolled into view.
+  **+ Add items** still adds at the first free cell. The refusal is a warning (on a
   wide window, under the inspector's search field) and goes when another tag is opened or
   the search changes.
   A tag that already has items below row 10 says so above the grid ("2 items are below

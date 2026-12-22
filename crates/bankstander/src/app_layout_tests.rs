@@ -580,8 +580,10 @@ fn small_targets(h: &AppHarness, scene: &str) -> Vec<String> {
             let r = points(h, n.rect());
             let label = n.accesskit_node().label().unwrap_or_default();
             // The bank's grid cells are square slots whose hit areas touch (as in the game):
-            // only the open tag's items are let off, no other small square.
-            let grid_cell = app(h).screen == Screen::Bank && n.accesskit_node().role() == Role::Button && grid_items.contains(&label.to_string()) && (r.width() - r.height()).abs() < 1.0;
+            // only the open tag's items and its empty cells ("Add to row 4, column 6", ruling
+            // C3) are let off, no other small square.
+            let cell_label = grid_items.contains(&label.to_string()) || (label.starts_with("Add to row ") && label.contains(", column "));
+            let grid_cell = app(h).screen == Screen::Bank && n.accesskit_node().role() == Role::Button && cell_label && (r.width() - r.height()).abs() < 1.0;
             // The very node: its name and its slot.
             let filed = row_slots.iter().any(|(n, s)| *n == label && (s.min - r.min).length() < 0.5 && (s.max - r.max).length() < 0.5);
             let row_slot = filed && r.height() >= row_min && r.width() >= min;

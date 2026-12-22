@@ -222,6 +222,12 @@ pub struct BankView {
     /// The item (index in the open tag) shown gold in the grid. By index, since a
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
     selected: Option<usize>,
+    /// The cell (column, row) the next pick of the add dialog or the inspector's Add items
+    /// goes to: a tapped empty cell, then the free cells after it (see [`BankView::pick`]).
+    add_at: Option<(i32, i32)>,
+    /// An item (index in the open tag) to scroll into view at the next draw: one just
+    /// added or duplicated.
+    reveal: Option<usize>,
     renaming: Option<(usize, String)>,
     /// The rename field's widget (drawn last frame), and one whose focus is to go
     /// (its row closed) at the next draw.
@@ -234,6 +240,9 @@ pub struct BankView {
     find_search: ItemSearch,
     /// Ctrl+F: show Add items and focus its field (next drawn).
     pub focus_search: bool,
+    /// An empty cell was clicked at Expanded: [`Self::focus_search`] at the next draw (the
+    /// grid is drawn after the inspector, and a request not taken in its frame is dropped).
+    focus_next: bool,
     new_tag_name: String,
     /// Why the last edit of the open tag was not made.
     error: Option<Refusal>,
@@ -268,6 +277,8 @@ impl Default for BankView {
             grid_reach: Reach::default(),
             strip_reach: Reach::default(),
             selected: None,
+            add_at: None,
+            reveal: None,
             renaming: None,
             rename_field: None,
             unfocus: None,
@@ -275,6 +286,7 @@ impl Default for BankView {
             find: String::new(),
             find_search: ItemSearch::default(),
             focus_search: false,
+            focus_next: false,
             new_tag_name: String::new(),
             error: None,
             find_shown: false,
@@ -303,6 +315,8 @@ impl BankView {
         self.renaming = None;
         self.error = None;
         self.selected = None;
+        self.add_at = None;
+        self.reveal = None;
         self.new_swap = false;
         self.lines.reset();
         // Another file (or account): an open add dialog goes, as if dropped.
@@ -336,6 +350,11 @@ impl BankView {
         if self.selected.is_some_and(|i| !same_tag || item(st, i).is_none() || item(st, i) != item(&old, i)) {
             self.selected = None;
         }
+        // A cell aimed at stays on its tag (taken by now, the pick goes on to a free one).
+        if !same_tag {
+            self.add_at = None;
+        }
+        self.reveal = None;
         self.renaming = self.renaming.take().and_then(|(i, text)| Some((follow(st, i)?, text)));
         let side = match self.side {
             Side::Swaps(id) => st.open_tag().is_some_and(|t| t.items.iter().any(|it| it.id == id)).then_some(self.side),
@@ -377,6 +396,7 @@ impl BankView {
             if s.open != i {
                 s.open = i;
                 self.selected = None;
+                self.add_at = None;
                 self.error = None;
                 // Keep a rename just asked for from this tag's menu.
                 if self.renaming.as_ref().is_some_and(|(r, _)| *r != i) {
@@ -409,6 +429,11 @@ impl BankView {
         let Ok(cur) = &self.state else { return };
         let next = cur.clone();
         let added = matches!(op, Op::AddItem(..) | Op::AddItemAt(..));
+        // A pick into the cell aimed at: the next one goes on to the free cell after it.
+        let aimed = match op {
+            Op::AddItemAt(_, c, r) if self.target(cur) == Some((c, r)) => Some((c, r)),
+            _ => None,
+        };
         // The rename row and the new tag's panel stay open (text kept) if the name is refused.
         let renamed = matches!(op, Op::Rename(..));
         let new_tag = matches!(op, Op::AddTag(..));
@@ -421,6 +446,7 @@ impl BankView {
         }
         if matches!(op, Op::DeleteTag(_)) {
             self.selected = None;
+            self.add_at = None;
             if matches!(self.side, Side::Swaps(_)) {
                 self.set_side(Side::None);
             }
@@ -432,6 +458,7 @@ impl BankView {
                 // dialog is native and covers the grid).
                 if e == Refusal::Full {
                     self.add = AddDialog::default();
+                    self.add_at = None;
                 }
                 self.error = Some(e);
                 return;
@@ -457,8 +484,12 @@ impl BankView {
             }
         }
         if added {
-            // The new item is appended: show it gold.
+            // The new item is appended: show it gold, and scroll to it.
             self.selected = self.state.as_ref().ok().and_then(|s| s.open_tag()).and_then(|t| t.items.len().checked_sub(1));
+            self.reveal = self.selected;
+        }
+        if let (Some((c, r)), Ok(s)) = (aimed, &self.state) {
+            self.add_at = s.next_free_after(c, r);
         }
     }
 
@@ -467,6 +498,9 @@ impl BankView {
         let mut op = None;
         let mut open = None;
         self.read_only = session.read_only(FileKind::Preferences2).is_some();
+        if std::mem::take(&mut self.focus_next) {
+            self.focus_search = true;
+        }
         if self.read_only {
             self.drag = None;
             self.renaming = None;
@@ -531,7 +565,7 @@ impl BankView {
             if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
                 ui.add_space(theme::SPACE_XS);
             }
-            if let Some(o) = self.grid(ui, items, st) {
+            if let Some(o) = self.grid(ui, items, st, room.size.expanded()) {
                 op = Some(o);
             }
         });
@@ -560,7 +594,9 @@ impl BankView {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {
-                        let (title, hint) = side::add_heading(t, st.room());
+                        // Not aimed: each pick goes to the first free cell.
+                        self.add_at = None;
+                        let (title, hint) = side::add_heading(t, st.room(), None);
                         self.add.open("bank-add", &title, hint);
                     }
                 }
@@ -590,6 +626,10 @@ impl BankView {
             return true;
         }
         if room.size.expanded() {
+            // A clicked empty cell's aim: dropped first, the search stays.
+            if self.add_at.take().is_some() {
+                return true;
+            }
             if self.selected.is_none() && self.side == Side::None {
                 return false;
             }
@@ -634,6 +674,51 @@ impl BankView {
             self.error = None;
         }
         self.side = side;
+    }
+
+    /// Where a pick of item `id` goes, as the edit: the cell aimed at ([`Self::target`]),
+    /// else the first free cell.
+    pub(super) fn pick(&self, st: &BankState, id: i32) -> Op {
+        match self.target(st) {
+            Some((c, r)) => Op::AddItemAt(id, c, r),
+            None => Op::AddItem(id),
+        }
+    }
+
+    /// The cell the next pick goes to while one is aimed at (`add_at`): that cell, or the
+    /// next free one after it if it was taken meanwhile (by a drag).
+    fn target(&self, st: &BankState) -> Option<(i32, i32)> {
+        let (c, r) = self.add_at?;
+        let taken = st.open_tag().is_some_and(|t| crate::bank_state::placements(&t.items).contains(&(c, r)));
+        if taken {
+            st.next_free_after(c, r)
+        } else {
+            Some((c, r))
+        }
+    }
+
+    /// Empty cell (`c`, `r`) was tapped: Add items aimed at it. The add dialog opens
+    /// (titled by the cell), or at Expanded the inspector's search takes the focus, the cell
+    /// said under it. Read only, it is only noted.
+    pub(super) fn aim_add(&mut self, ctx: &egui::Context, items: &Items, st: &BankState, (c, r): (i32, i32), expanded: bool) {
+        if !self.may_edit() {
+            return;
+        }
+        let Some(t) = st.open_tag() else { return };
+        if expanded {
+            self.add_at = Some((c, r));
+            if matches!(self.side, Side::Picker(_)) {
+                self.set_side(Side::None);
+            }
+            self.focus_next = true;
+            ctx.request_repaint();
+        } else if items.db.is_empty() {
+            self.items_note = true;
+        } else {
+            self.add_at = Some((c, r));
+            let (title, hint) = side::add_heading(t, st.room(), self.add_at);
+            self.add.open("bank-add", &title, hint);
+        }
     }
 
     fn open_new_tag_picker(&mut self) {

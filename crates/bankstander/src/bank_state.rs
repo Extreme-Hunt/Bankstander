@@ -185,6 +185,15 @@ impl BankState {
         (0..LAYOUT_ROWS * GRID_COLS).map(|n| (n % GRID_COLS, n / GRID_COLS)).find(|c| !cells.contains(c))
     }
 
+    /// The free cell of the open tag after (`col`, `row`) in the game's rows, reading on
+    /// along its row and then the rows below; with none after it, [`Self::first_free_cell`].
+    /// `None` when all are taken.
+    pub fn next_free_after(&self, col: i32, row: i32) -> Option<(i32, i32)> {
+        let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
+        let from = (row * GRID_COLS + col + 1).max(0);
+        (from..LAYOUT_ROWS * GRID_COLS).map(|n| (n % GRID_COLS, n / GRID_COLS)).find(|c| !cells.contains(c)).or_else(|| self.first_free_cell())
+    }
+
     /// The open tag's items shown below the game's rows, in item order.
     pub fn below(&self) -> Vec<usize> {
         let cells = self.open_tag().map(|t| placements(&t.items)).unwrap_or_default();
@@ -460,6 +469,20 @@ mod tests {
         assert_eq!(s.first_free_cell(), Some((2, 0)));
         let full: Vec<TagItem> = (0..8).map(|c| ti(c + 10, c, 0)).collect();
         assert_eq!(one_tag(full).first_free_cell(), Some((0, 1)));
+    }
+
+    /// After a cell, the next free one reads on along its row and then the rows below;
+    /// with none after it, the first free one before it; none in a full tag.
+    #[test]
+    fn next_free_after_reads_on_in_row_order() {
+        let s = one_tag(vec![ti(1, 0, 0), ti(2, 6, 3), ti(3, 7, 3), ti(4, 0, 4)]);
+        assert_eq!(s.next_free_after(4, 3), Some((5, 3)), "on along the row");
+        assert_eq!(s.next_free_after(5, 3), Some((1, 4)), "past taken cells, into the next row");
+        let mut tail: Vec<TagItem> = (72..80).map(|n| ti(n, n % 8, n / 8)).collect();
+        tail.push(ti(99, 1, 0));
+        assert_eq!(one_tag(tail).next_free_after(7, 8), Some((0, 0)), "none after it: the first free one");
+        let full: Vec<TagItem> = (0..80).map(|n| ti(n, n % 8, n / 8)).collect();
+        assert_eq!(one_tag(full).next_free_after(0, 0), None);
     }
 
     #[test]

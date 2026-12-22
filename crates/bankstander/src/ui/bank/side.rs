@@ -27,10 +27,14 @@ fn is_bank_line(l: &SwapLine) -> bool {
 /// The add dialog's hint, with an empty box.
 pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
 
-/// The add dialog's title and hint for `tag` with `free` cells left: a full tag says so
-/// up front.
-pub(super) fn add_heading(tag: &BankTag, free: usize) -> (String, &'static str) {
-    let title = format!("Add items to {} \u{b7} {free} free", tag.name.trim_end());
+/// The add dialog's title and hint for `tag` with `free` cells left, its picks aimed at
+/// cell `at` (column, row) if any: a full tag says so up front.
+pub(super) fn add_heading(tag: &BankTag, free: usize, at: Option<(i32, i32)>) -> (String, &'static str) {
+    let name = tag.name.trim_end();
+    let title = match at {
+        Some((c, r)) => format!("Add to row {}, col {} of {name} \u{b7} {free} free", r + 1, c + 1),
+        None => format!("Add items to {name} \u{b7} {free} free"),
+    };
     (title, if free == 0 { FULL } else { ADD_HINT })
 }
 
@@ -105,6 +109,10 @@ impl BankView {
             self.new_swap = false;
             self.swap_text.clear();
         }
+        if self.tab != InspectorTab::AddItems {
+            // The aim of a clicked empty cell is the Add items tab's: it goes with it.
+            self.add_at = None;
+        }
         ui.add_space(theme::SPACE_S);
         match self.tab {
             InspectorTab::AddItems => self.find_ui(ui, items, st),
@@ -118,9 +126,10 @@ impl BankView {
         }
     }
 
-    /// The Add items tab: "Search items to add", the matches (✓ on those already in the
-    /// open tag) and the limit note. A tap on a row adds it at the first free cell (on a
-    /// ✓ row, another copy); a row dragged onto a cell is added there. Read only, the search
+    /// The Add items tab: "Search items to add" (aimed at a clicked empty cell, said under
+    /// it), the matches (✓ on those already in the open tag) and the limit note. A tap on
+    /// a row adds it where [`BankView::pick`] puts it (on a ✓ row, another copy); a row
+    /// dragged onto a cell is added there. Read only, the search
     /// is off and the rows look inactive (a tap or drag on one says why).
     fn find_ui(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> Option<Op> {
         let w = ui.available_width();
@@ -132,6 +141,10 @@ impl BankView {
         }
         if std::mem::take(&mut self.focus_search) && !text_input::uses_native() {
             field.request_focus();
+        }
+        // A clicked empty cell: where the next pick goes, as the add dialog's title says it.
+        if let (Some(at), Some(t)) = (self.add_at, st.open_tag()) {
+            ui.label(RichText::new(add_heading(t, st.room(), Some(at)).0).color(theme::GOLD_INK));
         }
         if let Some(e) = self.error.as_ref().filter(|e| **e == Refusal::Full) {
             error_label(ui, e);
@@ -182,7 +195,7 @@ impl BankView {
                     let wait = hold.secs();
                     let held = ui.data_mut(|d| d.remove_temp::<f64>(touch_press)).is_some_and(|t| wait > 0.0 && now - t >= wait);
                     if !held {
-                        op = Some(Op::AddItem(id));
+                        op = Some(self.pick(st, id));
                     }
                 }
             }
@@ -265,9 +278,10 @@ impl BankView {
         }
     }
 
-    /// The add dialog of "+ Add items" (titled by [`add_heading`]), while it is open: the items matching what is
-    /// typed, a ✓ on those already in the open tag. A tapped row is added to the tag (on
-    /// a ✓ row, another copy).
+    /// The add dialog of "+ Add items" or of a tapped empty cell (titled by
+    /// [`add_heading`]), while it is open: the items matching what is typed, a ✓ on those
+    /// already in the open tag. A tapped row is added to the tag (on a ✓ row, another
+    /// copy), where [`BankView::pick`] puts it.
     pub(super) fn add_dialog(&mut self, ctx: &egui::Context, items: &mut Items, st: &BankState) -> Option<Op> {
         if !self.add.is_open() {
             return None;
@@ -275,7 +289,7 @@ impl BankView {
         // Counted again each frame: it stays open over one add after another.
         let tag = st.open_tag();
         if let Some(t) = tag {
-            let (title, hint) = add_heading(t, st.room());
+            let (title, hint) = add_heading(t, st.room(), self.add_at);
             self.add.set_heading(&title, hint);
         }
         let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
@@ -285,13 +299,15 @@ impl BankView {
             .collect();
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| items.icons.texture(ctx, items.db, id)) {
-            if matches!(e, AddEvent::Query(_)) {
-                self.error = None;
-            }
-            if let AddEvent::Tapped(i) = e {
-                if let Some(AddRow { id: Some(id), .. }) = rows.get(i) {
-                    op = Some(Op::AddItem(*id));
+            match e {
+                AddEvent::Query(_) => self.error = None,
+                AddEvent::Tapped(i) => {
+                    if let Some(AddRow { id: Some(id), .. }) = rows.get(i) {
+                        op = Some(self.pick(st, *id));
+                    }
                 }
+                // Its aim goes with it: "+ Add items" adds at the first free cell again.
+                AddEvent::Closed => self.add_at = None,
             }
         }
         op

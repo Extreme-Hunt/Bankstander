@@ -1274,7 +1274,13 @@ fn unknown_item_has_no_swap_data() {
     h.get_by_label("+ Add items").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some() || h.query_by_label_contains("still loading").is_some());
-    assert!(h.query_by_label_contains("Add to").is_none(), "no dialog without an item list");
+    // (Every dialog title says how many cells are free.)
+    assert!(h.query_by_label_contains(" free").is_none(), "no dialog without an item list");
+    let free = bank(&h).state().unwrap().first_free_cell().unwrap();
+    let at = bank(&h).cell_center_for_test(free.0, free.1);
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(" free").is_none(), "nor from an empty cell");
 }
 
 #[test]
@@ -2297,4 +2303,109 @@ fn add_dialog_on_a_full_tag_says_so_first() {
     let hint = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
     let row = points(&h, h.get_by_label("Done").rect()).height();
     assert!(hint.height() > row / 2.0, "wrapped: {hint:?}");
+}
+
+/// The add dialog's title for a pick aimed at cell (`c`, `r`) of the open tag as it is now.
+fn add_at_title(h: &AppHarness, (c, r): (i32, i32)) -> String {
+    let st = bank(h).state().unwrap();
+    format!("Add to row {}, col {} of {} \u{b7} {} free", r + 1, c + 1, st.open_tag().unwrap().name.trim_end(), st.room())
+}
+
+/// A tap on an empty cell opens Add items aimed at it: the first pick lands there, the
+/// next in the next free cell after it.
+#[test]
+fn tap_empty_cell_adds_there() {
+    use super::add_tests::dialog_type;
+    let mut h = bank_harness("bank-tap-empty", PHONE);
+    to_bank(&mut h);
+    assert!(!crate::bank_state::placements(&tags(&h)[0].items).contains(&(5, 3)), "(5, 3) is empty");
+    let at = bank(&h).cell_center_for_test(5, 3);
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(3);
+    let title = add_at_title(&h, (5, 3));
+    assert!(h.query_by_label(&title).is_some(), "the dialog, aimed: {title:?}");
+    dialog_type(&mut h, &title, "rake");
+    tap_on(&mut h, "Rake", PointerButton::Primary);
+    h.run_steps(3);
+    let it = tags(&h)[0].items.last().unwrap().clone();
+    assert_eq!((it.id, it.col, it.row), (5341, 5, 3), "in the tapped cell");
+    let next = bank(&h).state().unwrap().next_free_after(5, 3).unwrap();
+    let title = add_at_title(&h, next);
+    assert!(h.query_by_label(&title).is_some(), "aimed at the next free cell: {title:?}");
+    dialog_type(&mut h, &title, "spade");
+    tap_on(&mut h, "Spade", PointerButton::Primary);
+    h.run_steps(3);
+    let it = tags(&h)[0].items.last().unwrap().clone();
+    assert_eq!((it.id, it.col, it.row), (952, next.0, next.1), "the next free cell after it");
+    // Done: "+ Add items" adds at the first free cell again.
+    tap_on(&mut h, "Done", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label(&add_title(&h)).is_some(), "the plain title");
+}
+
+/// On the phone an empty cell is a button named by its place, its hit area the cell
+/// grown to meet its neighbours' (as an item's).
+#[test]
+fn empty_cell_is_named_and_touch_sized() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = bank_harness("bank-empty-named", PHONE);
+    to_bank(&mut h);
+    h.run_steps(2);
+    let node = h.get_by_label("Add to row 4, column 6");
+    assert_eq!(node.accesskit_node().role(), Role::Button);
+    let got = points(&h, node.rect());
+    let want = bank(&h).cell_rect_for_test(5, 3).expand(1.5);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+    assert!(near(got.left(), want.left()) && near(got.top(), want.top()) && near(got.right(), want.right()) && near(got.bottom(), want.bottom()), "{got:?} vs {want:?}");
+}
+
+/// A phone in landscape: a copy made in row 10 (out of view) is scrolled into view.
+#[test]
+fn duplicate_scrolls_to_the_copy() {
+    let mut h = bank_with_farming("bank-dup-reveal", vec2(915.0, 412.0), |items| *items = eighty().into_iter().take(72).collect());
+    let clip = bank(&h).grid_clip_for_test();
+    assert!(bank(&h).cell_rect_for_test(0, 9).top() > clip.bottom(), "row 10 starts out of view");
+    let cell = bank(&h).cell_center_for_test(0, 0);
+    tap(&mut h, cell, PointerButton::Secondary);
+    h.run_steps(2);
+    h.get_by_label("Duplicate Rake").click();
+    h.run_steps(2);
+    let copy = tags(&h)[0].items.last().unwrap().clone();
+    assert_eq!((copy.col, copy.row), (0, 9), "the first free cell");
+    scroll_until_still(&mut h, |h| bank(h).grid_scroll_for_test());
+    let clip = bank(&h).grid_clip_for_test();
+    let rect = bank(&h).cell_rect_for_test(0, 9);
+    assert!(clip.contains_rect(rect), "the copy in view: {rect:?} in {clip:?}");
+}
+
+/// On a wide window a click on an empty cell aims the inspector's search at it: the
+/// target is said under the field, and a picked row lands there.
+#[test]
+fn inspector_tap_empty_cell_aims_the_search() {
+    let mut h = bank_harness("bank-inspector-aim", vec2(1280.0, 800.0));
+    to_bank(&mut h);
+    assert!(!crate::bank_state::placements(&tags(&h)[0].items).contains(&(5, 3)));
+    let at = bank(&h).cell_center_for_test(5, 3);
+    tap(&mut h, at, PointerButton::Primary);
+    h.run_steps(3);
+    let search = points(&h, h.get_by_role(Role::TextInput).rect());
+    let aim = add_at_title(&h, (5, 3));
+    let note = points(&h, h.get_by_label(&aim).rect());
+    assert!(note.top() >= search.bottom() && note.left() >= search.left() - 1.0, "under the field: {note:?} {search:?}");
+    h.remove_cursor();
+    h.run_steps(2);
+    assert!(painted(&h, "+").contains(&theme::GOLD_INK), "the aimed cell's gold +");
+    h.event(Event::Text("spade".into()));
+    h.run_steps(3);
+    let row = h
+        .get_all_by_label("Spade")
+        .map(|n| points(&h, n.rect()))
+        .find(|r| r.left() >= search.left() - 1.0 && r.top() >= search.bottom())
+        .expect("the row");
+    tap(&mut h, row.center(), PointerButton::Primary);
+    h.run_steps(3);
+    let it = tags(&h)[0].items.last().unwrap().clone();
+    assert_eq!((it.id, it.col, it.row), (952, 5, 3), "in the clicked cell");
 }
