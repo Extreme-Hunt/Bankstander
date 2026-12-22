@@ -602,6 +602,12 @@ impl Toasts {
         self.shown.retain(|s| s.toast.kind != ToastKind::Failed);
     }
 
+    /// Takes down every toast (one could cover what a test taps next).
+    #[cfg(test)]
+    pub(crate) fn remove_all_for_test(&mut self) {
+        self.shown.clear();
+    }
+
     /// The Areas of the toasts shown, oldest first.
     #[cfg(test)]
     pub(crate) fn area_ids_for_test(&self) -> Vec<Id> {

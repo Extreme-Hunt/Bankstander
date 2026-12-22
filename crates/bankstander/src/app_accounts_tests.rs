@@ -2971,3 +2971,67 @@ fn open_settings_shows_game_folder() {
     h.run_steps(20);
     assert!(header(&h) < 0.0, "stays scrolled: {}", header(&h));
 }
+
+/// Seeds six old backups of Test Main with the oldest locked and Keep backups at 5: a
+/// save's prune then fails on that one.
+fn lock_an_old_backup(fs: &MemFs, l: &Layout) {
+    let dir = norm(&l.backup_dir_for(&AccountId::fixture(Place::U0)));
+    let old: Vec<String> = (1..=6).map(|d| format!("{dir}/2020-01-{d:02}_10-00-00Z/preferences2.dat")).collect();
+    for (i, p) in old.iter().enumerate() {
+        fs.put(p, format!("old {i}").as_bytes());
+    }
+    fs.put(&format!("{}/settings.txt", norm(&l.sync_dir)), b"keep_backups=last 5\n");
+    fs.fail_writes_under(&old[0]);
+}
+
+/// A save whose prune failed says so (its toast has Details), and Results, closed,
+/// marks the failure in its header until it is opened, where the failed line is.
+#[test]
+fn a_failed_prune_after_save_is_marked_in_results() {
+    let (mut h, fs, l) = dirty_main_game("acct-prune-fails-marked");
+    lock_an_old_backup(&fs, &l);
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Details").is_some(), "the toast leads to Results");
+    let toast = app(&h).toasts.texts_for_test();
+    assert!(toast.iter().any(|t| t.starts_with("Saved to the game") && t.contains("could not be deleted")), "{toast:?}");
+    // Not by Details: Settings as opened any other way.
+    h.state_mut().as_mut().unwrap().toasts.remove_all_for_test();
+    show(&mut h, Screen::Settings);
+    assert!(shown(&h, "Results \u{b7} 1 failed"), "the closed header marks it");
+    press_label(&mut h, "Results \u{b7} 1 failed");
+    h.run_steps(2);
+    super::bring_into_view(&mut h, "1 failed or missing");
+    assert!(h.query_all_by(|n| n.value().is_some_and(|x| x.starts_with("Could not delete the old backup "))).next().is_some(), "the failed line");
+    show(&mut h, Screen::Accounts);
+    show(&mut h, Screen::Settings);
+    assert!(shown(&h, "Results") && !shown(&h, "Results \u{b7} 1 failed"), "seen: no mark");
+}
+
+/// A start-up menu build that failed (no toast, not scrolled to) marks Results too.
+#[test]
+fn a_failed_start_up_menu_build_is_marked_in_results() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("acct-menus-fail-marked", fs, l);
+    let e = "Could not build the menus: download failed: archive.openrs2.org: timed out";
+    let report = osrs_sync::Report { lines: vec![osrs_sync::ReportLine { ok: false, text: e.into(), subject: None }], failures: 1, prune_failures: 0, record_failures: 0 };
+    h.state_mut().as_mut().unwrap().ctl.add_result("Build menus", report, false);
+    show(&mut h, Screen::Settings);
+    assert!(shown(&h, "Results \u{b7} 1 failed"), "the closed header marks it");
+    assert!(!shown(&h, e), "closed");
+    press_label(&mut h, "Results \u{b7} 1 failed");
+    h.run_steps(2);
+    assert!(shown(&h, e), "the failed line");
+}
+
+/// A plain save that went through marks nothing, and its toast has no Details.
+#[test]
+fn a_plain_save_marks_nothing_in_results() {
+    let (mut h, _fs, _l) = dirty_main_game("acct-save-no-mark");
+    press_button(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(h.query_by_role_and_label(Role::Button, "Details").is_none());
+    show(&mut h, Screen::Settings);
+    assert!(shown(&h, "Results"));
+    assert!(h.query_all_by(|n| n.label().is_some_and(|x| x.starts_with("Results \u{b7}"))).next().is_none(), "no mark");
+}

@@ -486,10 +486,12 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   restore came from (also the files you left unticked), never a removed account's, and
   none of an account whose fresh set is named older than the ones kept (a clock set
   back). A backup that can't be deleted is a failed line in Results, but the run itself
-  still succeeded.
+  still succeeded: its message says so too ("…; some old backups could not be deleted"),
+  with **Details**.
 - **Results** (last, closed at first; a message's **Details** opens it, as does a finished
   run that has no message of its own): **Copy log**, and the last runs, with every line of
-  what they did.
+  what they did. While it holds failures not yet seen open, its header counts them
+  ("Results · 1 failed").
 - **Licences**: the third-party notices (see below) and where the item data comes from,
   beside the build label.
 

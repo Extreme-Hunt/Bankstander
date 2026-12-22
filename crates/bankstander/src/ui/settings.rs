@@ -230,10 +230,16 @@ pub(crate) const ITEM_DATA_LINE: &str = "Item data: OSRS Wiki (CC BY-NC-SA 3.0).
 impl SettingsScreen {
     /// "Results": "Copy log", then the last runs, newest first; closed at first. A finished
     /// run without a toast of its own (or a toast's Details) opens it and, if `may_scroll`,
-    /// scrolls it into view.
+    /// scrolls it into view. Failures not yet seen open are counted in its header
+    /// ("Results · 1 failed"), so one in a run that wasn't scrolled to is never hidden.
     fn log_section(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, out: &mut Outcome, may_scroll: bool) {
         self.take_copy_answer(out);
         let show = ctl.take_scroll();
+        let title = match ctl.unseen_failures() {
+            0 => "Results".to_string(),
+            n => format!("Results \u{b7} {n} failed"),
+        };
+        let mut seen = false;
         let accounts = &ctl.accounts;
         let label = |a: &AccountId| accounts.label(a);
         // The game's process is often still cached after the user left it: offer to stop it.
@@ -243,7 +249,8 @@ impl SettingsScreen {
             if show {
                 widgets::open_collapsible(ui, "sync-results");
             }
-            widgets::collapsible(ui, "sync-results", "Results", false, |ui| {
+            widgets::collapsible(ui, "sync-results", &title, false, |ui| {
+                seen = true;
                 ui.horizontal_wrapped(|ui| {
                     if button_if(ui, self.copying.is_none(), "Copy log") {
                         self.copy_log(ui.ctx(), out);
@@ -287,6 +294,9 @@ impl SettingsScreen {
             });
         });
         ctl.prompts.force_close |= ask_force;
+        if seen {
+            ctl.results_seen();
+        }
         if show && may_scroll {
             r.scroll_to_me(Some(egui::Align::TOP));
         }

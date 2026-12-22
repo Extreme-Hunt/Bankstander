@@ -1069,6 +1069,17 @@ impl Controller {
         std::mem::take(&mut self.results.scroll)
     }
 
+    /// How many failures runs added since Results was last shown open hold (see
+    /// [`Controller::results_seen`]).
+    pub(crate) fn unseen_failures(&self) -> usize {
+        self.results.unseen
+    }
+
+    /// Results was shown open: what failed in it has been seen.
+    pub(crate) fn results_seen(&mut self) {
+        self.results.unseen = 0;
+    }
+
     /// "Keep backups" as last read (`None`: not read, or no sync folder).
     pub(crate) fn keep(&self) -> Option<Keep> {
         self.keep

@@ -530,6 +530,9 @@ pub(crate) struct Results {
     pub(crate) runs: Vec<Run>,
     /// A run just finished: scroll its result into view.
     pub(crate) scroll: bool,
+    /// What failed in runs added since Results was last shown open (a refusal counts
+    /// one): its closed header says so, whether or not the run was scrolled to.
+    pub(crate) unseen: usize,
 }
 
 impl Results {
@@ -538,6 +541,10 @@ impl Results {
     pub(super) fn push(&mut self, run: Run, scroll: bool) {
         // One line per finished run: what it wrote (V-6).
         log::info!("{}", super::report::run_log_line(&run));
+        self.unseen += match &run.result {
+            Ok(rep) => rep.failures,
+            Err(_) => 1,
+        };
         self.runs.insert(0, run);
         self.runs.truncate(LOG_LEN);
         self.scroll |= scroll;

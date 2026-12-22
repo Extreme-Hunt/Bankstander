@@ -73,6 +73,30 @@ pub(super) fn removed_suffix(rep: &Report) -> String {
     }
 }
 
+/// What failed after a run that itself went through, said after its toast's text: old
+/// backups Keep backups could not delete, a sync record not written (see
+/// `Report::op_failures`). Empty when nothing did; else the toast also gets Details.
+pub(super) fn after_failed_suffix(rep: &Report) -> String {
+    let mut out = String::new();
+    if rep.prune_failures > 0 {
+        out += "; some old backups could not be deleted";
+    }
+    if rep.record_failures > 0 {
+        out += "; the sync record could not be written";
+    }
+    out
+}
+
+/// A toast for a run that went through: `text`, with what failed after it (and then
+/// Details) said too.
+fn done_toast(text: String, rep: &Report, mut actions: Vec<(&'static str, ToastAction)>) -> Toast {
+    let after = after_failed_suffix(rep);
+    if !after.is_empty() {
+        actions.push(("Details", ToastAction::ShowResults));
+    }
+    Toast::new(text + &after, ToastKind::Ok, actions)
+}
+
 /// What a toast's button does.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ToastAction {
@@ -209,7 +233,7 @@ impl Controller {
                 (format!("{saved} · backup {when}"), actions)
             }
         };
-        Toast::new(text + &removed_suffix(rep), ToastKind::Ok, actions)
+        done_toast(text + &removed_suffix(rep), rep, actions)
     }
 
     /// A toast's [`FORCE_CLOSE`], on the phone only (it stops the game through root).
@@ -236,7 +260,7 @@ impl Controller {
             }
             Ok(rep) => {
                 let s = if n == 1 { "" } else { "s" };
-                Toast::new(format!("Copied to {n} account{s}{}", removed_suffix(rep)), ToastKind::Ok, Vec::new())
+                done_toast(format!("Copied to {n} account{s}{}", removed_suffix(rep)), rep, Vec::new())
             }
         }
     }
@@ -252,7 +276,7 @@ impl Controller {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(rep) => Toast::new(backed_up_text(rep), ToastKind::Ok, Vec::new()),
+            Ok(rep) => done_toast(backed_up_text(rep), rep, Vec::new()),
         }
     }
 
@@ -267,7 +291,7 @@ impl Controller {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
                 failed(first, vec![("Details", ToastAction::ShowResults)])
             }
-            Ok(rep) => Toast::new(format!("Restored {name} from {at}{}", removed_suffix(rep)), ToastKind::Ok, Vec::new()),
+            Ok(rep) => done_toast(format!("Restored {name} from {at}{}", removed_suffix(rep)), rep, Vec::new()),
         }
     }
 
