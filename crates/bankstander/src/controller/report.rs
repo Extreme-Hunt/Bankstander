@@ -48,9 +48,33 @@ pub(super) fn sync_refused_text(r: &Refused, label: &dyn Fn(&AccountId) -> Strin
 /// named by `label` and paths relative to `base` (the sync folder); any other its text.
 pub(crate) fn line_text(l: &ReportLine, base: &Path, label: &dyn Fn(&AccountId) -> String) -> String {
     match &l.subject {
+        // The app's short times, not the CLI's long ones.
+        Some(Subject::Pruned { account, count, oldest, newest }) => pruned_text_in(account, *count, *oldest, *newest, label, chrono::Utc::now(), &chrono::Local),
         Some(s) => s.text(base, label),
         None => l.text.clone(),
     }
+}
+
+/// The line of old backups Keep backups deleted, in zone `tz` as of `now`: "N: deleted 2
+/// old backups, 16 Dec 10:01 … 17 Dec 12:58" (see `when_stamp`; one time for one
+/// instant, the seconds when the two share a minute).
+fn pruned_text_in<Tz: chrono::TimeZone>(
+    account: &AccountId,
+    count: usize,
+    oldest: chrono::DateTime<chrono::Utc>,
+    newest: chrono::DateTime<chrono::Utc>,
+    label: &dyn Fn(&AccountId) -> String,
+    now: chrono::DateTime<chrono::Utc>,
+    tz: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    let s = if count == 1 { "" } else { "s" };
+    let seconds = oldest != newest && oldest.timestamp() / 60 == newest.timestamp() / 60;
+    let when = |at| super::when_stamp(at, now, tz, seconds);
+    let span = if oldest == newest { when(oldest) } else { format!("{} \u{2026} {}", when(oldest), when(newest)) };
+    format!("{}: deleted {count} old backup{s}, {span}", label(account))
 }
 
 /// Why a run was refused, as the log says it (EC-4): a fixed reason per kind, never an
@@ -146,9 +170,26 @@ mod tests {
         let at = |d: u32| chrono::NaiveDate::from_ymd_opt(2026, 11, d).unwrap().and_hms_opt(10, 0, 0).unwrap().and_utc();
         let subject = Subject::Pruned { account: AccountId::new(Place::U0, "42"), count: 2, oldest: at(1), newest: at(2) };
         let text = line_text(&ReportLine { ok: true, text: String::new(), subject: Some(subject) }, Path::new(SYNC), &|_| "N".into());
-        let shown = |d| osrs_sync::shown_time(at(d));
+        let shown = |d| super::super::when_stamp(at(d), chrono::Utc::now(), &chrono::Local, false);
         assert_eq!(text, format!("N: deleted 2 old backups, {} … {}", shown(1), shown(2)));
         assert!(!text.contains("entryswaps_2026"), "the names are logged, not shown");
+    }
+
+    /// The pruned line's times are the app's short ones ("17 Dec 12:58"): one time for
+    /// one instant, the seconds only when two differ within a minute, the year when not
+    /// this year.
+    #[test]
+    fn pruned_line_uses_the_short_time() {
+        use chrono::TimeZone;
+        let cet = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+        let t = |y, d, h, m, s| chrono::Utc.with_ymd_and_hms(y, 12, d, h, m, s).unwrap();
+        let a = AccountId::new(Place::U0, "42");
+        let line = |count, oldest, newest| pruned_text_in(&a, count, oldest, newest, &|_| "N".into(), now, &cet);
+        assert_eq!(line(2, t(2026, 16, 9, 1, 0), t(2026, 17, 11, 58, 4)), "N: deleted 2 old backups, 16 Dec 10:01 … 17 Dec 12:58");
+        assert_eq!(line(1, t(2026, 17, 11, 58, 4), t(2026, 17, 11, 58, 4)), "N: deleted 1 old backup, 17 Dec 12:58");
+        assert_eq!(line(2, t(2026, 17, 11, 58, 4), t(2026, 17, 11, 58, 30)), "N: deleted 2 old backups, 17 Dec 12:58:04 … 17 Dec 12:58:30");
+        assert_eq!(line(3, t(2025, 17, 11, 58, 4), t(2026, 1, 8, 0, 0)), "N: deleted 3 old backups, 17 Dec 2025 12:58 … 1 Dec 09:00");
     }
 
     #[test]

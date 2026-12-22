@@ -198,7 +198,7 @@ fn a_smaller_n_asks_first_and_cancel_keeps_everything() {
     assert!(fs.get(&main_swaps[2]).is_none() && fs.get(&main_swaps[3]).is_some(), "the oldest went");
     assert!(fs.get(&main_prefs[2]).is_none() && fs.get(&main_prefs[3]).is_some(), "whole sets went");
     let lines = newest_run(&h);
-    let day = |_stem: &str, d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
+    let day = |_stem: &str, d: u32| crate::controller::when_stamp(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0, chrono::Utc::now(), &chrono::Local, false);
     assert_eq!(
         lines,
         [
@@ -269,7 +269,7 @@ fn copy_prunes_to_the_setting() {
     assert!(fs.get(&old[0]).is_none() && fs.get(&old[1]).is_none());
     let lines = newest_run(&h);
     // The count and the dates, not the names (those are in the log).
-    let time = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
+    let time = |d: u32| crate::controller::when_stamp(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0, chrono::Utc::now(), &chrono::Local, false);
     let want = format!("Test Alt · Work: deleted 2 old backups, {} … {}", time(1), time(2));
     assert!(lines.contains(&want), "{lines:#?}");
     super::accounts_tests::show_results(&mut h);
@@ -348,7 +348,7 @@ fn bring_back_asks_before_pruning_the_account() {
     assert_eq!((kept(&fs, &alt), kept(&fs, &main)), (5, 9), "only its own");
     let lines = newest_run(&h);
     assert_eq!(lines[0], format!("{label} is back."));
-    let day = |d: u32| osrs_sync::shown_time(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0);
+    let day = |d: u32| crate::controller::when_stamp(osrs_sync::parse_backup_folder(&format!("2026-11-{d:02}_10-00-00Z")).unwrap().0, chrono::Utc::now(), &chrono::Local, false);
     assert!(lines[1].starts_with(&format!("{label}: deleted 4 old backups, {} … ", day(1))), "{lines:#?}");
     // Forever: back at once, nothing deleted.
     osrs_sync::removed::set_removed(fs.as_ref(), &l, &alt_u0(), true).unwrap();
