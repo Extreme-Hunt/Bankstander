@@ -282,6 +282,11 @@ impl BankView {
             }
             self.below = Some(list);
         }));
+        // The focused cell's ring reaches into the gaps round it: painted over its
+        // neighbours, after every cell, in the scroll area's clip.
+        if let Some(r) = self.ring.take() {
+            widgets::paint_focus_ring(&ui.painter().with_clip_rect(scrolled.inner_rect.intersect(ui.clip_rect())), r, theme::RADIUS);
+        }
         self.grid_reach = Reach::of(&scrolled);
         op
     }
@@ -301,7 +306,7 @@ impl BankView {
     /// Empty cell `cell` (column, row) at `rect` (`hovered`: a drop would land on it): a
     /// button named by its place, a gold "+" while hovered, focused or pressed and on the
     /// cell picks are aimed at. True when tapped.
-    fn empty_cell(&self, ui: &mut Ui, st: &BankState, rect: Rect, (c, r): (i32, i32), hovered: bool) -> bool {
+    fn empty_cell(&mut self, ui: &mut Ui, st: &BankState, rect: Rect, (c, r): (i32, i32), hovered: bool) -> bool {
         // Hit areas meet, as the items' do.
         let hit = rect.expand(GAP / 2.0);
         if !ui.is_rect_visible(hit) {
@@ -317,7 +322,9 @@ impl BankView {
                 p.text(cell.center(), Align2::CENTER_CENTER, "+", egui::FontId::proportional(theme::TITLE_SIZE), theme::GOLD_INK);
             }
         });
-        widgets::focus_ring(ui, &resp, rect);
+        if resp.has_focus() {
+            self.ring = Some(rect);
+        }
         resp.clicked()
     }
 
@@ -337,7 +344,7 @@ impl BankView {
         if dragged != Some(idx) && !ui.is_rect_visible(hit) {
             return None;
         }
-        let resp = ui.interact(hit, Id::new(("bank-item", st.open, idx)), widgets::drag_sense(ui, Sense::click_and_drag()));
+        let resp = ui.interact(hit, item_id(st.open, idx), widgets::drag_sense(ui, Sense::click_and_drag()));
         let label = items.label(it.id);
         resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, self.selected == Some(idx), &label));
         let hovered = resp.hovered() || hovered;
@@ -346,20 +353,16 @@ impl BankView {
                 items.paint(ui.ctx(), p, cell, it.id);
             }
         });
-        widgets::focus_ring(ui, &resp, rect);
+        if resp.has_focus() {
+            self.ring = Some(rect);
+        }
         if let Some(k) = widgets::choose_option_on_release(&resp, || item_menu(&label).into_iter().map(|(_, e)| e).collect()) {
             match item_menu(&label)[k].0 {
                 ItemAction::Swaps => self.open_swaps(idx, it.id),
                 ItemAction::Icon => op = Some(Op::SetIcon(st.open, it.id)),
                 // A copy in the first free cell (selected once added).
                 ItemAction::Duplicate => op = Some(Op::AddItem(it.id)),
-                ItemAction::Remove => {
-                    op = Some(Op::RemoveItem(idx));
-                    self.selected = None; // indices after it shift
-                    if self.side == Side::Swaps(it.id) {
-                        self.set_side(Side::None);
-                    }
-                }
+                ItemAction::Remove => op = Some(self.remove(idx, it.id)),
             }
         }
         let body = if items.name(it.id).is_some() { format!("Item {}", it.id) } else { "Not in the item list".to_owned() };
@@ -372,6 +375,70 @@ impl BankView {
             self.open_swaps(idx, it.id);
         }
         op
+    }
+
+    /// Removes item `idx` (id `id`): the selection goes (the indices after it shift), and
+    /// its bank swaps panel with it.
+    fn remove(&mut self, idx: usize, id: i32) -> Op {
+        self.selected = None;
+        if self.side == Side::Swaps(id) {
+            self.set_side(Side::None);
+        }
+        Op::RemoveItem(idx)
+    }
+
+    /// Desktop keys for the selected item, while nothing else takes them (a field, a
+    /// dialog, a menu, a drag, or the focus on another widget): Delete removes it (as its
+    /// menu's Remove does), an arrow selects the next item that way (← → in reading
+    /// order) and Alt+arrow moves it one cell within the game's rows (as a drop there
+    /// would). Returns the edit.
+    pub(super) fn keys(&mut self, ctx: &egui::Context, st: &BankState) -> Option<Op> {
+        use egui::{Key, Modifiers};
+        if widgets::android_like() || self.drag.is_some() || ctx.text_edit_focused() || ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(ctx) {
+            return None;
+        }
+        let idx = self.selected?;
+        let items = &st.open_tag()?.items;
+        let id = items.get(idx)?.id;
+        // The selected item, or nothing, has the focus: an arrow is then not egui's to
+        // move the focus with.
+        let own = item_id(st.open, idx);
+        let focused = ctx.memory(|m| m.focused());
+        if focused.is_some_and(|f| f != own) {
+            return None;
+        }
+        const ARROWS: [(Key, (i32, i32)); 4] = [(Key::ArrowLeft, (-1, 0)), (Key::ArrowRight, (1, 0)), (Key::ArrowUp, (0, -1)), (Key::ArrowDown, (0, 1))];
+        let (delete, moved, step) = ctx.input_mut(|i| {
+            let delete = i.consume_key(Modifiers::NONE, Key::Delete);
+            // Alt first: a plain arrow's check ignores Alt.
+            let moved = ARROWS.iter().find(|(k, _)| i.consume_key(Modifiers::ALT, *k)).map(|a| a.1);
+            let step = ARROWS.iter().find(|(k, _)| i.consume_key(Modifiers::NONE, *k)).map(|a| a.1);
+            (delete, moved, step)
+        });
+        let cells = placements(items);
+        let from = cells[idx];
+        if delete {
+            return self.may_edit().then(|| self.remove(idx, id));
+        }
+        if let Some((dc, dr)) = moved {
+            let (c, r) = (from.0 + dc, from.1 + dr);
+            if (0..GRID_COLS).contains(&c) && (0..LAYOUT_ROWS).contains(&r) && self.may_edit() {
+                self.reveal = Some(idx);
+                return Some(Op::Place(idx, c, r));
+            }
+            return None;
+        }
+        let next = step.and_then(|d| next_item(&cells, from, d))?;
+        self.open_swaps(next, items[next].id);
+        self.reveal = Some(next);
+        if focused.is_some() {
+            // The focus goes with the selection, and egui's own move of it is called off.
+            ctx.memory_mut(|m| {
+                m.move_focus(egui::FocusDirection::None);
+                m.request_focus(item_id(st.open, next));
+            });
+        }
+        None
     }
 
     /// Selects item `idx` (id `id`) and shows its bank swaps (the inspector's Bank swaps
@@ -453,6 +520,29 @@ impl BankView {
         widgets::paint_slot(&painter, rect, false, true);
         items.paint(ctx, &painter, rect, id);
     }
+}
+
+/// The widget id of item `idx` of tag `open` in the grid.
+fn item_id(open: usize, idx: usize) -> Id {
+    Id::new(("bank-item", open, idx))
+}
+
+/// The item the selection goes to from cell `from` one step `(dc, dr)` away: ← and →
+/// the one before or after it in reading order, ↑ and ↓ the nearest in its column that
+/// way. `cells`: each item's cell ([`placements`]).
+fn next_item(cells: &[(i32, i32)], from: (i32, i32), (dc, dr): (i32, i32)) -> Option<usize> {
+    let order = |c: (i32, i32)| (c.1, c.0);
+    let ahead = |c: (i32, i32)| match (dc, dr) {
+        (1, 0) => order(c) > order(from),
+        (-1, 0) => order(c) < order(from),
+        (_, 1) => c.0 == from.0 && c.1 > from.1,
+        _ => c.0 == from.0 && c.1 < from.1,
+    };
+    let near = |&i: &usize| {
+        let c = cells[i];
+        if dc == 0 { (c.1 - from.1).abs() } else { ((c.1 - from.1) * GRID_COLS + c.0 - from.0).abs() }
+    };
+    (0..cells.len()).filter(|&i| ahead(cells[i])).min_by_key(near)
 }
 
 /// Where the dragged item is drawn for a drag at `p`, `size` square: centred on the

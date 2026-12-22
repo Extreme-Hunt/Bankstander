@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, pos2, vec2, Color32, FontId, Galley, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextFormat, Ui,
+    self, pos2, vec2, Color32, FontId, Galley, Id, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextFormat, Ui,
     WidgetInfo, WidgetType,
 };
 
@@ -32,8 +32,14 @@ pub(crate) fn chip_name(text: &str, kind: ChipKind) -> String {
     }
 }
 
-/// A 2 px gold ring just outside `visual`, the painted box of a focused widget (a
-/// compact control's hit slot is larger); returns whether it painted.
+/// How far outside a control's painted box its focus ring starts: a gap of the surface
+/// keeps the ring apart from the control's own edge (gold on a selected or primary one).
+const FOCUS_GAP: f32 = 2.0;
+/// How far outside a control's painted box its focus ring reaches: the room to leave it.
+pub(crate) const FOCUS_REACH: f32 = FOCUS_GAP + 2.0;
+
+/// A 2 px [`theme::FOCUS`] ring [`FOCUS_GAP`] outside `visual`, the painted box of a
+/// focused widget (a compact control's hit slot is larger); returns whether it painted.
 pub(crate) fn focus_ring(ui: &Ui, resp: &Response, visual: Rect) -> bool {
     focus_ring_rounded(ui, resp, visual, theme::RADIUS)
 }
@@ -43,8 +49,16 @@ pub(crate) fn focus_ring_rounded(ui: &Ui, resp: &Response, visual: Rect, radius:
     if !resp.has_focus() {
         return false;
     }
-    ui.painter().rect_stroke(visual, radius, Stroke::new(2.0, theme::GOLD), StrokeKind::Outside);
+    paint_focus_ring(ui.painter(), visual, radius);
     true
+}
+
+/// The ring of [`focus_ring_rounded`] round `visual`, for a caller that paints it later
+/// (after neighbours that would cover the part of it in the gap between them).
+pub(crate) fn paint_focus_ring(p: &Painter, visual: Rect, radius: u8) {
+    // Corners concentric with the control's.
+    let radius = radius.saturating_add(FOCUS_GAP as u8);
+    p.rect_stroke(visual.expand(FOCUS_GAP), radius, Stroke::new(2.0, theme::FOCUS), StrokeKind::Outside);
 }
 
 /// `text` in `font`, struck through in its own ink when `struck` (a hidden option).

@@ -363,6 +363,22 @@ pub fn game_tooltip(resp: Response, title: &str, body: &str) -> Response {
     any_tooltip(resp, title, game_style(), body)
 }
 
+/// Desktop: a [`tooltip`] naming what `resp` does with its keyboard shortcut, "Save
+/// (Ctrl+S)" (`keys` as on Windows; macOS reads "⌘S"), or only `what` when `keys` is
+/// empty (an icon button saying what it is for). On the phone, which has no shortcuts
+/// and no hover, nothing.
+pub(crate) fn shortcut_tip(resp: Response, what: &str, keys: &str) -> Response {
+    if android_like() {
+        return resp;
+    }
+    let title = match keys {
+        "" => what.to_owned(),
+        _ if cfg!(target_os = "macos") => format!("{what} ({})", keys.replace("Ctrl+", "\u{2318}")),
+        _ => format!("{what} ({keys})"),
+    };
+    tooltip(resp, &title, "")
+}
+
 fn any_tooltip(resp: Response, title: &str, title_style: TextStyle, body: &str) -> Response {
     let ctx = resp.ctx.clone();
     let show = |t: egui::Tooltip| {

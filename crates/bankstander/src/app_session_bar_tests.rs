@@ -1150,6 +1150,20 @@ fn closing_a_toast_does_not_run_its_action() {
     assert_eq!(app(&h).screen, Screen::Settings, "the action's own button still works");
 }
 
+/// On the desktop a toast's text is a live region, so a screen reader says it without
+/// the focus moving there: a failure at once (assertive), the rest when idle (polite).
+#[test]
+fn failed_toast_is_an_assertive_live_region() {
+    use eframe::egui::accesskit::Live;
+    let mut h = harness("bar-toast-live", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    for (text, kind, live) in [("Not saved", ToastKind::Failed, Live::Assertive), ("Saved", ToastKind::Ok, Live::Polite), ("Nothing to do", ToastKind::Info, Live::Polite)] {
+        push_toast(&mut h, Toast::new(text.into(), kind, Vec::new()));
+        let node = h.get_by_label(text);
+        assert_eq!(node.accesskit_node().live(), live, "{kind:?}");
+    }
+}
+
 /// Closing one toast leaves the others (and their order) alone.
 #[test]
 fn closing_one_toast_leaves_the_others() {
@@ -2176,7 +2190,7 @@ fn account_chip_has_no_frame() {
     assert!(framed.is_empty(), "no stroked rect inside the chip's slot: {framed:?}");
 }
 
-/// A focused account chip is ringed in gold around its painted box, not its larger slot.
+/// A focused account chip is ringed round its painted box, not its larger slot.
 #[test]
 fn account_chip_focus_ring_hugs_its_text() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
@@ -2185,9 +2199,12 @@ fn account_chip_focus_ring_hugs_its_text() {
     h.get_by_role_and_label(Role::Button, "Test Main · Personal").focus();
     h.run_steps(2);
     let chip = button_rect(&h, "Test Main · Personal");
-    let ring: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.stroke.color == crate::ui::theme::GOLD && r.stroke.width == 2.0 && chip.contains_rect(r.rect)).collect();
-    assert_eq!(ring.len(), 1, "one gold ring inside the chip's slot");
-    assert!(ring[0].rect.height() < chip.height() - 1.0, "it hugs the painted box (two lines: nearly the slot): {:?} in {chip:?}", ring[0].rect);
+    let ring: Vec<_> = super::visual_tests::rects(&h).into_iter().filter(|r| r.stroke.color == crate::ui::theme::FOCUS && r.stroke.width == 2.0 && chip.contains(r.rect.center())).collect();
+    assert_eq!(ring.len(), 1, "one focus ring on the chip");
+    // The ring is drawn 2 pt out from the box it is round.
+    let painted = ring[0].rect.shrink(2.0);
+    assert!(chip.contains_rect(painted), "round a box inside the slot: {painted:?} in {chip:?}");
+    assert!(painted.height() < chip.height() - 1.0, "it hugs the painted box (two lines: nearly the slot): {painted:?} in {chip:?}");
 }
 
 /// The chip is read out with the state of the ui it is in, as Save is (a disabled bar is

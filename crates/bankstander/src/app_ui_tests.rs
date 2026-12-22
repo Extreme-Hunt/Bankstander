@@ -1839,6 +1839,81 @@ fn ctrl_s_does_nothing_while_another_screens_dialog_is_open() {
     assert!(!dirty(&h).is_empty());
 }
 
+/// The text a shortcut tooltip shows for `keys` written as on Windows ("Ctrl+S").
+fn keys_shown(keys: &str) -> String {
+    if cfg!(target_os = "macos") { keys.replace("Ctrl+", "\u{2318}") } else { keys.to_owned() }
+}
+
+/// Hovers the widget labelled `label` until its tooltip has had time to show; whether a
+/// label containing `text` is then on screen.
+fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let at = points(h, h.get_all_by_label(label).next().unwrap_or_else(|| panic!("no {label:?}")).rect()).center();
+    h.hover_at(at);
+    h.run_steps(8);
+    // A tooltip's title is a label, its text its value (the widget hovered is a button
+    // of its own name).
+    let shown = h.query_all_by(|n| n.role() == egui::accesskit::Role::Label && n.value().is_some_and(|l| l.contains(text))).next().is_some();
+    h.hover_at(egui::pos2(1.0, 799.0));
+    h.run_steps(3);
+    shown
+}
+
+/// On the desktop Save, Undo, the four screen tabs and the gear say their shortcut when
+/// hovered ("Save (Ctrl+S)"); on the phone, which has no keyboard shortcuts, none do.
+#[test]
+fn save_and_tabs_have_shortcut_tooltips() {
+    let mut h = harness("shortcut-tips", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    edit_swaps(&mut h);
+    for (label, keys) in [("Save", "Ctrl+S"), ("Undo", "Ctrl+Z"), ("Accounts", "Ctrl+1"), ("Swaps", "Ctrl+2"), ("Bank", "Ctrl+3"), ("Ground items", "Ctrl+4"), ("Settings", "Ctrl+,")] {
+        let tip = format!("{label} ({})", keys_shown(keys));
+        assert!(hover_shows(&mut h, label, &tip), "{label}: {tip:?}");
+    }
+    swaps_tests::edit_line(&mut h, 0);
+    let more = format!("More for {}", swaps(&h).lines[0].name);
+    assert!(hover_shows(&mut h, &more, &more), "the editor's ⋯ says what it is for");
+    drop(h);
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("shortcut-tips-phone", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    to_swaps(&mut h);
+    edit_swaps(&mut h);
+    for label in ["Save", "Swaps", "Settings"] {
+        assert!(!hover_shows(&mut h, label, "Ctrl+"), "{label}: no shortcut on the phone");
+    }
+}
+
+/// The gear is drawn and read out selected while Settings shows (it is where you are),
+/// and Ctrl+, goes there.
+#[test]
+fn gear_is_selected_on_settings() {
+    let mut h = harness("gear-selected", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    let gear = |h: &AppHarness| h.get_by_role_and_label(egui::accesskit::Role::Button, "Settings").accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+    assert!(!gear(&h), "not on Settings");
+    ctrl(&mut h, egui::Key::Comma);
+    assert_eq!(app(&h).screen, Screen::Settings, "Ctrl+, opens Settings");
+    assert!(gear(&h), "selected on Settings");
+    ctrl(&mut h, egui::Key::Num2);
+    assert!(!gear(&h), "not once another screen shows");
+}
+
+/// A folding section header says whether it is open (AccessKit `expanded`), and the
+/// state follows a click.
+#[test]
+fn collapsible_exposes_expanded() {
+    let mut h = harness("collapsible-expanded", vec2(1280.0, 800.0));
+    wait_idle(&mut h);
+    to_settings(&mut h);
+    let results = |h: &AppHarness| h.get_by_label("Results").accesskit_node().data().is_expanded();
+    assert_eq!(results(&h), Some(false), "Results starts folded");
+    let at = bring_into_view(&mut h, "Results").center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(results(&h), Some(true), "open once clicked");
+}
+
 #[path = "app_accounts_home_tests.rs"]
 mod accounts_home_tests;
 

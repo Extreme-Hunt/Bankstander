@@ -1097,6 +1097,69 @@ fn item_menu_removes_the_item() {
     assert!(items.iter().all(|i| (i.col, i.row) != (0, 2)));
 }
 
+/// Clicks the first of the three Magic secateurs (cell 0, 2), which selects it; its index.
+fn select_secateurs(h: &mut AppHarness) -> usize {
+    let cell = bank(h).cell_center_for_test(0, 2);
+    tap(h, cell, PointerButton::Primary);
+    h.run_steps(2);
+    let k = bank(h).selected_for_test().expect("the clicked item is selected");
+    let at = crate::bank_state::placements(&tags(h)[0].items)[k];
+    assert_eq!(at, (0, 2));
+    k
+}
+
+/// On the desktop Delete removes the selected item, with the same Undo toast as the
+/// item menu's Remove; the selection goes with it.
+#[test]
+fn delete_key_removes_the_selected_item() {
+    let mut h = bank_harness("bank-delete-key", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let n = tags(&h)[0].items.len();
+    select_secateurs(&mut h);
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    let items = &tags(&h)[0].items;
+    assert_eq!(items.len(), n - 1);
+    assert!(items.iter().all(|i| (i.col, i.row) != (0, 2)), "the one in that cell went");
+    assert!(h.query_by_label("Removed \"Magic secateurs\"").is_some(), "the menu's Undo toast");
+    assert!(h.query_by_label("Undo Removed \"Magic secateurs\"").is_some());
+    assert_eq!(bank(&h).selected_for_test(), None);
+    // Nothing selected: Delete does nothing.
+    h.key_press(egui::Key::Delete);
+    h.run_steps(2);
+    assert_eq!(tags(&h)[0].items.len(), n - 1);
+}
+
+/// The arrow keys move the selection to the next item that way (→ in reading order);
+/// Alt+arrow moves the selected item one cell (as a drag onto it would), and it stays
+/// selected.
+#[test]
+fn alt_arrow_moves_it() {
+    let mut h = bank_harness("bank-alt-arrow", vec2(1000.0, 720.0));
+    to_bank(&mut h);
+    let k = select_secateurs(&mut h);
+    let cells = crate::bank_state::placements(&tags(&h)[0].items);
+    // The next item in reading order after (0, 2).
+    let next = (0..cells.len()).filter(|&i| (cells[i].1, cells[i].0) > (2, 0)).min_by_key(|&i| (cells[i].1, cells[i].0)).unwrap();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert_eq!(bank(&h).selected_for_test(), Some(next), "→ selects the next item");
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_steps(2);
+    assert_eq!(bank(&h).selected_for_test(), Some(k), "← back");
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    h.run_steps(2);
+    let after = crate::bank_state::placements(&tags(&h)[0].items);
+    assert_eq!(after[k], (0, 3), "moved one cell down");
+    assert_eq!(bank(&h).selected_for_test(), Some(k), "still selected");
+    assert!(h.query_by_label("Moved \"Magic secateurs\"").is_some(), "Undo toast as for a drag");
+    assert_eq!(dirty(&h), [FileKind::Preferences2]);
+    // At the left edge Alt+← moves nothing.
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowLeft);
+    h.run_steps(2);
+    assert_eq!(crate::bank_state::placements(&tags(&h)[0].items), after);
+}
+
 #[test]
 fn duplicate_menu_adds_copy() {
     let mut h = bank_harness("bank-item-duplicate", vec2(1000.0, 720.0));

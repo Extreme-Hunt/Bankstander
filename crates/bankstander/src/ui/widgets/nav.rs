@@ -101,6 +101,18 @@ pub fn segmented_named<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options:
 /// [`segmented_named`], returning the segment tapped, the selected one too (a choice
 /// shown in place of another can then be picked as it is).
 pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String) -> Option<T> {
+    segments(ui, value, options, name, &[])
+}
+
+/// [`segmented`] whose segments say their keyboard shortcut when hovered on the desktop
+/// (`keys[i]` for segment `i`, see [`shortcut_tip`]): the screen tabs.
+pub fn segmented_keys<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], keys: &[&str]) -> bool {
+    let before = *value;
+    segments(ui, value, options, str::to_owned, keys).is_some_and(|v| v != before)
+}
+
+/// [`segmented_tapped`], segment `i` with the shortcut `keys[i]` if there is one.
+fn segments<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], name: impl Fn(&str) -> String, keys: &[&str]) -> Option<T> {
     let base = ui.next_auto_id();
     let f = font(ui, label_style());
     let galleys: Vec<_> = options.iter().map(|(_, l)| galley(ui, l, f.clone(), 0.0)).collect();
@@ -133,6 +145,10 @@ pub fn segmented_tapped<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options
     for (i, (((v, _), g), r)) in options.iter().zip(galleys).zip(cells).enumerate() {
         let resp = ui.interact(r, segment_id(base, i), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, *value == *v, name(options[i].1)));
+        let resp = match keys.get(i) {
+            Some(k) => shortcut_tip(resp, options[i].1, k),
+            None => resp,
+        };
         if resp.clicked() {
             *value = *v;
             tapped = Some(*v);
@@ -305,6 +321,7 @@ pub fn collapsible(ui: &mut Ui, id_salt: &str, title: &str, default_open: bool, 
         open = !open;
         ui.data_mut(|d| d.insert_temp(id, open));
     }
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
     let hovered = resp.hovered();
     focus_ring(ui, &resp, rect);
     let (chevron, ink) = match (open, hovered) {
@@ -348,7 +365,7 @@ pub fn action_bar(ui: &mut Ui, room: &Room, id: &str, add: impl FnOnce(&mut Ui))
     if let Some(slot) = room.top_slot {
         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
         // Room for the focus ring; never over the screen below.
-        child.set_clip_rect(slot.expand(2.0));
+        child.set_clip_rect(slot.expand(FOCUS_REACH));
         add(&mut child);
     } else {
         let r = egui::Panel::bottom(Id::new(id))

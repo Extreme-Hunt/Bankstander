@@ -616,7 +616,7 @@ fn filter_pill_focus_ring_is_round() {
             widgets::filter_pills(ui, &mut 0, &PILLS, |l| format!("Show {l}"));
         });
         let rings = |h: &Harness<'_>| -> Vec<RectShape> {
-            rects(h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).collect()
+            rects(h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::FOCUS && r.fill == Color32::TRANSPARENT).collect()
         };
         assert!(rings(&h).is_empty(), "{case}: no ring unfocused");
         h.get_by_label("Show Entry").focus();
@@ -624,7 +624,7 @@ fn filter_pill_focus_ring_is_round() {
         let pill = widgets::painted_for_test(&h.ctx).into_iter().find(|(n, _)| n == "Show Entry").expect("the painted pill").1;
         let ring = rings(&h);
         assert_eq!(ring.len(), 1, "{case}: one ring when focused");
-        assert_eq!(ring[0].corner_radius.nw as f32, (pill.height() / 2.0).floor(), "{case}: the pill's own radius");
+        assert_eq!(ring[0].corner_radius.nw as f32, (pill.height() / 2.0).floor() + 2.0, "{case}: the pill's own radius, 2 pt out");
     }
 }
 
@@ -638,12 +638,12 @@ fn focus_ring_hugs_the_visual() {
     });
     h.get_by_label("Talk-to").focus();
     h.run_steps(2);
-    let ring: Vec<_> = rects(&h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).collect();
+    let ring: Vec<_> = rects(&h).into_iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::FOCUS && r.fill == Color32::TRANSPARENT).collect();
     assert_eq!(ring.len(), 1, "one ring");
     let painted = widgets::painted_for_test(&h.ctx);
     let chip = painted.iter().find(|(n, _)| n == "Talk-to").expect("the chip's painted box").1;
     assert_eq!(chip.height(), theme::CONTROL_S, "painted compact");
-    assert_eq!(ring[0].rect, chip, "the ring is round the painted chip");
+    assert_eq!(ring[0].rect, chip.expand(2.0), "the ring is round the painted chip, a 2 pt gap out");
     assert!(h.get_by_label("Talk-to").rect().height() >= widgets::row_touch(), "hit a chip row tall");
     drop(h);
     let mut value = 0;
@@ -698,14 +698,14 @@ fn swaps_filter_pills_fit_360() {
     }
 }
 
-/// A focused sub-tab gets the same gold ring as every other control.
+/// A focused sub-tab gets the same focus ring as every other control.
 #[test]
 fn underline_tab_has_focus_ring() {
     for (case, rs) in both() {
         let mut h = themed(&rs, |ui| {
             widgets::underline_tabs_named(ui, &mut 0, &[(0, "Entry swaps"), (1, "Alt swaps")], |l| l.to_string());
         });
-        let ring = |h: &Harness<'_>| rects(h).iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD && r.fill == Color32::TRANSPARENT).count();
+        let ring = |h: &Harness<'_>| rects(h).iter().filter(|r| r.stroke.width == 2.0 && r.stroke.color == theme::FOCUS && r.fill == Color32::TRANSPARENT).count();
         assert_eq!(ring(&h), 0, "{case}: no ring unfocused");
         h.get_by_label("Alt swaps").focus();
         h.run_steps(2);
@@ -723,7 +723,7 @@ fn segmented_ring_not_overpainted() {
         h.get_by_label("One").focus();
         h.run_steps(2);
         let all = rects(&h);
-        let ring = all.iter().rposition(|r| r.stroke.width == 2.0 && r.stroke.color == theme::GOLD).expect("a ring");
+        let ring = all.iter().rposition(|r| r.stroke.width == 2.0 && r.stroke.color == theme::FOCUS).expect("a ring");
         assert_eq!(ring, all.len() - 1, "{case}: the ring is painted last, over the cells");
     }
 }

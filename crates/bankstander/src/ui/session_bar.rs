@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use eframe::egui::accesskit::Live;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Galley, Id, Margin, RichText, Stroke};
 
 pub(crate) use crate::controller::ChipLabel;
@@ -258,7 +259,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             let save = ui.add_enabled(b.blocker.is_none(), |ui: &mut egui::Ui| widgets::primary_button(ui, "Save"));
             let save = match b.blocker {
                 Some(why) => save.on_disabled_hover_text(why),
-                None => save,
+                None => widgets::shortcut_tip(save, "Save", "Ctrl+S"),
             };
             if save.clicked() {
                 tap = Some(BarTap::Save);
@@ -266,7 +267,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             if b.changes > 0 && changes_pill(ui, b.changes).clicked() {
                 tap = Some(BarTap::Changes);
             }
-            if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::undo_button(ui, "Undo")).inner.clicked() {
+            if b.undo && ui.add_enabled_ui(!b.busy, |ui| widgets::shortcut_tip(widgets::undo_button(ui, "Undo"), "Undo", "Ctrl+Z")).inner.clicked() {
                 tap = Some(BarTap::Undo);
             }
             // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut
@@ -553,7 +554,12 @@ impl Toasts {
                             let text_w = ui.available_width() - widgets::close_width() - theme::SPACE_S;
                             ui.vertical(|ui| {
                                 ui.set_width(text_w);
-                                ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
+                                let text = ui.add(egui::Label::new(RichText::new(&t.text).color(theme::TEXT)).wrap());
+                                // A live region: a screen reader says it as it shows, the
+                                // focus left where it is; a failure at once, the rest when
+                                // the reader is idle.
+                                let live = if t.kind == ToastKind::Failed { Live::Assertive } else { Live::Polite };
+                                ctx.accesskit_node_builder(text.id, |n| n.set_live(live));
                                 // No row for no buttons: an empty one still takes a line.
                                 if t.actions.is_empty() {
                                     return;

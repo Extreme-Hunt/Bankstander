@@ -230,6 +230,8 @@ pub struct BankView {
     /// The item (index in the open tag) shown gold in the grid. By index, since a
     /// tag can hold the same id more than once (the farming tag has 7409 three times).
     selected: Option<usize>,
+    /// The focused cell's painted box, this pass: its ring is painted after every cell.
+    ring: Option<Rect>,
     /// The cell (column, row) the next pick of the add dialog or the inspector's Add items
     /// goes to: a tapped empty cell, then the free cells after it (see [`BankView::pick`]).
     add_at: Option<(i32, i32)>,
@@ -288,6 +290,7 @@ impl Default for BankView {
             grid_room: None,
             strip_reach: Reach::default(),
             selected: None,
+            ring: None,
             add_at: None,
             reveal: None,
             renaming: None,
@@ -518,6 +521,10 @@ impl BankView {
         }
         if widgets::escape_cancels_drag(ui.ctx(), self.drag.is_some()) {
             self.drag = None;
+        }
+        // Before the grid, so it shows the selection or the edit the keys make.
+        if let Some(o) = self.keys(ui.ctx(), st) {
+            op = Some(o);
         }
         if let Some(id) = self.unfocus.take() {
             ui.memory_mut(|m| m.surrender_focus(id));

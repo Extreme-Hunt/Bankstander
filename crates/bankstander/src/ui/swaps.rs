@@ -1721,7 +1721,8 @@ impl LineEditor {
         if self.read_only {
             row.multiply_opacity(faded);
         }
-        let pencil = widgets::pencil_button(&mut row, band, self.name_id(i).with("pencil"), &format!("Edit {}", l.name));
+        let name = format!("Edit {}", l.name);
+        let pencil = widgets::shortcut_tip(widgets::pencil_button(&mut row, band, self.name_id(i).with("pencil"), &name), &name, "");
         if pencil.clicked() {
             self.edit(Some(i));
         }
@@ -1804,8 +1805,12 @@ impl LineEditor {
     /// The editor's ⋯ for line `i`, read out as "More for {name}": its menu holds
     /// "Delete line", which deletes the line.
     pub(crate) fn more(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize) -> Option<Edit> {
-        let b = widgets::more_button(ui, &format!("More for {}", l.name));
-        widgets::more_menu(&b, None, || vec![MenuEntry { danger: true, ..MenuEntry::new("Delete line", Some(&l.name)) }]).map(|_| Edit::Delete(i))
+        let name = format!("More for {}", l.name);
+        let b = widgets::more_button(ui, &name);
+        let picked = widgets::more_menu(&b, None, || vec![MenuEntry { danger: true, ..MenuEntry::new("Delete line", Some(&l.name)) }]).map(|_| Edit::Delete(i));
+        // After the menu: a tooltip shown first would close it (see `widgets::tooltip`).
+        widgets::shortcut_tip(b, &name, "");
+        picked
     }
 
     /// Line `i`'s editor: its name row (name, context, ⋯, "Done") and its option rows

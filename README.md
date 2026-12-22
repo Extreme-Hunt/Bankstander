@@ -307,11 +307,16 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   a tablet: the lists and their editors sit side by side). Settings is the gear. The
   desktop window opens at 1280×800 (Expanded), smaller where the monitor hasn't room,
   and after that keeps the size you give it.
-- **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+F searches,
-  Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- / Ctrl+0 make the interface
-  bigger, smaller or 100 %, Escape closes the innermost open thing, and Shift+F10 opens
-  the focused thing's menu. In **Swaps** at Expanded, ↓ and ↑ move through the lines,
-  Enter opens the selected line and Delete deletes it (with Undo).
+- **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+, shows
+  Settings, Ctrl+F searches, Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- /
+  Ctrl+0 make the interface bigger, smaller or 100 %, Escape closes the innermost open
+  thing, and Shift+F10 opens the focused thing's menu (⌘ for Ctrl on macOS). Save, Undo,
+  the screen tabs and the gear name their key when hovered. In **Swaps** at Expanded, ↓
+  and ↑ move through the lines, Enter opens the selected line and Delete deletes it
+  (with Undo). In the **Bank**, with an item selected, the arrow keys select the next
+  item that way, Alt+arrow moves it one cell and Delete removes it (with Undo). Tab
+  moves the focus, shown by a light ring a little outside the control; a screen reader
+  is told of each message as it shows.
 
 ### Accounts
 

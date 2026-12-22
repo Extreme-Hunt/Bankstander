@@ -36,6 +36,9 @@ pub const LABEL: Color32 = Color32::from_rgb(0xc3, 0xa7, 0x77);
 pub const MUTED: Color32 = Color32::from_rgb(0x9c, 0x87, 0x68);
 /// Titles and open sections.
 pub const HEADING: Color32 = Color32::from_rgb(0xe2, 0xce, 0xa3);
+/// The keyboard's focus ring: never GOLD, which is selection and the primary edge, so a
+/// focused gold control still shows its ring (3:1 on every fill a control sits on).
+pub const FOCUS: Color32 = HEADING;
 // Accent.
 pub const GOLD: Color32 = Color32::from_rgb(0xcf, 0x8a, 0x3e);
 pub const GOLD_INK: Color32 = Color32::from_rgb(0xe0, 0xa3, 0x5c);
@@ -714,6 +717,18 @@ mod tests {
             assert!([m.left, m.right, m.top, m.bottom].iter().all(|&v| on_scale(v as f32)), "{m:?}");
         }
         assert!(sp.interact_size.y < crate::ui::widgets::min_touch(), "static rows are not padded to touch height");
+    }
+
+    /// The keyboard's focus ring has a colour of its own, never the gold of selection and
+    /// the primary edge, and reads at 3:1 (non-text) on every surface a focusable control
+    /// sits on, the primary button and a selected control included.
+    #[test]
+    fn focus_ring_is_not_gold_and_reads() {
+        assert_ne!(FOCUS, GOLD);
+        assert_ne!(FOCUS, GOLD_INK);
+        for fill in [BG, PANEL, BAR, PRIMARY_FILL, SELECTED_FILL] {
+            assert!(contrast(FOCUS, fill) >= 3.0, "{fill:?}: {}", contrast(FOCUS, fill));
+        }
     }
 
     /// Step 4 tokens (review 2, proposal A), and AA for the text they carry.

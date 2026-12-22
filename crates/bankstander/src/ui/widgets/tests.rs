@@ -851,6 +851,33 @@ fn focus_ring_draws_only_when_focused() {
     assert_eq!(painted, [false, true]);
 }
 
+/// The ring is 2 px of FOCUS drawn 2 px outside the painted box: a gap of the surface
+/// between the control's own edge and the ring, so a gold or primary edge never merges
+/// with it.
+#[test]
+fn focus_ring_has_a_gap() {
+    let visual = Cell::new(egui::Rect::NOTHING);
+    let mut h = egui_kittest::Harness::new_ui(|ui| {
+        let r = ui.button("Go");
+        r.request_focus();
+        visual.set(r.rect);
+        focus_ring(ui, &r, r.rect);
+    });
+    h.run();
+    h.run();
+    let rects = h.output().shapes.iter().filter_map(|cs| match &cs.shape {
+        Shape::Rect(r) => Some(r.clone()),
+        _ => None,
+    });
+    let rings: Vec<_> = rects.filter(|r| r.stroke.color == theme::FOCUS && r.fill == Color32::TRANSPARENT).collect();
+    assert_eq!(rings.len(), 1, "one ring: {rings:?}");
+    let ring = &rings[0];
+    assert_eq!(ring.stroke.width, 2.0);
+    assert_eq!(ring.stroke_kind, egui::StrokeKind::Outside);
+    assert_eq!(ring.rect, visual.get().expand(2.0), "2 px out from the visual");
+    assert_ne!(ring.stroke.color, theme::GOLD, "never gold");
+}
+
 /// A compact control is painted small, centred in a slot grown to the touch size.
 #[test]
 fn touch_slot_paints_small_and_hits_big() {
@@ -909,4 +936,39 @@ fn tap_word_follows_the_platform() {
         assert_eq!((tap_word(), more_word()), ("Tap", "hold"));
     }
     assert_eq!(tap_word(), "Click", "the desktop's again once the guard is gone");
+}
+
+/// A shortcut tooltip's keys, macOS's ⌘ too, are in the face its title is written in
+/// (both font choices), so none shows as an empty box.
+#[test]
+fn shortcut_keys_have_glyphs() {
+    for choice in [crate::ui::theme::FontChoice::RuneScape, crate::ui::theme::FontChoice::NotoSans] {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), choice);
+        let _ = ctx.run_ui(Default::default(), |_| {});
+        let font = theme::label_style().resolve(&ctx.global_style());
+        let missing: String = "Ctrl+S,1234Z\u{2318}".chars().filter(|&c| !ctx.fonts_mut(|f| f.has_glyph(&font, c))).collect();
+        assert!(missing.is_empty(), "{choice:?}: no glyph for {missing:?}");
+    }
+}
+
+/// A link row (the change sheet's areas) is underlined at rest, so it does not read as a
+/// link by its colour alone, and shows the focus ring when focused.
+#[test]
+fn link_row_is_underlined_and_ringed() {
+    for focus in [false, true] {
+        let mut h = egui_kittest::Harness::new_ui(|ui| {
+            let r = link_row(ui, "Bank tags: farming");
+            if focus {
+                r.request_focus();
+            }
+        });
+        h.run();
+        h.run();
+        let shapes: Vec<_> = h.output().shapes.iter().map(|cs| cs.shape.clone()).collect();
+        let underline = shapes.iter().any(|s| matches!(s, Shape::LineSegment { stroke, .. } if stroke.color == theme::GOLD_INK));
+        assert!(underline, "focused {focus}: underlined");
+        let ring = shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.stroke.color == theme::FOCUS && r.stroke.width == 2.0));
+        assert_eq!(ring, focus, "a ring only when focused");
+    }
 }

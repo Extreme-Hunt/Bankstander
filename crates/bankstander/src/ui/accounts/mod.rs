@@ -371,10 +371,12 @@ impl AccountsScreen {
                     };
                     let row = egui::vec2(ui.available_width(), widgets::min_touch());
                     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::more_button(ui, &format!("More for {label}")));
+                        let more_name = format!("More for {label}");
+                        let b = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::more_button(ui, &more_name));
                         let entries = || more.iter().map(|(_, e)| e.clone()).collect();
                         // Headed by the account it acts on: it is no game object.
                         picked = widgets::more_menu(&b, Some(&label), entries).map(|i| more[i].0);
+                        widgets::shortcut_tip(b, &more_name, "");
                         if marks_inline {
                             marks(ui, true);
                         }

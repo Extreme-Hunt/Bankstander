@@ -789,11 +789,11 @@ fn tab_to_label(h: &mut AppHarness, want: impl Fn(&str) -> bool) -> String {
     panic!("Tab never reached the widget");
 }
 
-/// A 2 pt gold ring painted around `r` (as `widgets::focus_ring` draws one).
+/// A 2 pt focus ring painted around `r` (as `widgets::focus_ring` draws one).
 fn ring_around(h: &AppHarness, r: Rect) -> bool {
     fn walk(s: &egui::Shape, r: Rect, found: &mut bool) {
         match s {
-            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::GOLD && x.rect.expand(4.0).contains_rect(r) && r.expand(4.0).contains_rect(x.rect) => *found = true,
+            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::FOCUS && x.rect.expand(4.0).contains_rect(r) && r.expand(4.0).contains_rect(x.rect) => *found = true,
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, found)),
             _ => {}
         }
@@ -2378,7 +2378,7 @@ fn swap_row_is_announced_with_its_options() {
     assert_eq!(h.get_by_label(name).accesskit_node().toggled(), Some(eframe::egui::accesskit::Toggled::True), "the selected row says so");
 }
 
-/// Every focusable widget the review listed (U4) shows the gold focus ring when focused:
+/// Every focusable widget the review listed (U4) shows the focus ring when focused:
 /// the bank's tags, New tag and items, the icon picker's rows, the Ground items rows and
 /// an option row's ≡, eye and ✕.
 #[test]
@@ -2424,13 +2424,13 @@ fn every_focusable_widget_draws_a_focus_ring() {
     assert!(missing.is_empty(), "no focus ring on: {missing:?}");
 }
 
-/// A 2 pt gold ring round the painted part of a widget whose hit area is `hit` (a
+/// A 2 pt focus ring round the painted part of a widget whose hit area is `hit` (a
 /// compact control's hit slot is larger than what it paints): inside `hit`, around its
 /// centre.
 fn ring_within(h: &AppHarness, hit: Rect) -> bool {
     fn walk(s: &egui::Shape, hit: Rect, found: &mut bool) {
         match s {
-            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::GOLD && x.fill == egui::Color32::TRANSPARENT && hit.expand(4.0).contains_rect(x.rect) && x.rect.contains(hit.center()) => *found = true,
+            egui::Shape::Rect(x) if x.stroke.width == 2.0 && x.stroke.color == theme::FOCUS && x.fill == egui::Color32::TRANSPARENT && hit.expand(4.0).contains_rect(x.rect) && x.rect.contains(hit.center()) => *found = true,
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, hit, found)),
             _ => {}
         }

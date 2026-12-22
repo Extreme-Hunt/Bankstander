@@ -852,10 +852,12 @@ impl App {
                     ui.set_min_height(h);
                 }
                 let mut screen = self.screen;
-                if widgets::segmented(ui, &mut screen, &Screen::ALL) {
+                if widgets::segmented_keys(ui, &mut screen, &Screen::ALL, &["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4"]) {
                     self.screen = screen;
                 }
-                if widgets::button_named(ui, "⚙", "Settings").clicked() {
+                // Not a tab, but selected while Settings shows, as a tab would be.
+                let gear = widgets::place_button(ui, "⚙", "Settings", self.screen == Screen::Settings);
+                if widgets::shortcut_tip(gear, "Settings", "Ctrl+,").clicked() {
                     self.screen = Screen::Settings;
                 }
                 self.close_note(ui);
@@ -1089,9 +1091,9 @@ impl App {
     }
 
     /// Desktop keyboard shortcuts: Ctrl+S saves (as the session bar's Save does), Ctrl+1..4
-    /// pick a screen, Ctrl+F focuses the search field of Swaps, Ground items or (at
-    /// Expanded) the bank inspector's Add items, Ctrl+Z
-    /// undoes and Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
+    /// pick a screen and Ctrl+, shows Settings, Ctrl+F focuses the search field of Swaps,
+    /// Ground items or (at Expanded) the bank inspector's Add items, Ctrl+Z undoes and
+    /// Ctrl+Shift+Z redoes. Nothing is saved, no screen switched, the search not
     /// focused and nothing undone while a dialog is open; nothing undone while a menu is
     /// open or a job runs; in a text field Ctrl+Z and Ctrl+Shift+Z are the field's own.
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -1101,7 +1103,8 @@ impl App {
             let save = i.consume_key(Modifiers::COMMAND, Key::S);
             let find = i.consume_key(Modifiers::COMMAND, Key::F);
             let nums = [Key::Num1, Key::Num2, Key::Num3, Key::Num4];
-            let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k));
+            let screen = nums.iter().position(|k| i.consume_key(Modifiers::COMMAND, *k)).map(|n| Screen::ALL[n].0);
+            let screen = screen.or_else(|| i.consume_key(Modifiers::COMMAND, Key::Comma).then_some(Screen::Settings));
             // Ctrl+Shift+Z first: Ctrl+Z's check ignores Shift.
             let undo = if typing {
                 None
@@ -1122,8 +1125,8 @@ impl App {
         if save {
             self.ctl.save_now(&mut self.ws);
         }
-        if let Some(n) = screen {
-            self.screen = Screen::ALL[n].0;
+        if let Some(s) = screen {
+            self.screen = s;
         }
         if find {
             match self.screen {
