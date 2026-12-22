@@ -147,7 +147,7 @@ pub(crate) fn version_guard(rule: VersionRule, kind: FileKind, disk: Option<&[u8
     if let Some(disk) = disk.filter(|d| crate::ops::looks_damaged_at_rest(kind, d).is_none()) {
         let (disk_v, new_v) = (version_of(kind, disk), version_of(kind, new));
         if !same_version(&disk_v, &new_v) {
-            return Err(format!("{name} is version {disk_v} on disk and the edits are version {new_v}; it was not written over"));
+            return Err(format!("{name} is version {disk_v} on disk and the changes are version {new_v}; it was not written over"));
         }
     }
     ok.check(kind, new).map_err(|u| format!("{name} {}; it was not written", crate::ops::unusable_text(&u)))

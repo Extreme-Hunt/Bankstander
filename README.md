@@ -218,7 +218,7 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   chips, and at Expanded one dense row.
 - **Swaps: nothing found.** A search with no results says so (`No lines match "zzzz".`,
   naming the filter in use too) and offers **Clear search** (**Show all** when only a
-  filter is on) and **+ New swap for "zzzz"**, which opens New swap with that name. A
+  filter is on) and **+ New swap for "zzzz"…**, which opens New swap with that name. A
   file with no lines reads "No swaps yet." with **+ New swap…**. The buttons that open the
   add dialog end in "…" (**+ New swap…**, **+ Add items…**, **+ Hide items…**); **+ New
   swap for "zzzz"** opens the form at once, so has none. New swap's dialog closes on the

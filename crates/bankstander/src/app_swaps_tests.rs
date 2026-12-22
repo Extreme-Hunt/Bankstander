@@ -1706,7 +1706,7 @@ fn mixed_bank_line_reads_as_both() {
 #[test]
 fn zero_results_offers_clear_and_new_swap() {
     const NONE: &str = "No lines match \"zzzz\".";
-    const NEW: &str = "+ New swap for \"zzzz\"";
+    const NEW: &str = "+ New swap for \"zzzz\"\u{2026}";
     for (tag, size) in [("swaps-none-phone", vec2(412.0, 915.0)), ("swaps-none-wide", vec2(1280.0, 800.0))] {
         let mut h = swaps_harness(tag, size, None);
         search(&mut h, "zzzz");
@@ -1772,7 +1772,7 @@ fn long_query_new_swap_button_stays_on_screen() {
     let mut h = swaps_harness("swaps-none-long", vec2(360.0, 780.0), None);
     let q = "Extended super antifire potion (4) of nowhere";
     search(&mut h, q);
-    let r = button(&h, &format!("+ New swap for \"{q}\""));
+    let r = button(&h, &format!("+ New swap for \"{q}\"\u{2026}"));
     assert!(r.left() >= 0.0 && r.right() <= 360.0, "{r:?}");
     assert!(r.height() >= 47.5, "{r:?}");
 }

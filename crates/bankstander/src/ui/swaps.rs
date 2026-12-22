@@ -183,6 +183,18 @@ pub(crate) fn chip_kind(options: &[String], o: usize) -> ChipKind {
     }
 }
 
+/// The editor's note on which option is the left-click, for a line with `options`: a
+/// mixed bank line has one per menu only while each menu has a shown option.
+fn left_click_note(options: &[String]) -> &'static str {
+    let shown: Vec<&String> = options.iter().filter(|o| !o.starts_with('-')).collect();
+    match options.iter().position(|o| !o.starts_with('-')) {
+        None => "All options are hidden.",
+        Some(_) if st::is_mixed_bank(&shown) => "This line orders both bank menus; each has its own left-click.",
+        Some(0) => "The first is the left-click.",
+        Some(_) => "The first shown option is the left-click.",
+    }
+}
+
 /// The options of `menu` that `used` doesn't have yet (with or without a `-`).
 fn unused(menu: Vec<String>, used: &[String]) -> Vec<String> {
     let bare = |o: &str| o.strip_prefix('-').unwrap_or(o).to_owned();
@@ -937,7 +949,7 @@ impl SwapsView {
             }
             // A long name is cut on the button, so it stays on the screen; its
             // accessible name says it whole.
-            let label = |name: &str| format!("+ New swap for \"{name}\"");
+            let label = |name: &str| format!("+ New swap for \"{name}\"\u{2026}");
             let whole = label(&query);
             let mut shown = whole.clone();
             let mut cut = query.chars();
@@ -1875,13 +1887,7 @@ impl LineEditor {
                 self.edit(None);
             }
         }
-        let note = match l.options.iter().position(|o| !o.starts_with('-')) {
-            None => "All options are hidden.",
-            Some(_) if st::is_mixed_bank(&l.options) => "This line orders both bank menus; each has its own left-click.",
-            Some(0) => "The first is the left-click.",
-            Some(_) => "The first shown option is the left-click.",
-        };
-        widgets::muted(ui, note);
+        widgets::muted(ui, left_click_note(&l.options));
         let menu = st::options_for(menus, f, &l.name, OptionsKind::of_line(l, menus));
         let available = unused(menu, &l.options);
         // Typed text may not make this line a second withdraw or deposit line.
@@ -2145,6 +2151,16 @@ mod tests {
         assert!(option_menu(&opts, 0).iter().all(|(_, e)| e.verb != "Make left-click"));
         let l = SwapLine { name: "Bird nest".into(), options: opts };
         assert_eq!(row_name(&l, "Bank \u{b7} Deposit + Withdraw"), "Bird nest, Bank \u{b7} Deposit + Withdraw: Withdraw-14");
+    }
+
+    /// The editor's note says "each has its own left-click" only when both bank menus
+    /// have a shown option; with one group all hidden it names the other's as any line's.
+    #[test]
+    fn mixed_note_only_when_both_groups_are_shown() {
+        assert_eq!(left_click_note(&owned(&["Deposit-All", "Deposit-1", "Withdraw-14"])), "This line orders both bank menus; each has its own left-click.");
+        assert_eq!(left_click_note(&owned(&["-Deposit-All", "-Deposit-1", "Withdraw-14"])), "The first shown option is the left-click.");
+        assert_eq!(left_click_note(&owned(&["Withdraw-14", "-Deposit-All"])), "The first is the left-click.");
+        assert_eq!(left_click_note(&owned(&["-Withdraw-14", "-Deposit-All"])), "All options are hidden.");
     }
 
     fn raw(events: Vec<egui::Event>, t: f64) -> egui::RawInput {

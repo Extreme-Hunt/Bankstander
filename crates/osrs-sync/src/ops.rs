@@ -3355,7 +3355,7 @@ pub(crate) mod tests {
                 fs.put(&dst, SWAPS_V2);
                 let rep = save_profile(&fs, &l, &target, &[(k, SWAPS_V1.to_vec())], now(), &ok).unwrap();
                 assert_eq!(rep.op_failures(), 1, "{:#?}", rep.lines);
-                let line = "entryswaps.dat is version 2 on disk and the edits are version 1; it was not written over";
+                let line = "entryswaps.dat is version 2 on disk and the changes are version 1; it was not written over";
                 assert!(fail_texts(&rep).iter().any(|t| t.contains(line)), "{:#?}", rep.lines);
                 assert_eq!(fs.get(&dst).unwrap(), SWAPS_V2);
                 assert_eq!(count_under(&fs, &backups(&a())), 0, "no backup");
