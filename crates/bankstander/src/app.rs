@@ -821,7 +821,7 @@ impl App {
     }
 
     /// The top bar. Medium and Expanded: the screen tabs and the gear, then the action's slot
-    /// (when short, on a screen with an action; see `Size::action_on_top`) and the session
+    /// (when short, on every screen, empty where the screen has no action; see `Size::action_on_top`) and the session
     /// bar, in the same row when they fit beside the tabs (`layout::one_row_top_bar`), else
     /// in a second row. Compact (the screens are in the bottom navigation): the session bar.
     fn top_bar(&mut self, ui: &mut egui::Ui) {

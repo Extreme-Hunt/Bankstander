@@ -1182,7 +1182,8 @@ fn nav_switches_screens_and_shows_ground_short() {
 /// screen, at every size class.
 #[test]
 fn switching_screens_keeps_the_top_bar_still() {
-    for size in [PHONE, LANDSCAPE, (1000.0, 720.0), DESKTOP] {
+    // 760 x 412: short and tight, where the action slot's room decides the wrap.
+    for size in [PHONE, LANDSCAPE, (760.0, 412.0), (1000.0, 720.0), DESKTOP] {
         let mut h = harness(&format!("adaptive-still-bar-{}", size.0), vec2(size.0, size.1));
         bank_tests::wait_sync_idle(&mut h);
         let mut seen: Vec<(Screen, Rect)> = Vec::new();
