@@ -101,9 +101,9 @@ impl Memo {
         }
     }
 
-    /// Folder `from` is now `to` (in the same folder), with everything in it and its
-    /// completion mark.
-    fn renamed(&mut self, from: &Path, to: &Path) {
+    /// Folder `from` is now `to` (in the same folder), with everything in it, its
+    /// completion mark and its origin marker (`origin`'s, if any).
+    fn renamed(&mut self, from: &Path, to: &Path, origin: Option<&str>) {
         fn moved<V>(map: &mut HashMap<PathBuf, V>, from: &Path, to: &Path) {
             let keys: Vec<PathBuf> = map.keys().filter(|k| k.starts_with(from)).cloned().collect();
             for k in keys {
@@ -112,8 +112,11 @@ impl Memo {
                 }
             }
         }
-        // The rename marked `from` complete first (see `Fs::rename_dir`).
+        // The rename marked `from` complete first, and its origin (see `Fs::rename_dir`).
         self.wrote(&from.join(crate::fs::SET_COMPLETE), b"");
+        if let Some(o) = origin {
+            self.wrote(&from.join(format!("{}{o}", crate::fs::ORIGIN_PREFIX)), b"");
+        }
         self.forget_below(to);
         self.info.remove(to);
         self.read.remove(to);
@@ -454,11 +457,11 @@ impl<F: Fs> Fs for CachedFs<F> {
     }
 
     /// What was known of `from` is now `to`'s; a rename that fails forgets both.
-    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
-        let r = self.inner.rename_dir(from, to);
+    fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
+        let r = self.inner.rename_dir(from, to, origin);
         let mut m = self.memo();
         match &r {
-            Ok(()) => m.renamed(from, to),
+            Ok(()) => m.renamed(from, to, origin),
             Err(_) => {
                 m.forget(from);
                 m.forget(to);
@@ -562,7 +565,7 @@ mod tests {
         fs.create_dir(Path::new("/d/.t")).unwrap();
         assert_eq!(fs.create_dir(Path::new("/d/.t")).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "asked, not answered from memory");
         fs.write(Path::new("/d/.t/c.dat"), b"3").unwrap();
-        fs.rename_dir(Path::new("/d/.t"), Path::new("/d/set")).unwrap();
+        fs.rename_dir(Path::new("/d/.t"), Path::new("/d/set"), Some("save")).unwrap();
         c.reset();
         assert_eq!(fs.read(Path::new("/d/set/c.dat")).unwrap(), b"3");
         assert!(!fs.is_dir(Path::new("/d/.t")).unwrap());
@@ -575,7 +578,7 @@ mod tests {
         let want = |set: bool| {
             let mut w = vec![("a.dat".to_string(), vec![]), ("sub".to_string(), vec!["b.dat".to_string()])];
             if set {
-                w.push(("set".to_string(), vec!["c.dat".to_string(), crate::fs::SET_COMPLETE.to_string()]));
+                w.push(("set".to_string(), vec!["c.dat".to_string(), crate::fs::SET_COMPLETE.to_string(), ".origin-save".to_string()]));
             }
             w.sort();
             w
@@ -583,7 +586,7 @@ mod tests {
         assert_eq!(names(&fs), want(true));
         assert_eq!(fs.list_dir(Path::new("/d")).unwrap().len(), 3);
         assert_eq!(c.total(), 0, "all from memory: {:?}", c.calls());
-        fs.remove_files(&[PathBuf::from("/d/set/c.dat"), PathBuf::from(format!("/d/set/{}", crate::fs::SET_COMPLETE))]);
+        fs.remove_files(&[PathBuf::from("/d/set/c.dat"), PathBuf::from(format!("/d/set/{}", crate::fs::SET_COMPLETE)), PathBuf::from("/d/set/.origin-save")]);
         assert_eq!(fs.remove_empty_dirs(&[PathBuf::from("/d/set")]).into_iter().filter(Result::is_ok).count(), 1);
         c.reset();
         assert!(!fs.is_dir(Path::new("/d/set")).unwrap());
@@ -592,7 +595,7 @@ mod tests {
         // What the job's memory says is what is there.
         assert_eq!(names(&CachedFs::new(c.clone())), want(false));
         // A rename or a removal that fails is asked afresh.
-        assert!(fs.rename_dir(Path::new("/d/nope"), Path::new("/d/x")).is_err());
+        assert!(fs.rename_dir(Path::new("/d/nope"), Path::new("/d/x"), None).is_err());
         assert!(fs.remove_empty_dirs(&[PathBuf::from("/d/sub")])[0].is_err());
         c.reset();
         assert_eq!(names(&fs), want(false));

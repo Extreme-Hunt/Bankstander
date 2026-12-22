@@ -1,4 +1,5 @@
 use crate::accounts::{discover, with_name_of};
+use crate::backup::Origin;
 use crate::versions::{same_version, version_of, Unusable, VersionRule, Versions};
 use crate::fs::{FileInfo, Fs};
 use crate::layout::{is_account_id, AccountId, FileKind, Layout, Place};
@@ -203,21 +204,23 @@ pub(crate) struct GameSnapshot {
     base: PathBuf,
     dir: PathBuf,
     key: String,
+    /// What the set records as having made it.
+    origin: Origin,
     /// Whether it was taken (`Some(true)`), or failed.
     taken: Option<bool>,
 }
 
 impl GameSnapshot {
-    /// `a`'s, into `osrs_backups/<key>/`; `None` without a game folder.
-    pub(crate) fn of(l: &Layout, a: &AccountId) -> Option<GameSnapshot> {
-        Some(GameSnapshot { base: a.base(l)?, dir: l.backup_dir_for(a), key: a.key(), taken: None })
+    /// `a`'s, into `osrs_backups/<key>/`, made by `origin`; `None` without a game folder.
+    pub(crate) fn of(l: &Layout, a: &AccountId, origin: Origin) -> Option<GameSnapshot> {
+        Some(GameSnapshot { base: a.base(l)?, dir: l.backup_dir_for(a), key: a.key(), origin, taken: None })
     }
 
     /// Takes the snapshot if not taken yet (its lines go into `rep`; `base` is the sync
     /// folder); whether the game files may now be written.
     fn ready(&mut self, fs: &dyn Fs, now: DateTime<Utc>, base: &Path, rep: &mut Report) -> bool {
-        let (game, dir, key) = (&self.base, &self.dir, &self.key);
-        *self.taken.get_or_insert_with(|| match crate::backup::take_snapshot(fs, game, dir, now) {
+        let (game, dir, key, origin) = (&self.base, &self.dir, &self.key, &self.origin);
+        *self.taken.get_or_insert_with(|| match crate::backup::take_snapshot(fs, game, dir, now, origin) {
             Ok(backs) => {
                 backs.into_iter().for_each(|b| rep.backup(b, base));
                 true
@@ -437,6 +440,8 @@ pub(crate) struct CopyEdits<'a> {
     /// `None` when the record couldn't be read or is damaged.
     record: Option<std::collections::HashMap<FileKind, crate::synced::Synced>>,
     dir: &'a Path,
+    /// What the set records as having made it.
+    origin: Origin,
     /// The copies of the kinds the operation may write.
     copies: Vec<(FileKind, PathBuf)>,
     /// Whether the set was taken (`Some(true)`), or failed.
@@ -445,10 +450,10 @@ pub(crate) struct CopyEdits<'a> {
 
 impl<'a> CopyEdits<'a> {
     /// `dir` is `a`'s backup folder (`Layout::backup_dir_for`); `kinds` those the
-    /// operation may write.
-    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, kinds: &[FileKind]) -> Self {
+    /// operation may write; `origin` the operation.
+    pub(crate) fn of(fs: &dyn Fs, l: &Layout, a: &AccountId, dir: &'a Path, kinds: &[FileKind], origin: Origin) -> Self {
         let copies = kinds.iter().map(|k| (*k, l.current_path(a, *k))).collect();
-        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, copies, taken: None }
+        CopyEdits { record: crate::synced::read_strict(fs, l, a).ok(), dir, origin, copies, taken: None }
     }
 
     /// The bytes of `copy`, the copy of `kind`, if it is edited (see [`CopyEdits`]): `None`
@@ -496,7 +501,7 @@ impl<'a> CopyEdits<'a> {
         }
         if ok {
             let set: Vec<(FileKind, &[u8])> = files.iter().map(|(k, d)| (*k, d.as_slice())).collect();
-            match crate::backup::back_up(fs, self.dir, &set, now) {
+            match crate::backup::back_up(fs, self.dir, &set, now, &self.origin) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, base)),
                 Err(e) => {
                     rep.fail(format!("Could not back up the edited copies into {}, so none was overwritten: {}", shown(self.dir), why(&e)));
@@ -586,7 +591,8 @@ fn pull_one(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>, running:
     let label = current_label(a);
     let mut done: Vec<SyncedNow> = Vec::new();
     let backup_dir = l.backup_dir_for(a);
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &FileKind::ALL);
+    // A pull is the first step of a Copy from `a` (its copy refreshed before it is copied).
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &FileKind::ALL, Origin::CopyFrom(a.clone()));
     for kind in FileKind::ALL {
         let (src, dst) = (base.join(kind.file_name()), l.current_path(a, kind));
         if !game_has(fs, a, kind, &src, rep) {
@@ -765,7 +771,7 @@ fn push_to(
                 continue;
             }
         };
-        let mut snap = GameSnapshot::of(l, t).expect("discovered accounts have a base");
+        let mut snap = GameSnapshot::of(l, t, Origin::CopyFrom(from.clone())).expect("discovered accounts have a base");
         let mut done: Vec<SyncedNow> = Vec::new();
         for (kind, src, data) in srcs {
             let dst = base.join(kind.file_name());
@@ -1069,7 +1075,7 @@ fn save_files(
                 writes.push((data, dst, name));
             }
             let set: Vec<(FileKind, &[u8])> = over.iter().map(|(k, d)| (*k, d.as_slice())).collect();
-            match crate::backup::back_up(fs, backup_dir, &set, now) {
+            match crate::backup::back_up(fs, backup_dir, &set, now, &Origin::Save) {
                 Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
                 Err(e) => {
                     rep.fail(format!("Could not back up the files into {}, so none was written: {}", shown(backup_dir), why(&e)));
@@ -1082,7 +1088,7 @@ fn save_files(
         }
         SaveTarget::Game(a) => {
             let files: Vec<GameFile> = files.iter().map(|(k, d)| (*k, End::Edited(k.file_name().into()), d.as_slice())).collect();
-            write_to_game(fs, l, a, &files, now, VersionRule::Keep(ok), &mut rep)?;
+            write_to_game(fs, l, a, &files, now, VersionRule::Keep(ok), &Origin::Save, &mut rep)?;
         }
     }
     Ok(rep)
@@ -1125,17 +1131,18 @@ pub(crate) type GameFile<'a> = (FileKind, End, &'a [u8]);
 /// failed line says why (see `versions::version_guard`); the game file is read once for
 /// that and for "unchanged", before its backup. Refused, with nothing written, without
 /// root and while the game runs, and for a PC account without the PC client
-/// (`NoPcClient`).
-pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[GameFile], now: DateTime<Utc>, rule: VersionRule, rep: &mut Report) -> Result<(), Refused> {
+/// (`NoPcClient`). Its backup sets record `origin` (the Save or Restore writing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn write_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, files: &[GameFile], now: DateTime<Utc>, rule: VersionRule, origin: &Origin, rep: &mut Report) -> Result<(), Refused> {
     let base = a.base(l).ok_or(Refused::NoPcClient)?;
     ensure_closed(fs)?;
     let label = format!("{} client", a.key());
     // Every game file of the account is backed up, as one set, before the first write;
     // the copy only for edits of its own.
-    let mut snap = GameSnapshot::of(l, a).ok_or(Refused::NoPcClient)?;
+    let mut snap = GameSnapshot::of(l, a, origin.clone()).ok_or(Refused::NoPcClient)?;
     let backup_dir = l.backup_dir_for(a);
     let kinds: Vec<FileKind> = files.iter().map(|f| f.0).collect();
-    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &kinds);
+    let mut edits = CopyEdits::of(fs, l, a, &backup_dir, &kinds, origin.clone());
     let mut cur_ready = None;
     let mirror_label = current_label(a);
     // The files whose game file and copy both hold what was written.
@@ -1198,7 +1205,7 @@ pub fn back_up_now(fs: &dyn Fs, l: &Layout, a: &AccountId, now: DateTime<Utc>) -
         return Ok(rep);
     }
     let base = a.base(l).ok_or(Refused::NoPcClient)?;
-    match crate::backup::take_snapshot(fs, &base, &l.backup_dir_for(a), now) {
+    match crate::backup::take_snapshot(fs, &base, &l.backup_dir_for(a), now, &Origin::BackUpNow) {
         Ok(backs) if backs.is_empty() => rep.fail(format!("{}: none of its game files is there to back up", a.key())),
         Ok(backs) => backs.into_iter().for_each(|b| rep.backup(b, &l.sync_dir)),
         Err(e) => rep.fail(format!("Could not back up the game files of {}: {}", a.key(), why(&e))),
@@ -1705,7 +1712,7 @@ pub(crate) mod tests {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
         fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.fs.rename_dir(from, to, origin) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
 
@@ -1881,14 +1888,15 @@ pub(crate) mod tests {
         assert_eq!(before, snapshot(&fs), "nothing written or backed up");
     }
 
-    /// The files under `prefix`, but for sets' completion marks.
+    /// The files under `prefix`, but for sets' completion and origin marks.
     pub(crate) fn count_under(fs: &MemFs, prefix: &str) -> usize {
         fs.paths().iter().filter(|p| p.starts_with(prefix) && !is_mark(p)).count()
     }
 
-    /// Whether `p` is a backup set's completion mark (`fs::SET_COMPLETE`).
+    /// Whether `p` is a backup set's completion mark (`fs::SET_COMPLETE`) or origin marker
+    /// (`fs::ORIGIN_PREFIX`).
     pub(crate) fn is_mark(p: &str) -> bool {
-        p.ends_with(&format!("/{}", crate::fs::SET_COMPLETE))
+        p.ends_with(&format!("/{}", crate::fs::SET_COMPLETE)) || p.rsplit('/').next().is_some_and(|n| n.starts_with(crate::fs::ORIGIN_PREFIX))
     }
 
     pub(crate) fn snapshot(fs: &MemFs) -> Vec<(String, Option<Vec<u8>>)> {
@@ -2068,7 +2076,7 @@ pub(crate) mod tests {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
         fn create_dir(&self, p: &Path) -> io::Result<()> { self.0.create_dir(p) }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.0.rename_dir(from, to, origin) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
     }
 
@@ -2277,7 +2285,7 @@ pub(crate) mod tests {
         fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.fs.list_dir(p) }
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.fs.remove_dir_all(p) }
         fn create_dir(&self, p: &Path) -> io::Result<()> { self.fs.create_dir(p) }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.fs.rename_dir(from, to) }
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.fs.rename_dir(from, to, origin) }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.fs.remove_empty_dirs(paths) }
     }
 
@@ -2517,7 +2525,7 @@ pub(crate) mod tests {
             fn list_dir(&self, p: &Path) -> io::Result<Vec<String>> { self.0.list_dir(p) }
             fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.0.remove_dir_all(p) }
             fn create_dir(&self, p: &Path) -> io::Result<()> { self.0.create_dir(p) }
-            fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.0.rename_dir(from, to) }
+            fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.0.rename_dir(from, to, origin) }
             fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<io::Result<()>> { self.0.remove_empty_dirs(paths) }
         }
         let rep = force_close_game(&Stubborn(MemFs::new()));
@@ -2636,7 +2644,7 @@ pub(crate) mod tests {
         let (fs, l) = seeded();
         seed_current(&fs, &l, "cur");
         let phone = |fs: &MemFs| -> Vec<(String, Option<Vec<u8>>)> {
-            snapshot(fs).into_iter().filter(|(p, _)| [a(), b(), c()].iter().any(|x| p.contains(&x.key()))).collect()
+            snapshot(fs).into_iter().filter(|(p, _)| [a(), b(), c()].iter().any(|x| p.contains(&format!("/{}/", x.key())))).collect()
         };
         let before = phone(&fs);
         assert_eq!(before.len(), 9);
@@ -3215,6 +3223,41 @@ pub(crate) mod tests {
         assert_eq!(recorded(&fs, &l, &b(), k), Some((hex(&new), hex(&new))));
         let lines = rep.lines.iter().filter(|x| matches!(x.subject, Some(Subject::Backup(_)))).count();
         assert_eq!(lines, 3, "one backup line per game file: {:#?}", rep.lines);
+    }
+
+    /// Each operation's backup set records what made it: Save (to the game and to a
+    /// folder), Back up now, Copy from (each target's set, and the source's edited copies
+    /// before its pull), Restore (the restored set's time).
+    #[test]
+    fn each_operation_records_its_origin() {
+        use crate::backup::{list_backups, Origin};
+        use crate::restore::tests::{put_set, set_at};
+        let (fs, l) = seeded();
+        seed_current(&fs, &l, "cur");
+        let k = FileKind::EntrySwaps;
+        let newest = |a: &AccountId| list_backups(&fs, &l, a).first().map(|s| s.origin.clone()).unwrap();
+        let t = |m: i64| now() + chrono::Duration::minutes(m);
+        save_profile(&fs, &l, &SaveTarget::Game(b()), &[(k, bytes("new", &b(), k))], t(1), &crate::Versions::default()).unwrap();
+        assert_eq!(newest(&b()), Some(Origin::Save));
+        let (dir, backup_dir) = (PathBuf::from("/folder"), PathBuf::from("/folder-backups"));
+        fs.put(&norm(&dir.join(k.file_name())), b"1\nold\n");
+        save_profile(&fs, &l, &SaveTarget::Folder { dir, backup_dir: backup_dir.clone() }, &[(k, b"1\nnew\n".to_vec())], t(2), &crate::Versions::default()).unwrap();
+        let set = crate::backup::grouped(&backup_dir, fs.list_entries_deep(&backup_dir).unwrap());
+        assert_eq!(set.iter().map(|s| s.origin.clone()).collect::<Vec<_>>(), [Some(Origin::Save)]);
+        back_up_now(&fs, &l, &a(), t(3)).unwrap();
+        assert_eq!(newest(&a()), Some(Origin::BackUpNow));
+        // The source's copy edited since its sync: backed up before the pull (a Copy's
+        // first step) refreshes it.
+        assert_eq!(pull_account(&fs, &l, &a(), t(4)).unwrap().failures, 0);
+        fs.put(&cur_file(&l, &a(), k), b"1\nedited\n");
+        assert_eq!(pull_account(&fs, &l, &a(), t(5)).unwrap().failures, 0);
+        assert_eq!(newest(&a()), Some(Origin::CopyFrom(a())));
+        push(&fs, &l, &PushSource::From(a()), &[c()], &[k], t(6), &crate::Versions::default()).unwrap();
+        assert_eq!(newest(&c()), Some(Origin::CopyFrom(a())));
+        put_set(&fs, &b(), "2026-12-01_12-00-00Z", "bk");
+        let from = set_at(&fs, &l, &b(), "2026-12-01_12-00-00Z");
+        crate::restore::restore_to_game(&fs, &l, &b(), &from, t(7), &crate::Versions::default()).unwrap();
+        assert_eq!(newest(&b()), Some(Origin::Restore(from.at)));
     }
 
     /// A Save whose game file or copy couldn't be written keeps that file's old line, and a

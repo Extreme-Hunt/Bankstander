@@ -101,10 +101,13 @@ pub trait Fs {
     /// Marks folder `from` complete ([`SET_COMPLETE`], an empty file in it, made durable)
     /// and renames it to `to`, in the same folder, in one step (on the phone one root
     /// command for both): refused (`AlreadyExists`) when anything is at `to`, an empty
-    /// folder included, so nothing is ever replaced. Only backup sets call this, moving a
-    /// set's hidden temporary folder to its name (`backup::write_set`,
-    /// `backup::settle_stale_temps`). An `Fs` that can't refuses (the default).
-    fn rename_dir(&self, from: &Path, _to: &Path) -> io::Result<()> {
+    /// folder included, so nothing is ever replaced. With `origin`, an empty file
+    /// `.origin-<origin>` ([`ORIGIN_PREFIX`]; the caller's token, `[A-Za-z0-9_-]` only)
+    /// is made in `from` in the same step as the mark, before the rename, never through a
+    /// link. Only backup sets call this, moving a set's hidden temporary folder to its
+    /// name (`backup::write_set`, `backup::settle_stale_temps`). An `Fs` that can't
+    /// refuses (the default).
+    fn rename_dir(&self, from: &Path, _to: &Path, _origin: Option<&str>) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, format!("can't rename {}", from.display())))
     }
     /// Removes each of `paths`, an empty folder (never one with anything in it, a file or
@@ -204,8 +207,8 @@ impl<T: Fs + ?Sized> Fs for std::sync::Arc<T> {
     fn list_entries_deep(&self, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
         (**self).list_entries_deep(dir)
     }
-    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
-        (**self).rename_dir(from, to)
+    fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
+        (**self).rename_dir(from, to, origin)
     }
     fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
         (**self).remove_empty_dirs(paths)
@@ -347,6 +350,11 @@ fn tasklist_path(system_root: Option<std::ffi::OsString>) -> io::Result<std::pat
 /// (`backup::settle_stale_temps` finishes it), one without was interrupted (removed).
 /// It is no file of the set: listings, restores, sizes and the dedupe ignore it.
 pub const SET_COMPLETE: &str = ".complete";
+
+/// What the empty file [`Fs::rename_dir`] puts beside [`SET_COMPLETE`], in the same step,
+/// to record what made a backup set starts with: `.origin-<token>`
+/// (`backup::Origin::token`). Like the mark, it is no file of the set.
+pub const ORIGIN_PREFIX: &str = ".origin-";
 
 /// What a file being written is called until it is complete: `<name>.osrs-tmp` in the same
 /// folder, renamed over `<name>` at the end. No listing the app reads matches it (account
@@ -551,7 +559,7 @@ impl Fs for LocalFs {
     /// would replace it on Unix). The rename is made durable as a write's is. On Windows
     /// a rename refused for a moment (a virus scanner or the indexer holding a file just
     /// written in it) is tried again for up to about a second.
-    fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+    fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
         not_a_symlink(from)?;
         if std::fs::symlink_metadata(to).is_ok() {
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{} already exists", to.display())));
@@ -559,10 +567,15 @@ impl Fs for LocalFs {
         if !std::fs::symlink_metadata(from)?.is_dir() {
             return Err(not_a_folder(from));
         }
-        let mark = from.join(SET_COMPLETE);
-        not_a_symlink(&mark)?;
-        std::fs::File::create(&mark)?.sync_all()?;
-        sync_folder_of(&mark);
+        // The origin first: the completion mark vouches for everything in the set.
+        let marks: Vec<std::path::PathBuf> = origin.map(|o| format!("{ORIGIN_PREFIX}{o}")).into_iter().chain([SET_COMPLETE.to_string()]).map(|n| from.join(n)).collect();
+        for mark in &marks {
+            not_a_symlink(mark)?;
+        }
+        for mark in &marks {
+            std::fs::File::create(mark)?.sync_all()?;
+        }
+        sync_folder_of(&marks[0]);
         let tries = if cfg!(windows) { 8 } else { 1 };
         retry_denied(tries, std::time::Duration::from_millis(125), || std::fs::rename(from, to))?;
         sync_folder_of(to);
@@ -962,7 +975,7 @@ mod mem {
             }
             st.files.remove(&p).map(|_| ()).ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
         }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
             let (from, to) = (pnorm(from), pnorm(to));
             let mut st = self.state.lock().unwrap();
             if blocked(&st, &from) || blocked(&st, &to) {
@@ -975,6 +988,9 @@ mod mem {
                 return Err(io::Error::from(io::ErrorKind::NotFound));
             }
             st.files.insert(format!("{from}/{SET_COMPLETE}"), Vec::new());
+            if let Some(o) = origin {
+                st.files.insert(format!("{from}/{ORIGIN_PREFIX}{o}"), Vec::new());
+            }
             let moved = |c: &str| under(std::slice::from_ref(&from), c).then(|| format!("{to}{}", &c[from.len()..]));
             let dirs: Vec<String> = st.dirs.iter().map(|d| moved(d).unwrap_or_else(|| d.clone())).collect();
             st.dirs = dirs.into_iter().collect();
@@ -1116,9 +1132,9 @@ pub mod counting {
             self.count("list_entries_deep");
             self.inner.list_entries_deep(dir)
         }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
             self.count("rename_dir");
-            self.inner.rename_dir(from, to)
+            self.inner.rename_dir(from, to, origin)
         }
         /// One call (one root command on the phone), however many paths; none for none.
         fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> {
@@ -1620,19 +1636,28 @@ mod tests {
         let (from, to) = (dir.join(".t.osrs-tmp"), dir.join("t"));
         fs.create_dir_all(&from).unwrap();
         fs.write(&from.join("a.dat"), b"1").unwrap();
-        fs.rename_dir(&from, &to).unwrap();
+        fs.rename_dir(&from, &to, Some("save")).unwrap();
         assert_eq!(fs.read(&to.join("a.dat")).unwrap(), b"1");
         assert_eq!(fs.read(&to.join(SET_COMPLETE)).unwrap(), b"", "marked complete before the rename");
+        assert_eq!(fs.read(&to.join(".origin-save")).unwrap(), b"", "its origin marked in the same step");
         assert!(!fs.is_dir(&from).unwrap());
         // Taken: refused, both left as they are.
         fs.create_dir_all(&from).unwrap();
         fs.write(&from.join("b.dat"), b"2").unwrap();
-        assert_eq!(fs.rename_dir(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs.rename_dir(&from, &to, None).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs.read(&from.join("b.dat")).unwrap(), b"2");
         assert!(fs.info(&to.join("b.dat")).unwrap().is_none());
         fs.create_dir_all(&dir.join("e")).unwrap();
-        assert_eq!(fs.rename_dir(&from, &dir.join("e")).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "an empty folder too");
-        assert!(fs.rename_dir(&dir.join("nope"), &dir.join("x")).is_err());
+        assert_eq!(fs.rename_dir(&from, &dir.join("e"), None).unwrap_err().kind(), io::ErrorKind::AlreadyExists, "an empty folder too");
+        assert!(fs.rename_dir(&dir.join("nope"), &dir.join("x"), None).is_err());
+        // Without an origin, only the mark.
+        let mut names = fs.list_dir(&from).unwrap();
+        fs.rename_dir(&from, &dir.join("u"), None).unwrap();
+        names.push(SET_COMPLETE.to_string());
+        names.sort();
+        let mut got = fs.list_dir(&dir.join("u")).unwrap();
+        got.sort();
+        assert_eq!(got, names);
     }
 
     #[test]
@@ -1689,7 +1714,7 @@ mod tests {
         fs.put("/r/a/x.dat", b"1");
         fs.set_modified("/r/a", t);
         fs.set_modified("/r/a/x.dat", t);
-        fs.rename_dir(Path::new("/r/a"), Path::new("/r/b")).unwrap();
+        fs.rename_dir(Path::new("/r/a"), Path::new("/r/b"), None).unwrap();
         assert_eq!(fs.info(Path::new("/r/b")).unwrap().unwrap().modified, Some(t));
         assert_eq!(fs.info(Path::new("/r/b/x.dat")).unwrap().unwrap().modified, Some(t));
         assert!(fs.info(Path::new("/r/a")).unwrap().is_none());

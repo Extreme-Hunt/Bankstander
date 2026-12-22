@@ -18,8 +18,12 @@
 //! the next backup into that account finishes it when it is marked complete (its rename
 //! was lost, and it may hold the only backup of a file written over after it) and
 //! removes it when it is not (an interrupted set never becomes one).
+//!
+//! A set says what made it ([`Origin`]): an empty file `.origin-<token>` in its folder
+//! ([`ORIGIN_PREFIX`]), made in the same step as its completion mark. An older set without
+//! one says nothing.
 
-use crate::fs::{Entry, EntryKind, Fs, SET_COMPLETE, TMP_SUFFIX};
+use crate::fs::{Entry, EntryKind, Fs, ORIGIN_PREFIX, SET_COMPLETE, TMP_SUFFIX};
 use crate::layout::{AccountId, FileKind, Layout};
 use crate::report::log_safe;
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
@@ -40,6 +44,64 @@ fn folder_name(now: DateTime<Utc>, n: u32) -> String {
     } else {
         format!("{ts}_{n}")
     }
+}
+
+/// What made a backup set: the operation that backed up the files it was about to write
+/// over. Recorded in the set's folder as an empty file `.origin-<token>`
+/// ([`ORIGIN_PREFIX`], [`Origin::token`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// Save (the game files, a folder's or edited copies, before they were saved over).
+    Save,
+    /// "Back up now".
+    BackUpNow,
+    /// Copy from this account (the account's files before they were copied over; the
+    /// source's own edited copies before they were refreshed from its game files).
+    CopyFrom(AccountId),
+    /// Restore of the set made at this instant (the game files before it).
+    Restore(DateTime<Utc>),
+}
+
+impl Origin {
+    /// The token of the marker's name: `save`, `back-up-now`, `copy-from-<account key>`
+    /// or `restore-<YYYY-MM-DD_HH-MM-SSZ>` (the restored set's time, in UTC). Only
+    /// `[A-Za-z0-9_-]`, at most 64 bytes.
+    pub fn token(&self) -> String {
+        let t = match self {
+            Origin::Save => "save".to_string(),
+            Origin::BackUpNow => "back-up-now".to_string(),
+            Origin::CopyFrom(a) => format!("copy-from-{}", a.key()),
+            Origin::Restore(at) => format!("restore-{}", folder_name(*at, 1)),
+        };
+        assert!(t.len() <= 64 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'), "origin token {t:?}");
+        t
+    }
+
+    /// The origin `token` says ([`Origin::token`]); `None` for anything else.
+    pub fn parse(token: &str) -> Option<Origin> {
+        match token {
+            "save" => Some(Origin::Save),
+            "back-up-now" => Some(Origin::BackUpNow),
+            _ => {
+                if let Some(key) = token.strip_prefix("copy-from-") {
+                    return AccountId::from_key(key).map(Origin::CopyFrom);
+                }
+                let (at, round) = parse_backup_folder(token.strip_prefix("restore-")?)?;
+                (round == 1).then_some(Origin::Restore(at))
+            }
+        }
+    }
+
+    /// The origin a file named `name` in a set's folder records, if it is a marker whose
+    /// token parses.
+    fn of_marker(name: &str) -> Option<Origin> {
+        Origin::parse(name.strip_prefix(ORIGIN_PREFIX)?)
+    }
+}
+
+/// Whether a file named `name` is a set's origin marker (`.origin-…`), parsed or not.
+fn is_origin_marker(name: &str) -> bool {
+    name.starts_with(ORIGIN_PREFIX)
 }
 
 /// The hidden temporary folder a set named `folder` is written in.
@@ -83,10 +145,11 @@ fn kind_named(name: &str) -> Option<FileKind> {
     FileKind::ALL.into_iter().find(|k| k.file_name() == name)
 }
 
-/// Whether a file named `name` in a set's folder is the app's: a game file or the set's
-/// completion mark ([`SET_COMPLETE`]). Delete… removes only these from a set's folder.
+/// Whether a file named `name` in a set's folder is the app's: a game file, the set's
+/// completion mark ([`SET_COMPLETE`]) or its origin marker ([`ORIGIN_PREFIX`]). Delete…
+/// removes only these from a set's folder.
 pub(crate) fn set_file(name: &str) -> bool {
-    kind_named(name).is_some() || name == SET_COMPLETE
+    kind_named(name).is_some() || name == SET_COMPLETE || is_origin_marker(name)
 }
 
 /// Whether `e` is a set's temporary folder ([`temp_name`]), all of which is the app's.
@@ -133,9 +196,9 @@ fn listing(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<(Entry, Vec<Entry>)>> {
 /// Backs up `files` (each the bytes of a game file of that kind, about to be written
 /// over) into `dir`, as one set: a file whose newest backup in `dir` already holds its
 /// bytes is not backed up again (that backup is returned, not `made`); the others go into
-/// one new set (see [`write_set`]). In the order of `files`. Fails, with nothing made, if
-/// `dir` can't be read or the set can't be written.
-pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(FileKind, &[u8])], now: DateTime<Utc>) -> io::Result<Vec<Backed>> {
+/// one new set (see [`write_set`]), recording `origin`. In the order of `files`. Fails,
+/// with nothing made, if `dir` can't be read or the set can't be written.
+pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(FileKind, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
@@ -154,7 +217,7 @@ pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(FileKind, &[u8])], now:
             }
         }
     }
-    let made = if new.is_empty() { None } else { Some(write_set(fs, dir, &listed, &new, now)?) };
+    let made = if new.is_empty() { None } else { Some(write_set(fs, dir, &listed, &new, now, origin)?) };
     Ok(out
         .into_iter()
         .zip(files)
@@ -163,13 +226,13 @@ pub(crate) fn back_up(fs: &dyn Fs, dir: &Path, files: &[(FileKind, &[u8])], now:
 }
 
 /// Backs up every game file the folder `base` holds (each of `FileKind::ALL` that is
-/// there; a missing one is left out) into `dir` as one set. No set is made when the
-/// newest set in `dir` holds the same files (the same kinds, the same bytes): that set's
-/// files are returned, not `made`. Empty when `base` holds none of the files. A game file
+/// there; a missing one is left out) into `dir` as one set, recording `origin`. No set is
+/// made when the newest set in `dir` holds the same files (the same kinds, the same
+/// bytes): that set's files are returned, not `made` (and it keeps its own origin). Empty when `base` holds none of the files. A game file
 /// that can't be read (other than missing), a backups folder that can't be read, or a set
 /// that can't be written is an error, and nothing of the set is left: the caller then
 /// writes nothing to the game.
-pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<Utc>) -> io::Result<Vec<Backed>> {
+pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<Utc>, origin: &Origin) -> io::Result<Vec<Backed>> {
     let mut files: Vec<(FileKind, Vec<u8>)> = Vec::new();
     for kind in FileKind::ALL {
         match fs.read(&base.join(kind.file_name())) {
@@ -190,7 +253,7 @@ pub(crate) fn take_snapshot(fs: &dyn Fs, base: &Path, dir: &Path, now: DateTime<
         }
     }
     let new: Vec<(FileKind, &[u8])> = files.iter().map(|(k, d)| (*k, d.as_slice())).collect();
-    let folder = write_set(fs, dir, &listed, &new, now)?;
+    let folder = write_set(fs, dir, &listed, &new, now, origin)?;
     Ok(files.iter().map(|(k, _)| Backed { path: folder.join(k.file_name()), made: true }).collect())
 }
 
@@ -203,12 +266,13 @@ const MAX_ROUNDS: u32 = 1000;
 /// `dir` has, never over anything. The set claims its hidden temporary folder
 /// ([`Fs::create_dir`], which fails when anything is there: another writer's is never
 /// shared, and the next round is tried), writes its files into it, then renames it to
-/// the set's name in one step ([`Fs::rename_dir`]), so a set is whole or not there. On a
+/// the set's name in one step ([`Fs::rename_dir`], which also records `origin`), so a
+/// set is whole or not there. On a
 /// failure what was written is removed (best effort; a write that failed after its file
 /// landed, as a root write timing out after its rename, included) and the error
 /// returned. Before, a temporary folder a crash left in `dir` is finished or removed
 /// once it is [`STALE_TMP_AGE`] old ([`settle_stale_temps`]).
-fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(FileKind, &[u8])], now: DateTime<Utc>) -> io::Result<PathBuf> {
+fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(FileKind, &[u8])], now: DateTime<Utc>, origin: &Origin) -> io::Result<PathBuf> {
     let mut taken: std::collections::HashSet<String> = listed.iter().map(|(e, _)| e.name.clone()).collect();
     taken.extend(settle_stale_temps(fs, dir, listed, &taken, now.into()));
     if listed.is_empty() {
@@ -244,15 +308,17 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
             break;
         }
     }
+    let token = origin.token();
     if result.is_ok() {
-        result = fs.rename_dir(&temp, &folder);
+        result = fs.rename_dir(&temp, &folder, Some(&token));
     }
     if let Err(e) = result {
-        // A set is whole or not there: what this one wrote goes (its completion mark too,
-        // after a rename refused), then its folder. (After a rename that landed and then
-        // failed, neither is there any more: the set stays whole under its name, an extra
-        // backup.)
+        // A set is whole or not there: what this one wrote goes (its completion and origin
+        // marks too, after a rename refused), then its folder. (After a rename that landed
+        // and then failed, neither is there any more: the set stays whole under its name,
+        // an extra backup.)
         written.push(temp.join(SET_COMPLETE));
+        written.push(temp.join(format!("{ORIGIN_PREFIX}{token}")));
         fs.remove_files(&written);
         fs.remove_empty_dirs(std::slice::from_ref(&temp));
         return Err(e);
@@ -266,7 +332,8 @@ fn write_set(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], files: &[(
 /// the rename's own step, after every file of the set) is finished: the rename was lost
 /// (its flush failed, then the power), and it may hold the only backup of a game file
 /// written over after it, so its other plain files (half written) are removed and it is
-/// renamed to its set's name, in the first round nothing has. One without the mark was
+/// renamed to its set's name, in the first round nothing has; its origin marker, written
+/// in the same step as the mark, stays (none is added). One without the mark was
 /// interrupted, some of its files written or none: removed (its plain files, then the
 /// folder), never a set. One whose age can't be told is kept, and so is anything that
 /// can't be renamed or removed. Returns the names it gave. Only logged: they are in no
@@ -285,14 +352,14 @@ fn settle_stale_temps(fs: &dyn Fs, dir: &Path, listed: &[(Entry, Vec<Entry>)], t
         }
         let plain = |k: &&Entry| k.kind == EntryKind::File;
         let complete = kids.iter().filter(plain).any(|k| k.name == SET_COMPLETE);
-        let kept = |k: &&Entry| complete && (k.name == SET_COMPLETE || kind_named(&k.name).is_some());
+        let kept = |k: &&Entry| complete && set_file(&k.name);
         let rest: Vec<PathBuf> = kids.iter().filter(plain).filter(|k| !kept(k)).map(|k| path.join(&k.name)).collect();
         fs.remove_files(&rest);
         let shown = |p: &Path| log_safe(&p.display().to_string());
         if complete {
             let free = (1..=MAX_ROUNDS).map(|n| folder_name(at, n)).find(|f| !taken.contains(f) && !given.contains(f));
             let Some(name) = free else { continue };
-            match fs.rename_dir(&path, &dir.join(&name)) {
+            match fs.rename_dir(&path, &dir.join(&name), None) {
                 Ok(()) => {
                     log::info!("finished the leftover backup folder {} as {name}", shown(&path));
                     given.push(name);
@@ -337,6 +404,9 @@ pub struct BackupSet {
     pub round: u32,
     /// The set's folder.
     pub dir: PathBuf,
+    /// What made it, from its origin marker ([`Origin`]); `None` for a set without one
+    /// (an older set) or whose marker doesn't parse.
+    pub origin: Option<Origin>,
     /// Each file: what it is a backup of, where it is, its size in bytes. In
     /// `FileKind::ALL` order.
     pub files: Vec<(FileKind, PathBuf, u64)>,
@@ -376,7 +446,8 @@ pub(crate) fn grouped(dir: &Path, listed: Vec<(Entry, Vec<Entry>)>) -> Vec<Backu
             let mut files: Vec<(FileKind, PathBuf, u64)> =
                 kids.iter().filter(|k| k.kind == EntryKind::File).filter_map(|k| Some((kind_named(&k.name)?, folder.join(&k.name), k.size))).collect();
             files.sort_by_key(|f| order(&f.0));
-            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, files })
+            let origin = kids.iter().filter(|k| k.kind == EntryKind::File).find_map(|k| Origin::of_marker(&k.name));
+            (!files.is_empty()).then_some(BackupSet { at, round, dir: folder, origin, files })
         })
         .collect();
     sets.sort_by_key(|s| std::cmp::Reverse((s.at, s.round)));
@@ -501,7 +572,7 @@ mod tests {
     }
 
     fn snap(fs: &dyn Fs, at: DateTime<Utc>) -> Vec<String> {
-        take_snapshot(fs, "/game".as_ref(), "/bk".as_ref(), at).unwrap().iter().map(|b| norm(&b.path)).collect()
+        take_snapshot(fs, "/game".as_ref(), "/bk".as_ref(), at, &Origin::Save).unwrap().iter().map(|b| norm(&b.path)).collect()
     }
 
     /// Everything under `/bk/`, files and folders, sorted.
@@ -592,7 +663,7 @@ mod tests {
         game(&fs, "x");
         fs.put("/bk/2026-12-01_10-00-00Z/entryswaps.dat", b"old");
         fs.fail_writes_under(&format!("/bk/.2026-12-02_19-54-32Z.osrs-tmp/{}", FileKind::ALL[1].file_name()));
-        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).is_err());
         assert_eq!(under_bk(&fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"]);
     }
 
@@ -660,11 +731,11 @@ mod tests {
         fn remove_file(&self, p: &Path) -> io::Result<()> {
             self.fs.remove_file(p)
         }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> {
             if self.no_rename {
                 return Err(io::Error::other("su: mv failed"));
             }
-            self.fs.rename_dir(from, to)?;
+            self.fs.rename_dir(from, to, origin)?;
             if self.rename_lands {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "su: timed out"));
             }
@@ -685,7 +756,7 @@ mod tests {
             mem.put("/bk/2026-12-01_10-00-00Z/entryswaps.dat", b"old");
             let landed = PathBuf::from(format!("/bk/.2026-12-02_19-54-32Z.osrs-tmp/{}", FileKind::ALL[1].file_name()));
             let fs = LandsThenFails { fs: mem, landed: if no_rename { PathBuf::new() } else { landed }, no_rename, ..LandsThenFails::default() };
-            assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+            assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).is_err());
             assert_eq!(under_bk(&fs.fs), ["/bk/2026-12-01_10-00-00Z/", "/bk/2026-12-01_10-00-00Z/entryswaps.dat"], "no_rename {no_rename}");
         }
     }
@@ -727,7 +798,7 @@ mod tests {
         // The temporary name of this second is taken too: the new set is `_2`.
         fs.mkdir(&format!("{dir}/.2026-12-02_19-54-32Z.osrs-tmp"));
         game(&fs, "x");
-        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
+        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now(), &Origin::Save).unwrap();
         assert!(norm(&made[0].path).contains("/2026-12-02_19-54-32Z_2/"), "{made:?}");
         assert_eq!(listed(&fs), ["2026-12-02_19-54-32Z_2", "2026-12-01_10-00-00Z_2", "2026-12-01_10-00-00Z"]);
         assert_eq!(fs.get(&format!("{dir}/2026-12-01_10-00-00Z_2/entryswaps.dat")).unwrap(), b"landed", "finished, not deleted");
@@ -763,9 +834,9 @@ mod tests {
         let mem = MemFs::new();
         game(&mem, "x");
         let fs = LandsThenFails { fs: mem, rename_lands: true, ..LandsThenFails::default() };
-        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now()).is_err());
+        assert!(take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::Save).is_err());
         let names: Vec<String> = FileKind::ALL.iter().map(|k| format!("/bk/2026-12-02_19-54-32Z/{}", k.file_name())).collect();
-        let mut want = vec!["/bk/2026-12-02_19-54-32Z/".to_string(), format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}")];
+        let mut want = vec!["/bk/2026-12-02_19-54-32Z/".to_string(), format!("/bk/2026-12-02_19-54-32Z/{SET_COMPLETE}"), "/bk/2026-12-02_19-54-32Z/.origin-save".to_string()];
         want.extend(names);
         want.sort();
         assert_eq!(under_bk(&fs.fs), want);
@@ -819,7 +890,7 @@ mod tests {
         assert!(list_backups(&fs, &l, &a()).is_empty());
         assert_eq!(last_backup_at(&fs, &l, &a()), None);
         assert!(newest_first(&fs, &l.backup_dir_for(&a()), FileKind::EntrySwaps).is_empty());
-        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now()).unwrap();
+        let made = take_snapshot(&fs, "/game".as_ref(), &l.backup_dir_for(&a()), now(), &Origin::Save).unwrap();
         assert!(made.iter().all(|b| b.made), "the same bytes in old files are no backup");
         let i = FileKind::ALL.iter().position(|k| *k == FileKind::EntrySwaps).unwrap();
         assert_eq!(fs.get(&format!("{dir}/entryswaps_20261201_120000Z.dat")).unwrap(), format!("x{i}").as_bytes(), "kept");
@@ -833,9 +904,9 @@ mod tests {
         let fs = MemFs::new();
         let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
         game(&fs, "one");
-        let first = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(10)).unwrap();
+        let first = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(10), &Origin::Save).unwrap();
         assert!(first.iter().all(|b| b.made));
-        let again = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(11)).unwrap();
+        let again = take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), at(11), &Origin::Save).unwrap();
         assert_eq!(again, first.iter().map(|b| Backed { made: false, ..b.clone() }).collect::<Vec<_>>());
         game(&fs, "two");
         assert!(snap(&fs, at(12))[0].contains("/2026-12-02_12-00-00Z/"));
@@ -854,9 +925,9 @@ mod tests {
         let at = |h: u32| NaiveDate::from_ymd_opt(2026, 12, 2).unwrap().and_hms_opt(h, 0, 0).unwrap().and_utc();
         let (p, s, alt) = (FileKind::Preferences2, FileKind::EntrySwaps, FileKind::EntrySwapsAlt);
         let dir = Path::new("/bk");
-        let first = back_up(&fs, dir, &[(s, b"s1"), (p, b"p1")], at(10)).unwrap();
+        let first = back_up(&fs, dir, &[(s, b"s1"), (p, b"p1")], at(10), &Origin::Save).unwrap();
         assert_eq!(first.iter().map(|b| (norm(&b.path), b.made)).collect::<Vec<_>>(), [("/bk/2026-12-02_10-00-00Z/entryswaps.dat".into(), true), ("/bk/2026-12-02_10-00-00Z/preferences2.dat".into(), true)]);
-        let second = back_up(&fs, dir, &[(p, b"p1"), (s, b"s2"), (alt, b"a1")], at(11)).unwrap();
+        let second = back_up(&fs, dir, &[(p, b"p1"), (s, b"s2"), (alt, b"a1")], at(11), &Origin::Save).unwrap();
         assert_eq!(
             second.iter().map(|b| (norm(&b.path), b.made)).collect::<Vec<_>>(),
             [
@@ -867,10 +938,10 @@ mod tests {
         );
         assert!(fs.info("/bk/2026-12-02_11-00-00Z/preferences2.dat".as_ref()).unwrap().is_none(), "only what changed");
         // Nothing new: no set.
-        assert!(back_up(&fs, dir, &[(s, b"s2")], at(12)).unwrap().iter().all(|b| !b.made));
+        assert!(back_up(&fs, dir, &[(s, b"s2")], at(12), &Origin::Save).unwrap().iter().all(|b| !b.made));
         assert_eq!(list_backups_in(&fs, dir).len(), 2);
         fs.fail_reads_under("/bk");
-        assert!(back_up(&fs, dir, &[(s, b"s3")], at(13)).is_err(), "a folder that can't be read");
+        assert!(back_up(&fs, dir, &[(s, b"s3")], at(13), &Origin::Save).is_err(), "a folder that can't be read");
     }
 
     fn list_backups_in(fs: &dyn Fs, dir: &Path) -> Vec<BackupSet> {
@@ -971,7 +1042,7 @@ mod tests {
             let l = crate::accounts::tests::layout();
             let a = crate::accounts::tests::a();
             let dir = l.backup_dir_for(&a);
-            let back = |data: &[u8], t: DateTime<Utc>| back_up(&fs, &dir, &[(FileKind::EntrySwaps, data)], t).unwrap().remove(0);
+            let back = |data: &[u8], t: DateTime<Utc>| back_up(&fs, &dir, &[(FileKind::EntrySwaps, data)], t, &Origin::Save).unwrap().remove(0);
             // Four older ones, a day apart.
             for d in 20..24 {
                 back(format!("old {d}").as_bytes(), utc(10, d, 12, 0));
@@ -1067,5 +1138,74 @@ mod tests {
         fs.reset();
         assert_eq!(backups_newest_first(&fs, &l, &a(), FileKind::EntrySwaps).len(), 100);
         assert_eq!(fs.total(), 1, "{:?}", fs.calls());
+    }
+
+    /// Each origin has a token of `[A-Za-z0-9_-]` that parses back to it; nothing else
+    /// parses.
+    #[test]
+    fn origin_tokens_round_trip() {
+        use crate::accounts::tests::a;
+        use crate::layout::Place;
+        let at = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap().and_hms_opt(12, 58, 0).unwrap().and_utc();
+        let all = [Origin::Save, Origin::BackUpNow, Origin::CopyFrom(a()), Origin::Restore(at)];
+        let tokens: Vec<String> = all.iter().map(Origin::token).collect();
+        assert_eq!(tokens, ["save".to_string(), "back-up-now".into(), format!("copy-from-{}", a().key()), "restore-2026-12-17_12-58-00Z".into()]);
+        for o in &all {
+            assert_eq!(Origin::parse(&o.token()), Some(o.clone()), "{o:?}");
+        }
+        assert_eq!(Origin::parse("copy-from-u0-5555555555555555555"), Some(Origin::CopyFrom(AccountId::new(Place::U0, "5555555555555555555"))));
+        assert_eq!(Origin::parse("copy-from-pc-12222222222222222222"), Some(Origin::CopyFrom(AccountId::new(Place::Pc, "12222222222222222222"))));
+        for bad in ["x y", "", "Save", "save ", "back-up-now-", "copy-from-", "copy-from-u0", "copy-from-u0-x", "copy-from-u0-5555 5", "restore-", "restore-2026-12-17", "restore-2026-12-17_12-58-00Z_2", "restore-.2026-12-17_12-58-00Z"] {
+            assert_eq!(Origin::parse(bad), None, "{bad:?}");
+        }
+    }
+
+    /// A set records what made it in an empty marker file (`.origin-<token>`), made in the
+    /// same step as its completion mark: the listing says it, with no extra read. A set
+    /// without one (an older set) lists none; neither is a file of the set.
+    fn origin_case(fs: &dyn Fs, root: &Path) {
+        let (game, bk) = (root.join("game"), root.join("bk"));
+        fs.create_dir_all(&game).unwrap();
+        fs.write(&game.join(FileKind::EntrySwaps.file_name()), b"s").unwrap();
+        let old = bk.join("2026-12-01_10-00-00Z");
+        fs.create_dir_all(&old).unwrap();
+        fs.write(&old.join(FileKind::EntrySwaps.file_name()), b"old").unwrap();
+        take_snapshot(fs, &game, &bk, now(), &Origin::Save).unwrap();
+        let sets = list_backups_in(fs, &bk);
+        assert_eq!(sets.iter().map(|s| (s.origin.clone(), s.files.len())).collect::<Vec<_>>(), [(Some(Origin::Save), 1), (None, 1)]);
+        let mut names = fs.list_dir(&sets[0].dir).unwrap();
+        names.sort();
+        assert_eq!(names, [SET_COMPLETE, ".origin-save", "entryswaps.dat"]);
+    }
+
+    #[test]
+    fn a_set_lists_its_origin() {
+        let mem = MemFs::new();
+        mem.mkdir("/r");
+        origin_case(&mem, Path::new("/r"));
+        let dir = std::env::temp_dir().join(format!("osrs-sync-backup-origin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        origin_case(&crate::fs::LocalFs, &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A stale set marked complete holds the origin marker its lost rename wrote: finishing
+    /// it keeps that marker (no second one) and the set lists it.
+    #[test]
+    fn a_finished_stale_set_keeps_its_origin() {
+        let fs = MemFs::new();
+        let t = ".2026-12-01_10-00-00Z.osrs-tmp";
+        fs.put(&format!("/bk/{t}/entryswaps.dat"), b"landed");
+        fs.put(&format!("/bk/{t}/{SET_COMPLETE}"), b"");
+        fs.put(&format!("/bk/{t}/.origin-save"), b"");
+        fs.set_modified(&format!("/bk/{t}"), SystemTime::from(now()) - STALE_TMP_AGE);
+        game(&fs, "x");
+        take_snapshot(&fs, "/game".as_ref(), "/bk".as_ref(), now(), &Origin::BackUpNow).unwrap();
+        let sets = list_backups_in(&fs, "/bk".as_ref());
+        let got: Vec<(String, Option<Origin>)> = sets.iter().map(|s| (s.dir.file_name().unwrap().to_string_lossy().into_owned(), s.origin.clone())).collect();
+        assert_eq!(got, [("2026-12-02_19-54-32Z".to_string(), Some(Origin::BackUpNow)), ("2026-12-01_10-00-00Z".to_string(), Some(Origin::Save))]);
+        let marks = fs.list_dir("/bk/2026-12-01_10-00-00Z".as_ref()).unwrap().into_iter().filter(|n| n.starts_with(crate::fs::ORIGIN_PREFIX)).collect::<Vec<_>>();
+        assert_eq!(marks, [".origin-save"], "exactly one marker");
     }
 }

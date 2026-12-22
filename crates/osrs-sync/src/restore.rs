@@ -102,7 +102,7 @@ pub fn restore_kinds_to_game(fs: &dyn Fs, l: &Layout, a: &AccountId, set: &Backu
         }
     }
     let files: Vec<GameFile> = read.iter().map(|(k, src, d)| (*k, End::File(src.to_path_buf()), d.as_slice())).collect();
-    write_to_game(fs, l, a, &files, now, crate::versions::VersionRule::MayChange, &mut rep)?;
+    write_to_game(fs, l, a, &files, now, crate::versions::VersionRule::MayChange, &crate::backup::Origin::Restore(set.at), &mut rep)?;
     let source: Vec<PathBuf> = set.files.iter().map(|f| f.1.clone()).collect();
     crate::retention::after_keeping(fs, l, &mut rep, &source);
     Ok(rep)

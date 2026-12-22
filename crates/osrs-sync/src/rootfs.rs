@@ -610,20 +610,29 @@ const EXISTS: &str = "OSRS_EXISTS";
 /// (else `mv` would move `from` into a folder there). First `from` is marked complete
 /// (an empty [`crate::fs::SET_COMPLETE`], never through a link: one there is refused with
 /// [`SYMLINK`], as every script refuses one) and flushed, so the mark
-/// is never durable before the files it vouches for. Then the folder of `to` is flushed
+/// is never durable before the files it vouches for. With `origin`, an empty
+/// `.origin-<origin>` ([`crate::fs::ORIGIN_PREFIX`]) is made just before the mark, in the
+/// same subshell and under the same refusal of a link: no command of its own. Then the folder of `to` is flushed
 /// ([`folder_flush`] with the shell's `flush`), so the rename is durable before it is
 /// reported done: a backup set is never only in its temporary folder once the game file
 /// it backs up is written over. A flush that fails after the rename says
 /// [`DIR_UNSYNCED`], as a write's does.
-fn rename_dir_script(from: &Path, to: &Path, flush: Option<Flush>) -> String {
+fn rename_dir_script(from: &Path, to: &Path, origin: Option<&str>, flush: Option<Flush>) -> String {
     let (f, t) = (q(from), q(to));
     let to_s = path_str(to);
     let dir = to_s.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/");
     let m = sh_quote(&format!("{}/{}", path_str(from), crate::fs::SET_COMPLETE));
+    let (no_link, make) = match origin {
+        Some(o) => {
+            let o = sh_quote(&format!("{}/{}{o}", path_str(from), crate::fs::ORIGIN_PREFIX));
+            (format!("[ -L {o} ] && {{ echo {SYMLINK} >&2; exit 4; }}; "), format!(": > {o} && "))
+        }
+        None => (String::new(), String::new()),
+    };
     format!(
         "{}{}if [ ! -d {f} ] || [ -L {f} ]; then echo 'not a folder' >&2; exit 1; fi; \
          if [ -e {t} ] || [ -L {t} ]; then echo {EXISTS} >&2; exit 1; fi; \
-         [ -L {m} ] && {{ echo {SYMLINK} >&2; exit 4; }}; ( umask 077; : > {m} ) || exit 1; {{ {}; }} || exit 1; \
+         {no_link}[ -L {m} ] && {{ echo {SYMLINK} >&2; exit 4; }}; ( umask 077; {make}: > {m} ) || exit 1; {{ {}; }} || exit 1; \
          mv -- {f} {t} || exit 1; {{ {}; }} || echo {DIR_UNSYNCED}",
         guard(from),
         guard(to),
@@ -1424,14 +1433,17 @@ impl Fs for RootFs {
     }
 
     /// One root command (see `rename_dir_script`).
-    fn rename_dir(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+    fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> std::io::Result<()> {
         for p in [from, to] {
             if shell_path(p).is_err() || !plain_abs_path(p) {
                 return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not renaming {}: not a plain absolute path", path_str(p))));
             }
         }
+        if let Some(o) = origin.filter(|o| o.is_empty() || !o.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("not renaming {}: not an origin: {o:?}", path_str(from))));
+        }
         let flush = self.shell().state.flush();
-        let out = self.run(&rename_dir_script(from, to, flush))?;
+        let out = self.run(&rename_dir_script(from, to, origin, flush))?;
         interpret_rename(out.success(), &out.stdout, &out.stderr_text())?;
         if String::from_utf8_lossy(&out.stdout).lines().any(|l| l.trim() == DIR_UNSYNCED) {
             log::warn!("{}", log_safe(&format!("{} renamed, but its folder could not be flushed", path_str(to))));
@@ -1554,7 +1566,7 @@ mod tests {
             assert!(build(p).starts_with(&guard), "{name}: {}", build(p));
         }
         assert!(write_script("/cache/osrs-1.tmp".as_ref(), p).starts_with(&guard));
-        let rename = rename_dir_script(p, Path::new(&format!("{GAME_FILE}2")), None);
+        let rename = rename_dir_script(p, Path::new(&format!("{GAME_FILE}2")), Some("save"), None);
         assert!(rename.starts_with(&guard) && rename.contains(&no_symlinks(&format!("{GAME_FILE}2"))), "{rename}");
         assert!(no_symlinks("/storage/emulated/0/Documents/bankstander").starts_with("for x in '/storage/emulated/0/Documents' "));
         assert_eq!(no_symlinks("/a/b/c"), "", "nothing below the system's folders");
@@ -2206,13 +2218,15 @@ mod tests {
         fs.create_dir_all(&p("taken")).unwrap();
         fs.write(&p("file"), b"f").unwrap();
         for to in ["taken", "file"] {
-            let e = fs.rename_dir(&p(".set it's.osrs-tmp"), &p(to)).unwrap_err();
+            let e = fs.rename_dir(&p(".set it's.osrs-tmp"), &p(to), Some("save")).unwrap_err();
             assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{shell} {to}: {e}");
         }
-        assert!(fs.rename_dir(&p("file"), &p("other")).is_err(), "{shell}: a file is not a folder");
-        fs.rename_dir(&p(".set it's.osrs-tmp"), &p("2026-12-18_18-15-47Z")).unwrap();
+        assert!(fs.rename_dir(&p("file"), &p("other"), None).is_err(), "{shell}: a file is not a folder");
+        assert!(fs.list_dir(&p(".set it's.osrs-tmp")).unwrap().iter().all(|n| !n.starts_with(crate::fs::ORIGIN_PREFIX)), "{shell}: a refused rename marks nothing");
+        fs.rename_dir(&p(".set it's.osrs-tmp"), &p("2026-12-18_18-15-47Z"), Some("copy-from-u0-5555555555555555555")).unwrap();
         assert_eq!(fs.read(&p("2026-12-18_18-15-47Z/entryswaps.dat")).unwrap(), b"1");
         assert_eq!(fs.read(&p(&format!("2026-12-18_18-15-47Z/{}", crate::fs::SET_COMPLETE))).unwrap(), b"", "{shell}: marked complete");
+        assert_eq!(fs.read(&p("2026-12-18_18-15-47Z/.origin-copy-from-u0-5555555555555555555")).unwrap(), b"", "{shell}: its origin marked");
         assert!(!fs.is_dir(&p(".set it's.osrs-tmp")).unwrap());
         let link_made = std::process::Command::new(shell).arg("-c").arg(format!("ln -s {} {} && [ -L {} ]", sh_quote(&format!("{top}/taken")), sh_quote(&format!("{top}/link")), sh_quote(&format!("{top}/link")))).status().is_ok_and(|s| s.success());
         let paths = [p("taken"), p("2026-12-18_18-15-47Z"), p("file"), p("gone"), p("link")];
@@ -2815,9 +2829,9 @@ mod tests {
             self.count();
             self.fs.create_dir(p)
         }
-        fn rename_dir(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> std::io::Result<()> {
             self.count();
-            self.fs.rename_dir(from, to)
+            self.fs.rename_dir(from, to, origin)
         }
         fn remove_empty_dirs(&self, paths: &[PathBuf]) -> Vec<std::io::Result<()>> {
             self.count();
@@ -3218,13 +3232,46 @@ mod tests {
         assert!(fs.remove_empty_dirs(&[PathBuf::from("relative")])[0].is_err());
     }
 
+    /// The origin marker is made in the rename's own command: in the subshell that makes
+    /// the completion mark, just before it, never through a link, before the `mv`. A
+    /// backup's rename stays one root command; a token that isn't one is refused unsent.
+    #[test]
+    fn rename_dir_script_marks_the_origin_in_the_same_command() {
+        let (from, to) = (Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"));
+        let s = rename_dir_script(from, to, Some("save"), Some(Flush::Global));
+        let mark = s.find("( umask 077; : > '/a/b/.x.osrs-tmp/.origin-save' && : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; ").unwrap_or_else(|| panic!("{s}"));
+        assert!(mark < s.find("mv -- ").unwrap(), "{s}");
+        assert!(s.contains("[ -L '/a/b/.x.osrs-tmp/.origin-save' ] && { echo OSRS_SYMLINK >&2; exit 4; }; "), "{s}");
+        assert_eq!(s.replace("[ -L '/a/b/.x.osrs-tmp/.origin-save' ] && { echo OSRS_SYMLINK >&2; exit 4; }; ", "").replace(": > '/a/b/.x.osrs-tmp/.origin-save' && ", ""), rename_dir_script(from, to, None, Some(Flush::Global)), "nothing else changes");
+        let state = leak_state(Some(Pick::Use(NsMode::MountMaster)));
+        let sent = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = sent.clone();
+        let (launch, _) = fakes(move |_, s| {
+            if s.contains("mv -- ") || s.contains(".origin-") {
+                seen.lock().unwrap().push(s.to_string());
+            }
+            ok("")
+        });
+        let fs = root_fs(launch, state, Duration::from_secs(10));
+        let dir = "/storage/emulated/0/Documents/bankstander/osrs_backups/u0-1";
+        fs.rename_dir(Path::new(&format!("{dir}/.2026-12-02_19-54-32Z.osrs-tmp")), Path::new(&format!("{dir}/2026-12-02_19-54-32Z")), Some("back-up-now")).unwrap();
+        let got = sent.lock().unwrap().clone();
+        assert_eq!(got.len(), 1, "one command: {got:?}");
+        assert!(got[0].contains(".origin-back-up-now' && : > ") && got[0].contains("mv -- "), "{got:?}");
+        for bad in ["x y", "../x", "", "a'b"] {
+            let e = fs.rename_dir(Path::new(&format!("{dir}/.t.osrs-tmp")), Path::new(&format!("{dir}/t")), Some(bad)).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        assert_eq!(sent.lock().unwrap().len(), 1, "nothing sent for a bad token");
+    }
+
     /// A rename refuses a folder that is there, saying so (`AlreadyExists`).
     #[test]
     fn rename_dir_tells_a_taken_name() {
         assert!(interpret_rename(true, b"", "").is_ok());
         assert_eq!(interpret_rename(false, b"", "OSRS_EXISTS\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
         assert_ne!(interpret_rename(false, b"", "mv: denied\n").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
-        let s = rename_dir_script(Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"), Some(Flush::Global));
+        let s = rename_dir_script(Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"), None, Some(Flush::Global));
         assert!(s.contains("mv -- '/a/b/.x.osrs-tmp' '/a/b/x'"), "{s}");
     }
 
@@ -3235,14 +3282,14 @@ mod tests {
     #[test]
     fn rename_dir_flushes_its_folder() {
         let (from, to) = (Path::new("/a/b/.x.osrs-tmp"), Path::new("/a/b/x"));
-        let global = rename_dir_script(from, to, Some(Flush::Global));
+        let global = rename_dir_script(from, to, None, Some(Flush::Global));
         let mv = global.find("mv -- ").unwrap();
         assert!(global[mv..].ends_with("mv -- '/a/b/.x.osrs-tmp' '/a/b/x' || exit 1; { sync -- '/a/b' 2>/dev/null || sync; } || echo OSRS_DIR_UNSYNCED"), "{global}");
-        let fsync = rename_dir_script(from, to, Some(Flush::File(0)));
+        let fsync = rename_dir_script(from, to, None, Some(Flush::File(0)));
         assert!(fsync.ends_with("|| exit 1; { fsync -- '/a/b' >/dev/null 2>&1 || sync; } || echo OSRS_DIR_UNSYNCED"), "{fsync}");
-        let dd = rename_dir_script(from, to, Some(Flush::File(4)));
+        let dd = rename_dir_script(from, to, None, Some(Flush::File(4)));
         assert!(dd.contains("{ sync -- '/a/b' 2>/dev/null || sync; }"), "dd can't flush a folder: {dd}");
-        assert_eq!(rename_dir_script(from, to, None), global, "not known yet: sync");
+        assert_eq!(rename_dir_script(from, to, None, None), global, "not known yet: sync");
         // Marked complete (an empty `.complete`, never through a link), the temporary
         // folder flushed, then renamed: all in the one command.
         let mark = global.find("( umask 077; : > '/a/b/.x.osrs-tmp/.complete' ) || exit 1; { sync -- '/a/b/.x.osrs-tmp' 2>/dev/null || sync; } || exit 1; ").unwrap_or_else(|| panic!("{global}"));
@@ -3339,14 +3386,15 @@ mod tests {
             let fs = root_fs(launch, leak_state(Some(Pick::Use(NsMode::MountMaster))), Duration::from_secs(20));
             assert_eq!(sorted(fs.list_entries_deep(Path::new(&dir)).unwrap()), want, "{shell}");
             let (from, to) = (PathBuf::from(format!("{dir}/empty")), PathBuf::from(format!("{dir}/moved")));
-            fs.rename_dir(&from, &to).unwrap();
+            fs.rename_dir(&from, &to, Some("save")).unwrap();
             assert!(fs.is_dir(&to).unwrap() && !fs.is_dir(&from).unwrap(), "{shell}");
-            assert_eq!(fs.rename_dir(&to, &PathBuf::from(format!("{dir}/set"))).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
+            assert_eq!(fs.rename_dir(&to, &PathBuf::from(format!("{dir}/set")), Some("save")).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists, "{shell}");
             assert!(fs.is_dir(&PathBuf::from(format!("{dir}/set/../set"))).unwrap(), "{shell}: nothing moved into it");
             assert!(fs.info(&PathBuf::from(format!("{dir}/set/moved"))).unwrap().is_none(), "{shell}");
-            // The rename marked it complete; with the mark gone it is empty.
+            // The rename marked it complete and its origin; with the marks gone it is empty.
             assert!(fs.info(&PathBuf::from(format!("{dir}/set/{}", crate::fs::SET_COMPLETE))).unwrap().is_none(), "{shell}: a refused rename marks nothing");
-            assert!(fs.remove_files(&[to.join(crate::fs::SET_COMPLETE)])[0].is_ok(), "{shell}");
+            assert!(fs.info(&PathBuf::from(format!("{dir}/set/.origin-save"))).unwrap().is_none(), "{shell}: nor its origin");
+            assert!(fs.remove_files(&[to.join(crate::fs::SET_COMPLETE), to.join(".origin-save")]).iter().all(Result::is_ok), "{shell}");
             let got = fs.remove_empty_dirs(&[to.clone(), PathBuf::from(format!("{dir}/set")), PathBuf::from(format!("{dir}/a.dat"))]);
             assert!(got[0].is_ok() && got[1].is_err() && got[2].is_err(), "{shell}: {got:?}");
             assert!(!fs.is_dir(&to).unwrap() && fs.is_dir(&PathBuf::from(format!("{dir}/set"))).unwrap(), "{shell}");

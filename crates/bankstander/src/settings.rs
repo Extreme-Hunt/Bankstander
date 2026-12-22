@@ -1286,7 +1286,7 @@ mod tests {
         fn remove_dir_all(&self, p: &Path) -> io::Result<()> { self.inner.remove_dir_all(p) }
         fn remove_file(&self, p: &Path) -> io::Result<()> { self.inner.remove_file(p) }
         fn create_dir(&self, p: &Path) -> io::Result<()> { self.inner.create_dir(p) }
-        fn rename_dir(&self, from: &Path, to: &Path) -> io::Result<()> { self.inner.rename_dir(from, to) }
+        fn rename_dir(&self, from: &Path, to: &Path, origin: Option<&str>) -> io::Result<()> { self.inner.rename_dir(from, to, origin) }
         fn remove_empty_dirs(&self, paths: &[std::path::PathBuf]) -> Vec<io::Result<()>> { self.inner.remove_empty_dirs(paths) }
     }
 

@@ -115,7 +115,8 @@ pub(crate) fn write(fs: &dyn Fs, l: &Layout, keep: Keep) -> io::Result<()> {
     settings::update(fs, l, |d| d.set(KEY, &[keep.text()])).map(|_| ())
 }
 
-/// One backup file: whose, of which file, when (and its `_N` round), and where.
+/// One backup file: whose, of which file, when (and its `_N` round), where, and what
+/// its set records as having made it (whose marker goes with the set).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Backup {
     pub account: AccountId,
@@ -123,6 +124,7 @@ pub struct Backup {
     pub at: DateTime<Utc>,
     pub round: u32,
     pub path: PathBuf,
+    pub origin: Option<crate::backup::Origin>,
 }
 
 /// The backups of `accounts`: every file of a set in their `osrs_backups/<key>/` (see
@@ -132,7 +134,7 @@ pub(crate) fn list(fs: &dyn Fs, l: &Layout, accounts: &[AccountId]) -> Vec<Backu
     for a in accounts {
         for set in crate::backup::list_backups(fs, l, a) {
             for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path });
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, origin: set.origin.clone() });
             }
         }
     }
@@ -204,7 +206,7 @@ fn deletable(l: &Layout, b: &Backup) -> bool {
 
 /// Deletes `doomed` (each checked again: see `deletable`; `Fs::remove_file` itself
 /// refuses anything but a plain file, so a folder or a link is never deleted) and the
-/// completion marks of their sets, then the
+/// completion marks and origin markers of their sets, then the
 /// folder of each set of which every doomed file went (`Fs::remove_empty_dirs`: only an
 /// empty one), and says so in `rep`: a line per account with how many backups (sets)
 /// were deleted, counting only sets of which every doomed file went (one deleted in part
@@ -223,10 +225,13 @@ pub(crate) fn delete(fs: &dyn Fs, l: &Layout, doomed: &[Backup], rep: &mut Repor
         }
     }
     // All in one batch: on the phone a few bounded root commands, however many (P3-2).
-    // With them each set's completion mark (`fs::SET_COMPLETE`; an older set may have
-    // none), so its folder can go: what becomes of a mark is not said.
+    // With them each set's completion mark (`fs::SET_COMPLETE`) and origin marker
+    // (`fs::ORIGIN_PREFIX`; an older set may have neither), so its folder can go: what
+    // becomes of a mark is not said.
     let mut paths: Vec<PathBuf> = go.iter().map(|b| b.path.clone()).collect();
-    let mut marks: Vec<PathBuf> = go.iter().filter_map(|b| b.path.parent().map(|d| d.join(crate::fs::SET_COMPLETE))).collect();
+    let origin = |b: &&Backup| b.origin.as_ref().map(|o| format!("{}{}", crate::fs::ORIGIN_PREFIX, o.token()));
+    let mut marks: Vec<PathBuf> =
+        go.iter().filter_map(|b| b.path.parent().map(|d| std::iter::once(crate::fs::SET_COMPLETE.to_string()).chain(origin(b)).map(|m| d.join(m)).collect::<Vec<_>>())).flatten().collect();
     marks.sort();
     marks.dedup();
     paths.extend(marks);
@@ -415,7 +420,7 @@ fn list_strict(fs: &dyn Fs, l: &Layout, scope: Scope) -> Result<Vec<Backup>, Str
         let dir = l.backup_dir_for(&a);
         for set in crate::backup::grouped(&dir, entries_deep_strict(fs, &dir).map_err(unreadable)?) {
             for (kind, path, _) in set.files {
-                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path });
+                out.push(Backup { account: a.clone(), kind, at: set.at, round: set.round, path, origin: set.origin.clone() });
             }
         }
     }
@@ -502,7 +507,7 @@ mod tests {
 
     fn backup(l: &Layout, acct: &AccountId, kind: FileKind, t: DateTime<Utc>, round: u32) -> Backup {
         let (folder, file) = name(kind, t, round).split_once('/').map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
-        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file) }
+        Backup { account: acct.clone(), kind, at: t, round, path: l.backup_dir_for(acct).join(folder).join(file), origin: None }
     }
 
     /// `n` backups of `kind` for `acct`, one a day from 1 November, put in `fs`.
@@ -616,6 +621,38 @@ mod tests {
         assert_eq!(rep.prune_failures, 1, "{:?}", rep.lines);
         assert!(rep.lines.iter().any(|x| !x.ok && x.text.starts_with(&format!("Could not delete the old backup folder {}: ", swaps[1].path.parent().unwrap().display()))), "{:?}", rep.lines);
         assert!(rep.lines.iter().any(|x| x.subject == Some(Subject::Pruned { account: a(), count: 2, oldest: at(1, 10), newest: at(2, 10) })), "{:?}", rep.lines);
+    }
+
+    /// A set's origin marker goes with it, as its completion mark does: Keep backups
+    /// removes the folder of each older set whole, with no failed line, and Delete…
+    /// removes what is left, counting no marker's folder as "kept".
+    #[test]
+    fn retention_and_delete_remove_the_origin_marker() {
+        let fs = MemFs::new();
+        let l = layout();
+        put_setting(&fs, &l, "last 5");
+        let swaps = seed(&fs, &l, &a(), FileKind::EntrySwaps, 7);
+        let set_dir = |b: &Backup| norm(b.path.parent().unwrap());
+        let origins = [".origin-save", ".origin-back-up-now", ".origin-copy-from-u10-12222222222222222222", ".origin-restore-2026-11-01_10-00-00Z"];
+        for (b, o) in swaps.iter().zip(origins.iter().cycle()) {
+            fs.put(&format!("{}/{}", set_dir(b), crate::fs::SET_COMPLETE), b"");
+            fs.put(&format!("{}/{o}", set_dir(b)), b"");
+        }
+        assert!(crate::backup::list_backups(&fs, &l, &a()).iter().all(|s| s.origin.is_some()));
+        let mut rep = Report::default();
+        rep.lines.push(ReportLine { ok: true, text: String::new(), subject: Some(Subject::Backup(swaps[6].path.clone())) });
+        after(&fs, &l, &mut rep);
+        assert_eq!(rep.prune_failures, 0, "{:?}", rep.lines);
+        for b in &swaps[..2] {
+            assert!(!fs.is_dir(Path::new(&set_dir(b))).unwrap(), "{} is gone", set_dir(b));
+        }
+        assert!(fs.get(&format!("{}/{}", set_dir(&swaps[2]), origins[2])).is_some(), "a kept set keeps its marker");
+        let dir = l.backup_dir_for(&a());
+        let plan = crate::delete::backups_to_delete(&fs, &dir).unwrap();
+        assert_eq!((plan.kept_files, plan.kept_folders, plan.sets.len()), (0, 0, 5), "{plan:?}");
+        let rep = crate::delete::delete_account(&fs, &l, &a(), crate::delete::DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+        assert!(!fs.is_dir(&dir).unwrap(), "the backups folder went whole");
     }
 
     /// N counts snapshot sets per account (the backups of one instant and round, of any

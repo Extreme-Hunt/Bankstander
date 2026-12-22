@@ -322,7 +322,10 @@ A card's menu (the three dots):
   (`.<name>.osrs-tmp`), marked complete (an empty `.complete` in it, which is no backup
   file) and renamed in one step, so it is there whole or not at all; one left by a crash
   is never listed; a later backup of that account finishes it (renames it to its set's
-  name) when it is marked complete, and removes it when it is not.
+  name) when it is marked complete, and removes it when it is not. In the same step the
+  set records what made it, in another empty file, `.origin-<what>` (`save`,
+  `back-up-now`, `copy-from-<place>-<id>`, or `restore-<time of the restored set>`); a
+  set made by an earlier build has none.
   Only folders named in that form are listed (and counted by Keep backups); anything else
   there is left alone, including the single-file backups of earlier builds
   (`entryswaps_20261025_013000Z.dat`): the app no longer reads them. To list one again,
@@ -336,7 +339,7 @@ A card's menu (the three dots):
 - **Delete…**: deletes the account's game folder on this device, its snapshot and its
   backups, after listing exactly those folders and a tick. In the backups folder only the
   app's own folders go (each set's, and a set's leftover hidden folder); from a set's
-  folder only its game files and `.complete` go, so a file you put there (an old
+  folder only its game files, `.complete` and `.origin-…` go, so a file you put there (an old
   single-file backup not renamed yet) stays, with its folder; anything else in it (a
   folder of old single-file backups, say) is kept, and the folder itself goes only
   when nothing else is left. Its line says both ("30 backups, … . 2 other files and

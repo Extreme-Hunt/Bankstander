@@ -1423,10 +1423,13 @@ mod tests {
         assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), SWAPS_ALT);
         assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), PREFS);
         assert_eq!(fs.get(&cur_file(FileKind::Preferences2)).unwrap(), PREFS);
-        // One set: the game's three files (the current/ copy is never backed up), and its
-        // completion mark.
-        let backups = fs.paths().iter().filter(|p| p.starts_with(&format!("{SYNC}/osrs_backups/u0-5555555555555555555/")) && !p.ends_with(osrs_sync::SET_COMPLETE)).count();
+        // One set: the game's three files (the current/ copy is never backed up), its
+        // completion mark and its origin, Save.
+        let set = format!("{SYNC}/osrs_backups/u0-5555555555555555555/");
+        let mark = |p: &str| p.ends_with(osrs_sync::SET_COMPLETE) || p.rsplit('/').next().is_some_and(|n| n.starts_with(osrs_sync::ORIGIN_PREFIX));
+        let backups = fs.paths().iter().filter(|p| p.starts_with(&set) && !mark(p)).count();
         assert_eq!(backups, 3);
+        assert_eq!(osrs_sync::list_backups(&fs, &l, &AccountId::fixture(Place::U0)).iter().map(|s| s.origin.clone()).collect::<Vec<_>>(), [Some(osrs_sync::Origin::Save)]);
     }
 
     #[test]

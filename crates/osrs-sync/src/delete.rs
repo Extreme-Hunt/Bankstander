@@ -807,6 +807,27 @@ pub(crate) mod tests {
         assert_eq!(left, vec![flat], "the set's own files went");
     }
 
+    /// A set's origin marker (`.origin-<token>`, parsed or not) is the app's own file:
+    /// Delete… removes it with the set, and the set's folder goes, not "kept".
+    #[test]
+    fn origin_marker_is_the_apps_own() {
+        let (fs, l) = seeded_for_delete();
+        let bk = norm(&l.backup_dir_for(&a()));
+        let set = format!("{bk}/2026-10-25_01-30-00Z");
+        fs.put(&format!("{set}/entryswaps.dat"), b"e");
+        fs.put(&format!("{set}/{}", crate::fs::SET_COMPLETE), b"");
+        fs.put(&format!("{set}/.origin-save"), b"");
+        fs.put(&format!("{bk}/2026-10-26_01-30-00Z/entryswaps.dat"), b"e");
+        fs.put(&format!("{bk}/2026-10-26_01-30-00Z/.origin-from-a-later-version"), b"");
+        let content = backups_to_delete(&fs, Path::new(&bk)).unwrap();
+        assert_eq!((content.kept_files, content.kept_folders), (0, 0), "{content:?}");
+        assert!(content.files.iter().any(|p| norm(p) == format!("{set}/.origin-save")), "{content:?}");
+        let rep = delete_account(&fs, &l, &a(), DeleteParts { game: false, copy: false, backups: true }).unwrap();
+        assert_eq!(rep.failures, 0, "{:#?}", rep.lines);
+        assert!(!rep.lines[0].text.contains("kept"), "{:#?}", rep.lines);
+        assert!(under(&fs, &bk).is_empty() && !fs.is_dir(Path::new(&bk)).unwrap(), "osrs_backups/<key>/ is gone");
+    }
+
     #[test]
     fn delete_rejects_wrong_backup_path() {
         let (fs, l) = seeded_for_delete();
