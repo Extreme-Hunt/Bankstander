@@ -1338,6 +1338,7 @@ impl App {
                                 status: menus::status(self.menus.index.as_deref()),
                                 unchecked: self.menus.unchecked,
                                 available: self.menus.available,
+                                built: self.menus.index.is_some(),
                             },
                         };
                         self.settings.ui(ui, &self.room, &mut self.ctl, &self.ws, items)

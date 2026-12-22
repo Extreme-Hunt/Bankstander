@@ -58,9 +58,11 @@ fn bar_shows_account_and_count() {
     assert!(!account_menu_open(&h), "no menu");
 }
 
-/// Whether the account chip's Choose Option menu is open.
+/// Whether the account chip's menu is open: its heading (the open session, as the chip
+/// reads) and its Cancel.
 fn account_menu_open(h: &AppHarness) -> bool {
-    h.query_by_label("Choose Option").is_some()
+    let name = app(h).ctl.open_chip(&app(h).ws).read_as();
+    h.query_all_by_role_and_label(Role::Label, &name).next().is_some() && h.query_by_role_and_label(Role::Button, "Cancel").is_some()
 }
 
 /// The main account open, Bank shown, the chip's menu opened by a tap.
@@ -74,14 +76,15 @@ fn chip_menu(tag: &str) -> AppHarness {
     h
 }
 
-/// The chip opens a Choose Option menu under it: the open account first (marked, not a
-/// second button of its name), then the others by name; no "All accounts" (the tab does that).
+/// The chip opens a menu under it, headed by the open account (it is no game object, so
+/// not "Choose Option"; no second button of its name), then the others by name; no "All
+/// accounts" (the tab does that).
 #[test]
 fn account_chip_opens_an_account_menu() {
     let h = chip_menu("chip-menu");
     assert_eq!(app(&h).screen, Screen::Bank, "the screen stays");
     assert!(account_menu_open(&h), "the menu is open");
-    assert!(h.query_by_label("Choose Option").is_some());
+    assert!(h.query_by_label("Choose Option").is_none());
     let chip = points(&h, h.get_by_role_and_label(Role::Button, "Test Main · Personal").rect());
     assert_eq!(h.query_all_by_role_and_label(Role::Button, "Test Main · Personal").count(), 1, "the open account is no button in it");
     let open = points(&h, h.get_by_role_and_label(Role::Label, "Test Main · Personal").rect());
@@ -227,7 +230,7 @@ fn save_is_one_tap() {
     let today = chrono::Local::now().format("Saved to the game · backup %-d %b ").to_string();
     let hhmm = text.strip_prefix(&today).unwrap_or_else(|| panic!("today's: {text:?}"));
     assert!(hhmm.len() == 5 && hhmm.as_bytes()[2] == b':', "{text:?}");
-    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "with Restore");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore\u{2026}").is_some(), "with Restore");
     // An Ok toast fades after about 4 s.
     h.run_steps(50);
     assert!(h.query_by_label_contains("Saved to the game").is_none(), "gone after 5 s");
@@ -272,7 +275,7 @@ fn game_running_toast_stays_with_retry() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), before, "not written");
     assert!(h.query_by_label("Not saved: the game is running").is_some(), "the toast");
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, crate::controller::FORCE_CLOSE).is_some());
     h.run_steps(100);
     assert!(h.query_by_label("Not saved: the game is running").is_some(), "still there after 10 s");
     fs.set_running(false);
@@ -346,7 +349,7 @@ fn job_strip_on_every_screen() {
         h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
         h.state_mut().as_mut().unwrap().swaps_view.open_new_swap_for_test();
         h.run_steps(2);
-        assert!(h.query_by_label("+ New swap").is_none(), "{size:?}: the form is open");
+        assert!(h.query_by_label("+ New swap\u{2026}").is_none(), "{size:?}: the form is open");
         assert!(h.query_by_label("Holding…").is_some(), "{size:?} Swaps, New swap open: the strip");
         h.state_mut().as_mut().unwrap().swaps_view.reset();
     }
@@ -370,7 +373,7 @@ fn job_strip_sits_above_the_action_bar() {
     h.state_mut().as_mut().unwrap().screen = Screen::Bank;
     h.run_steps(2);
     let strip = points(&h, h.get_by_label("Holding…").rect());
-    let add = button_rect(&h, "+ Add items");
+    let add = button_rect(&h, "+ Add items\u{2026}");
     assert!(strip.bottom() <= add.top(), "on Bank the strip {strip:?} is above the action bar's {add:?}");
     assert!(add.top() - strip.bottom() < 3.0 * crate::ui::theme::SPACE_S, "directly above: {strip:?} {add:?}");
     h.state_mut().as_mut().unwrap().screen = Screen::Accounts;
@@ -391,7 +394,7 @@ fn toasts_sit_above_the_bottom_chrome() {
     a.toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
     h.run_steps(2);
     let toast = h.ctx.memory(|m| m.area_rect(app(&h).toasts.area_ids_for_test()[0])).expect("the toast is shown");
-    let add = button_rect(&h, "+ Add items");
+    let add = button_rect(&h, "+ Add items\u{2026}");
     let gap = crate::ui::theme::SPACE_S;
     assert!(toast.bottom() <= add.top() - gap, "the toast {toast:?} clear of the action bar's {add:?}");
     assert!(toast.bottom() >= add.top() - 4.0 * gap, "and just above it: {toast:?} {add:?}");
@@ -561,7 +564,7 @@ fn two_saves_then_backups(tag: &str) -> (AppHarness, Arc<MemFs>, Layout, Vec<u8>
     edit_and_save(&mut h);
     // The saves' toasts (with their own Restore buttons) fade.
     h.run_steps(50);
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     (h, fs, l, original)
@@ -597,7 +600,7 @@ fn restore_asks_when_open_account_has_edits() {
     press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     let rows = restore_rows(&h);
     press_label(&mut h, rows.last().unwrap());
@@ -611,7 +614,7 @@ fn restore_asks_when_open_account_has_edits() {
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), game);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 1, "the edit is kept");
     // Discard and restore drops the edit and restores.
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -651,7 +654,7 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     h.run_steps(2);
     edit_prefs_unsaved(&mut h);
     let open_oldest = |h: &mut AppHarness| {
-        more(h, "Test Main · Personal", "Backups");
+        more(h, "Test Main · Personal", "Backups\u{2026}");
         wait_idle(h);
         let oldest = restore_rows(h).pop().unwrap();
         press_label(h, &oldest);
@@ -693,7 +696,7 @@ fn save_first_saves_then_restores() {
     press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -712,7 +715,7 @@ fn toast_restore_opens_the_confirm() {
     open_main_game(&mut h);
     edit_and_save(&mut h);
     let saved = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label_contains("Restore Test Main").is_some(), "the confirm");
@@ -738,7 +741,7 @@ fn toast_restore_writes_only_the_saved_kinds() {
     played.hidden_ground_items_mut().push("Played item".into());
     let played = played.to_bytes().unwrap();
     fs.put(&prefs, &played);
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     // It offers the file the save wrote, and sends its whole snapshot along, so the prune
@@ -763,7 +766,7 @@ fn toast_restore_of_a_pruned_backup_says_so() {
     for p in fs.paths().into_iter().filter(|p| p.contains("osrs_backups")) {
         fs.remove(&p);
     }
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label("That backup is no longer kept").is_some());
@@ -779,7 +782,7 @@ fn restore_toast_after_a_failed_listing_says_could_not_read() {
     open_main_game(&mut h);
     edit_and_save(&mut h);
     fs.fail_reads_under(&l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/"));
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label_contains("no longer kept").is_none(), "not said to be gone");
@@ -799,7 +802,7 @@ fn restore_refused_while_running() {
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), before, "nothing written");
     assert!(h.query_by_label("Not restored: the game is running").is_some(), "the toast");
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, crate::controller::FORCE_CLOSE).is_some());
 }
 
 /// While a dialog is open the toasts are hidden (so none takes a tap meant for it); they
@@ -822,12 +825,12 @@ fn toasts_hidden_under_a_dialog() {
     wait_idle(&mut h);
     assert!(modal_open(&h) && h.query_by_label_contains("has unsaved changes").is_some(), "the dialog is open");
     assert!(h.query_by_label_contains("Saved to the game").is_none(), "the save's toast is hidden");
-    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "with its button");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore\u{2026}").is_none(), "with its button");
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
     assert!(!modal_open(&h), "closed");
     assert!(h.query_by_label_contains("Saved to the game").is_some(), "the toast is back");
-    assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "with its button");
+    assert!(h.query_by_role_and_label(Role::Button, "Restore\u{2026}").is_some(), "with its button");
 }
 
 /// The next operation gets a second of its own (its backups a new name), without waiting.
@@ -837,7 +840,7 @@ fn wait_a_second(h: &AppHarness) {
 
 /// Opens the main account's Backups list and returns its rows' times, newest first.
 fn backup_times(h: &mut AppHarness) -> Vec<String> {
-    more(h, "Test Main · Personal", "Backups");
+    more(h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(h);
     h.run_steps(2);
     restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").and_then(|t| t.strip_suffix('…')).unwrap().to_owned()).collect()
@@ -905,7 +908,7 @@ fn failed_save_first_leaves_no_restore_behind() {
     press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -1544,7 +1547,7 @@ fn toast_restore_pressed_while_busy_runs_once_idle() {
     edit_and_save(&mut h);
     let hold = h.state_mut().as_mut().unwrap().ctl.start_held_job_for_test();
     h.run_steps(1);
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     h.run_steps(2);
     assert!(h.query_by_label_contains("Restore Test Main").is_none(), "nothing asked while busy");
     drop(hold);
@@ -1577,7 +1580,7 @@ fn quiet_reload_of_settings_keeps_the_new_swap_dialog() {
     open_main_game(&mut h);
     h.state_mut().as_mut().unwrap().screen = Screen::Swaps;
     h.run_steps(2);
-    super::bank_tests::tap_on(&mut h, "+ New swap", PointerButton::Primary);
+    super::bank_tests::tap_on(&mut h, "+ New swap\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     super::add_tests::dialog_type(&mut h, crate::ui::swaps::ADD_TITLE, "ranarr");
     assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_some(), "the dialog is open");
@@ -1627,7 +1630,7 @@ fn discard_and_restore_keeps_edits_when_the_restore_fails() {
     press_last(&mut h, "Close");
     h.run_steps(2);
     edit(&mut h);
-    more(&mut h, "Test Main · Personal", "Backups");
+    more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     let oldest = restore_rows(&h).pop().unwrap();
     press_label(&mut h, &oldest);
@@ -1655,7 +1658,7 @@ fn toast_restore_uses_the_saves_own_backup() {
         fs.put(&format!("{dir}/{t}Z/entryswaps.dat"), b"1\nplanted\n");
     }
     edit_and_save(&mut h);
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     press_last(&mut h, "Restore");
@@ -1759,7 +1762,7 @@ fn toast_restore_with_a_backup_already_there() {
     }
     edit_and_save(&mut h);
     assert_ne!(fs.get(&prefs).unwrap(), old_prefs, "saved");
-    press_button(&mut h, "Restore");
+    press_button(&mut h, "Restore\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(h.query_by_label("That backup is no longer kept").is_none(), "both backups are there");
@@ -2370,10 +2373,11 @@ fn back_to_the_live_game_opens_the_account() {
     show(&mut h, Screen::Bank);
     press_button(&mut h, COPY_CHIP);
     h.run_steps(2);
-    // The menu: back to the live game first, then the copy (marked), then the others.
+    // The menu, headed by the copy: back to the live game first, then the others.
     let back = points(&h, h.get_by_role_and_label(Role::Button, "Back to the live game").rect());
     let open = points(&h, h.get_by_role_and_label(Role::Label, COPY_CHIP).rect());
-    assert!(back.top() < open.top(), "first: {back:?} {open:?}");
+    let other = points(&h, h.get_by_role_and_label(Role::Button, "Test Alt · Work").rect());
+    assert!(open.top() < back.top() && back.top() < other.top(), "the heading, then first: {open:?} {back:?} {other:?}");
     press_button(&mut h, "Back to the live game");
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()));

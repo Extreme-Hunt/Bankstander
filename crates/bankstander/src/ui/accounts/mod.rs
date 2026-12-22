@@ -169,7 +169,7 @@ impl AccountsScreen {
         out
     }
 
-    /// The list: the no-root note, a card per account, Refresh, and the removed accounts,
+    /// The list: the no-root note, a card per account, Refresh (not without root), and the removed accounts,
     /// folded.
     fn list(&mut self, ui: &mut egui::Ui, ctl: &mut Controller, ws: &mut Option<Workspace>, idle: bool, out: &mut Outcome) {
         error_line(ui, ctl);
@@ -190,7 +190,8 @@ impl AccountsScreen {
         }
         self.cards(ui, ctl, ws, idle, out);
         ui.add_space(GAP);
-        if button_if(ui, idle, "Refresh") {
+        // Without root nothing can be read: the note's "Check again" is the one way on.
+        if !(ctl.phone() && ctl.accounts.no_root) && button_if(ui, idle, "Refresh") {
             ctl.refresh_accounts();
         }
         self.removed_section(ui, ctl, ws, idle);
@@ -207,7 +208,7 @@ impl AccountsScreen {
             let chip = ctl.open_chip(ws);
             if ws.is_none() || chip.live {
                 ui.label(RichText::new("No account open.").color(theme::TEXT));
-                let how = if widgets::finger_sized() { "Tap an account to edit it." } else { "Click an account to edit it." };
+                let how = format!("{} an account to edit it.", widgets::tap_word());
                 widgets::muted(ui, how);
                 return;
             }
@@ -233,15 +234,12 @@ impl AccountsScreen {
         ui.add_space(GAP);
         let mut picked = None;
         ui.horizontal_wrapped(|ui| {
-            // The ⋯ entries' names, with the "…" of a button that opens a dialog (the
-            // game-style menu leaves it out): the same actions.
+            // The ⋯ entries, named as there: the same actions.
             for (m, entry) in self.more_entries(found, copy_source(ctl, &a), ctl.accounts.backups.contains(&a)) {
-                let text = match m {
-                    More::Copy | More::Backups => format!("{}…", entry.verb),
-                    More::BackUp => entry.verb.to_string(),
-                    More::Remove | More::Delete => continue,
-                };
-                if button_if(ui, idle, &text) {
+                if matches!(m, More::Remove | More::Delete) {
+                    continue;
+                }
+                if button_if(ui, idle, &entry.verb) {
                     picked = Some(m);
                 }
             }
@@ -375,7 +373,8 @@ impl AccountsScreen {
                     ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = ui.add_enabled(idle, |ui: &mut egui::Ui| widgets::more_button(ui, &format!("More for {label}")));
                         let entries = || more.iter().map(|(_, e)| e.clone()).collect();
-                        picked = widgets::more_menu(&b, entries).map(|i| more[i].0);
+                        // Headed by the account it acts on: it is no game object.
+                        picked = widgets::more_menu(&b, Some(&label), entries).map(|i| more[i].0);
                         if marks_inline {
                             marks(ui, true);
                         }
@@ -409,26 +408,28 @@ impl AccountsScreen {
     /// its game folder here or a copy to copy from (`has_copy`, see [`copy_source`]; Task
     /// 8: the phone's copy on the desktop is copied to the PC's accounts); Back up now only with its game folder here; Backups only
     /// when it has some; Delete last, in red.
-    /// No "…" on them: the game's own menus never use one.
+    /// Those that open a dialog end in "…" (Copy, Backups, Delete), in the menu as on
+    /// the details' buttons.
     fn more_entries(&self, found: bool, has_copy: bool, has_backups: bool) -> Vec<(More, widgets::MenuEntry)> {
         let mut v = Vec::new();
         if found || has_copy {
-            v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts", None)));
+            v.push((More::Copy, widgets::MenuEntry::new("Copy settings to accounts\u{2026}", None)));
         }
         if found {
             v.push((More::BackUp, widgets::MenuEntry::new("Back up now", None)));
         }
         if has_backups {
-            v.push((More::Backups, widgets::MenuEntry::new("Backups", None)));
+            v.push((More::Backups, widgets::MenuEntry::new("Backups\u{2026}", None)));
         }
         v.push((More::Remove, widgets::MenuEntry::new("Remove from list", None)));
-        v.push((More::Delete, widgets::MenuEntry::danger("Delete")));
+        v.push((More::Delete, widgets::MenuEntry::danger("Delete\u{2026}")));
         v
     }
 
     /// The line under a card's name, if one is due: no game folder here, the game running
     /// (on the open account's card: saving would be refused), files that couldn't be
-    /// checked, or missing ones.
+    /// checked, or missing ones (not entryswapsalt.dat, which only an account with
+    /// Shift-click swaps has).
     fn card_status(&self, ctl: &Controller, a: &AccountId, open: bool, found: bool) -> Option<(String, egui::Color32)> {
         if !found {
             let text = if ctl.accounts.backups_only(a) { "Backups only" } else { "Not found in the game on this device" };
@@ -441,7 +442,9 @@ impl AccountsScreen {
         if rows.iter().any(|r| r.info.is_err()) {
             return Some(("Files unreadable".into(), FAIL));
         }
-        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None))).map(|r| r.kind.file_name()).collect();
+        // An account that never set a Shift-click swap has no entryswapsalt.dat: normal,
+        // not said. The files the game always writes are.
+        let missing: Vec<&str> = rows.iter().filter(|r| matches!(r.info, Ok(None)) && r.kind != FileKind::EntrySwapsAlt).map(|r| r.kind.file_name()).collect();
         (!missing.is_empty()).then(|| (format!("Missing {}", missing.join(", ")), theme::MUTED))
     }
 

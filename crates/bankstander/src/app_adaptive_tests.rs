@@ -129,7 +129,7 @@ fn expanded_bank_has_three_panes() {
     for tab in ["Add items", "Bank swaps"] {
         assert!(h.query_by_label(tab).is_some(), "the {tab:?} tab");
     }
-    assert!(h.query_by_label("+ Add items").is_none(), "no add bar at Expanded");
+    assert!(h.query_by_label("+ Add items\u{2026}").is_none(), "no add bar at Expanded");
     let strip = points(&h, h.get_all_by_label("farming").next().unwrap().rect());
     let first = app(&h).bank.cell_rect_for_test(0, 0);
     let last = app(&h).bank.cell_rect_for_test(crate::bank_state::GRID_COLS - 1, 0);
@@ -241,7 +241,7 @@ fn leaving_the_bank_swaps_tab_closes_its_editor() {
 fn tapping_an_item_shows_its_bank_swaps() {
     let mut h = bank_at("adaptive-bank-tap-swaps", DESKTOP);
     assert!(tab_shown(&h, "Add items"), "Add items first");
-    assert!(h.query_by_label("Tap an item to see its bank swaps.").is_none());
+    assert!(h.query_by_label("Click an item to see its bank swaps.").is_none());
     let at = app(&h).bank.cell_center_for_test(0, 2);
     bank_tests::tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
@@ -257,7 +257,7 @@ fn bank_swaps_tab_without_an_item_says_what_to_do() {
     let at = centre_of(&h, "Bank swaps");
     bank_tests::tap(&mut h, at, PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Tap an item to see its bank swaps.").is_some());
+    assert!(h.query_by_label("Click an item to see its bank swaps.").is_some());
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn back_closes_one_bank_mode_at_a_time() {
         assert_eq!(app(&h).bank.swaps_open_for_test(), None, "{size:?}: then the panel or selection");
         assert_eq!(app(&h).bank.selected_for_test(), if size == DESKTOP { None } else { Some(0) }, "{size:?}");
         if size == DESKTOP {
-            assert!(h.query_by_label("Tap an item to see its bank swaps.").is_some(), "the inspector stays");
+            assert!(h.query_by_label("Click an item to see its bank swaps.").is_some(), "the inspector stays");
         }
         assert_eq!(app(&h).screen, Screen::Bank);
         back(&mut h);
@@ -341,7 +341,7 @@ fn back_closes_one_bank_mode_at_a_time() {
 #[test]
 fn bank_modes_close_each_other() {
     let mut h = bank_tests::secateurs_panel_at("adaptive-bank-modes", vec2(DESKTOP.0, DESKTOP.1), &["Magic secateurs,Withdraw-1"]);
-    let chooser = "Tap the option that should come first:";
+    let chooser = "Click the option that should come first:";
     let at = bank_tests::tag_centre(&h, "farming");
     bank_tests::tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
@@ -378,7 +378,7 @@ fn resizing_keeps_the_selected_item() {
     let close = points(&h, h.get_by_label("Close").rect());
     let last = app(&h).bank.cell_rect_for_test(crate::bank_state::GRID_COLS - 1, 0);
     assert!(close.top() > last.bottom(), "its panel at the bottom: {close:?} {last:?}");
-    assert!(h.query_by_label("+ Add items").is_some(), "the phone's add bar");
+    assert!(h.query_by_label("+ Add items\u{2026}").is_some(), "the phone's add bar");
 }
 
 #[test]
@@ -1110,7 +1110,7 @@ fn action_buttons_are_capped() {
     let mut h = harness("adaptive-action-cap", vec2(WIDE.0, WIDE.1));
     bank_tests::wait_sync_idle(&mut h);
     super::ground_tests::to_ground(&mut h);
-    let b = points(&h, h.get_by_role_and_label(Role::Button, "+ Hide items").rect());
+    let b = points(&h, h.get_by_role_and_label(Role::Button, "+ Hide items\u{2026}").rect());
     assert!(b.width() <= ACTION_MAX_W, "{b:?}");
     assert!((b.center().x - WIDE.0 / 2.0).abs() <= 2.0, "centred in its bar: {b:?}");
 }
@@ -1136,7 +1136,7 @@ fn compact_has_bottom_nav_below_the_action_bar() {
     let nav = h.get_by_role_and_label(Role::Button, "Bank");
     assert!(toggled(&nav), "the shown screen's cell is selected");
     let nav = points(&h, nav.rect());
-    let add = button_rect(&h, "+ Add items");
+    let add = button_rect(&h, "+ Add items\u{2026}");
     assert!(nav.top() > add.bottom(), "the navigation {nav:?} below the action bar's {add:?}");
     assert!(nav.bottom() <= PHONE.1 + 0.5, "on screen: {nav:?}");
     let min = crate::ui::widgets::min_touch() + theme::SPACE_S;
@@ -1187,14 +1187,14 @@ fn medium_and_expanded_keep_top_tabs() {
 fn short_medium_moves_the_action_into_the_top_bar() {
     let mut h = phone_harness("adaptive-short-action", LANDSCAPE);
     to_swaps(&mut h);
-    let new = button_rect(&h, "+ New swap");
+    let new = button_rect(&h, "+ New swap\u{2026}");
     assert!(new.top() < 60.0, "the action in the top bar: {new:?}");
     let list = app(&h).swaps_view.list_rect_for_test();
     assert!(list.bottom() >= LANDSCAPE.1 - 2.0, "nothing drawn at the bottom: the list ends at {}", list.bottom());
     let out = overflows(&h, "short swaps");
     assert!(out.is_empty(), "{}", out.join("\n"));
     assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_none());
-    press_button(&mut h, "+ New swap");
+    press_button(&mut h, "+ New swap\u{2026}");
     h.run_steps(2);
     assert!(h.query_by_label(crate::ui::swaps::ADD_TITLE).is_some(), "+ New swap works from the top bar: its dialog is open");
 }
@@ -1217,7 +1217,7 @@ fn chrome_stays_inside_the_insets() {
         a.toasts.push(Toast::new("Saved".into(), ToastKind::Ok, Vec::new()));
         h.run_steps(3);
         let safe = crate::ui::insets::shrink(h.ctx.content_rect(), area);
-        let action = if screen == Screen::Swaps { "+ New swap" } else { "+ Add items" };
+        let action = if screen == Screen::Swaps { "+ New swap\u{2026}" } else { "+ Add items\u{2026}" };
         let mut rects = vec![(action.to_string(), button_rect(&h, action))];
         if size == PHONE {
             rects.push(("nav".into(), panel_rect(&h, "nav")));
@@ -1285,7 +1285,7 @@ fn short_medium_top_bar_fits() {
         assert!(out.is_empty(), "{size:?}: {}", out.join("\n"));
         let screen = h.ctx.content_rect().expand(0.5);
         let mut rects = Vec::new();
-        for l in ["Accounts", "Ground items", "Settings", "+ New swap", "Undo", "• 2 changes", "Save"] {
+        for l in ["Accounts", "Ground items", "Settings", "+ New swap\u{2026}", "Undo", "• 2 changes", "Save"] {
             let r = button_rect(&h, l);
             assert!(screen.contains_rect(r), "{size:?}: {l:?} {r:?} on screen");
             rects.push((l, r));
@@ -1465,7 +1465,7 @@ fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
     let tab = button_rect(h, "Ground items");
     let chip = button_rect(h, &open_chip(h));
     let save = button_rect(h, "Save");
-    let new = button_rect(h, "+ New swap");
+    let new = button_rect(h, "+ New swap\u{2026}");
     let screen = h.ctx.content_rect();
     assert_eq!(new.bottom() < screen.height() / 2.0, slot, "{what}: the action in the top bar");
     let same_row = |r: Rect| r.center().y > tab.top() && r.center().y < tab.bottom();
@@ -1479,7 +1479,7 @@ fn top_bar_rows(h: &AppHarness, what: &str, slot: bool) -> (bool, f32) {
     }
     let mut rects = Vec::new();
     let chip_label = open_chip(h);
-    for l in ["Accounts", "Ground items", "Settings", "+ New swap", &chip_label, "Undo", "• 2 changes", "Save"] {
+    for l in ["Accounts", "Ground items", "Settings", "+ New swap\u{2026}", &chip_label, "Undo", "• 2 changes", "Save"] {
         let r = button_rect(h, l);
         assert!(screen.expand(0.5).contains_rect(r), "{what}: {l:?} {r:?} on screen");
         rects.push((l, r));

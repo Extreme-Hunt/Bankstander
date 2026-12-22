@@ -50,7 +50,7 @@ fn norm(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-fn game_file(l: &Layout, a: &AccountId, k: FileKind) -> String {
+pub(super) fn game_file(l: &Layout, a: &AccountId, k: FileKind) -> String {
     format!("{}/{}", norm(&a.base(l).unwrap()), k.file_name())
 }
 
@@ -161,8 +161,8 @@ pub(super) fn more(h: &mut AppHarness, label: &str, entry: &str) {
     dismiss_failed_toasts(h);
     press_label(h, &format!("More for {label}"));
     h.run_steps(2);
-    press_button(h, entry);
-    h.run_steps(2);
+    // The menu's (on a wide window the details have buttons of the same names).
+    press_last(h, entry);
 }
 
 /// Whether Settings' Results show a line `text` (Accounts is shown again afterwards).
@@ -208,24 +208,26 @@ fn copy_confirm_lists_targets() {
     };
     choose(&mut h);
     assert!(shown(&h, "The game's current files are backed up first."));
-    // The files are folded under "Files".
-    let line = |t: &str, k: FileKind| format!("Test Main · Personal -> {t}: {}", k.file_name());
-    assert!(!shown(&h, &line(t[0], FileKind::EntrySwaps)), "folded");
+    // The files are folded under "Files", by target (the source is in the title): its
+    // name, then what it gets in the Copy dialog's words, the file after.
+    let heading = |t: &str| format!("{t}:");
+    assert!(!shown(&h, &heading(t[0])), "folded");
     press_label(&mut h, "Files");
     h.run_steps(2);
-    for t in &t {
-        for k in FileKind::ALL {
-            assert!(shown(&h, &line(t, k)), "{}", line(t, k));
-        }
-    }
-    assert!(!h.query_all_by_label_contains("-> Test Alt · Work:").any(|_| true), "unticked: not listed");
+    let files = ["  Swaps (entryswaps.dat)", "  Shift-click swaps (entryswapsalt.dat)", "  Bank tags, ground items and client settings (preferences2.dat)"];
+    let want: Vec<String> = t.iter().flat_map(|t| std::iter::once(heading(t)).chain(files.iter().map(|f| f.to_string()))).collect();
+    // Each line in reading order (a wrapped one is also read out in runs: those are left out).
+    let mut lines: Vec<String> = h.query_all_by(|_| true).filter_map(|n| { let a = n.accesskit_node(); a.label().or(a.value()).map(|l| l.to_string()) }).filter(|l| want.contains(l)).collect();
+    lines.dedup();
+    assert_eq!(lines, want, "grouped by target");
+    assert!(!shown(&h, "Test Alt · Work:"), "unticked: not listed");
     // The game started since Next: refused, and nothing is written.
     fs.set_running(true);
     let before = snapshot(&fs);
     press_last(&mut h, "Copy");
     wait_idle(&mut h);
     assert!(shown(&h, "Not copied: the game is running"), "the toast");
-    assert!(in_results(&mut h, "Refused: The game is running; close it first"), "Results");
+    assert!(in_results(&mut h, "Not copied: the game is running"), "Results");
     assert_eq!(snapshot(&fs), before);
     fs.set_running(false);
     choose(&mut h);
@@ -373,7 +375,7 @@ fn names_load_in_background_and_refresh() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Open … 5555 · Personal").is_some());
     assert!(!shown(&h, NONE));
-    assert!(shown(&h, "Missing entryswapsalt.dat"), "its card says what is missing");
+    assert!(!shown(&h, "Missing entryswapsalt.dat"), "no Shift-click swaps yet: normal, not said");
     // The name is cached: a status read (as after a save or push) doesn't read it again.
     fs.put(&game_file(&l, &main, FileKind::Preferences2), &prefs_named("Test Main"));
     h.state_mut().as_mut().unwrap().ctl.refresh_status();
@@ -645,7 +647,7 @@ fn ask_delete_removed(h: &mut AppHarness, label: &str) {
 
 /// Picks "Delete" in `label`'s ⋯ menu and waits for its folders to be listed.
 fn ask_delete(h: &mut AppHarness, label: &str) {
-    more(h, label, "Delete");
+    more(h, label, "Delete\u{2026}");
     wait_idle(h);
     h.run_steps(2);
 }
@@ -732,7 +734,7 @@ fn delete_refused_with_unsaved_edits() {
         let a = h.state_mut().as_mut().unwrap();
         crate::test_support::edit_prefs(&mut a.ws.as_mut().unwrap().session, crate::session::Area::GroundItems, |p| p.hidden_ground_items_mut().push("Unsaved test".into()));
         h.run_steps(2);
-        more(&mut h, "Test Main · Personal", "Delete");
+        more(&mut h, "Test Main · Personal", "Delete\u{2026}");
         wait_idle(&mut h);
         assert!(h.query_by_label("Delete for good").is_none(), "no dialog");
         assert!(shown(&h, refused), "copy: {copy}: the toast");
@@ -780,7 +782,7 @@ fn refused_delete_keeps_open_session() {
     fs.set_running(true);
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
-    assert!(shown(&h, "Refused: The game is running; close it first"));
+    assert!(shown(&h, "Not deleted: the game is running"));
     assert_eq!(results(&mut h)[0], "Delete Test Main · Personal");
     assert!(matches!(source(&h), SaveTarget::Game(a) if a == main), "the session stays open");
     assert_eq!(game_files(&fs, &l, &main), before);
@@ -820,7 +822,7 @@ fn delete_without_layout_reports() {
     fs.set_running(true);
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
-    assert!(shown(&h, "Refused: The game is running; close it first"));
+    assert!(shown(&h, "Not deleted: the game is running"));
     assert_eq!(fs.get(&format!("{base}/entryswaps.dat")).unwrap(), SWAPS);
 }
 
@@ -945,7 +947,7 @@ fn desktop_never_shows_no_root_note() {
     assert!(h.query_by_label("Check again").is_none());
 }
 
-const FORCE: &str = "Force close game";
+const FORCE: &str = crate::controller::FORCE_CLOSE;
 const FORCE_TITLE: &str = "Force close Old School RuneScape?";
 
 /// A Delete refused because the game runs.
@@ -967,8 +969,8 @@ fn refused_game_running_shows_force_close_button() {
     let mut h = phone_on("acct-force-button", fs.clone(), l);
     assert!(!force_button(&h), "nothing refused yet");
     refuse_delete_while_running(&mut h, &fs);
-    assert!(shown(&h, "Refused: The game is running; close it first"), "the toast");
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some(), "the toast offers it");
+    assert!(shown(&h, "Not deleted: the game is running"), "the toast");
+    assert!(h.query_by_role_and_label(Role::Button, FORCE).is_some(), "the toast offers it");
     show_results(&mut h);
     assert!(force_button(&h), "and Results");
     assert_eq!(fs.stops(), 0, "showing the button stops nothing");
@@ -1114,7 +1116,7 @@ fn an_account_shaped_folder_needs_the_game_closed_unknown_client_or_not() {
     let a = h.state_mut().as_mut().unwrap();
     a.ctl.save_for_test(&a.ws);
     wait_idle(&mut h);
-    assert!(in_results(&mut h, "Refused: The game is running; close it first"), "{:?}", results(&mut h));
+    assert!(in_results(&mut h, "Not saved: the game is running"), "{:?}", results(&mut h));
     assert_eq!(fs.get(&format!("{base}/entryswaps.dat")).unwrap(), SWAPS, "nothing written");
 }
 
@@ -1137,8 +1139,8 @@ fn desktop_refusal_has_no_force_close() {
     fs.set_running(true);
     press_last(&mut h, "Delete for good");
     wait_idle(&mut h);
-    assert!(shown(&h, "Refused: The game is running; close it first"));
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_none(), "not in the toast");
+    assert!(shown(&h, "Not deleted: the game is running"));
+    assert!(h.query_by_role_and_label(Role::Button, FORCE).is_none(), "not in the toast");
     show_results(&mut h);
     assert!(!force_button(&h), "nor in Results");
 }
@@ -1384,7 +1386,7 @@ fn backups_named_in_utc_show_local_time() {
 
 /// Picks "Backups" in `label`'s ⋯ menu and waits for the list.
 fn show_backups(h: &mut AppHarness, label: &str) {
-    more(h, label, "Backups");
+    more(h, label, "Backups\u{2026}");
     wait_idle(h);
     h.run_steps(2);
 }
@@ -1486,9 +1488,9 @@ fn backups_only_account_listed() {
     // Nothing to copy from: it has no game folder.
     press_label(&mut h, "More for Test Alt · Personal");
     h.run_steps(2);
-    assert!(h.query_by_label("Copy settings to accounts").is_none());
+    assert!(h.query_by_label("Copy settings to accounts\u{2026}").is_none());
     // Its backups are listed, but can't be restored: there is no game folder to restore into.
-    press_button(&mut h, "Backups");
+    press_button(&mut h, "Backups\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     assert!(shown(&h, "This account is not in the game on this device, so these can't be restored."));
@@ -2349,7 +2351,6 @@ fn switch_question_names_areas_not_files() {
     h.run_steps(3);
     assert!(shown(&h, "Test Main · Personal has unsaved changes"));
     assert!(shown(&h, "Unsaved changes in Swaps and Ground items."));
-    // (The cards behind it say "Missing entryswapsalt.dat": not the question's.)
     for file in ["entryswaps.dat", "preferences2.dat"] {
         assert!(h.query_by_label_contains(file).is_none(), "no {file} in the visible lines");
     }
@@ -2369,7 +2370,7 @@ fn edit_open(h: &mut AppHarness) {
 
 /// Picks "Copy settings to accounts" in `from`'s ⋯ menu.
 pub(super) fn open_copy(h: &mut AppHarness, from: &str) {
-    more(h, from, "Copy settings to accounts");
+    more(h, from, "Copy settings to accounts\u{2026}");
     h.run_steps(1);
 }
 
@@ -2451,9 +2452,11 @@ fn copy_none_ticked_by_default() {
     }
     assert!(h.query_by_role_and_label(Role::CheckBox, "Test Main · Personal").is_none(), "not the source");
     assert!(h.get_by_label("Next").accesskit_node().is_disabled(), "nothing ticked: Next is off");
+    assert!(shown(&h, "Tick at least one account."), "and why (ACC-L6)");
     press_role(&mut h, Role::CheckBox, "Test Alt · Work");
     assert!(checkbox_ticked(&h, "Test Alt · Work"));
     assert!(!h.get_by_label("Next").accesskit_node().is_disabled(), "one ticked: Next is on");
+    assert!(!shown(&h, "Tick at least one account."), "nothing to say");
     press_role(&mut h, Role::CheckBox, "Test Alt · Work");
     assert!(h.get_by_label("Next").accesskit_node().is_disabled());
     press_last(&mut h, "Cancel");
@@ -2494,8 +2497,8 @@ fn copy_can_leave_out_bank_tags() {
     assert!(!h.query_all_by_label_contains(CHANGED_IN_GAME).any(|_| true), "preferences2.dat isn't copied, so not warned about");
     press_label(&mut h, "Files");
     h.run_steps(2);
-    assert!(shown(&h, "Test Main · Personal -> Test Alt · Work: entryswaps.dat"));
-    assert!(!shown(&h, "Test Main · Personal -> Test Alt · Work: preferences2.dat"), "not listed");
+    assert!(shown(&h, "Test Alt · Work:") && shown(&h, "  Swaps (entryswaps.dat)"));
+    assert!(!shown(&h, "  Bank tags, ground items and client settings (preferences2.dat)"), "not listed");
     press_last(&mut h, "Copy");
     wait_idle(&mut h);
     let main = AccountId::fixture(Place::U0);
@@ -2511,8 +2514,8 @@ fn copy_refused_before_confirm_while_running() {
     let before = snapshot(&fs);
     open_copy(&mut h, "Test Main · Personal");
     copy_next(&mut h, &["Test Alt · Work"]);
-    assert!(shown(&h, "Close the game first"), "the toast");
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some(), "the phone can stop it");
+    assert!(shown(&h, "Not copied: the game is running"), "the toast, in the one wording");
+    assert!(h.query_by_role_and_label(Role::Button, crate::controller::FORCE_CLOSE).is_some(), "the phone can stop it");
     assert!(!shown(&h, "Copy Test Main · Personal to Test Alt · Work?"), "no confirm");
     assert!(h.query_by_role_and_label(Role::Button, "Copy").is_none());
     assert_eq!(snapshot(&fs), before, "nothing written");
@@ -2703,7 +2706,7 @@ fn backups_entry_hidden_without_backups() {
         press_label(&mut h, &format!("More for {label}"));
         h.run_steps(2);
         assert!(shown(&h, "Remove from list"), "{label}: the menu is open");
-        assert_eq!(h.query_by_role_and_label(Role::Button, "Backups").is_some(), has, "{label}");
+        assert_eq!(h.query_by_role_and_label(Role::Button, "Backups\u{2026}").is_some(), has, "{label}");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
     }
@@ -2864,7 +2867,7 @@ fn a_copy_with_no_account_here_offers_no_copy() {
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Remove from list").is_some(), "the menu is open");
-    assert!(h.query_by_role_and_label(Role::Button, "Copy settings to accounts").is_none());
+    assert!(h.query_by_role_and_label(Role::Button, "Copy settings to accounts\u{2026}").is_none());
 }
 
 /// Task 8 Minor 3: the phone's copy open as a folder with unsaved edits: the confirm

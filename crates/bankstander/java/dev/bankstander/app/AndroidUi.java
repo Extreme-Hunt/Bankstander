@@ -588,7 +588,7 @@ public final class AndroidUi {
             this.id = id;
         }
 
-        /** Done, Back and a tap outside: "id:4", once. What was added stays added. */
+        /** Its close button (Done or Cancel), Back and a tap outside: "id:4", once. What was added stays added. */
         void close() {
             if (!done[0]) {
                 done[0] = true;
@@ -630,11 +630,13 @@ public final class AndroidUi {
     /**
      * Opens an add dialog on the UI thread: a title, a text box with live typing and the
      * results under it (pushed by {@link #setAddRows}), filling the room from below the
-     * status bar to above the keyboard, then Clear and Done; the app behind is dimmed.
+     * status bar to above the keyboard, then Clear and {@code closeLabel} ("Done", the
+     * primary button, where taps add; else a plain button, as Swaps' "Cancel", where a tap
+     * picks and closes it); the app behind is dimmed.
      * With an empty box {@code hintText} shows instead of the results. Events
      * are queued for {@link #poll}: "id:2text" for every change of the box,
      * "id:3itemId:label" when a row is tapped (itemId empty for a row without one; the
-     * dialog stays open), then exactly one "id:4" when Done, Back or a tap outside closes
+     * dialog stays open), then exactly one "id:4" when its close button, Back or a tap outside closes
      * it, or "id:0" if it could not be opened. The keyboard's own Done only hides the
      * keyboard, so more of the results show; tapping the box brings it back.
      *
@@ -647,7 +649,7 @@ public final class AndroidUi {
      * default typeface.
      */
     public static void showAddDialog(final Activity act, final long id, final String title, final String hintText,
-            final String query, final String fontsDir, final float ppp, final float titlePx, final float textPx,
+            final String query, final String closeLabel, final String fontsDir, final float ppp, final float titlePx, final float textPx,
             final float bodyPx, final int widthPx, final int padPx, final int touchPx, final float dim, final int edgeControl,
             final int primaryFill) {
         act.runOnUiThread(new Runnable() {
@@ -661,7 +663,7 @@ public final class AndroidUi {
                 final AddDialog st = new AddDialog(act, look, id);
                 final LinearLayout panel = look.panel(act);
                 final Dialog dialog = new Dialog(act) {
-                    // A tap outside closes it like Done; the app behind never gets it.
+                    // A tap outside closes it like its close button; the app behind never gets it.
                     @Override
                     public boolean onTouchEvent(MotionEvent ev) {
                         if (ev.getAction() == MotionEvent.ACTION_DOWN && outside(panel, ev)) {
@@ -718,11 +720,11 @@ public final class AndroidUi {
                 LinearLayout buttons = new LinearLayout(act);
                 buttons.setOrientation(LinearLayout.HORIZONTAL);
                 TextView clear = look.button(act, "Clear search", false);
-                TextView doneButton = look.button(act, "Done", true);
-                // Clear at the start, Done at the end.
+                TextView closeButton = look.button(act, closeLabel, "Done".equals(closeLabel));
+                // Clear at the start, the close button at the end.
                 buttons.addView(clear);
                 buttons.addView(new View(act), new LinearLayout.LayoutParams(0, 0, 1f));
-                buttons.addView(doneButton);
+                buttons.addView(closeButton);
                 LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 rowLp.topMargin = look.gap;
@@ -744,14 +746,14 @@ public final class AndroidUi {
                         edit.setText("");
                     }
                 });
-                doneButton.setOnClickListener(new View.OnClickListener() {
+                closeButton.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         st.close();
                         dialog.dismiss();
                     }
                 });
-                // Back ends here (Done and a tap outside have already closed it).
+                // Back ends here (its close button and a tap outside have already closed it).
                 dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
                     @Override
                     public void onDismiss(DialogInterface d) {

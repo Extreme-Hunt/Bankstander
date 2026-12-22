@@ -123,6 +123,24 @@ pub(crate) fn finger_sized() -> bool {
     min_touch() >= theme::TOUCH
 }
 
+/// The word a hint uses for the primary action: "Tap" on the phone, "Click" on the
+/// desktop (see [`finger_sized`]). Lower-case it mid-sentence.
+pub(crate) fn tap_word() -> &'static str {
+    if finger_sized() { "Tap" } else { "Click" }
+}
+
+/// The word a hint uses for what opens a menu: "hold" on the phone (there is no
+/// right-click), "right-click" on the desktop (see [`finger_sized`]).
+pub(crate) fn more_word() -> &'static str {
+    if finger_sized() { "hold" } else { "right-click" }
+}
+
+/// `word` (one of the words above) at the start of a sentence: "Hold", "Right-click".
+pub(crate) fn capitalised(word: &str) -> String {
+    let mut c = word.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
 /// Allocates a hit slot for a control painted `visual` big: `visual` grown to
 /// [`min_touch`] in each axis. Returns the painted rect, centred in the slot, and the
 /// response, which covers the whole slot.

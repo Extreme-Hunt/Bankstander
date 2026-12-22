@@ -1,5 +1,7 @@
 //! Choose Option menus (opened by a click, a hold or a release) and tooltips, placed
-//! inside the safe area.
+//! inside the safe area. A menu of a game object (an item, a tag, a swap) is headed
+//! "Choose Option", as the game's are; one of the app's own (an account's) is headed by
+//! what it acts on.
 
 use eframe::egui::text::LayoutJob;
 use eframe::egui::{
@@ -37,25 +39,18 @@ pub struct MenuEntry {
     pub target: Option<String>,
     /// The verb is in danger ink ("Delete").
     pub danger: bool,
-    /// The one in use (the open account): gold on the selection fill, and not pickable.
-    pub selected: bool,
 }
 
 impl MenuEntry {
-    /// `verb` has no "…": the game's own menus never use one.
+    /// `verb` ends in "…" when picking it opens a dialog; only in a menu with a heading
+    /// of its own (the game's Choose Option menus never use one).
     pub fn new(verb: &str, target: Option<&str>) -> MenuEntry {
-        debug_assert!(!verb.ends_with('\u{2026}'), "a Choose Option entry with a \"…\": {verb:?}");
-        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false, selected: false }
+        MenuEntry { verb: verb.to_owned(), target: target.map(str::to_owned), danger: false }
     }
 
     /// An entry that destroys something: its verb is red.
     pub fn danger(verb: &str) -> MenuEntry {
         MenuEntry { danger: true, ..MenuEntry::new(verb, None) }
-    }
-
-    /// The entry for what is in use now: marked, and not pickable.
-    pub fn selected(verb: &str) -> MenuEntry {
-        MenuEntry { selected: true, ..MenuEntry::new(verb, None) }
     }
 
     /// "Verb target", as read out.
@@ -118,7 +113,7 @@ pub fn tapped(resp: &Response) -> bool {
 /// the frame it is clicked. "Cancel" is appended; it, a click on `resp` and a click
 /// anywhere else close the menu. `entries` is only called while the menu is open.
 pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, MenuOpen::WhileHeld, entries)
+    menu(resp, MenuOpen::WhileHeld, None, entries)
 }
 
 /// [`choose_option`] for something [`drag_gesture`] drags. A secondary click opens it
@@ -126,19 +121,20 @@ pub fn choose_option(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) 
 /// the release, at the press, if the press stayed within the touch slop and lasted
 /// [`theme::LONG_PRESS`] (that release is not a tap). So a hold that moves drags.
 pub fn choose_option_on_release(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, MenuOpen::OnRelease, entries)
+    menu(resp, MenuOpen::OnRelease, None, entries)
 }
 
 /// [`choose_option`] for a "⋯" button, which has no other action: a tap opens (and
-/// closes) the menu too.
-pub fn more_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, MenuOpen::Tap, entries)
+/// closes) the menu too. `heading`: what the menu acts on when that is no game object
+/// (an account), in place of "Choose Option".
+pub fn more_menu(resp: &Response, heading: Option<&str>, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, MenuOpen::Tap, heading, entries)
 }
 
 /// [`more_menu`] for a dropdown (the session bar's account chip): it opens under `resp`,
 /// at its left edge, whatever opened it (a tap, a click, Enter or Space).
-pub fn dropdown_menu(resp: &Response, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
-    menu(resp, MenuOpen::Dropdown, entries)
+pub fn dropdown_menu(resp: &Response, heading: Option<&str>, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+    menu(resp, MenuOpen::Dropdown, heading, entries)
 }
 
 /// How a touch opens a [`menu`] (a secondary click always does).
@@ -202,10 +198,11 @@ pub fn menu_key(resp: &Response) -> bool {
     resp.has_focus() && resp.ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10))
 }
 
-/// The Choose Option menu of `resp`, opened by a touch as `open` says.
-fn menu(resp: &Response, open: MenuOpen, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+/// The menu of `resp`, opened by a touch as `open` says, headed `heading` (else "Choose
+/// Option").
+fn menu(resp: &Response, open: MenuOpen, heading: Option<&str>, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
     let place = menu_place(resp, open);
-    menu_draw(resp, place, entries)
+    menu_draw(resp, place, heading, entries)
 }
 
 /// What [`menu_place`] decided for this frame's menu.
@@ -285,9 +282,9 @@ fn menu_place(resp: &Response, open: MenuOpen) -> MenuPlace {
     MenuPlace { cmd, close, at, align }
 }
 
-/// Draws `resp`'s menu where `place` says: "Choose Option", the entries and "Cancel".
-/// The entry picked, if one was.
-fn menu_draw(resp: &Response, place: MenuPlace, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
+/// Draws `resp`'s menu where `place` says: `heading` (else "Choose Option"), the entries
+/// and "Cancel". The entry picked, if one was.
+fn menu_draw(resp: &Response, place: MenuPlace, heading: Option<&str>, entries: impl FnOnce() -> Vec<MenuEntry>) -> Option<usize> {
     let ctx = &resp.ctx;
     let popup = Popup::default_response_id(resp);
     let MenuPlace { cmd, close, at, align } = place;
@@ -301,6 +298,7 @@ fn menu_draw(resp: &Response, place: MenuPlace, entries: impl FnOnce() -> Vec<Me
         .frame(dark_box());
     menu.show(|ui| {
         let mut rows = entries();
+        debug_assert!(heading.is_some() || rows.iter().all(|e| !e.verb.ends_with('\u{2026}')), "a Choose Option entry with a \"…\": {rows:?}");
         let n = rows.len();
         rows.push(MenuEntry::new("Cancel", None));
         let f = font(ui, game_style());
@@ -312,13 +310,7 @@ fn menu_draw(resp: &Response, place: MenuPlace, entries: impl FnOnce() -> Vec<Me
             .map(|e| {
                 let mut job = LayoutJob::default();
                 let fmt = |color| TextFormat { font_id: f.clone(), color, ..Default::default() };
-                let verb = if e.danger {
-                    theme::DANGER
-                } else if e.selected {
-                    theme::GOLD_INK
-                } else {
-                    theme::MENU_VERB
-                };
+                let verb = if e.danger { theme::DANGER } else { theme::MENU_VERB };
                 job.append(&e.verb, 0.0, fmt(verb));
                 if let Some(t) = &e.target {
                     job.append(t, 6.0, fmt(theme::GOLD_INK));
@@ -327,29 +319,25 @@ fn menu_draw(resp: &Response, place: MenuPlace, entries: impl FnOnce() -> Vec<Me
                 ui.painter().layout_job(job)
             })
             .collect();
-        let head = galley(ui, "Choose Option", font(ui, label_style()), 0.0);
+        let heading = heading.unwrap_or("Choose Option");
+        // An account's long name wraps, as a long entry does.
+        let head = wrapped_galley(ui, heading, font(ui, label_style()), text_max);
         let width = galleys.iter().map(|g| g.size().x).fold(head.size().x, f32::max) + pad * 2.0;
         let (hr, hresp) = ui.allocate_exact_size(vec2(width, head.size().y + theme::SPACE_M), Sense::hover());
-        hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, "Choose Option"));
+        hresp.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, heading));
         ui.painter().galley(pos2(hr.left() + pad, hr.center().y - head.size().y / 2.0), head, theme::LABEL);
         ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, edge(theme::BORDER));
         for (i, g) in galleys.into_iter().enumerate() {
             let h = min_touch().max(theme::SPACE_XXL).max(g.size().y + theme::SPACE_S);
             let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-            let selected = rows[i].selected;
-            let row = ui.interact(rect, menu_row_id(popup, i), if selected { Sense::hover() } else { Sense::click() });
-            if selected {
-                row.widget_info(|| WidgetInfo::selected(WidgetType::Label, true, true, rows[i].label()));
-                ui.painter().rect_filled(rect, 0.0, theme::SELECTED_FILL);
-            } else {
-                row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
-            }
-            if row.hovered() && !selected {
+            let row = ui.interact(rect, menu_row_id(popup, i), Sense::click());
+            row.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, rows[i].label()));
+            if row.hovered() {
                 ui.painter().rect_filled(rect, 0.0, theme::HOVER_FILL);
             }
             let pos = pos2(rect.left() + pad, rect.center().y - g.size().y / 2.0);
             ui.painter().galley(pos, g, theme::TEXT);
-            if row.clicked() && i < n && !selected {
+            if row.clicked() && i < n {
                 picked = Some(i);
             }
         }

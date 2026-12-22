@@ -227,13 +227,15 @@ pub fn keyboard_px() -> i32 {
     with_bridge("keyboard", |env, _, class| env.call_static_method(class, "keyboard", "()I", &[])?.i()).unwrap_or(0)
 }
 
-/// Opens the native add dialog (see `add_dialog`) with `query` in its box; its rows
-/// come with [`set_add_rows`]. Returns false if it could not be opened.
-pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Option<&crate::native_bus::DialogLook>) -> bool {
+/// Opens the native add dialog (see `add_dialog`) with `query` in its box and its closing
+/// button labelled `close`; its rows come with [`set_add_rows`]. Returns false if it could
+/// not be opened.
+pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, close: &str, look: Option<&crate::native_bus::DialogLook>) -> bool {
     with_bridge("showAddDialog", |env, b, class| {
         let title = env.new_string(title)?;
         let hint = env.new_string(hint)?;
         let query = env.new_string(query)?;
+        let close = env.new_string(close)?;
         let fonts_dir = env.new_string(look.map_or("", |l| l.fonts_dir.as_str()))?;
         let mut args = vec![
             JValue::Object(b.activity.as_obj()),
@@ -241,11 +243,12 @@ pub fn show_add_dialog(id: u64, title: &str, hint: &str, query: &str, look: Opti
             JValue::Object(&title),
             JValue::Object(&hint),
             JValue::Object(&query),
+            JValue::Object(&close),
             JValue::Object(&fonts_dir),
         ];
         args.extend(look_args(look));
         let sig = format!(
-            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V"
+            "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;{LOOK_SIG})V"
         );
         env.call_static_method(class, "showAddDialog", sig, &args)?;
         Ok(())

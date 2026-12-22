@@ -1,5 +1,5 @@
 //! The bank editor: a vertical tag strip beside an 8-column grid of the open tag,
-//! "+ Add items" (the add dialog), the item picker (tag icons) and the bank swaps
+//! "+ Add items…" (the add dialog), the item picker (tag icons) and the bank swaps
 //! panel of the tapped item. At Expanded the side panel is a persistent inspector
 //! instead (tags | grid | inspector, the inspector right beside the grid): its "Add
 //! items" tab adds by tap or by drag onto a cell, its "Bank swaps" tab shows the tapped
@@ -204,7 +204,7 @@ pub struct BankView {
     add: AddDialog,
     /// Its results.
     add_search: ItemSearch,
-    /// "+ Add items" was tapped with no item list: say why while there is none.
+    /// "+ Add items…" was tapped with no item list: say why while there is none.
     items_note: bool,
     lines: LineEditor,
     /// The "+ New bank swap" chooser is open.
@@ -635,7 +635,7 @@ impl BankView {
         (op, open)
     }
 
-    /// The grid's column: the items note (with "+ Add items" in the top bar) over the
+    /// The grid's column: the items note (with "+ Add items…" in the top bar) over the
     /// open tag's header and grid (see [`Self::grid`]).
     fn grid_column(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState, step: f32, expanded: bool) -> Option<Op> {
         if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
@@ -644,7 +644,7 @@ impl BankView {
         self.grid(ui, items, st, step, expanded)
     }
 
-    /// The action bar below Expanded: "+ Add items" opens the add dialog (the native one
+    /// The action bar below Expanded: "+ Add items…" opens the add dialog (the native one
     /// on Android).
     /// Off while preferences2.dat is `read_only`.
     fn add_bar(&mut self, ui: &mut Ui, room: &Room, items: &mut Items, st: &BankState, read_only: bool) {
@@ -655,14 +655,14 @@ impl BankView {
                 if !on_top && self.items_note && items_missing(ui, items) {
                     ui.add_space(theme::SPACE_XS);
                 }
-                if ui.add_enabled(st.open_tag().is_some() && !read_only, |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items")).clicked() {
+                if ui.add_enabled(st.open_tag().is_some() && !read_only, |ui: &mut egui::Ui| widgets::action_button(ui, "+ Add items\u{2026}")).clicked() {
                     if items.db.is_empty() {
                         self.items_note = true;
                     } else if let Some(t) = st.open_tag() {
                         // Not aimed: each pick goes to the first free cell.
                         self.add_at = None;
                         let (title, hint) = side::add_heading(t, st.room(), None);
-                        self.add.open("bank-add", &title, hint);
+                        self.add.open("bank-add", &title, &hint, crate::add_dialog::DONE);
                     }
                 }
             });
@@ -782,7 +782,7 @@ impl BankView {
         } else {
             self.add_at = Some((c, r));
             let (title, hint) = side::add_heading(t, st.room(), self.add_at);
-            self.add.open("bank-add", &title, hint);
+            self.add.open("bank-add", &title, &hint, crate::add_dialog::DONE);
         }
     }
 

@@ -190,7 +190,7 @@ fn describe(ix: &MenuIndex) -> String {
 pub fn status(index: Option<&MenuIndex>) -> String {
     match index {
         Some(ix) => format!("Game menus from {}", describe(ix)),
-        None => "Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)".into(),
+        None => "Game menus not built yet; Build makes them (until then, options come from the swap file)".into(),
     }
 }
 
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn status_and_results_lines() {
-        assert_eq!(status(None), "Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)");
+        assert_eq!(status(None), "Game menus not built yet; Build makes them (until then, options come from the swap file)");
         assert_eq!(status(Some(&index(2778))), "Game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC");
         let built = MenusJob { forced: false, result: Ok(Refreshed::Built(index(2778))) };
         let (title, rep) = report(&built, true).unwrap();

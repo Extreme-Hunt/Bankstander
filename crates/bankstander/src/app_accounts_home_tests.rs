@@ -11,9 +11,8 @@ use std::sync::Arc;
 /// The sections that moved from the old Sync screen to Settings.
 const SETTINGS: [&str; 4] = ["Keep backups", "Display", "Item list, fonts and menus", "Licences"];
 
-/// The five entries of a card's ⋯ menu.
-/// The ⋯ entries, as the game's menus word them: no "…".
-const MORE: [&str; 5] = ["Copy settings to accounts", "Back up now", "Backups", "Remove from list", "Delete"];
+/// The five entries of a card's ⋯ menu: those that open a dialog end in "…".
+const MORE: [&str; 5] = ["Copy settings to accounts\u{2026}", "Back up now", "Backups\u{2026}", "Remove from list", "Delete\u{2026}"];
 
 fn shown(h: &AppHarness, label: &str) -> bool {
     h.query_all_by_label(label).next().is_some()
@@ -30,7 +29,7 @@ fn to_settings(h: &mut AppHarness) {
 fn open_more(h: &mut AppHarness, label: &str) {
     press_label(h, &format!("More for {label}"));
     h.run_steps(2);
-    assert!(h.query_by_label("Choose Option").is_some(), "the menu is open");
+    assert!(h.query_by_role_and_label(Role::Button, "Remove from list").is_some(), "the menu is open");
 }
 
 /// Every label and value on screen, as read out.
@@ -342,6 +341,7 @@ fn no_root_opens_nothing() {
     assert!(app(&h).ws.is_none(), "nothing opened without root");
     assert!(h.query_by_label_contains("No root access.").is_some(), "the root note");
     assert!(h.query_by_role_and_label(Role::Button, "Check again").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Refresh").is_none(), "Check again is the one way on (ACC-L9)");
     assert!(h.query_by_label_contains(NOTHING_OPENED).is_none(), "not said to be gone");
 }
 
@@ -605,4 +605,36 @@ fn empty_details_say_click_on_desktop() {
     let how = points(&h, h.get_by_label("Click an account to edit it.").rect());
     assert!(card_rect.right() <= note.left() && how.top() >= note.bottom() - 0.5, "beside the cards, the how under it: {card_rect:?} {note:?} {how:?}");
     assert!(h.query_by_label_contains("Tap an account").is_none(), "no phone word on the desktop");
+}
+
+/// A card's ⋯ menu is headed by its account, not "Choose Option" (it is no game object),
+/// and the entries that open a dialog end in "…": Copy, Backups and Delete.
+#[test]
+fn card_menu_is_headed_by_its_account_and_uses_ellipses() {
+    let (fs, l) = accounts_fs();
+    fs.put(&super::accounts_tests::backup_file(&l, &AccountId::fixture(Place::U0), "2026-12-05_10-00-00Z/entryswaps.dat"), b"x");
+    let mut h = phone_on("home-more-heading", fs, l);
+    press_label(&mut h, "More for Test Main · Personal");
+    h.run_steps(2);
+    assert!(h.query_by_label("Choose Option").is_none(), "not a game object's menu");
+    let heading = h.query_all_by_role_and_label(Role::Label, "Test Main · Personal").next();
+    assert!(heading.is_some(), "headed by its account");
+    for entry in ["Copy settings to accounts\u{2026}", "Back up now", "Backups\u{2026}", "Remove from list", "Delete\u{2026}"] {
+        assert!(h.query_by_role_and_label(Role::Button, entry).is_some(), "{entry}");
+    }
+    // Delete… opens its dialog.
+    press_button(&mut h, "Delete\u{2026}");
+    wait_idle(&mut h);
+    assert!(h.query_by_label_contains("Delete Test Main · Personal").is_some(), "its dialog");
+}
+
+/// An account that never set a Shift-click swap has no entryswapsalt.dat: normal, so its
+/// card says nothing about it. A missing entryswaps.dat is still said.
+#[test]
+fn missing_alt_file_is_not_a_status() {
+    let (fs, l) = accounts_fs();
+    fs.remove(&super::accounts_tests::game_file(&l, &AccountId::fixture(Place::U10), FileKind::EntrySwaps));
+    let h = phone_on("home-missing-alt", fs, l);
+    let missing: Vec<String> = visible_texts(&h).into_iter().filter(|t| t.starts_with("Missing")).collect();
+    assert_eq!(missing, ["Missing entryswaps.dat"], "only Test Alt's swaps file, never the alt file");
 }

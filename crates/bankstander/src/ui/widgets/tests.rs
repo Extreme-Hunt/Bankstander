@@ -898,3 +898,15 @@ fn painted_h_is_the_token_on_the_phone_and_the_slot_on_the_desktop() {
     assert_eq!(painted_h(theme::CONTROL_L, 18.0), 28.0);
     assert_eq!(painted_h(theme::CONTROL_S, 26.0), 34.0);
 }
+
+/// The words a hint uses follow the platform: a tap and a hold on the phone, a click and
+/// a right-click on the desktop.
+#[test]
+fn tap_word_follows_the_platform() {
+    assert_eq!((tap_word(), more_word()), ("Click", "right-click"));
+    {
+        let _phone = phone_touch_for_test();
+        assert_eq!((tap_word(), more_word()), ("Tap", "hold"));
+    }
+    assert_eq!(tap_word(), "Click", "the desktop's again once the guard is gone");
+}

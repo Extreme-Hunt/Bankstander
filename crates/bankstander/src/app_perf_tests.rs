@@ -167,7 +167,7 @@ fn restore_cost() {
     wait_idle(&mut h);
     app(&h).ctl.next_second_for_test();
     fs.inner.put(&game_file(&l, &main, FileKind::EntrySwaps), SWAPS_ALT);
-    more(&mut h, MAIN, "Backups");
+    more(&mut h, MAIN, "Backups\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     let newest = h.query_all_by(|n| n.label().is_some_and(|l| l.starts_with("Restore from "))).filter_map(|n| n.accesskit_node().label()).next().unwrap();
@@ -199,7 +199,7 @@ fn backups_list_cost() {
         }
         let mut h = phone_counted(&format!("perf-list-{sets}-{same_size}"), fs.clone(), l);
         let got = cost(&mut h, &fs, |h| {
-            more(h, MAIN, "Backups");
+            more(h, MAIN, "Backups\u{2026}");
         });
         assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some(), "the list");
         got

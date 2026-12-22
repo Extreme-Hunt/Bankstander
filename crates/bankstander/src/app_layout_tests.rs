@@ -418,6 +418,8 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     let (fs, l) = accounts_fs();
     let main = AccountId::fixture(Place::U0);
     fs.fail_reads_under(&alt_u0().base(&l).unwrap().join("entryswaps.dat").to_string_lossy());
+    // A missing swaps file (a missing entryswapsalt.dat is normal, and not said).
+    fs.remove(&super::accounts_tests::game_file(&l, &AccountId::fixture(Place::U10), FileKind::EntrySwaps));
     fs.put(&backup_file(&l, &main, "2026-12-07_12-00-00Z/entryswaps.dat"), b"x");
     let only_backups = AccountId::new(Place::U10, "14444444444444444444");
     fs.put(&backup_file(&l, &only_backups, "2026-12-05_10-00-00Z/preferences2.dat"), &prefs_named("Wwwwwwwwwwww Backups Only"));
@@ -434,7 +436,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     a.ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
-    for line in ["Files unreadable", "Missing entryswapsalt.dat", "Backups only", "Not found in the game on this device", "Game running: close it to save", &format!("Last backup {}", crate::test_support::backup_time("2026-12-07_12-00-00Z/entryswaps.dat"))] {
+    for line in ["Files unreadable", "Missing entryswaps.dat", "Backups only", "Not found in the game on this device", "Game running: close it to save", &format!("Last backup {}", crate::test_support::backup_time("2026-12-07_12-00-00Z/entryswaps.dat"))] {
         bring_into_view(h, line);
         out.extend(overflows(h, &format!("card line {line:?}")));
     }
@@ -451,7 +453,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label("Save or discard Test Main · Personal's changes first.").is_some(), "refused");
     out.extend(overflows(h, "remove refused"));
     // Delete the backups-only account, to its result.
-    super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete");
+    super::accounts_tests::more(h, "Wwwwwwwwwwww Backups Only · Work", "Delete\u{2026}");
     wait_idle(h);
     h.run_steps(3);
     let tick = |h: &AppHarness| points(h, h.query_all_by_role_and_label(Role::CheckBox, "I understand this can't be undone").next().expect("the delete confirm").rect());
@@ -541,7 +543,7 @@ fn delete_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     fs.put(&l.backup_dir_for(&a).join("2026-12-07_12-00-00Z/entryswaps.dat").to_string_lossy(), b"x");
     h.state_mut().as_mut().unwrap().ctl.use_fs_for_test(std::sync::Arc::new(fs), l.clone());
     let label = format!("{} 6543 · Work", super::accounts_tests::LONG);
-    super::accounts_tests::more(h, &label, "Delete");
+    super::accounts_tests::more(h, &label, "Delete\u{2026}");
     wait_idle(h);
     h.run_steps(3);
     assert!(h.query_by_label("I understand this can't be undone").is_some(), "the delete confirm is open");
@@ -918,13 +920,13 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     // Its add dialog, with suggestions (one with a long name).
     with_long_item(h);
     // The list's (at Expanded the empty editor pane has one too).
-    press_at(h, h.get_all_by_label("+ New swap").next().expect("+ New swap").rect(), PointerButton::Primary);
+    press_at(h, h.get_all_by_label("+ New swap\u{2026}").next().expect("+ New swap\u{2026}").rect(), PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::swaps::ADD_TITLE;
     super::add_tests::dialog_type(h, title, "ranarr");
     // The file's names come before the item list's, so only these two are in a known order.
-    add_dialog_checks(h, out, "swaps add dialog", title, &["Use “ranarr”", LONG_ITEM]);
-    tap_on(h, "Done", PointerButton::Primary);
+    add_dialog_checks(h, out, "swaps add dialog", title, "Cancel", &["Use “ranarr”", LONG_ITEM]);
+    tap_on(h, "Cancel", PointerButton::Primary);
     h.run_steps(2);
     // The guided add with a name the menus know (`menus_scenes` installed them).
     super::swaps_tests::guided_add(h, "Ardougne cloak 3");
@@ -958,14 +960,14 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     if app(h).room_for_test().size.expanded() {
         return expanded_bank_scenes(h, out);
     }
-    // With no item list, "+ Add items" says why instead.
+    // With no item list, "+ Add items…" says why instead.
     h.state_mut().as_mut().unwrap().items.db = ItemDb::default();
-    tap_on(h, "+ Add items", PointerButton::Primary);
+    tap_on(h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some());
     out.extend(overflows(h, "bank no item list"));
     with_long_item(h);
-    tap_on(h, "+ Add items", PointerButton::Primary);
+    tap_on(h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     let title = super::bank_tests::add_title(h);
     super::add_tests::dialog_type(h, &title, "ranarr");
@@ -973,7 +975,7 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(2);
     // Counted again after the add.
     let title = super::bank_tests::add_title(h);
-    add_dialog_checks(h, out, "bank add dialog", &title, &[LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
+    add_dialog_checks(h, out, "bank add dialog", &title, "Done", &[LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
     tap_on(h, "Done", PointerButton::Primary);
     h.remove_cursor();
     h.run_steps(2);
@@ -1036,7 +1038,7 @@ pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     assert!(h.query_by_label("Clear Search hidden items").is_some());
     out.extend(overflows(h, "ground filled search"));
     with_long_item(h);
-    tap_on(h, "+ Hide items", PointerButton::Primary);
+    tap_on(h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::ground::ADD_TITLE;
     // Few enough rows to show whole in landscape.
@@ -1046,7 +1048,7 @@ pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     h.run_steps(2);
     // The menus are loaded (see `menus_scenes`): the exact row's second line flags the name.
     let exact = format!("Hide exactly \"ranarr p\". {}", crate::swaps_state::UNKNOWN_NAME);
-    add_dialog_checks(h, out, "ground add dialog", title, &[LONG_ITEM, &exact, all]);
+    add_dialog_checks(h, out, "ground add dialog", title, "Done", &[LONG_ITEM, &exact, all]);
     tap_on(h, "Done", PointerButton::Primary);
     h.run_steps(2);
 }
@@ -1078,16 +1080,16 @@ fn every_screen_and_dialog_fits_the_phone_width() {
 
 /// An open add dialog showing `rows` (in this order; at least one of them a ✓ or a row
 /// that isn't an item, and a long name): within the width, at the top, its rows
-/// touch-sized and its buttons on screen.
-fn add_dialog_checks(h: &mut AppHarness, out: &mut Vec<String>, scene: &str, title: &str, rows: &[&str]) {
+/// touch-sized and its buttons (Clear search and `close`) on screen.
+fn add_dialog_checks(h: &mut AppHarness, out: &mut Vec<String>, scene: &str, title: &str, close: &str, rows: &[&str]) {
     h.remove_cursor();
     h.run_steps(2);
     let size = h.ctx.content_rect().size();
     out.extend(overflows(h, scene));
-    out.extend(buttons_on_screen(h, scene, &["Clear search", "Done"]));
+    out.extend(buttons_on_screen(h, scene, &["Clear search", close]));
     let min = crate::ui::widgets::min_touch().max(40.0) - 0.5;
     let title = points(h, h.get_all_by_label(title).last().unwrap().rect());
-    let done = points(h, h.get_all_by_label("Done").last().unwrap().rect());
+    let done = points(h, h.get_all_by_label(close).last().unwrap().rect());
     let mut last = title.bottom();
     for r in rows {
         let Some(n) = h.get_all_by_label(r).last() else {
@@ -1146,7 +1148,7 @@ fn list_clear_of_bar(h: &mut AppHarness, scene: &str) {
     let list = app(h).swaps_view.list_rect_for_test();
     // With the New swap panel open the bar is gone, and in landscape its action is in the
     // top bar: either way the list runs to the screen's end.
-    let bar_top = h.query_by_label("+ New swap").map(|bar| points(h, bar.rect()).top()).filter(|&t| t > list.top()).unwrap_or(ht);
+    let bar_top = h.query_by_label("+ New swap\u{2026}").map(|bar| points(h, bar.rect()).top()).filter(|&t| t > list.top()).unwrap_or(ht);
     // The editor's (or New swap's) pane beside the list, on Medium from 840.
     let pane = app(h).swaps_view.pane_rect_for_test();
     assert!(list.height() >= ht / 2.0, "{scene}: the list is {} high of {ht}", list.height());
@@ -1314,7 +1316,7 @@ fn fit_screenshots() {
         tap_on(&mut h, "Done", PointerButton::Primary);
         h.run_steps(2);
         screen_tab(&mut h, "Swaps", Screen::Swaps);
-        press_at(&h, h.get_by_label("+ New swap").rect(), PointerButton::Primary);
+        press_at(&h, h.get_by_label("+ New swap\u{2026}").rect(), PointerButton::Primary);
         h.run_steps(3);
         super::add_tests::dialog_type(&mut h, crate::ui::swaps::ADD_TITLE, "ranarr");
         h.remove_cursor();
@@ -1577,7 +1579,7 @@ fn open_many_backups(h: &mut AppHarness) -> String {
     h.state_mut().as_mut().unwrap().ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
-    super::accounts_tests::more(h, &format!("{} · Work", super::accounts_tests::LONG), "Backups");
+    super::accounts_tests::more(h, &format!("{} · Work", super::accounts_tests::LONG), "Backups\u{2026}");
     wait_idle(h);
     h.run_steps(4);
     dir

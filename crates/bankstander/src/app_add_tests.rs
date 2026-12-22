@@ -1,10 +1,10 @@
 //! The add dialog (Task 12y) on desktop: an egui modal over the app, driven through the
-//! Ground items screen's "+ Hide items" (Task 12z), whose rows have every kind: one that isn't
+//! Ground items screen's "+ Hide items…" (Task 12z), whose rows have every kind: one that isn't
 //! an item (`Hide exactly "<text>"`), items, and ✓ ones.
 
 use super::bank_tests::{bank_db, tap_on};
 use super::*;
-use crate::ui::ground::{ADD_HINT, ADD_TITLE};
+use crate::ui::ground::{add_hint, ADD_TITLE};
 use eframe::egui::accesskit::Role;
 
 /// The Ground screen at `size` with the small item list and its add dialog open.
@@ -15,7 +15,7 @@ fn open_ground_add(tag: &str, size: egui::Vec2) -> AppHarness {
     let tab = points(&h, h.get_by_label("Ground items").rect());
     click(&h, tab.center(), PointerButton::Primary);
     h.run_steps(3);
-    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+    tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     h
 }
@@ -65,7 +65,7 @@ fn add_dialog_clear_empties_the_query() {
     click(&h, points(&h, clear).center(), PointerButton::Primary);
     h.run_steps(3);
     assert!(is_open(&h), "Clear keeps it open");
-    assert!(h.query_by_label(ADD_HINT).is_some(), "the hint again");
+    assert!(h.query_by_label(&add_hint()).is_some(), "the hint again");
     assert_eq!(rows_shown(&h, &RAN), Vec::<String>::new(), "no rows");
     assert!(h.query_all_by_role(Role::TextInput).all(|n| n.value().unwrap_or_default().is_empty()), "the box is empty");
 }
@@ -128,12 +128,12 @@ fn a_tap_outside_the_add_dialog_closes_it_and_reaches_nothing_behind() {
 fn empty_add_dialog_shows_the_hint() {
     let mut h = open_ground_add("add-hint", vec2(412.0, 915.0));
     assert!(is_open(&h));
-    assert!(h.query_by_label(ADD_HINT).is_some(), "the hint");
+    assert!(h.query_by_label(&add_hint()).is_some(), "the hint");
     type_text(&mut h, "  ");
-    assert!(h.query_by_label(ADD_HINT).is_some(), "blank counts as empty");
+    assert!(h.query_by_label(&add_hint()).is_some(), "blank counts as empty");
     assert!(h.query_by_label_contains("Hide exactly").is_none() && h.query_by_label_contains("Hide all").is_none(), "no rows for a blank box");
     type_text(&mut h, "r");
-    assert!(h.query_by_label(ADD_HINT).is_none(), "results instead");
+    assert!(h.query_by_label(&add_hint()).is_none(), "results instead");
 }
 
 // ---- The screens' add dialogs (Task 12z) ----------------------------------------------

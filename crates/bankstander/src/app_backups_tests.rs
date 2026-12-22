@@ -45,7 +45,7 @@ fn back_up_in_list() -> String {
 
 /// Opens the main account's Backups list.
 fn open_backups(h: &mut AppHarness) {
-    more(h, MAIN, "Backups");
+    more(h, MAIN, "Backups\u{2026}");
     wait_idle(h);
     h.run_steps(2);
 }
@@ -197,14 +197,14 @@ fn back_up_now_in_the_list_offers_force_close() {
     fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), b"1\nx\n");
     let mut h = phone_on("bk-now-list-force", fs.clone(), l.clone());
     open_backups(&mut h);
-    let force = |h: &AppHarness| h.query_by_role_and_label(Role::Button, "Force close").is_some();
+    let force = |h: &AppHarness| h.query_by_role_and_label(Role::Button, crate::controller::FORCE_CLOSE).is_some();
     assert!(!force(&h), "nothing refused yet");
     fs.set_running(true);
     press_label(&mut h, &back_up_in_list());
     wait_idle(&mut h);
     assert!(h.query_by_label("Not backed up: the game is running").is_some());
     assert!(force(&h), "under the note");
-    press_label(&mut h, "Force close");
+    press_label(&mut h, crate::controller::FORCE_CLOSE);
     h.run_steps(2);
     assert!(h.query_by_label("Force close Old School RuneScape?").is_some(), "asks first");
     assert_eq!(fs.stops(), 0);
@@ -262,7 +262,7 @@ fn back_up_now_is_refused_while_the_game_runs() {
     wait_idle(&mut h);
     assert!(sets(&fs, &l).is_empty(), "nothing backed up");
     assert!(h.query_by_label("Not backed up: the game is running").is_some(), "the toast");
-    assert!(h.query_by_role_and_label(Role::Button, "Force close").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, crate::controller::FORCE_CLOSE).is_some());
 }
 
 /// Tapping a time shows the set's files, every one ticked, and Restore; only the ticked

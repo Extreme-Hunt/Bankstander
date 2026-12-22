@@ -1,5 +1,5 @@
 //! The side (wide) or bottom (narrow) panel: the item picker (tag icons) and the bank
-//! swaps panel; the add dialog of "+ Add items"; and at Expanded the inspector, whose
+//! swaps panel; the add dialog of "+ Add items…"; and at Expanded the inspector, whose
 //! tabs are an inline add list and the bank swaps panel.
 
 use eframe::egui::{self, RichText, Sense, Ui};
@@ -25,21 +25,25 @@ fn is_bank_line(l: &SwapLine) -> bool {
 }
 
 /// The add dialog's hint, with an empty box.
-pub(super) const ADD_HINT: &str = "Type a name. Tap a result to add it.";
+fn add_hint() -> String {
+    format!("Type a name. {} a result to add it.", widgets::tap_word())
+}
 
 /// The add dialog's title and hint for `tag` with `free` cells left, its picks aimed at
 /// cell `at` (column, row) if any: a full tag says so up front.
-pub(super) fn add_heading(tag: &BankTag, free: usize, at: Option<(i32, i32)>) -> (String, &'static str) {
+pub(super) fn add_heading(tag: &BankTag, free: usize, at: Option<(i32, i32)>) -> (String, String) {
     let name = tag.name.trim_end();
     let title = match at {
         Some((c, r)) => format!("Add to row {}, col {} of {name} \u{b7} {free} free", r + 1, c + 1),
         None => format!("Add items to {name} \u{b7} {free} free"),
     };
-    (title, if free == 0 { FULL } else { ADD_HINT })
+    (title, if free == 0 { FULL.to_owned() } else { add_hint() })
 }
 
 /// The inspector's Add items hint, with an empty box.
-const FIND_HINT: &str = "Type a name. Tap a result to add it, or drag it onto the grid.";
+fn find_hint() -> String {
+    format!("Type a name. {} a result to add it, or drag it onto the grid.", widgets::tap_word())
+}
 
 /// The bank menus "+ New bank swap" makes a line for.
 const BANK_KINDS: [st::OptionsKind; 2] = [st::OptionsKind::BankWithdraw, st::OptionsKind::BankDeposit];
@@ -119,7 +123,7 @@ impl BankView {
             InspectorTab::BankSwaps => {
                 match self.side {
                     Side::Swaps(id) => self.swaps_ui(ui, session, items, id, false),
-                    _ => widgets::muted(ui, "Tap an item to see its bank swaps."),
+                    _ => widgets::muted(ui, format!("{} an item to see its bank swaps.", widgets::tap_word())),
                 }
                 None
             }
@@ -153,11 +157,12 @@ impl BankView {
             return None;
         }
         let Some(tag) = st.open_tag() else {
-            widgets::muted(ui, "No tag to add to. Tap + in the strip to add one.");
+            widgets::muted(ui, format!("No tag to add to. {} + in the strip to add one.", widgets::tap_word()));
             return None;
         };
         if self.find.trim().is_empty() {
-            widgets::muted(ui, FIND_HINT);
+            // The tab's only instruction: at Body size, as the grid's.
+            ui.label(RichText::new(find_hint()).text_style(egui::TextStyle::Body).color(theme::MUTED));
             return None;
         }
         let (ids, cut) = first_matches(self.find_search.ids(items.db, &self.find));
@@ -258,7 +263,7 @@ impl BankView {
         if f == PickFor::NewTag {
             let w = ui.available_width();
             text_input::field(ui, "bank-new-tag", &mut self.new_tag_name, "Tag name", w);
-            widgets::muted(ui, "Then tap an item for the tag's icon.");
+            widgets::muted(ui, format!("Then {} an item for the tag's icon.", widgets::tap_word().to_lowercase()));
             if let Some(e) = &self.error {
                 error_label(ui, e);
             }
@@ -278,7 +283,7 @@ impl BankView {
         }
     }
 
-    /// The add dialog of "+ Add items" or of a tapped empty cell (titled by
+    /// The add dialog of "+ Add items…" or of a tapped empty cell (titled by
     /// [`add_heading`]), while it is open: the items matching what is typed, a ✓ on those
     /// already in the open tag. A tapped row is added to the tag (on a ✓ row, another
     /// copy), where [`BankView::pick`] puts it.
@@ -290,7 +295,7 @@ impl BankView {
         let tag = st.open_tag();
         if let Some(t) = tag {
             let (title, hint) = add_heading(t, st.room(), self.add_at);
-            self.add.set_heading(&title, hint);
+            self.add.set_heading(&title, &hint);
         }
         let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
         let rows: Vec<AddRow> = ids
@@ -306,7 +311,7 @@ impl BankView {
                         op = Some(self.pick(st, *id));
                     }
                 }
-                // Its aim goes with it: "+ Add items" adds at the first free cell again.
+                // Its aim goes with it: "+ Add items…" adds at the first free cell again.
                 AddEvent::Closed => self.add_at = None,
             }
         }
@@ -348,13 +353,15 @@ impl BankView {
             self.new_swap = false;
         }
         widgets::hold_bars(ui, crate::herb_labels::current(ui.ctx()).swaps_drag_hold, |ui| egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // A mouse drags at once; a finger holds first.
+            let how = if widgets::finger_sized() { "hold to drag" } else { "drag to reorder" };
             let hint = if rows.is_empty() {
                 format!("No bank swaps for {name} yet.")
             } else if self.lines.editing().is_some() {
                 // The open editor's own note says which option is the left-click.
-                "Tap a swap to edit it; hold to drag.".to_owned()
+                format!("{} a swap to edit it; {how}.", widgets::tap_word())
             } else {
-                "Tap a swap to edit it; hold to drag. The first shown option is the left-click.".to_owned()
+                format!("{} a swap to edit it; {how}. The first shown option is the left-click.", widgets::tap_word())
             };
             widgets::muted(ui, hint);
             ui.separator();
@@ -384,7 +391,7 @@ impl BankView {
                 }
             }
             if self.new_swap {
-                widgets::muted(ui, "Tap the option that should come first:");
+                widgets::muted(ui, format!("{} the option that should come first:", widgets::tap_word()));
                 ui.horizontal_wrapped(|ui| {
                     for &k in &free {
                         let options = st::options_for(items.menus, f, &name, k);

@@ -156,7 +156,7 @@ impl Picker {
             return None;
         }
         if self.query.trim().is_empty() {
-            widgets::muted(ui, "Type a name, then tap a result.");
+            widgets::muted(ui, format!("Type a name, then {} a result.", widgets::tap_word().to_lowercase()));
             return None;
         }
         let (results, cut) = first_matches(self.search.ids(items.db, &self.query));

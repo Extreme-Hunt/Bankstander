@@ -3,6 +3,8 @@
 //! under the name when the row has one), then Clear search and Done.
 //! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
 //! close it (what was added stays added). With an empty box it shows a short hint.
+//! Where a tapped result is picked and closes the dialog (Swaps' New swap), Done is a
+//! plain "Cancel" instead.
 //!
 //! The caller holds an [`AddDialog`], calls [`AddDialog::open`], then [`AddDialog::show`]
 //! every frame while it is open with the rows for the current [`AddDialog::query`]
@@ -64,6 +66,10 @@ pub enum AddEvent {
     Closed,
 }
 
+/// The closing button of a dialog whose taps add (Bank, Ground items): it stays open
+/// over one add after another, and this ends it.
+pub(crate) const DONE: &str = "Done";
+
 /// An add dialog the caller keeps while it is open.
 #[derive(Default)]
 pub struct AddDialog {
@@ -77,6 +83,8 @@ struct Open {
     key: u64,
     title: String,
     hint: String,
+    /// The closing button's label (see [`AddDialog::open`]).
+    close: String,
     query: String,
     /// Native: the dialog was asked for.
     started: bool,
@@ -92,8 +100,8 @@ struct Open {
 
 /// The native dialog, as [`AddDialog::show`] drives it (tests use their own).
 trait Native {
-    /// Opens it; false if it could not be opened.
-    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool;
+    /// Opens it, its closing button labelled `close`; false if it could not be opened.
+    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str, close: &str) -> bool;
     /// Replaces its rows; `cut`: matches were cut at the limit (see [`limit_note`]).
     fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool);
     /// Replaces an open one's title and hint.
@@ -109,8 +117,8 @@ struct Android;
 
 #[cfg(target_os = "android")]
 impl Native for Android {
-    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
-        crate::android::show_add_dialog(key, title, hint, query, crate::native_bus::look().as_ref())
+    fn show(&mut self, key: u64, title: &str, hint: &str, query: &str, close: &str) -> bool {
+        crate::android::show_add_dialog(key, title, hint, query, close, crate::native_bus::look().as_ref())
     }
     fn set_rows(&mut self, key: u64, rows: &[AddRow], cut: bool) {
         crate::android::set_add_rows(key, rows, cut);
@@ -132,8 +140,10 @@ pub(crate) fn limit_note(cut: bool) -> Option<&'static str> {
 
 impl AddDialog {
     /// Opens the dialog with an empty box. `salt` must be unique among the dialogs and
-    /// text fields on screen.
-    pub fn open(&mut self, salt: &str, title: &str, hint: &str) {
+    /// text fields on screen. `close` labels the button that closes it: [`DONE`] (the
+    /// primary button) where taps add and the dialog stays open, else (Swaps' pick,
+    /// "Cancel") a plain one.
+    pub fn open(&mut self, salt: &str, title: &str, hint: &str, close: &str) {
         static OPENINGS: AtomicU64 = AtomicU64::new(0);
         let n = OPENINGS.fetch_add(1, Ordering::Relaxed);
         // Replacing an open one drops it as `Drop` does.
@@ -143,6 +153,7 @@ impl AddDialog {
             salt: salt.to_owned(),
             title: title.to_owned(),
             hint: hint.to_owned(),
+            close: close.to_owned(),
             query: String::new(),
             started: false,
             reheaded: false,
@@ -207,7 +218,7 @@ impl AddDialog {
         if !o.started {
             o.started = true;
             o.reheaded = false;
-            if crate::native_bus::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query) {
+            if crate::native_bus::requests().start(key) && !native.show(key, &o.title, &o.hint, &o.query, &o.close) {
                 crate::native_bus::requests().finish(key, None);
             }
         }
@@ -261,7 +272,7 @@ impl AddDialog {
                 o.scroll_top = true;
             }
             ui.add_space(theme::SPACE_S);
-            let buttons = widgets::button_row_height(ui, &["Clear search", "Done"], width);
+            let buttons = widgets::button_row_height(ui, &["Clear search", &o.close], width);
             let bottom = screen.bottom() - widgets::DIALOG_GAP - widgets::DIALOG_PAD - buttons - theme::SPACE_M;
             let list_h = (bottom - ui.cursor().top()).max(48.0);
             let room = Rect::from_min_size(ui.cursor().min, vec2(width, list_h));
@@ -294,7 +305,8 @@ impl AddDialog {
                     events.push(AddEvent::Query(String::new()));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::primary_button(ui, "Done").clicked() {
+                    let look = if o.close == DONE { widgets::primary_button } else { widgets::button };
+                    if look(ui, &o.close).clicked() {
                         events.push(AddEvent::Closed);
                     }
                 });
@@ -386,12 +398,14 @@ mod tests {
         pushes: Vec<Vec<AddRow>>,
         cuts: Vec<bool>,
         headings: Vec<(String, String)>,
+        closes: Vec<String>,
         opens: bool,
     }
 
     impl Native for Fake {
-        fn show(&mut self, key: u64, title: &str, hint: &str, query: &str) -> bool {
+        fn show(&mut self, key: u64, title: &str, hint: &str, query: &str, close: &str) -> bool {
             self.shown.push((key, title.into(), hint.into(), query.into()));
+            self.closes.push(close.into());
             self.opens
         }
         fn set_rows(&mut self, _key: u64, rows: &[AddRow], cut: bool) {
@@ -412,7 +426,7 @@ mod tests {
     fn native_dialog_routes_events_and_pushes_changed_rows() {
         let mut native = Fake { opens: true, ..Default::default() };
         let mut d = AddDialog::default();
-        d.open("native-route-test", "Add to farming", "Type a name.");
+        d.open("native-route-test", "Add to farming", "Type a name.", DONE);
         let first = rows(&[("Ranarr seed", Some(5295)), ("Ranarr weed", Some(257))]);
         assert_eq!(d.show_native(&mut native, &first, false), vec![]);
         let key = native.shown[0].0;
@@ -448,7 +462,7 @@ mod tests {
     fn dropping_an_open_dialog_forgets_it_and_a_reopen_shows_a_new_one() {
         let mut native = Fake { opens: true, ..Default::default() };
         let mut d = AddDialog::default();
-        d.open("native-drop-test", "Add", "Hint");
+        d.open("native-drop-test", "Add", "Hint", DONE);
         d.show_native(&mut native, &[], false);
         let old = native.shown[0].0;
         assert!(crate::native_bus::requests().is_pending(old));
@@ -463,7 +477,7 @@ mod tests {
         // The old dialog's close arriving late reaches nothing.
         wire(old, "4");
         let mut d = AddDialog::default();
-        d.open("native-drop-test", "Add", "Hint");
+        d.open("native-drop-test", "Add", "Hint", DONE);
         assert_eq!(d.show_native(&mut native, &[], false), vec![], "no Closed at once");
         assert_eq!(native.shown.len(), 2, "a new dialog shows");
         let new = native.shown[1].0;
@@ -484,7 +498,7 @@ mod tests {
     fn native_dialog_is_sent_a_changed_heading() {
         let mut native = Fake { opens: true, ..Default::default() };
         let mut d = AddDialog::default();
-        d.open("native-heading-test", "Add \u{b7} 1 free", "Hint");
+        d.open("native-heading-test", "Add \u{b7} 1 free", "Hint", DONE);
         d.show_native(&mut native, &[], false);
         d.set_heading("Add \u{b7} 1 free", "Hint");
         d.show_native(&mut native, &[], false);
@@ -504,11 +518,26 @@ mod tests {
         assert_eq!(picker::first_matches(&found[..picker::LIMIT]), (&found[..picker::LIMIT], false));
     }
 
+    /// Swaps' dialog only picks (a tapped row closes it), so its button is Cancel; the
+    /// label reaches the native dialog.
+    #[test]
+    fn swaps_close_label_is_cancel() {
+        let mut native = Fake { opens: true, ..Default::default() };
+        let mut d = AddDialog::default();
+        d.open("native-close-test", "New swap", "Hint", "Cancel");
+        d.show_native(&mut native, &[], false);
+        assert_eq!(native.closes, ["Cancel"]);
+        let mut d = AddDialog::default();
+        d.open("native-close-done-test", "Add", "Hint", DONE);
+        d.show_native(&mut native, &[], false);
+        assert_eq!(native.closes, ["Cancel", "Done"]);
+    }
+
     #[test]
     fn native_dialog_that_cannot_open_closes() {
         let mut native = Fake::default();
         let mut d = AddDialog::default();
-        d.open("native-fail-test", "Add", "Hint");
+        d.open("native-fail-test", "Add", "Hint", DONE);
         assert_eq!(d.show_native(&mut native, &[], false), vec![AddEvent::Closed]);
         assert!(!d.is_open());
     }

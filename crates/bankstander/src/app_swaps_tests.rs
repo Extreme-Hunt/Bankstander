@@ -1,4 +1,4 @@
-//! The swap editor's edit mode, available options and guided "+ New swap", driven headless
+//! The swap editor's edit mode, available options and guided "+ New swap…", driven headless
 //! (egui_kittest; synthetic input into the app's own queue only) on scratch copies of
 //! the test fixtures.
 
@@ -155,7 +155,7 @@ fn line_editor_explains_unlisted_options() {
     tap_on(&mut h, &format!("Undo {toast}"), PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[i].options, before);
-    // The "+ New swap" form says it the same way, once.
+    // The "+ New swap…" form says it the same way, once.
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
     search(&mut h, "");
@@ -214,14 +214,14 @@ fn removing_the_last_option_deletes_the_line() {
     assert!(f.lines.iter().all(|l| l.name != "Ardougne cloak 4"));
 }
 
-/// Taps "+ New swap" and picks `name` in its add dialog (the "Use “<name>”" row).
+/// Taps "+ New swap…" and picks `name` in its add dialog (the "Use “<name>”" row).
 pub(super) fn guided_add(h: &mut AppHarness, name: &str) {
     // An open panel hides the button: close it to pick another name.
     if has_button(h, "Close") {
         tap_on(h, "Close", PointerButton::Primary);
         h.run_steps(2);
     }
-    tap_on(h, "+ New swap", PointerButton::Primary);
+    tap_on(h, "+ New swap\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     super::add_tests::dialog_type(h, ADD_TITLE, name);
     tap_on(h, &format!("Use “{name}”"), PointerButton::Primary);
@@ -249,12 +249,12 @@ fn unknown_name_warns_in_new_swap() {
     assert!(h.query_by_label(UNKNOWN_NAME).is_none(), "no menus: nothing to check NPCs and objects against");
 }
 
-/// "+ New swap" opens the add dialog in one tap: "Use “<text>”" first, then the name suggestions; a
+/// "+ New swap…" opens the add dialog in one tap: "Use “<text>”" first, then the name suggestions; a
 /// pick closes the dialog and the panel shows the name with its menu.
 #[test]
 fn new_swap_opens_add_dialog_in_one_tap() {
     let mut h = swaps_harness("swaps-add-dialog", vec2(412.0, 915.0), Some(sample_menus(2778)));
-    tap_on(&mut h, "+ New swap", PointerButton::Primary);
+    tap_on(&mut h, "+ New swap\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "one tap shows the dialog");
     assert!(h.query_by_label("Add swap").is_none() && h.query_by_label("Add…").is_none(), "no panel in between");
@@ -271,11 +271,13 @@ fn new_swap_opens_add_dialog_in_one_tap() {
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label("Add swap").is_none(), "Close hides the panel");
-    assert!(h.query_by_label("+ New swap").is_some(), "the button is back");
-    tap_on(&mut h, "+ New swap", PointerButton::Primary);
+    assert!(h.query_by_label("+ New swap\u{2026}").is_some(), "the button is back");
+    tap_on(&mut h, "+ New swap\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "and opens the dialog again");
-    tap_on(&mut h, "Done", PointerButton::Primary);
+    // A tap picks and closes it: its button only cancels (SG-13).
+    assert!(!has_button(&h, "Done"), "no Done");
+    tap_on(&mut h, "Cancel", PointerButton::Primary);
     h.run_steps(2);
     guided_add(&mut h, "Ranarr seed");
     // Another pick: a name typed in full shows its menu.
@@ -374,7 +376,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     crate::test_support::edit_swaps(s, true, |f| f.lines = vec![SwapLine::from_csv("Zamorak brew,Drink")]);
     h.run_steps(2);
     let pick = |h: &mut AppHarness| {
-        tap_on(h, "+ New swap", PointerButton::Primary);
+        tap_on(h, "+ New swap\u{2026}", PointerButton::Primary);
         h.run_steps(3);
         super::add_tests::dialog_type(h, ADD_TITLE, "z");
     };
@@ -382,7 +384,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     // Each name is listed behind the dialog too.
     let count = |h: &AppHarness, l: &str| h.query_all_by(|n| n.label().is_some_and(|x| x == l || is_row_of(&x, l))).count();
     assert_eq!(count(&h, "Zulrah scales"), 2, "the entry file's name is suggested");
-    tap_on(&mut h, "Done", PointerButton::Primary);
+    tap_on(&mut h, "Cancel", PointerButton::Primary);
     h.run_steps(2);
     assert!(app(&h).swaps_view.suggestions_cached_for_test());
     tap_on(&mut h, "Shift-click swaps file", PointerButton::Primary);
@@ -490,12 +492,12 @@ fn last_named(h: &AppHarness, name: &str) -> SwapLine {
 }
 
 /// Loading and saving sort the lines, so there is no "Sort A–Z" button; the action
-/// bar keeps "+ New swap".
+/// bar keeps "+ New swap…".
 #[test]
 fn no_sort_button() {
     let mut h = swaps_harness("swaps-no-sort", vec2(412.0, 915.0), None);
     assert!(h.query_by_label_contains("Sort").is_none(), "no sort button");
-    assert!(has_button(&h, "+ New swap"));
+    assert!(has_button(&h, "+ New swap\u{2026}"));
     let f = swaps(&h);
     let mut sorted = f.clone();
     crate::swaps_state::sort_lines(&mut sorted);
@@ -504,7 +506,7 @@ fn no_sort_button() {
     assert!(dirty(&h).is_empty(), "drawing the sorted list changes nothing");
 }
 
-/// A new line from "+ New swap" lands in its A-Z place, after the name's other lines.
+/// A new line from "+ New swap…" lands in its A-Z place, after the name's other lines.
 #[test]
 fn added_line_lands_sorted() {
     let mut h = swaps_harness("swaps-add-sorted", vec2(412.0, 915.0), Some(sample_menus(2778)));
@@ -541,7 +543,7 @@ fn shop_filter_tab_lists_shop_lines() {
     assert!(row_label(&h, "Battlestaff").contains("Shop \u{b7} Buy: Buy 50 first"), "the shop line's row");
 }
 
-/// "+ New swap" with "Buy": the shop's stock menu in the game's order, Examine offered.
+/// "+ New swap…" with "Buy": the shop's stock menu in the game's order, Examine offered.
 #[test]
 fn guided_add_buy_preselects_shop_menu() {
     let mut h = swaps_harness("swaps-guided-buy", vec2(412.0, 915.0), Some(sample_menus(2778)));
@@ -560,7 +562,33 @@ fn guided_add_buy_preselects_shop_menu() {
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
-/// "+ New swap" never adds a second withdraw or deposit line for a name (2026-12-15):
+/// A name with a comma (the file's separator) can't be added: the form says why.
+#[test]
+fn comma_name_says_why() {
+    let mut h = swaps_harness("swaps-comma-name", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    guided_add(&mut h, "Bird nest, seeds");
+    assert!(h.query_by_label("A name can't contain \",\".").is_some(), "the reason");
+    assert!(h.get_by_role_and_label(Role::Button, "Add swap").accesskit_node().is_disabled());
+}
+
+/// The refusal of a second deposit line names the fix: its "edit it" opens that line,
+/// in place of the form.
+#[test]
+fn edit_it_opens_the_line() {
+    let mut h = swaps_harness("swaps-edit-it", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    let deposit = swaps(&h).lines.iter().position(|l| l.name == "Ranarr weed").expect("the fixture's deposit line");
+    guided_add(&mut h, "Ranarr weed");
+    tap_on(&mut h, "New swap: Deposit", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("Ranarr weed already has a deposit swap:").is_some());
+    tap_on(&mut h, "edit it", PointerButton::Primary);
+    h.run_steps(3);
+    assert_eq!(app(&h).swaps_view.editing_for_test(), Some(deposit), "that line is open");
+    assert!(h.query_by_label("Add swap").is_none(), "the form is closed");
+    assert!(dirty(&h).is_empty(), "nothing added");
+}
+
+/// "+ New swap…" never adds a second withdraw or deposit line for a name (2026-12-15):
 /// Ranarr weed has a deposit line in the fixture.
 #[test]
 fn guided_add_refuses_a_second_bank_line_of_a_kind() {
@@ -570,7 +598,7 @@ fn guided_add_refuses_a_second_bank_line_of_a_kind() {
     guided_add(&mut h, "Ranarr weed");
     tap_on(&mut h, "New swap: Deposit", PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Ranarr weed already has a deposit swap: edit it in the list.").is_some());
+    assert!(h.query_by_label("Ranarr weed already has a deposit swap:").is_some() && has_button(&h, "edit it"));
     assert!(h.get_by_role_and_label(Role::Button, "Add swap").accesskit_node().is_disabled());
     tap_on(&mut h, "New swap: Withdraw", PointerButton::Primary);
     h.run_steps(2);
@@ -671,7 +699,7 @@ fn clear_button_absent_when_empty() {
 }
 
 /// The New swap panel opens in view however far the list was scrolled, and while it is open the
-/// action bar has no "+ New swap" (the panel's own controls replace it).
+/// action bar has no "+ New swap…" (the panel's own controls replace it).
 #[test]
 fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
     let mut h = swaps_harness("swaps-panel-in-view", vec2(360.0, 560.0), None);
@@ -687,10 +715,10 @@ fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
     let list = app(&h).swaps_view.list_rect_for_test();
     let close = points(&h, h.query_all_by_role_and_label(Role::Button, "Close").last().expect("the panel is open").rect());
     assert!(list.contains_rect(close), "the panel's first control {close:?} is in the list's view {list:?}");
-    assert!(!has_button(&h, "+ New swap"), "no New swap button while the panel is open");
+    assert!(!has_button(&h, "+ New swap\u{2026}"), "no New swap button while the panel is open");
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
-    assert!(has_button(&h, "+ New swap"), "back once the panel closes");
+    assert!(has_button(&h, "+ New swap\u{2026}"), "back once the panel closes");
 }
 
 /// A line says where it applies, after its name.
@@ -754,7 +782,7 @@ fn hiding_keeps_the_context() {
     assert!(h.query_by_label_contains("1 of 1 lines").is_some(), "still under the Withdraw filter");
 }
 
-/// With "+ New swap" open no two segments or tabs share an accessible name.
+/// With "+ New swap…" open no two segments or tabs share an accessible name.
 #[test]
 fn segments_have_distinct_names() {
     let mut h = swaps_harness("swaps-segment-names", vec2(412.0, 915.0), Some(sample_menus(2778)));
@@ -1731,8 +1759,8 @@ fn empty_file_says_no_swaps_yet() {
     assert!(h.query_by_label("No swaps yet.").is_some());
     assert!(!has_button(&h, "Clear search") && !has_button(&h, "Show all"));
     // The action bar's button, and the one under the text.
-    assert_eq!(h.query_all_by_role_and_label(Role::Button, "+ New swap").count(), 2);
-    let top = top_button(&h, "+ New swap");
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "+ New swap\u{2026}").count(), 2);
+    let top = top_button(&h, "+ New swap\u{2026}");
     tap(&mut h, top, PointerButton::Primary);
     h.run_steps(2);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "asks for the name");
@@ -1956,7 +1984,7 @@ fn missing_alt_with_unknown_version_explains() {
 }
 
 /// On a wide window with no line open, the editor pane says what to do near its top and
-/// has its own "+ New swap", which asks for the name as the list's does.
+/// has its own "+ New swap…", which asks for the name as the list's does.
 #[test]
 fn empty_pane_offers_new_swap() {
     let mut h = swaps_harness("swaps-empty-pane", vec2(1280.0, 800.0), None);
@@ -1965,7 +1993,7 @@ fn empty_pane_offers_new_swap() {
     assert!(pane.contains_rect(text) && text.top() < pane.top() + 3.0 * theme::SPACE_L, "near the pane's top: {text:?} in {pane:?}");
     assert_eq!(super::bank_tests::painted(&h, "Pick a line, or start a new one."), [theme::LABEL], "in LABEL");
     let new = h
-        .query_all_by_role_and_label(Role::Button, "+ New swap")
+        .query_all_by_role_and_label(Role::Button, "+ New swap\u{2026}")
         .map(|n| points(&h, n.rect()))
         .find(|r| pane.contains_rect(*r))
         .expect("a + New swap in the pane");

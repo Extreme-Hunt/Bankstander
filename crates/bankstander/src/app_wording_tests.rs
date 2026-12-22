@@ -119,7 +119,7 @@ fn visible_text_has_no_old_words() {
     press_label(&mut h, "More for Test Main · Personal");
     h.run_steps(2);
     old_words(&h, "more menu", &mut out);
-    press_button(&mut h, "Backups");
+    press_button(&mut h, "Backups\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     old_words(&h, "backups", &mut out);
@@ -140,7 +140,7 @@ fn visible_text_has_no_old_words() {
     wait_idle(&mut h);
     assert!(h.query_by_label("Not saved: the game is running").is_some(), "the toast");
     old_words(&h, "game running toast", &mut out);
-    press_button(&mut h, "Force close");
+    press_button(&mut h, crate::controller::FORCE_CLOSE);
     h.run_steps(3);
     old_words(&h, "force close", &mut out);
     close_dialog(&mut h);

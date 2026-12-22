@@ -160,9 +160,9 @@ fn tag_names_use_the_game_face() {
     assert!(!fams.is_empty() && fams.iter().all(|f| *f == game), "tooltip {other:?} in {fams:?}");
 }
 
-/// Opens the add dialog with "+ Add items" and types `text` into it.
+/// Opens the add dialog with "+ Add items…" and types `text` into it.
 pub(super) fn open_bank_add(h: &mut AppHarness, text: &str) {
-    tap_on(h, "+ Add items", PointerButton::Primary);
+    tap_on(h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     let title = add_title(h);
     super::add_tests::dialog_type(h, &title, text);
@@ -184,7 +184,7 @@ fn add_dialog_names_use_plain_font() {
     assert_plain(&h, "Ranarr weed");
 }
 
-/// One tap on "+ Add items" opens the add dialog; it adds each tapped item to the tag,
+/// One tap on "+ Add items…" opens the add dialog; it adds each tapped item to the tag,
 /// marks it ✓ and stays open.
 #[test]
 fn bank_add_dialog_adds_and_ticks() {
@@ -194,7 +194,7 @@ fn bank_add_dialog_adds_and_ticks() {
     let before = tags(&h)[0].items.clone();
     let free = bank(&h).state().unwrap().first_free_cell().unwrap();
     assert!(h.query_by_role(Role::TextInput).is_none(), "no search field on the screen");
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(&add_title(&h)).is_some(), "one tap shows the dialog");
     // The old "Add to <tag>" side panel had its heading, an "Add…" button and "Done adding".
@@ -223,7 +223,7 @@ fn bank_add_dialog_adds_and_ticks() {
     assert_eq!(tags(&h)[0].items.len(), before.len() + 2, "what was added stays");
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
     // Opened again: still marked, as the tag has it.
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     let title = add_title(&h);
     dialog_type(&mut h, &title, "ranarr");
     assert!(ticked(&h, "Ranarr seed"), "in the tag");
@@ -860,7 +860,7 @@ fn bank_hand_check() {
 fn drawing_the_bank_marks_nothing_changed() {
     let mut h = bank_harness("bank-draw", vec2(420.0, 900.0));
     to_bank(&mut h);
-    h.get_by_label("+ Add items").click();
+    h.get_by_label("+ Add items\u{2026}").click();
     h.run_steps(3);
     assert!(h.query_by_label(&add_title(&h)).is_some());
     assert!(dirty(&h).is_empty(), "opening the add dialog changes nothing");
@@ -1298,7 +1298,7 @@ fn unknown_item_has_no_swap_data() {
     h.run_steps(2);
     assert!(h.query_by_label("No swap data: this item isn't in the item list, so its name is unknown.").is_some());
     assert!(h.query_by_label_contains("item list isn't loaded").is_none(), "said only once asked");
-    h.get_by_label("+ Add items").click();
+    h.get_by_label("+ Add items\u{2026}").click();
     h.run_steps(2);
     assert!(h.query_by_label_contains("item list isn't loaded").is_some() || h.query_by_label_contains("still loading").is_some());
     // (Every dialog title says how many cells are free.)
@@ -1404,14 +1404,14 @@ fn bank_swap_adder_offers_only_the_missing_kind() {
     let mut h = secateurs_panel("bank-one-per-kind", &["Magic secateurs,Withdraw-1"]);
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Tap the option that should come first:").is_some());
+    assert!(h.query_by_label("Click the option that should come first:").is_some());
     assert_eq!(chips_starting(&h, "Withdraw-"), ["Withdraw-1, left-click"], "only the line's own chip, no withdraw chips to add");
     assert!(has_button(&h, "Deposit-All") && has_button(&h, "Deposit-1"), "the deposit menu is offered");
     tap_on(&mut h, "Deposit-All", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(secateurs_lines(&h), ["Withdraw-1", "Deposit-All"]);
     assert!(!has_button(&h, "+ New bank swap"), "both kinds there: nothing to add");
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some(), "the hint still explains the lines");
+    assert!(h.query_by_label_contains("Click a swap to edit it; drag to reorder. The first shown option is the left-click.").is_some(), "the hint still explains the lines");
 }
 
 /// A mixed line (deposit and withdraw options) is the item's swap of both kinds: the
@@ -1479,7 +1479,7 @@ fn two_withdraw_lines_are_kept_and_shown() {
 fn bank_panel_chip_tap_opens_editor() {
     let mut h = secateurs_panel("bank-chip-tap", &["Magic secateurs,Withdraw-1,Withdraw-All"]);
     let (before, edited) = (swaps(&h), dirty(&h));
-    assert!(h.query_by_label_contains("Tap a swap to edit it; hold to drag. The first shown option is the left-click.").is_some());
+    assert!(h.query_by_label_contains("Click a swap to edit it; drag to reorder. The first shown option is the left-click.").is_some());
     assert!(!has_button(&h, "Back to the game's order Withdraw-All"));
     tap_on(&mut h, "Withdraw-All", PointerButton::Primary);
     h.run_steps(2);
@@ -1698,24 +1698,30 @@ fn bank_panel_says_left_click_once() {
     // (A wrapped label is also read out in runs, so the sentences are matched, not counted.)
     assert!(says.iter().any(|l| l == "The first is the left-click."), "the editor's note: {says:?}");
     assert!(says.iter().all(|l| !l.contains("first option")), "not the panel's hint too: {says:?}");
-    assert!(h.query_by_label("Tap a swap to edit it; hold to drag.").is_some(), "the rest of the hint stays");
+    assert!(h.query_by_label("Click a swap to edit it; drag to reorder.").is_some(), "the rest of the hint stays");
 }
 
-/// On the phone (touch: no right-click) the grid's hint is the mockup's one short line.
+/// On the phone (touch: no right-click) the grid's hint says what a tap, a moving hold
+/// and a still hold do (B9), at Body size: at 360 dp that takes two lines, never more.
 #[test]
-fn bank_hint_is_one_line_on_the_phone() {
+fn bank_hint_is_short_on_the_phone() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = bank_harness("bank-hint-phone", vec2(360.0, 800.0));
     to_bank(&mut h);
-    let hint = points(&h, h.get_by_label("Tap an item for its swaps; hold for more.").rect());
-    assert!(hint.height() < 1.5 * crate::ui::theme::BODY_SIZE, "one line: {hint:?}");
+    let hint = points(&h, h.get_by_label(PHONE_HINT).rect());
+    assert!(hint.height() < 3.0 * crate::ui::theme::BODY_SIZE, "two lines at most: {hint:?}");
 }
 
+/// The desktop's hint, in its words (B10), at Body size: it is the screen's only
+/// instruction.
 #[test]
 fn bank_hint_line() {
     let mut h = bank_harness("bank-hint", vec2(1000.0, 720.0));
     to_bank(&mut h);
-    assert!(h.query_by_label("Tap an item for its bank swaps; hold or right-click a tag or item for more.").is_some());
+    let hint = points(&h, h.get_by_label("Click an item for its bank swaps; right-click a tag or item for more.").rect());
+    // Taller than the small line under it (both one line at this width).
+    let small = points(&h, h.get_by_label(EMPTY_HINT_DESKTOP).rect());
+    assert!(hint.height() > small.height() + 1.0, "Body size, not Small: {hint:?} {small:?}");
 }
 
 /// The same at the phone's size, where the panel is at the bottom: the error is on screen, once.
@@ -1752,7 +1758,7 @@ fn back_closes_bank_rename_then_panel() {
     assert!(has_button(&h, "Done"), "the line's editor is open");
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    let chooser = "Tap the option that should come first:";
+    let chooser = "Click the option that should come first:";
     assert!(h.query_by_label(chooser).is_some(), "the chooser is open");
     assert!(!has_button(&h, "Done"), "in place of the line's editor");
     let open = tags(&h)[bank(&h).state().unwrap().open].name.trim_end().to_owned();
@@ -1788,7 +1794,7 @@ fn back_after_closing_the_swaps_panel_leaves() {
     let mut h = secateurs_panel("bank-back-stale", &["Magic secateurs,Withdraw-1"]);
     tap_on(&mut h, "+ New bank swap", PointerButton::Primary);
     h.run_steps(2);
-    assert!(h.query_by_label("Tap the option that should come first:").is_some());
+    assert!(h.query_by_label("Click the option that should come first:").is_some());
     tap_on(&mut h, "Close", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(bank(&h).swaps_open_for_test(), None, "the panel closed");
@@ -2312,7 +2318,7 @@ fn header_shows_used_of_80() {
 #[test]
 fn add_dialog_title_says_free_cells() {
     let mut h = bank_with_farming("bank-add-free", PHONE, |items| *items = forty_nine());
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label("Add items to farming \u{b7} 31 free").is_some());
     super::add_tests::dialog_type(&mut h, "Add items to farming \u{b7} 31 free", "ranarr");
@@ -2324,11 +2330,11 @@ fn add_dialog_title_says_free_cells() {
 #[test]
 fn add_dialog_on_a_full_tag_says_so_first() {
     let mut h = bank_with_farming("bank-add-full-first", PHONE, |items| *items = eighty());
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label("Add items to farming \u{b7} 0 free").is_some(), "it still opens");
     assert!(h.query_by_label(crate::bank_state::FULL).is_some(), "the hint");
-    assert!(h.query_by_label("Type a name. Tap a result to add it.").is_none());
+    assert!(h.query_by_label_contains("a result to add it.").is_none());
     // Said whole on the phone, not cut.
     let hint = points(&h, h.get_by_label(crate::bank_state::FULL).rect());
     let row = points(&h, h.get_by_label("Done").rect()).height();
@@ -2367,10 +2373,10 @@ fn tap_empty_cell_adds_there() {
     h.run_steps(3);
     let it = tags(&h)[0].items.last().unwrap().clone();
     assert_eq!((it.id, it.col, it.row), (952, next.0, next.1), "the next free cell after it");
-    // Done: "+ Add items" adds at the first free cell again.
+    // Done: "+ Add items…" adds at the first free cell again.
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
-    tap_on(&mut h, "+ Add items", PointerButton::Primary);
+    tap_on(&mut h, "+ Add items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(&add_title(&h)).is_some(), "the plain title");
 }
@@ -2442,6 +2448,9 @@ fn inspector_tap_empty_cell_aims_the_search() {
     assert_eq!((it.id, it.col, it.row), (952, 5, 3), "in the clicked cell");
 }
 
+/// The phone's grid hint (B9): what a tap, a moving hold and a still hold do.
+const PHONE_HINT: &str = "Tap: bank swaps. Hold and move: drag. Hold: more.";
+
 const EMPTY_HINT_PHONE: &str = "Tap an empty cell to add an item there.";
 const EMPTY_HINT_DESKTOP: &str = "Click an empty cell to add an item there.";
 
@@ -2453,7 +2462,7 @@ fn empty_cell_hint_is_said_on_both_layouts() {
         let _phone = crate::ui::widgets::phone_touch_for_test();
         let mut h = bank_harness("bank-empty-hint-phone", vec2(360.0, 800.0));
         to_bank(&mut h);
-        let hint = points(&h, h.get_by_label("Tap an item for its swaps; hold for more.").rect());
+        let hint = points(&h, h.get_by_label(PHONE_HINT).rect());
         let line = points(&h, h.get_by_label(EMPTY_HINT_PHONE).rect());
         assert!(line.top() >= hint.bottom() - 0.5, "under the hint: {line:?} {hint:?}");
         assert!(h.query_by_label(EMPTY_HINT_DESKTOP).is_none());
@@ -2469,7 +2478,7 @@ fn empty_cell_hint_is_said_on_both_layouts() {
 fn empty_cell_hint_is_absent_on_a_full_tag() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let h = bank_with_farming("bank-empty-hint-full", PHONE, |items| *items = eighty());
-    assert!(h.query_by_label("Tap an item for its swaps; hold for more.").is_some(), "the hint stays");
+    assert!(h.query_by_label(PHONE_HINT).is_some(), "the hint stays");
     assert!(h.query_by_label(EMPTY_HINT_PHONE).is_none());
 }
 

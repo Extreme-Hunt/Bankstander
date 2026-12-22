@@ -127,8 +127,9 @@ impl ChipText {
     /// it): a live session's profile is never cut; on a copy's or a folder's line 2 the
     /// copy's account is cut first, then the profile, and "not the live game" only when
     /// nothing else is left (see [`fit_line2`]). Then the name is cut, with "…": the arrow
-    /// says the chip opens something, so it stays.
-    fn new(ui: &egui::Ui, label: &ChipLabel, enabled: bool, room: f32) -> ChipText {
+    /// says the chip opens something, so it stays. No `arrow` (nothing is open: the chip
+    /// goes to Accounts, it opens no menu), none.
+    fn new(ui: &egui::Ui, label: &ChipLabel, enabled: bool, room: f32, arrow: bool) -> ChipText {
         let ink = if enabled { theme::TEXT } else { theme::DISABLED_INK };
         let font = egui::TextStyle::Body.resolve(ui.style());
         let small = egui::TextStyle::Small.resolve(ui.style());
@@ -138,14 +139,15 @@ impl ChipText {
             parts if label.live => Some(ui.painter().layout_no_wrap(parts.join(SEP), small, ink)),
             parts => Some(fit_line2(ui, &parts, small, if enabled { theme::WARNING } else { ink }, inner)),
         };
+        let mark = if arrow { ARROW } else { "" };
         let arrow = egui::text::TextFormat::simple(font.clone(), ink);
-        let arrow_w = ui.painter().layout_no_wrap(ARROW.to_owned(), font.clone(), ink).size().x;
+        let arrow_w = ui.painter().layout_no_wrap(mark.to_owned(), font.clone(), ink).size().x;
         let reserved = place.as_ref().map_or(0.0, |g| g.size().x);
         let name_room = inner.max(reserved) - arrow_w;
         let (name, _) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(label.name.clone(), font, ink), name_room.max(0.0));
         let mut job = (*name.job).clone();
         job.wrap = egui::text::TextWrapping::no_max_width();
-        job.append(ARROW, 0.0, arrow);
+        job.append(mark, 0.0, arrow);
         ChipText { name: ui.painter().layout_job(job), place }
     }
 
@@ -201,11 +203,12 @@ pub(crate) fn chip_slot_h(ui: &egui::Ui, label: &ChipLabel) -> f32 {
     widgets::painted_h(theme::CONTROL_S, row(egui::TextStyle::Body) + row(egui::TextStyle::Small)).max(widgets::min_touch())
 }
 
-/// The account as unboxed text and a down arrow over its profile, in a touch-sized slot (a
-/// hover fill, a focus ring). Read out as [`ChipLabel::read_as`].
-fn account_chip(ui: &mut egui::Ui, label: &ChipLabel) -> egui::Response {
+/// The account as unboxed text and (`arrow`: it opens a menu) a down arrow over its
+/// profile, in a touch-sized slot (a hover fill, a focus ring). Read out as
+/// [`ChipLabel::read_as`].
+fn account_chip(ui: &mut egui::Ui, label: &ChipLabel, arrow: bool) -> egui::Response {
     let ink = if ui.is_enabled() { theme::TEXT } else { theme::DISABLED_INK };
-    let text = ChipText::new(ui, label, ui.is_enabled(), ui.available_width());
+    let text = ChipText::new(ui, label, ui.is_enabled(), ui.available_width(), arrow);
     let (rect, resp) = widgets::touch_slot(ui, text.size(), egui::Sense::click());
     // Read by its account and profile, not its arrow.
     let name = label.read_as();
@@ -234,7 +237,7 @@ fn whole_w(ui: &egui::Ui, label: &ChipLabel) -> Option<f32> {
         return None;
     }
     let short = ChipLabel { owner: String::new(), ..label.clone() };
-    Some(ChipText::new(ui, &short, ui.is_enabled(), f32::INFINITY).size().x)
+    Some(ChipText::new(ui, &short, ui.is_enabled(), f32::INFINITY, true).size().x)
 }
 
 /// `[account ⏷ / profile]  [↶]  • n changes  [Save]`: Save at the right end, the chip shortened to
@@ -269,7 +272,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
             // What the top bar fits beside its tabs: these buttons, and the chip's slot uncut
             // and at its narrowest (a copy's or a folder's: whole but a copy's account, so the
             // top bar gives it a row of its own rather than cut it).
-            let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room).size().x.max(widgets::min_touch());
+            let chip_w = |room: f32| ChipText::new(ui, b.account, ui.is_enabled(), room, b.open).size().x.max(widgets::min_touch());
             let least = whole.unwrap_or_else(|| chip_w(0.0));
             crate::ui::layout::note_session_bar(ui.ctx(), ui.min_rect().width(), chip_w(f32::INFINITY), least);
             own_row = whole.is_some_and(|need| ui.available_width() - gap < need);
@@ -288,12 +291,13 @@ pub(crate) fn bar(ui: &mut egui::Ui, b: &Bar) -> Option<BarTap> {
     tap
 }
 
-/// The account chip, and its Choose Option menu: "Back to the live game" first when the
-/// session is not the game's own files, the open session (marked), then the other accounts
-/// (alone when there are no others; the Accounts tab lists them all). With nothing open the
-/// chip goes to the accounts.
+/// The account chip, and its menu, headed by the open session as the chip reads it (it is
+/// no game object, so not "Choose Option"): "Back to the live game" first when the session
+/// is not the game's own files, then the other accounts (none but Cancel when there are no
+/// others; the Accounts tab lists them all). With nothing open the chip goes to the
+/// accounts.
 fn chip_and_menu(ui: &mut egui::Ui, b: &Bar, tap: &mut Option<BarTap>) {
-    let chip = account_chip(ui, b.account);
+    let chip = account_chip(ui, b.account, b.open);
     if !b.open {
         if chip.clicked() {
             *tap = Some(BarTap::Account);
@@ -306,14 +310,13 @@ fn chip_and_menu(ui: &mut egui::Ui, b: &Bar, tap: &mut Option<BarTap>) {
         if back == 1 {
             v.push(widgets::MenuEntry::new(BACK_TO_LIVE, None));
         }
-        v.push(widgets::MenuEntry::selected(&b.account.read_as()));
         v.extend(b.others.iter().map(|o| widgets::MenuEntry::new(o, None)));
         v
     };
-    match widgets::dropdown_menu(&chip, entries) {
+    match widgets::dropdown_menu(&chip, Some(&b.account.read_as()), entries) {
         Some(0) if back == 1 => *tap = Some(BarTap::BackToLive),
-        Some(i) if i > back => *tap = Some(BarTap::Switch(i - back - 1)),
-        _ => {}
+        Some(i) => *tap = Some(BarTap::Switch(i - back)),
+        None => {}
     }
 }
 
@@ -609,6 +612,21 @@ impl Toasts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With nothing open the chip goes to Accounts and opens no menu: no arrow then (ACC-L10).
+    #[test]
+    fn chip_shows_its_arrow_only_with_a_menu() {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, &crate::fonts::RsFonts::default(), crate::ui::theme::FontChoice::RuneScape);
+        let label = ChipLabel::one_line("No account open".into());
+        let mut texts = Vec::new();
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            for arrow in [false, true] {
+                texts.push(ChipText::new(ui, &label, true, 400.0, arrow).name.text().to_owned());
+            }
+        });
+        assert_eq!(texts, ["No account open".to_owned(), format!("No account open{ARROW}")]);
+    }
 
     /// The bar's own symbols (the pill's dot, the chip's arrow) are in the sans it is
     /// written in, so neither shows as an empty box.

@@ -273,7 +273,7 @@ fn back_closes_editor_then_leaves() {
     assert_eq!(app(&h).backgrounded, 0);
 }
 
-/// Back closes the "+ New swap" panel first.
+/// Back closes the "+ New swap…" panel first.
 #[test]
 fn back_closes_new_swap_panel() {
     let mut h = swaps_tests::swaps_harness("back-new-swap", vec2(412.0, 915.0), Some(sample_menus(2778)));
@@ -281,7 +281,7 @@ fn back_closes_new_swap_panel() {
     assert!(h.query_by_label("Add swap").is_some(), "the panel is open");
     accounts_tests::back(&mut h);
     assert!(h.query_by_label("Add swap").is_none(), "Back closed the panel");
-    assert!(h.query_by_label("+ New swap").is_some(), "its button is back");
+    assert!(h.query_by_label("+ New swap\u{2026}").is_some(), "its button is back");
     assert_eq!(app(&h).screen, Screen::Swaps);
     assert!(dirty(&h).is_empty(), "nothing added");
     accounts_tests::back(&mut h);
@@ -987,14 +987,16 @@ fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     let mut h = harness("menus-ok", vec2(1000.0, 1400.0));
     to_settings(&mut h);
     h.run_steps(1);
-    assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
+    assert!(h.query_by_label("Game menus not built yet; Build makes them (until then, options come from the swap file)").is_some());
     h.state_mut().as_mut().unwrap().menus.source =
         crate::menus::Source { caches_json: held_caches_2778, build: |_| Ok(sample_menus(2778)) };
-    press_label(&mut h, "Refresh menus");
+    // Never built: the button says Build, as the start-up offer does (ACC-L8).
+    assert!(h.query_by_label("Refresh menus").is_none());
+    press_label(&mut h, "Build menus");
     assert!(app(&h).menus.rx.is_some(), "the build runs in the background");
     h.run_steps(1);
     assert!(h.query_by_label("Building the game menus…").is_some(), "busy line");
-    assert!(h.get_by_label("Refresh menus").accesskit_node().is_disabled(), "one run at a time");
+    assert!(h.get_by_label("Build menus").accesskit_node().is_disabled(), "one run at a time");
     REFRESH_GATE.open();
     wait_menus(&mut h);
     let line = "Built the game menus from cache 2778 (build 243): 1\u{a0}item, 1\u{a0}NPC";
@@ -1003,6 +1005,7 @@ fn refresh_menus_button_builds_saves_and_installs_the_menus() {
     assert_eq!(app(&h).menus.index.as_deref(), Some(&sample_menus(2778)));
     let dir = crate::menus::menus_dir(&app(&h).cache_dir);
     assert_eq!(osrs_menus::load_index(&dir), Some(sample_menus(2778)), "saved beside the fonts");
+    assert!(h.query_by_label("Refresh menus").is_some() && h.query_by_label("Build menus").is_none(), "built: Refresh from now on");
 }
 
 #[test]
@@ -1031,7 +1034,7 @@ fn menus_job_that_panics_or_vanishes_is_reported() {
     h.state_mut().as_mut().unwrap().menus.source =
         crate::menus::Source { caches_json: |_| panic!("boom in menus"), build: |_| unreachable!() };
     h.run_steps(1);
-    press_label(&mut h, "Refresh menus");
+    press_label(&mut h, "Build menus");
     wait_menus(&mut h);
     assert!(h.query_by_label("Stopped with an error: boom in menus").is_some(), "failure in Results");
     let (tx, rx) = std::sync::mpsc::channel::<crate::menus::MenusJob>();
@@ -1093,7 +1096,7 @@ fn offline_start_up_check_is_quiet_when_menus_exist() {
     assert!(!app(&h).menus_busy(), "no job");
     h.run_steps(2);
     assert_eq!(app(&h).ctl.log_len_for_test(), 0);
-    assert!(h.query_by_label("Game menus not built yet; Refresh menus builds them (until then, options come from the swap file)").is_some());
+    assert!(h.query_by_label("Game menus not built yet; Build makes them (until then, options come from the swap file)").is_some());
 }
 
 /// A newer cache found at start-up is offered, not downloaded; "Update menus" builds it.
@@ -1369,6 +1372,112 @@ fn font_shots_needs_env() {
         h.run_steps(3);
         save(&mut h, &format!("task-10c-fonts{suffix}.png"));
     }
+}
+
+/// Every AccessKit label and value in the last frame.
+pub(super) fn texts(h: &AppHarness) -> Vec<String> {
+    let mut v = Vec::new();
+    for n in h.query_all_by(|_| true) {
+        let a = n.accesskit_node();
+        v.extend(a.label());
+        v.extend(a.value());
+    }
+    v
+}
+
+/// Clicks the button `label` if one is shown (and runs frames): whether there was one.
+fn press_if_shown(h: &mut AppHarness, label: &str) -> bool {
+    let Some(n) = h.query_all_by_role_and_label(egui::accesskit::Role::Button, label).next() else { return false };
+    let at = points(h, n.rect()).center();
+    click(h, at, PointerButton::Primary);
+    h.run_steps(3);
+    true
+}
+
+/// What every screen shows that a hint could be in, as "scene: text": Accounts, both swap
+/// files and the New swap dialog, Bank (its grid, the inspector's two tabs where it shows,
+/// the Add items dialog where that opens it), Ground items and its add dialog, Settings.
+fn hint_texts(h: &mut AppHarness) -> Vec<String> {
+    // The item list, so the bank's searches show their hints.
+    h.state_mut().as_mut().unwrap().items.db = bank_tests::bank_db();
+    let mut out = Vec::new();
+    let take = |h: &AppHarness, scene: &str, out: &mut Vec<String>| out.extend(texts(h).into_iter().map(|t| format!("{scene}: {t}")));
+    let close = |h: &mut AppHarness| {
+        for b in ["Cancel", "Done"] {
+            if press_if_shown(h, b) {
+                return;
+            }
+        }
+    };
+    for (screen, name) in [(Screen::Accounts, "accounts"), (Screen::Swaps, "swaps"), (Screen::Bank, "bank"), (Screen::Ground, "ground"), (Screen::Settings, "settings")] {
+        accounts_tests::show(h, screen);
+        take(h, name, &mut out);
+        match screen {
+            Screen::Swaps => {
+                press_label(h, "Shift-click swaps file");
+                h.run_steps(2);
+                take(h, "shift-click swaps", &mut out);
+                press_label(h, "Swaps file");
+                h.run_steps(2);
+                assert!(press_if_shown(h, "+ New swap\u{2026}"), "the New swap dialog opens");
+                take(h, "new swap dialog", &mut out);
+                close(h);
+            }
+            Screen::Bank => {
+                if press_if_shown(h, "Bank swaps") {
+                    take(h, "bank swaps tab", &mut out);
+                    assert!(press_if_shown(h, "Add items"), "the inspector's other tab");
+                    take(h, "add items tab", &mut out);
+                }
+                if press_if_shown(h, "+ Add items\u{2026}") {
+                    take(h, "add items dialog", &mut out);
+                    close(h);
+                }
+                assert!(press_if_shown(h, "New tag"), "the new tag's icon picker");
+                take(h, "new tag", &mut out);
+                close(h);
+            }
+            Screen::Ground => {
+                assert!(press_if_shown(h, "+ Hide items\u{2026}"), "the add dialog opens");
+                take(h, "ground add dialog", &mut out);
+                close(h);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The desktop's hints say Click and right-click: no label starts with "Tap" or names a
+/// tap, nor offers "hold or right-click".
+#[test]
+fn no_tap_on_desktop_hints() {
+    let mut h = harness("no-tap-desktop", vec2(1280.0, 800.0));
+    h.run_steps(2);
+    let found: Vec<String> = hint_texts(&mut h)
+        .into_iter()
+        .filter(|t| {
+            let text = t.split_once(": ").map_or(t.as_str(), |(_, t)| t).to_lowercase();
+            text.starts_with("tap") || text.contains(" tap ") || text.contains("hold or")
+        })
+        .collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The phone's hints say Tap and hold: none names a right-click or a click.
+#[test]
+fn no_right_click_on_phone_hints() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = harness("no-right-click-phone", vec2(412.0, 915.0));
+    h.run_steps(2);
+    let found: Vec<String> = hint_texts(&mut h)
+        .into_iter()
+        .filter(|t| {
+            let text = t.split_once(": ").map_or(t.as_str(), |(_, t)| t).to_lowercase();
+            text.contains("right-click") || text.starts_with("click") || text.contains(" click ")
+        })
+        .collect();
+    assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
 #[path = "app_bank_tests.rs"]

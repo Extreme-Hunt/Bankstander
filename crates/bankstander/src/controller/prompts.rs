@@ -457,6 +457,15 @@ pub(crate) fn set_time_calls_reset() {
     SET_TIME_CALLS.with(|c| c.set(0));
 }
 
+/// What file `k` holds, as the Copy dialog ticks it and its confirm lists it.
+pub(crate) fn copy_words(k: FileKind) -> &'static str {
+    match k {
+        FileKind::EntrySwaps => "Swaps",
+        FileKind::EntrySwapsAlt => "Shift-click swaps",
+        FileKind::Preferences2 => "Bank tags, ground items and client settings",
+    }
+}
+
 /// Areas as a question about unsaved changes names them: "Swaps", "Swaps and Bank
 /// tags", "Swaps, Bank tags and Ground items".
 pub(crate) fn area_list(areas: &[Area]) -> String {
@@ -584,7 +593,9 @@ impl Controller {
             lines.push(format!("Unsaved changes in {areas} are not included."));
         }
         lines.push(BACKS_UP.into());
-        let folded = names.iter().flat_map(|t| kinds.iter().map(|k| format!("{from} -> {t}: {}", k.file_name())).collect::<Vec<_>>()).collect();
+        // By target (the source is in the title): its name, then what it gets, in the
+        // Copy dialog's words, the file after.
+        let folded = names.iter().flat_map(|t| std::iter::once(format!("{t}:")).chain(kinds.iter().map(|&k| format!("  {} ({})", copy_words(k), k.file_name())))).collect();
         let op = SyncOp::Copy { from: d.from, to, kinds, from_copy: d.from_copy.is_some() };
         let (button, action, alt) = match unsaved {
             Some(_) => ("Save and copy", Action::SaveThen(op.clone()), Some(("Copy without them", Action::Sync(op)))),

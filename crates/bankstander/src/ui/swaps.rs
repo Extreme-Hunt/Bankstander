@@ -7,7 +7,7 @@
 //! as chips (tap opens the editor, drag reorders, hold for the menu); at Expanded as one
 //! dense row each. The line's editor has one framed row
 //! per option (drag handle, name, hide-in-the-game's-menu eye, remove) and the menu's unused
-//! options below it ([`OptionList`], also used by "+ New swap" and the bank swaps panel).
+//! options below it ([`OptionList`], also used by "+ New swap…" and the bank swaps panel).
 //! On the phone (and Medium below 840) the editor is a full-screen page; from 840 a pane
 //! beside the list.
 
@@ -42,7 +42,7 @@ pub(crate) const CATEGORIES: [(Option<LineFilter>, &str); 8] = [
 
 const TABS: [(bool, &str); 2] = [(false, "Swaps"), (true, "Shift-click swaps")];
 
-/// The tabs of the "+ New swap" form: the filters' words, in their order.
+/// The tabs of the "+ New swap…" form: the filters' words, in their order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum NewKind {
     #[default]
@@ -80,7 +80,7 @@ impl NewKind {
     }
 }
 
-/// The menus "+ New swap" makes a line for.
+/// The menus "+ New swap…" makes a line for.
 /// "Worn" is only offered for an item with worn options.
 pub(crate) const KINDS: [(NewKind, &str); 7] = [
     (NewKind::Item, "Item"),
@@ -205,7 +205,7 @@ pub struct SwapsView {
     /// central panel.
     lines: LineEditor,
     new_swap: NewSwap,
-    /// The file shown is read only (see `Session::read_only`): "+ New swap" is off.
+    /// The file shown is read only (see `Session::read_only`): "+ New swap…" is off.
     read_only: bool,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
@@ -301,14 +301,14 @@ impl SwapsView {
     }
 
     /// An undo or redo changed a swaps file (`lines_moved`: lines were added or removed);
-    /// see [`LineEditor::undone`]. The search, the tab and "+ New swap" stay; the selected
+    /// see [`LineEditor::undone`]. The search, the tab and "+ New swap…" stay; the selected
     /// row is found again by its text on the next frame.
     pub fn undone(&mut self, lines_moved: bool) {
         self.lines.undone(lines_moved);
     }
 
     /// Back (or Escape): closes the innermost mode, as its own Done or Close would: the
-    /// line's editor (the page on the phone), else the "+ New swap" panel; else at
+    /// line's editor (the page on the phone), else the "+ New swap…" panel; else at
     /// Expanded, where the selected row shows, it clears the selection (as the bank's
     /// Back does). False if there was none of them.
     pub fn back(&mut self, room: &Room) -> bool {
@@ -323,7 +323,7 @@ impl SwapsView {
     }
 
     /// `menus`: the game's menus, for the options a line can use (`None`: not built).
-    /// `db`: the item list, for name suggestions in "+ New swap".
+    /// `db`: the item list, for name suggestions in "+ New swap…".
     pub fn ui(&mut self, ui: &mut egui::Ui, room: &Room, session: &mut Session, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
         self.lines.base = egui::Id::new(("swap-lines", self.alt));
         let kind = if self.alt { FileKind::EntrySwapsAlt } else { FileKind::EntrySwaps };
@@ -489,6 +489,18 @@ impl SwapsView {
             Mode::Chips => self.chips(ui, room, f, menus, &mut sprites, &mut visible),
             Mode::Dense => self.dense(ui, room, f, menus, &mut sprites, &mut visible),
         };
+        // The New swap refusal's "edit it": that line, open in place of the form (shown
+        // again if the search or filter hid it).
+        if let Some(i) = self.new_swap.goto.take().filter(|&i| i < f.lines.len()) {
+            self.new_swap = NewSwap::default();
+            if !visible.contains(&i) {
+                self.state.filter.clear();
+                self.state.category = None;
+                visible = self.state.visible(f, menus);
+            }
+            self.lines.edit(Some(i));
+            self.reveal = true;
+        }
         // A line opened from its menu, its chips or a row becomes the selected one.
         if let Some(i) = self.lines.editing().filter(|&i| was != Some(i) && i < f.lines.len()) {
             self.select(f, i);
@@ -505,7 +517,7 @@ impl SwapsView {
         edit
     }
 
-    /// "+ New swap" in an action bar, hidden while the form is open (it has its own
+    /// "+ New swap…" in an action bar, hidden while the form is open (it has its own
     /// controls, and a second way in is clutter): then only the job strip, if a job runs.
     fn new_swap_bar(&mut self, ui: &mut egui::Ui, room: &Room) {
         if self.new_swap.open {
@@ -514,7 +526,7 @@ impl SwapsView {
         }
         let enabled = !self.read_only;
         widgets::action_bar(ui, room, "swaps-actions", |ui| {
-            if ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::action_button(ui, "+ New swap")).clicked() {
+            if ui.add_enabled(enabled, |ui: &mut egui::Ui| widgets::action_button(ui, NEW_SWAP)).clicked() {
                 self.new_swap.begin(self.state.category);
             }
         });
@@ -719,7 +731,7 @@ impl SwapsView {
                     ui.add_space(theme::SPACE_S);
                     ui.label(RichText::new("Pick a line, or start a new one.").text_style(egui::TextStyle::Body).color(theme::LABEL));
                     ui.add_space(theme::SPACE_S);
-                    if ui.add_enabled(!self.read_only, |ui: &mut egui::Ui| widgets::button(ui, "+ New swap")).clicked() {
+                    if ui.add_enabled(!self.read_only, |ui: &mut egui::Ui| widgets::button(ui, NEW_SWAP)).clicked() {
                         self.new_swap.begin(self.state.category);
                     }
                     return;
@@ -912,7 +924,7 @@ impl SwapsView {
                 return;
             }
             if empty {
-                if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::button(ui, "+ New swap")).clicked() {
+                if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::button(ui, NEW_SWAP)).clicked() {
                     self.new_swap.begin(self.state.category);
                 }
                 return;
@@ -950,7 +962,7 @@ impl SwapsView {
         self.lines.cached
     }
 
-    /// The visible parts of last frame's option rows (edit mode and "+ New swap") and chips.
+    /// The visible parts of last frame's option rows (edit mode and "+ New swap…") and chips.
     #[cfg(test)]
     pub(crate) fn rows_for_test(&self) -> Vec<Rect> {
         let chips = self.lines.chips.values().copied();
@@ -1006,7 +1018,7 @@ impl SwapsView {
     }
 }
 
-/// "+ New swap": a name (picked in the add dialog "+ New swap" opens), then that name's whole menu in the game's
+/// "+ New swap…": a name (picked in the add dialog "+ New swap…" opens), then that name's whole menu in the game's
 /// order, to reorder or trim before it is added.
 #[derive(Default)]
 struct NewSwap {
@@ -1032,13 +1044,17 @@ struct NewSwap {
     /// The line being made.
     order: Vec<String>,
     list: OptionList,
+    /// The line the refusal's "edit it" was tapped for: the screen opens it in place of
+    /// the form.
+    goto: Option<usize>,
 }
 
 impl NewSwap {
-    /// "+ New swap": opens the add dialog. With the panel closed, the menu the list is
+    /// "+ New swap…": opens the add dialog. With the panel closed, the menu the list is
     /// filtered to is the one preselected.
     fn begin(&mut self, category: Option<LineFilter>) {
-        self.add.open("swaps-add", ADD_TITLE, ADD_HINT);
+        // A tapped row picks and closes it: its button only cancels.
+        self.add.open("swaps-add", ADD_TITLE, &add_hint(), "Cancel");
         if !self.open {
             self.kind = category.map_or(NewKind::Item, NewKind::of);
         }
@@ -1099,8 +1115,12 @@ impl NewSwap {
             let existing = st::lines_named(f, &name);
             let taken = st::second_bank_line(f, &name, &self.order, None);
             if let Some(k) = taken {
-                let text = format!("{name} already has a {} swap: edit it in the list.", st::bank_word(k));
+                let text = format!("{name} already has a {} swap:", st::bank_word(k));
                 ui.label(RichText::new(text).small().color(theme::DANGER));
+                // The fix: that line, opened.
+                if widgets::link_row(ui, "edit it").clicked() {
+                    self.goto = st::bank_line_of(f, &name, k);
+                }
             } else if existing > 0 {
                 let lines = if existing == 1 { "1 line".to_owned() } else { format!("{existing} lines") };
                 let text = format!(
@@ -1109,9 +1129,9 @@ impl NewSwap {
                 ui.label(RichText::new(text).small().color(theme::WARNING));
             }
             let hint = if self.order.is_empty() {
-                "Tap options in the order you want; the first is the left-click."
+                format!("{} options in the order you want; the first is the left-click.", widgets::tap_word())
             } else {
-                "Its menu in the game's order. The first is the left-click."
+                "Its menu in the game's order. The first is the left-click.".to_owned()
             };
             ui.add_space(theme::SPACE_XS);
             widgets::muted(ui, hint);
@@ -1120,9 +1140,10 @@ impl NewSwap {
                 e.apply_to(&mut self.order);
             }
             ui.add_space(theme::SPACE_S);
-            let note = st::unencodable_note(&name);
+            // A comma would split the name in the file.
+            let note = if name.contains(',') { Some(COMMA_NOTE.to_owned()) } else { st::unencodable_note(&name) };
             show_note(ui, note.as_deref());
-            let ok = !name.contains(',') && note.is_none() && !self.order.is_empty() && taken.is_none();
+            let ok = note.is_none() && !self.order.is_empty() && taken.is_none();
             if ui.add_enabled(ok, |ui: &mut egui::Ui| widgets::primary_button(ui, "Add swap")).clicked() {
                 edit = Some(Edit::AddLine { name, options: self.order.clone() });
                 *self = NewSwap::default();
@@ -1187,9 +1208,19 @@ impl NewSwap {
     }
 }
 
-/// The add dialog's title and its hint with an empty box.
+/// The add dialog's title.
 pub(crate) const ADD_TITLE: &str = "New swap";
-const ADD_HINT: &str = "Type an item, NPC or object. Tap a result to use it.";
+
+/// Why a name with a comma (the file's separator) can't be added.
+const COMMA_NOTE: &str = "A name can't contain \",\".";
+
+/// The add dialog's hint with an empty box, in the platform's word.
+fn add_hint() -> String {
+    format!("Type an item, NPC or object. {} a result to use it.", widgets::tap_word())
+}
+
+/// "+ New swap…": it opens the add dialog that picks the name.
+pub(crate) const NEW_SWAP: &str = "+ New swap\u{2026}";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ListDrag {
@@ -1746,7 +1777,7 @@ impl LineEditor {
     fn name_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, id: egui::Id, menus: Option<&MenuIndex>, after: f32) -> Option<Edit> {
         // The band the row is: a card's is a chip row high, a head's a touch high.
         let band = ui.max_rect().height().min(widgets::min_touch());
-        // Where the line applies, as the filters and "+ New swap" word it.
+        // Where the line applies, as the filters and "+ New swap…" word it.
         let context = RichText::new(st::line_context(l, menus)).small().color(theme::MUTED);
         let gap = ui.spacing().item_spacing.x;
         let context_w = egui::WidgetText::from(context.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Small).size().x;
@@ -1774,7 +1805,7 @@ impl LineEditor {
     /// "Delete line", which deletes the line.
     pub(crate) fn more(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize) -> Option<Edit> {
         let b = widgets::more_button(ui, &format!("More for {}", l.name));
-        widgets::more_menu(&b, || vec![MenuEntry { danger: true, ..MenuEntry::new("Delete line", Some(&l.name)) }]).map(|_| Edit::Delete(i))
+        widgets::more_menu(&b, None, || vec![MenuEntry { danger: true, ..MenuEntry::new("Delete line", Some(&l.name)) }]).map(|_| Edit::Delete(i))
     }
 
     /// Line `i`'s editor: its name row (name, context, ⋯, "Done") and its option rows

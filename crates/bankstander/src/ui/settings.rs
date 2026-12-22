@@ -11,7 +11,7 @@ use osrs_sync::retention::{self, Keep};
 use osrs_sync::{AccountId, Refused, Subject};
 
 use crate::controller::report::{line_text, refusal_line};
-use crate::controller::{Controller, Outcome, Refusal, Toast, ToastKind};
+use crate::controller::{running_text, Controller, Outcome, Refusal, Toast, ToastKind, FORCE_CLOSE};
 use crate::settings::{DisplaySettings, LabelLength};
 use crate::settings::DragHold;
 use crate::session::Workspace;
@@ -22,9 +22,6 @@ use crate::ui::{theme, widgets};
 
 /// Space between sections.
 const GAP: f32 = theme::SPACE_S;
-
-/// Beside a run refused because the game runs (phone).
-const FORCE_BUTTON: &str = "Force close game";
 
 /// Under "Keep backups": what the Custom number counts.
 const KEEP_NOTE: &str = "Counted per account: a backup is the files one Save, Copy settings, Restore or Back up now backed up together, kept or deleted whole. With Custom, each of them keeps this many and deletes older ones; the newest backup of each file is always kept.";
@@ -70,6 +67,9 @@ pub struct MenusInfo {
     /// A newer cache is out (its id): offered under the Menus row, whose button then
     /// reads "Update" ("Update menus").
     pub available: Option<u32>,
+    /// Menus were built (are in use). Until then the button reads "Build" ("Build
+    /// menus"), as the start-up offer does.
+    pub built: bool,
 }
 
 /// A section Settings can be asked to show (see [`SettingsScreen::scroll_to`]).
@@ -245,11 +245,15 @@ impl SettingsScreen {
                     ui.separator();
                     ui.label(RichText::new(format!("{}  {}", run.at, run.title)).text_style(theme::label_style()).color(theme::GOLD_INK));
                     match &run.result {
-                        Err(r) => {
-                            ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
-                            if phone && matches!(r, Refusal::Sync(Refused::GameRunning)) && button_if(ui, idle, FORCE_BUTTON) {
+                        // The game running: said as its toast says it, with the same button.
+                        Err(Refusal::Sync(Refused::GameRunning)) => {
+                            ui.label(RichText::new(running_text(&run.title)).color(FAIL));
+                            if phone && button_if(ui, idle, FORCE_CLOSE) {
                                 ask_force = true;
                             }
+                        }
+                        Err(r) => {
+                            ui.label(RichText::new(refusal_line(r, &label)).color(FAIL));
                         }
                         Ok(rep) => {
                             for l in &rep.lines {
@@ -428,7 +432,13 @@ fn items_section(ui: &mut egui::Ui, ctl: &mut Controller, items: &ItemsInfo, out
             }
             let menus = &items.menus;
             let offer = menus.available.filter(|_| menus.busy.is_none());
-            let button = if offer.is_some() { ("Update", "Update menus", true) } else { ("Refresh", "Refresh menus", menus.busy.is_none()) };
+            let button = if offer.is_some() {
+                ("Update", "Update menus", true)
+            } else if !menus.built {
+                ("Build", "Build menus", menus.busy.is_none())
+            } else {
+                ("Refresh", "Refresh menus", menus.busy.is_none())
+            };
             if resource_row(ui, name_w, "Menus", menus.busy, &menus.status, button) {
                 out.refresh_menus = true;
             }

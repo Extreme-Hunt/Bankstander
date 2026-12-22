@@ -18,6 +18,28 @@ where
     at.format(&format!("{day} {time}")).to_string()
 }
 
+/// The button that stops the game (the phone only: through root). It asks first.
+pub(crate) const FORCE_CLOSE: &str = "Force close game\u{2026}";
+
+/// The one way a run refused while the game runs is said, in a toast and in Results:
+/// "Not saved: the game is running", the verb from the run's `title` ("Save to …",
+/// "Delete …"; "done" for one not named here).
+pub(crate) fn running_text(title: &str) -> String {
+    let done = [
+        ("Save", "saved"),
+        ("Copy", "copied"),
+        ("Back up", "backed up"),
+        ("Restore", "restored"),
+        ("Delete", "deleted"),
+        ("Remove", "removed"),
+        ("Bring back", "brought back"),
+    ]
+    .into_iter()
+    .find(|(verb, _)| title == *verb || title.starts_with(&format!("{verb} ")))
+    .map_or("done", |(_, done)| done);
+    format!("Not {done}: the game is running")
+}
+
 /// What a finished "Back up now" says when it went through: "Backed up (3 files)", or
 /// "Already backed up (same as 17 Dec 21:40)" when the newest set already held the same files
 /// (none made); then "; 2 older backups removed" when Keep backups deleted some.
@@ -157,12 +179,9 @@ impl Controller {
         let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         let rep = match &run.result {
             Err(Refusal::Sync(Refused::GameRunning)) => {
-                let mut actions = vec![("Retry", ToastAction::RetrySave)];
-                // Only the phone can stop the game (root).
-                if self.phone {
-                    actions.insert(0, ("Force close", ToastAction::ForceClose));
-                }
-                return failed("Not saved: the game is running".into(), actions);
+                let mut actions = self.force_close_action();
+                actions.push(("Retry", ToastAction::RetrySave));
+                return failed(running_text("Save"), actions);
             }
             Err(r) => return failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
             Ok(rep) => rep,
@@ -183,7 +202,8 @@ impl Controller {
                 // Restore puts back what the game had: the save's own backups of it.
                 let backups = game_backups(rep);
                 let actions = match s {
-                    SaveTarget::Game(a) if !backups.is_empty() => vec![("Restore", ToastAction::RestoreSave { account: a.clone(), backups })],
+                    // It asks first: "…".
+                    SaveTarget::Game(a) if !backups.is_empty() => vec![("Restore\u{2026}", ToastAction::RestoreSave { account: a.clone(), backups })],
                     _ => Vec::new(),
                 };
                 (format!("{saved} · backup {when}"), actions)
@@ -192,14 +212,15 @@ impl Controller {
         Toast::new(text + &removed_suffix(rep), ToastKind::Ok, actions)
     }
 
-    /// A toast's Force close, on the phone only (it stops the game through root).
+    /// A toast's [`FORCE_CLOSE`], on the phone only (it stops the game through root).
     pub(super) fn force_close_action(&self) -> Vec<(&'static str, ToastAction)> {
-        if self.phone { vec![("Force close", ToastAction::ForceClose)] } else { Vec::new() }
+        if self.phone { vec![(FORCE_CLOSE, ToastAction::ForceClose)] } else { Vec::new() }
     }
 
-    /// The toast when Copy's Next finds the game running.
+    /// The toast when Copy's Next finds the game running (its dialog stays: Next again
+    /// is the retry).
     pub(super) fn close_game_toast(&self) -> Toast {
-        Toast::new("Close the game first".into(), ToastKind::Failed, self.force_close_action())
+        Toast::new(running_text("Copy"), ToastKind::Failed, self.force_close_action())
     }
 
     /// The toast for a finished copy to `n` accounts.
@@ -207,7 +228,7 @@ impl Controller {
         let label = |a: &AccountId| self.accounts.label(a);
         let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         match &run.result {
-            Err(Refusal::Sync(Refused::GameRunning)) => failed("Not copied: the game is running".into(), self.force_close_action()),
+            Err(Refusal::Sync(Refused::GameRunning)) => failed(running_text("Copy"), self.force_close_action()),
             Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
             Ok(rep) if rep.op_failures() > 0 => {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
@@ -225,7 +246,7 @@ impl Controller {
         let label = |a: &AccountId| self.accounts.label(a);
         let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         match &run.result {
-            Err(Refusal::Sync(Refused::GameRunning)) => failed("Not backed up: the game is running".into(), self.force_close_action()),
+            Err(Refusal::Sync(Refused::GameRunning)) => failed(running_text("Back up"), self.force_close_action()),
             Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
             Ok(rep) if rep.op_failures() > 0 => {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
@@ -240,11 +261,7 @@ impl Controller {
         let label = |a: &AccountId| self.accounts.label(a);
         let failed = |text: String, actions| Toast::new(text, ToastKind::Failed, actions);
         match &run.result {
-            Err(Refusal::Sync(Refused::GameRunning)) => {
-                // Only the phone can stop the game (root).
-                let actions = if self.phone { vec![("Force close", ToastAction::ForceClose)] } else { Vec::new() };
-                failed("Not restored: the game is running".into(), actions)
-            }
+            Err(Refusal::Sync(Refused::GameRunning)) => failed(running_text("Restore"), self.force_close_action()),
             Err(r) => failed(refusal_line(r, &label), vec![("Details", ToastAction::ShowResults)]),
             Ok(rep) if rep.op_failures() > 0 => {
                 let first = rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default();
@@ -259,6 +276,7 @@ impl Controller {
     pub(super) fn toast_failure(&mut self, run: &Run) {
         let label = |a: &AccountId| self.accounts.label(a);
         let text = match &run.result {
+            Err(Refusal::Sync(Refused::GameRunning)) => running_text(&run.title),
             Err(r) => refusal_line(r, &label),
             Ok(rep) if rep.op_failures() > 0 => rep.lines.iter().find(|l| !l.ok).map(|l| line_text(l, &run.base, &label)).unwrap_or_default(),
             Ok(_) => return,
@@ -274,7 +292,23 @@ impl Controller {
 
 #[cfg(test)]
 mod tests {
-    use super::when_stamp;
+    use super::{running_text, when_stamp};
+
+    /// One wording for every refusal while the game runs, the verb from the run (ACC-L11).
+    #[test]
+    fn running_text_names_the_run() {
+        for (title, text) in [
+            ("Save to Test Main · Personal", "Not saved: the game is running"),
+            ("Copy Test Main · Personal's settings", "Not copied: the game is running"),
+            ("Back up Test Main · Personal", "Not backed up: the game is running"),
+            ("Restore Test Main · Personal", "Not restored: the game is running"),
+            ("Delete Test Main · Personal", "Not deleted: the game is running"),
+            ("Bring back Test Main · Personal", "Not brought back: the game is running"),
+            ("Keep backups", "Not done: the game is running"),
+        ] {
+            assert_eq!(running_text(title), text, "{title}");
+        }
+    }
     use chrono::{FixedOffset, TimeZone, Utc};
 
     /// One form for every time shown: the day and the time, today too; the year only when

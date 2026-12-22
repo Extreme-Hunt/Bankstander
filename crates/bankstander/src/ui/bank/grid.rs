@@ -144,7 +144,7 @@ impl BankView {
         let Some(tag) = st.open_tag() else {
             self.grid = None;
             self.below = None;
-            ui.label(RichText::new("No bank tags in this file. Tap + in the strip to add one.").color(theme::MUTED));
+            ui.label(RichText::new(format!("No bank tags in this file. {} + in the strip to add one.", widgets::tap_word())).color(theme::MUTED));
             return None;
         };
         ui.horizontal(|ui| {
@@ -176,13 +176,12 @@ impl BankView {
                 error_label(ui, e);
             }
         }
-        // On touch there is no right-click: the short line.
-        let hint = if widgets::finger_sized() { "Tap an item for its swaps; hold for more." } else { "Tap an item for its bank swaps; hold or right-click a tag or item for more." };
-        widgets::muted(ui, hint);
+        // The screen's only instruction: at Body size.
+        ui.label(RichText::new(grid_hint()).text_style(egui::TextStyle::Body).color(theme::MUTED));
         // A tap on an empty cell adds there: said, as the gold "+" shows only once hovered
         // (on the phone, pressed). Not on a full tag, nor read only.
         if st.room() > 0 && !self.read_only {
-            widgets::muted(ui, if widgets::finger_sized() { "Tap an empty cell to add an item there." } else { "Click an empty cell to add an item there." });
+            widgets::muted(ui, format!("{} an empty cell to add an item there.", widgets::tap_word()));
         }
         // A tag from a file reaching below the game's rows: said, with the fix.
         let below = st.below();
@@ -510,6 +509,18 @@ pub(super) fn rail_side(step: f32, touch: bool) -> f32 {
 /// The tag rail's width for slots `side` square: SPACE_XS either side.
 pub(super) fn rail_width(side: f32) -> f32 {
     side + 2.0 * theme::SPACE_XS
+}
+
+/// The grid's hint, in the platform's words. The phone's names moving too (a hold that
+/// moves drags), on one line at 360 dp.
+fn grid_hint() -> String {
+    let (tap, more) = (widgets::tap_word(), widgets::more_word());
+    if widgets::finger_sized() {
+        let more = widgets::capitalised(more);
+        format!("{tap}: bank swaps. {more} and move: drag. {more}: more.")
+    } else {
+        format!("{tap} an item for its bank swaps; {more} a tag or item for more.")
+    }
 }
 
 /// The header's count: `used` cells of the game's rows ("49 / 80").

@@ -173,6 +173,10 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   (an item further down breaks the tag's scrolling in the game), so the Bank grid has
   exactly 10 rows: moves, drops and added items land only there, and a full tag refuses
   another item ("This tag is full: the game shows 10 rows of 8. Remove an item first.").
+  The grid's hint says what to do in the platform's words, at body size: on the phone
+  "Tap: bank swaps. Hold and move: drag. Hold: more.", on the desktop "Click an item for
+  its bank swaps; right-click a tag or item for more." (every hint says Tap and hold on
+  the phone, Click and right-click on the desktop).
   The count over the grid reads "49 / 80" (cells used, of the game's 80); the add dialog's
   title says how many are free ("Add items to farming · 31 free"), and on a full tag it says
   so before anything is typed. Add items marks (✓) the items the tag already has, on the
@@ -183,7 +187,7 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   titled by the cell ("Add to row 4, col 6 of farming · 31 free"; on a wide window the inspector's search takes the focus,
   the cell named under it), the first item picked lands in that cell and the next ones in
   the free cells after it, row by row. An added or duplicated item is scrolled into view.
-  **+ Add items** still adds at the first free cell. The refusal is a warning (on a
+  **+ Add items…** still adds at the first free cell. The refusal is a warning (on a
   wide window, under the inspector's search field) and goes when another tag is opened or
   the search changes.
   A tag that already has items below row 10 says so above the grid ("2 items are below
@@ -204,7 +208,7 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   (**Add items** and **Bank swaps**) sits right beside the grid instead of at the
   window's edge, and the tags, grid and inspector are centred in the window.
 - **Empty panes.** On a wide window, Swaps with no line open says "Pick a line, or start
-  a new one." with its own **+ New swap**; Accounts with no account open says "No account
+  a new one." with its own **+ New swap…**; Accounts with no account open says "No account
   open." and how to open one ("Click an account to edit it." on the desktop).
 - **Swaps on the phone.** Upright (Compact), each line is one row, a tap high: its name
   (and where it applies), and under it its options in the game's order, the left-click
@@ -215,13 +219,21 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
 - **Swaps: nothing found.** A search with no results says so (`No lines match "zzzz".`,
   naming the filter in use too) and offers **Clear search** (**Show all** when only a
   filter is on) and **+ New swap for "zzzz"**, which opens New swap with that name. A
-  file with no lines reads "No swaps yet." with **+ New swap**.
+  file with no lines reads "No swaps yet." with **+ New swap…**. The buttons that open the
+  add dialog end in "…" (**+ New swap…**, **+ Add items…**, **+ Hide items…**); **+ New
+  swap for "zzzz"** opens the form at once, so has none. New swap's dialog closes on the
+  name tapped, so its button is **Cancel** (Bank's and Ground items' stay open over one
+  add after another and end with **Done**).
+- **New swap: why Add swap is off.** A name with a comma (the file's separator) says `A
+  name can't contain ",".`; a second withdraw (or deposit) line for a name says "Ranarr
+  weed already has a deposit swap:" with **edit it**, which opens that line in place of
+  the form.
 - **Names the game doesn't know.** With the game menus built (Settings), New swap warns
   under a name that is no item, NPC or object ("Not a known item, NPC or object: check
   the spelling."); Add swap stays available. Without the menus nothing is flagged, as
   NPC and object names can't be checked then.
 - **Ground items: exact or containing.** The game hides a ground item by its name, in any
-  case, with `*` for any text. **+ Hide items** lists the matching items first, then
+  case, with `*` for any text. **+ Hide items…** lists the matching items first, then
   `Hide exactly "ranarr"` (the typed name itself, unless an item has it; flagged as above
   when the game doesn't know it) and `Hide all containing "ranarr" (*ranarr*)`, which hides
   every name with "ranarr" in it. Typed text with a `*` is one row, `Hide "Rune *"`. A name
@@ -246,18 +258,19 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   Taking out a line's only option deletes the line.
 - **Save.** Save writes the changed files into the game's own folder. It first backs up
   all of the account's game files (a snapshot, see Backups… below), in
-  `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore** (which puts back
-  the files the save wrote).
-  It refuses while the game runs (on the phone, **Force close game** is offered), because
+  `osrs_backups/<place>-<id>/`, and says so in a toast with **Restore…** (which asks, then
+  puts back the files the save wrote).
+  It refuses while the game runs ("Not saved: the game is running", with **Retry**, and on
+  the phone **Force close game…**, which asks first), because
   the game would overwrite the files when it exits. Ctrl+S on the desktop. Save also keeps
   the account's snapshot in `current/<place>-<id>/` in step. The app's own snapshot is
-  never backed up, but edits saved into it (that folder opened with Open folder…) are: a
+  never backed up, but changes saved into it (that folder opened with Open folder…) are: a
   Save there backs up what it overwrites, and whenever the app brings the snapshot in
   line (a Copy's refresh, a Save or Restore to the game) it first backs up a file that
   differs from what the last sync left there (`synced.txt`; one that is damaged is moved
   aside once as `synced.txt.damaged` and a new record started). Such a backup shows in the
   account's Backups list like any other set, as a set of just those files; restoring it
-  puts your saved edits into the game.
+  puts your saved changes into the game.
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
   edited are read again quietly. If you edited a file the game also changed, Save asks:
   **Keep my changes** keeps yours and the game's other changes (it asks about a tag, list or
@@ -287,7 +300,7 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   and asks only where both changed the same tag or menu (drafts from before this
   version go back whole, and the question says so). Save and Discard remove the draft.
   A drafted file that can't go back yet (read only, or in a version not accepted) stays
-  in the draft until it goes in; your own edits of that file meanwhile are not drafted
+  in the draft until it goes in; your own changes to that file meanwhile are not drafted
   (a message says so once): Save keeps them.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
@@ -302,11 +315,21 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
 
 ### Accounts
 
-A card's menu (the three dots):
+A card's menu (the three dots) is headed by the account's name (the bar's account menu
+by the open session's), not "Choose Option" as a game object's is; its entries that open
+a dialog end in "…", as the same buttons beside the cards do on a wide window. A card says
+which game files are missing, but not `entryswapsalt.dat`: an account without Shift-click
+swaps has none. On the phone without root, only **Check again** is offered (no
+**Refresh**). With no account open the bar's chip has no arrow: it goes to Accounts.
+Whatever is refused because the game runs says so one way, in its toast and in Results:
+"Not saved: the game is running" ("Not copied", "Not backed up", "Not restored", "Not
+deleted"), on the phone with **Force close game…**, and **Retry** for a save.
 
-- **Copy settings to other accounts…**: copies the files you tick (**Swaps**,
+- **Copy settings to accounts…**: copies the files you tick (**Swaps**,
   **Shift-click swaps**, and **Bank tags, ground items and client settings**; all three at
-  first) over those of the accounts you tick (none at first). It refreshes the source's snapshot from its
+  first) over those of the accounts you tick (none at first; until one is, Next is off and
+  "Tick at least one account." says so). Its confirm folds the files under "Files", by
+  account: each account's name, then what it gets ("Swaps (entryswaps.dat)"). It refreshes the source's snapshot from its
   game files first, backs up the game files it replaces, refuses while the game runs, and warns before
   replacing a game file that changed since the last copy (each Save, Restore and Copy records, per
   account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
@@ -320,7 +343,7 @@ A card's menu (the three dots):
   backups; when Keep backups deletes older ones, the toast adds "; N older backups
   removed". It refuses while the game runs. It is also at the top of the Backups list,
   which stays open: "Backing up…" beside the button while it runs, then the new set at
-  the top and the outcome under the button (no toast; on the phone with **Force close**
+  the top and the outcome under the button (no toast; on the phone with **Force close game…**
   under it when the game runs). An account's card says when its newest backup was made
   ("Last backup 17 Dec 21:40").
 - **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
@@ -375,7 +398,7 @@ A card's menu (the three dots):
 
 On the desktop, the phone's accounts (their copies in `current/u0-<id>/` and
 `current/u10-<id>/`, synced from the phone) have cards saying "Not found in the game on this
-device". Their menu has **Copy settings to accounts** too: it copies the phone's copy to the
+device". Their menu has **Copy settings to accounts…** too: it copies the phone's copy to the
 PC client's accounts you tick, the PC entry of the same game account included (same id,
 `pc-<id>`). The dialog says where the files come from and how fresh ("From the phone's
 copy, last synced 17 Dec 21:40": the newest time the copy's files were written, which
@@ -435,7 +458,8 @@ way the other way round: a PC account's copy goes to the phone's accounts.
 - **Item list, fonts and menus**: a row each, with its status and its own button:
   **Refresh** the item list (OSRS Wiki), the fonts (the RuneScape fonts) or the menus (the
   game menus, from the newest OpenRS2 cache; the button reads **Update** when a newer cache
-  is out, offered on a line under the row). The menus load at start-up and are
+  is out, offered on a line under the row, and **Build** while the menus were never built).
+  The menus load at start-up and are
   checked against OpenRS2 at most once a week, as the game updates weekly (asking whether
   its cache list changed, when the server says how; OpenRS2 does not yet, so the ~1.4 MB
   list is fetched); **Refresh** or **Update** works any time. A newer cache is never
@@ -571,7 +595,7 @@ app's own folder is `%LOCALAPPDATA%\bankstander\` on Windows,
   fonts (`fonts/`) and the game menus (`menus/`: the index and when it was last
   checked). Deleting it is safe: each is fetched or built again.
 - `settings\`: the settings while no backups folder is chosen (see above).
-- `drafts\`: the drafts of unsaved edits.
+- `drafts\`: the drafts of unsaved changes.
 - `log.txt` (see "Install" below).
 
 On the phone the cache is the app's cache dir (`/data/user/0/dev.bankstander.app/cache`);

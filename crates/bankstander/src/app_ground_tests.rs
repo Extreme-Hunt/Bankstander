@@ -19,9 +19,9 @@ fn hidden(h: &AppHarness) -> Vec<String> {
     session_prefs(h).hidden_ground_items().to_vec()
 }
 
-/// Opens "+ Hide items" and types `text` into its dialog.
+/// Opens "+ Hide items…" and types `text` into its dialog.
 pub(super) fn open_ground_add(h: &mut AppHarness, text: &str) {
-    tap_on(h, "+ Hide items", PointerButton::Primary);
+    tap_on(h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     super::add_tests::dialog_type(h, ADD_TITLE, text);
 }
@@ -106,7 +106,7 @@ fn ground_add_harness(tag: &str) -> AppHarness {
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+    tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     assert!(h.query_by_label(ADD_TITLE).is_some(), "the add dialog");
     h
@@ -359,15 +359,19 @@ fn save_finishing_keeps_the_open_add_dialog() {
     assert_eq!(typed(&h), 1, "with its text");
 }
 
-/// The hint says what a hold does here: remove (there is no "more" menu to promise).
+/// The hint says what a hold (a right-click on the desktop) does here: remove (there is
+/// no "more" menu to promise).
 #[test]
 fn ground_hint_drops_more() {
     let mut h = harness("ground-hint", vec2(412.0, 915.0));
     h.state_mut().as_mut().unwrap().items.db = bank_db();
     wait_sync_idle(&mut h);
     to_ground(&mut h);
-    assert!(h.query_by_label_contains("Hold or right-click a name to remove it.").is_some());
+    assert!(h.query_by_label_contains("Right-click a name to remove it.").is_some());
     assert!(h.query_by_label_contains("for more").is_none());
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(". Hold a name to remove it.").is_some(), "the phone's word");
 }
 
 /// A row icon without a sprite (its first letters) shows the item's id on a finger's hold
@@ -450,13 +454,13 @@ fn added_name_is_scrolled_into_view() {
         wait_sync_idle(&mut h);
         to_ground(&mut h);
         assert!(name_row(&h, "Zombie axe").is_none());
-        tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+        tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
         h.run_steps(3);
         add_exactly(&mut h, "Zombie axe");
         assert_eq!(hidden(&h).len(), 97);
         let row = name_row(&h, "Zombie axe").unwrap_or_else(|| panic!("{tag}: scrolled to"));
         let top = points(&h, h.get_all_by_role(Role::TextInput).next().unwrap().rect()).bottom();
-        let bar = points(&h, h.get_all_by_label("+ Hide items").next().unwrap().rect());
+        let bar = points(&h, h.get_all_by_label("+ Hide items\u{2026}").next().unwrap().rect());
         let bottom = if bar.top() > top + row.height() { bar.top() } else { size.y };
         assert!(row.top() >= top && row.bottom() <= bottom + 0.5, "{tag}: in the list's clip {top}..{bottom}: {row:?}");
         assert!(selected_at(&h, row), "{tag}: drawn selected");
@@ -476,7 +480,7 @@ fn added_name_is_shown_past_the_search() {
     to_ground(&mut h);
     let field = points(&h, h.get_by_role(Role::TextInput).rect()).center();
     retype(&mut h, field, "gold");
-    tap_on(&mut h, "+ Hide items", PointerButton::Primary);
+    tap_on(&mut h, "+ Hide items\u{2026}", PointerButton::Primary);
     h.run_steps(3);
     add_exactly(&mut h, "Golden thing");
     assert!(h.query_by_label_contains(" of 97").is_some(), "the search stays");

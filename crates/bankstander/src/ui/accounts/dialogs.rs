@@ -32,14 +32,9 @@ where
     crate::controller::when_stamp(utc, now, tz, false)
 }
 
-/// The Copy dialog's tick for the file `k`: what is in it.
-fn copy_tick(k: FileKind) -> &'static str {
-    match k {
-        FileKind::EntrySwaps => "Swaps",
-        FileKind::EntrySwapsAlt => "Shift-click swaps",
-        FileKind::Preferences2 => "Bank tags, ground items and client settings",
-    }
-}
+
+/// Under the Copy dialog's accounts while none is ticked (Next is off).
+const NONE_TICKED: &str = "Tick at least one account.";
 
 impl AccountsScreen {
     /// The Copy dialog: a tick per file (all at first), and a tick per target; Next (with one ticked) checks
@@ -59,7 +54,7 @@ impl AccountsScreen {
                 widgets::muted(ui, "Its copy has no files left.");
             }
             for (k, on) in &mut d.files {
-                widgets::checkbox(ui, on, copy_tick(*k));
+                widgets::checkbox(ui, on, crate::controller::copy_words(*k));
             }
             ui.add_space(theme::SPACE_S);
             ui.label(RichText::new("To:").color(theme::TEXT));
@@ -68,6 +63,10 @@ impl AccountsScreen {
             }
             for (t, on) in &mut d.targets {
                 widgets::checkbox(ui, on, &accounts.label(t));
+            }
+            // Why Next is off.
+            if !d.targets.is_empty() && !d.targets.iter().any(|t| t.1) {
+                widgets::muted(ui, NONE_TICKED);
             }
         });
         match choice {
@@ -114,7 +113,7 @@ impl AccountsScreen {
                         ui.label(RichText::new(note).color(if *failed { FAIL } else { theme::TEXT }));
                         // Refused while the game runs: Force close, as the toast offers it.
                         if d.force_close {
-                            force_close = button_if(ui, idle, "Force close");
+                            force_close = button_if(ui, idle, crate::controller::FORCE_CLOSE);
                         }
                     }
                     ui.add_space(theme::SPACE_XS);

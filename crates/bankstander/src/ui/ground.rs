@@ -1,5 +1,5 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
-//! searchable A-Z list with a remove button per row, and "+ Hide items", which opens the add dialog
+//! searchable A-Z list with a remove button per row, and "+ Hide items…", which opens the add dialog
 //! (the matching items, then the typed name exactly and every name containing it). Only
 //! the tail of `preferences2.dat` changes.
 //!
@@ -26,9 +26,12 @@ use crate::ui::{session_bar, theme};
 use crate::ui::widgets::{self, MenuEntry};
 
 const NO_SESSION: &str = "No account open";
-/// The add dialog's title and its hint with an empty box.
+/// The add dialog's title.
 pub(crate) const ADD_TITLE: &str = "Hide items";
-pub(crate) const ADD_HINT: &str = "Type a name (* for any text). Tap a result to hide it.";
+/// The add dialog's hint with an empty box, in the platform's word.
+pub(crate) fn add_hint() -> String {
+    format!("Type a name (* for any text). {} a result to hide it.", widgets::tap_word())
+}
 
 #[derive(Default)]
 pub struct GroundView {
@@ -37,7 +40,7 @@ pub struct GroundView {
     add: AddDialog,
     /// Its item matches.
     add_search: ItemSearch,
-    /// Why the last add was refused (shown under "+ Hide items").
+    /// Why the last add was refused (shown under "+ Hide items…").
     error: Option<String>,
     /// Ctrl+F: the search field takes keyboard focus on its next draw.
     pub(crate) focus_search: bool,
@@ -121,7 +124,7 @@ impl GroundView {
             } else {
                 format!("{} of {}", shown.len(), count_label(hidden.len(), "hidden name"))
             };
-            widgets::muted(ui, format!("{summary}. Hold or right-click a name to remove it."));
+            widgets::muted(ui, format!("{summary}. {} a name to remove it.", widgets::capitalised(widgets::more_word())));
             ui.separator();
             if shown.is_empty() {
                 let text = if hidden.is_empty() { "Nothing is hidden yet." } else { "No hidden name matches." };
@@ -187,10 +190,10 @@ impl GroundView {
         }
     }
 
-    /// "+ Hide items".
+    /// "+ Hide items…" (its add dialog).
     fn add_bar(&mut self, ui: &mut Ui) {
-        if widgets::action_button(ui, "+ Hide items").clicked() {
-            self.add.open("ground-add", ADD_TITLE, ADD_HINT);
+        if widgets::action_button(ui, "+ Hide items\u{2026}").clicked() {
+            self.add.open("ground-add", ADD_TITLE, &add_hint(), crate::add_dialog::DONE);
             self.error = None;
         }
     }

@@ -299,7 +299,7 @@ fn a_failed_backup_listing_is_reported_not_empty() {
     seed(&fs, &l, &main, FileKind::EntrySwaps, 3);
     let mut h = super::accounts_tests::phone_on("keep-backups-unreadable", fs.clone(), l.clone());
     fs.fail_reads_under(&norm(&l.backup_dir_for(&main)));
-    super::accounts_tests::more(&mut h, "Test Main · Personal", "Backups");
+    super::accounts_tests::more(&mut h, "Test Main · Personal", "Backups\u{2026}");
     wait_idle(&mut h);
     h.run_steps(2);
     let lines = newest_run(&h);

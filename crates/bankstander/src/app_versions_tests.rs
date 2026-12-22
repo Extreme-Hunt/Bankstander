@@ -124,7 +124,7 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     show(&mut h, Screen::Swaps);
     assert!(h.query_by_label(STRIP).is_some(), "the strip says why");
     assert!(super::swaps_tests::line_shown(&h, "Banker"), "its lines show");
-    let new_swap = h.query_all_by_role_and_label(Role::Button, "+ New swap").next().expect("+ New swap");
+    let new_swap = h.query_all_by_role_and_label(Role::Button, "+ New swap\u{2026}").next().expect("+ New swap\u{2026}");
     assert!(new_swap.accesskit_node().is_disabled(), "+ New swap is off");
     assert!(!try_edit(&mut h), "the edit is refused");
     let before = snapshot(&fs);
@@ -243,7 +243,7 @@ fn a_read_only_edit_says_why_and_changes_nothing() {
 }
 
 /// On the desktop, the Bank inspector's Add items is the add path: read only, its search
-/// is off (as the phone's "+ Add items" is), and the items found earlier look inactive.
+/// is off (as the phone's "+ Add items…" is), and the items found earlier look inactive.
 #[test]
 fn desktop_add_items_is_off_while_read_only() {
     let (fs, l) = accounts_fs();

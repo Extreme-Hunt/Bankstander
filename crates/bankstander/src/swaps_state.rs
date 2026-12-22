@@ -199,6 +199,12 @@ pub fn second_bank_line(f: &SwapFile, name: &str, options: &[String], changing: 
     kinds.into_iter().find(|k| !own.contains(k) && taken.contains(k))
 }
 
+/// The line of `name` (any case) in `f` that already orders its `kind` bank menu (a mixed
+/// line orders both), if one does: the line [`second_bank_line`] refuses a second of.
+pub fn bank_line_of(f: &SwapFile, name: &str, kind: OptionsKind) -> Option<usize> {
+    indices_named(f, name).into_iter().find(|&i| bank_groups(&f.lines[i].options).contains(&kind))
+}
+
 /// Does `after` have more withdraw (or deposit) lines of some name (any case; a mixed
 /// line counts as one of each) than `before`, and more than one? Then an edit made a second line of a kind, which the
 /// editor refuses (see [`second_bank_line`]).
