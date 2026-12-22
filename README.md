@@ -202,7 +202,7 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   under the tag's header (down to 40 pt cells; a lower window scrolls the grid), and the
   tag strip's slots shrink with them, so more tags show. On a wide window the inspector
   (**Add items** and **Bank swaps**) sits right beside the grid instead of at the
-  window's edge.
+  window's edge, and the tags, grid and inspector are centred in the window.
 - **Empty panes.** On a wide window, Swaps with no line open says "Pick a line, or start
   a new one." with its own **+ New swap**; Accounts with no account open says "No account
   open." and how to open one ("Click an account to edit it." on the desktop).

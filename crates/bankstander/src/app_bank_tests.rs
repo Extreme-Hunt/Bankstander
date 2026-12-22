@@ -2532,6 +2532,21 @@ fn inspector_sits_beside_the_grid_at_1920() {
     let gap = inspector - frame_right;
     assert!((0.0..=theme::SPACE_L + 1.0).contains(&gap), "grid frame ends at {frame_right}, the inspector starts at {inspector}");
     assert!(bank(&h).grid_clip_for_test().contains_rect(bank(&h).cell_rect_for_test(7, 9)), "all 10 rows show");
+    // The group (tag rail, grid, inspector) is centred: the width left over is split on
+    // both sides.
+    let rail_left = bank(&h).tag_slot_for_test(0).left() - theme::SPACE_XS;
+    let add_items = points(&h, h.get_by_label("Add items").rect());
+    let inspector_right = h
+        .get_all_by_role(Role::TextInput)
+        .map(|n| points(&h, n.rect()))
+        .find(|r| r.left() >= inspector)
+        .expect("the inspector's search field")
+        .right()
+        + theme::SPACE_M
+        + 1.0;
+    let (left_gap, right_gap) = (rail_left, WIDE.x - inspector_right);
+    assert!(left_gap > theme::SPACE_XL && add_items.left() > inspector, "something to centre: {left_gap}");
+    assert!((left_gap - right_gap).abs() <= 4.0, "centred: {left_gap} left, {right_gap} right");
 }
 
 /// The inspector beside the grid still adds a row dragged onto a cell, at 1920x1080.

@@ -568,6 +568,15 @@ impl BankView {
         let height = if touch { None } else { self.grid_room };
         let step = grid::cell_step(width, height, touch);
         let side = grid::rail_side(step, touch);
+        if expanded {
+            // The group (rail, grid, inspector) is centred: the width it leaves is split on
+            // both sides.
+            let group = grid::rail_width(side) + theme::SPACE_S + grid::frame_width(step) + theme::SPACE_L + inspector_w;
+            let pad = ((ui.available_width() - group) / 2.0).floor();
+            if pad >= 1.0 {
+                egui::Panel::left("bank-centre").frame(Frame::new().fill(theme::BG)).resizable(false).show_separator_line(false).exact_size(pad).show(ui, |_| {});
+            }
+        }
         egui::Panel::left("bank-tags")
             // Its rows span the rail (their hit areas too); SPACE_XS above and below.
             .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(0, theme::SPACE_XS as i8)))
@@ -587,8 +596,8 @@ impl BankView {
                 }
                 return;
             }
-            // [the grid's column][SPACE_L][the inspector], full height, from the left; the
-            // rest of the width stays empty.
+            // [the grid's column][SPACE_L][the inspector], full height, from the left (the
+            // group is centred by the space before the rail).
             let full = ui.available_rect_before_wrap();
             let left = Rect::from_min_size(full.min, vec2(grid::frame_width(step), full.height()));
             let right = Rect::from_min_size(Pos2::new(left.right() + theme::SPACE_L, full.top()), vec2(inspector_w, full.height()));
