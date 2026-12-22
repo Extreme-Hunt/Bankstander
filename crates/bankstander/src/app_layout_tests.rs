@@ -434,7 +434,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     a.ctl.refresh_accounts();
     wait_idle(h);
     h.run_steps(3);
-    for line in ["Files unreadable", "Missing entryswapsalt.dat", "Backups only", "Not found in the game on this device", "Game running: close it to save", "Last backup 7 Dec"] {
+    for line in ["Files unreadable", "Missing entryswapsalt.dat", "Backups only", "Not found in the game on this device", "Game running: close it to save", &format!("Last backup {}", crate::test_support::backup_time("2026-12-07_12-00-00Z/entryswaps.dat"))] {
         bring_into_view(h, line);
         out.extend(overflows(h, &format!("card line {line:?}")));
     }
@@ -1594,7 +1594,7 @@ fn backups_list_fits_and_scrolls() {
         out.extend(overflows(&h, &scene));
         out.extend(buttons_on_screen(&h, &scene, &["Close"]));
         let screen = h.ctx.content_rect();
-        let oldest = &format!("Restore from {}", crate::test_support::backup_time("2026-11-01_23-59-59Z/entryswaps.dat"));
+        let oldest = &format!("Restore from {}…", crate::test_support::backup_time("2026-11-01_23-59-59Z/entryswaps.dat"));
         // Rows out of view aren't laid out (the list shows only what is in view).
         let hidden = h.query_by_role_and_label(Role::Button, oldest).is_none_or(|n| !screen.contains_rect(points(&h, n.rect())));
         assert!(hidden, "{scene}: the list is longer than the screen");
@@ -1639,7 +1639,7 @@ fn dialog_stays_above_nav_bar() {
             out.push(format!("{size:?}: the dialog {frame:?} is outside the safe area {safe:?}"));
         }
         assert!(frame.height() > full.height() / 2.0, "{size:?}: a tall list ({frame:?})");
-        for l in ["Close", &format!("Restore from {}", crate::test_support::backup_time("2026-11-28_23-59-59Z/entryswaps.dat"))] {
+        for l in ["Close", &format!("Restore from {}…", crate::test_support::backup_time("2026-11-28_23-59-59Z/entryswaps.dat"))] {
             let r = points(&h, h.query_all_by_role_and_label(Role::Button, l).last().unwrap().rect());
             if r.bottom() > safe.bottom() {
                 out.push(format!("{size:?}: {l:?} at {r:?} is under the navigation bar"));
@@ -1662,7 +1662,7 @@ fn restore_title(day: u32) -> String {
 fn back_cancels_the_restore_confirm() {
     let mut h = phone_harness("back-restore", SIZES[1]);
     open_many_backups(&mut h);
-    let newest = &format!("Restore from {}", crate::test_support::backup_time("2026-11-28_23-59-59Z/entryswaps.dat"));
+    let newest = &format!("Restore from {}…", crate::test_support::backup_time("2026-11-28_23-59-59Z/entryswaps.dat"));
     let r = bring_into_view(&mut h, newest);
     click(&h, r.center(), PointerButton::Primary);
     h.run_steps(4);

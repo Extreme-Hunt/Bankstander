@@ -36,6 +36,13 @@ fn main_source() -> SaveTarget {
     SaveTarget::Game(main())
 }
 
+/// A draft's time (local, as written) as the start-up question shows it: "17 Dec 12:58".
+fn draft_shown(at: chrono::NaiveDateTime) -> String {
+    use chrono::TimeZone;
+    let utc = chrono::Local.from_local_datetime(&at).earliest().unwrap().with_timezone(&chrono::Utc);
+    crate::controller::when_stamp(utc, chrono::Utc::now(), &chrono::Local, false)
+}
+
 fn hides_unsaved(s: &crate::session::Session) -> bool {
     s.prefs().ok().unwrap().hidden_ground_items().iter().any(|n| n == "Unsaved test")
 }
@@ -223,7 +230,7 @@ fn restart_with(
 }
 
 fn question(d: &Draft) -> String {
-    format!("Restore unsaved edits to Test Main · Personal from {}?", d.at.format("%Y-%m-%d %H:%M"))
+    format!("Restore unsaved edits to Test Main · Personal from {}?", draft_shown(d.at))
 }
 
 #[test]
@@ -450,7 +457,7 @@ fn cancel_keeps_the_draft() {
 #[test]
 fn a_gone_source_offers_only_discard_draft() {
     let (mut h, _fs, _l, d) = restart_with_draft("draft-gone", remove_main_game);
-    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some(), "said so");
     assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");
@@ -516,7 +523,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
 #[test]
 fn a_file_gone_since_is_not_restored() {
     let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&game_file(l, FileKind::Preferences2)));
-    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_NOTHING).is_some());
@@ -649,7 +656,8 @@ fn draft_question_names_the_account() {
     let mut h = phone_on("draft-names-account", fs, l);
     put_game_draft(&h);
     restart(&mut h);
-    assert!(h.query_by_label("Restore unsaved edits to Test Main · Personal from 2026-12-09 18:52?").is_some(), "named by its account");
+    let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap();
+    assert!(h.query_by_label(&format!("Restore unsaved edits to Test Main · Personal from {}?", draft_shown(at))).is_some(), "named by its account");
     assert!(h.query_by_label_contains("game folder").is_none());
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
@@ -685,7 +693,7 @@ fn old_copy_draft_restores_into_the_game() {
 #[test]
 fn old_copy_draft_of_a_gone_account_offers_only_discard() {
     let (mut h, _fs, _l, d) = restart_from("draft-old-copy-gone", dirty_main_copy, |_| {}, remove_main_game, None, Some("Test Main · Personal's copy"));
-    let title = format!("Unsaved edits to Test Main · Personal from {}", d.at.format("%Y-%m-%d %H:%M"));
+    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some(), "said so");
     assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");

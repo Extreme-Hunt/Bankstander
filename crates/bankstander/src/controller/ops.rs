@@ -75,9 +75,9 @@ impl Controller {
             }
             // Need the workspace itself: `confirm_answered` does them.
             Action::Discard | Action::Close => {}
-            Action::Restore { account, set, only } => self.start_restore(ws, account, set, only),
+            Action::Restore { account, set, only, time } => self.start_restore(ws, account, set, only, time),
             // "Save first": the save checks the game's files first, as Save does.
-            Action::SaveThenRestore { account, set, only } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only)))),
+            Action::SaveThenRestore { account, set, only, time } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only, time)))),
             Action::SaveThenCheckCopy(d) => self.check_disk_for(ws, Check::Save(Some(Then::CheckCopy(d)))),
             Action::SaveThenOpen(target, layout) => self.check_disk_for(ws, Check::Save(Some(Then::Open(target, layout)))),
             Action::SaveThenClose => self.check_disk_for(ws, Check::Save(Some(Then::Close))),
@@ -167,7 +167,7 @@ impl Controller {
     pub(super) fn copy_source_read(&mut self, from: AccountId, files: Vec<(FileKind, std::io::Result<Option<osrs_sync::FileInfo>>)>) {
         let kinds = files.iter().filter(|(_, i)| !matches!(i, Ok(None))).map(|(k, _)| (*k, true)).collect();
         let at = files.iter().filter_map(|(_, i)| i.as_ref().ok()?.as_ref()?.modified).max().map(chrono::DateTime::<chrono::Utc>::from);
-        let line = copy_source_line(from.place, at, &chrono::Local);
+        let line = copy_source_line(from.place, at, chrono::Utc::now(), &chrono::Local);
         let targets = self.copy_targets(&from);
         self.prompts.copy = Some(CopyDialog { from, from_copy: Some(line), targets, files: kinds });
     }
@@ -297,7 +297,7 @@ impl Controller {
         let label = format!("Reading the backups of {}…", self.accounts.label(&a));
         self.start(&label, move |fs| {
             // Strict: a listing that fails is said, never shown as no backups.
-            let sets = osrs_sync::list_backups_strict(fs, &l, &a).map(|s| collapse_same_state(fs, s));
+            let sets = list_for_backups(fs, &l, &a);
             Job::BackupsListed { account: a, folder, sets }
         });
     }
@@ -326,7 +326,7 @@ impl Controller {
         self.names_next = false;
         self.start("Backing up…", move |fs| {
             let result = osrs_sync::back_up_now(fs, &l, &a, clock.now()).map_err(Refusal::from);
-            let listed = folder.map(|f| (f, osrs_sync::list_backups_strict(fs, &l, &a).map(|s| collapse_same_state(fs, s))));
+            let listed = folder.map(|f| (f, list_for_backups(fs, &l, &a)));
             let run = Run { title, at: stamp(), base: l.sync_dir.clone(), result };
             let changed = [a.clone()];
             with_status(fs, &l, Job::BackedUp { run, account: a, listed }, &changed, false)
@@ -350,12 +350,13 @@ impl Controller {
     /// backed up first, the whole set kept by the prune; refused while the game runs). The open session of `a` is read
     /// again afterwards, unless it was edited meanwhile; its unsaved edits, if it had
     /// any (the confirm asked), are discarded with it.
-    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, only: Vec<FileKind>) {
+    /// `at`: the set's time as shown (the toast says it).
+    pub(super) fn start_restore(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, only: Vec<FileKind>, at: String) {
         let title = format!("Restore {}", self.accounts.label(&a));
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(title, why);
         }
-        let (at, open) = (set_time(&set), Self::open_for(ws, &a));
+        let open = Self::open_for(ws, &a);
         let revision = open.map(|w| w.session.revision()).unwrap_or_default();
         // R3-UI-6: only the restored files are read again (their edits, if any, were
         // asked about); the others keep theirs.

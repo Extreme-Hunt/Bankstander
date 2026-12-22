@@ -48,7 +48,7 @@ use report::{line_text, refusal_line};
 pub(crate) use accounts::{place_label, Accounts};
 #[cfg_attr(not(target_os = "android"), allow(unused_imports))]
 pub(crate) use jobs::jobs_running;
-pub(crate) use toasts::{short_when, when_stamp};
+pub(crate) use toasts::when_stamp;
 #[cfg(test)]
 pub(crate) use prompts::size_text;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
@@ -197,9 +197,10 @@ enum Action {
     Open(SaveTarget, Layout),
     /// Restore the files of the backups `set` of the kinds `only` into `account`'s game
     /// files (its copy follows for those kinds only); the whole set is kept by the prune.
-    Restore { account: AccountId, set: BackupSet, only: Vec<FileKind> },
+    /// `time`: the set's time as the dialog showed it, for the toast.
+    Restore { account: AccountId, set: BackupSet, only: Vec<FileKind>, time: String },
     /// Save the open session, then (only if every write succeeded) the same restore.
-    SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<FileKind> },
+    SaveThenRestore { account: AccountId, set: BackupSet, only: Vec<FileKind>, time: String },
     /// Save the open session, then (only if every write succeeded) open that.
     SaveThenOpen(SaveTarget, Layout),
     /// Close the open session (nothing open after it), its unsaved changes dropped.
@@ -261,8 +262,8 @@ impl Conflict {
 /// What "Save first" goes on with once the save has gone through.
 #[derive(Debug, Clone)]
 enum Then {
-    /// That restore.
-    Restore(AccountId, BackupSet, Vec<FileKind>),
+    /// That restore (the set's time as shown last).
+    Restore(AccountId, BackupSet, Vec<FileKind>, String),
     /// The copy's change check and confirm.
     CheckCopy(CopyDialog),
     /// Opening that.

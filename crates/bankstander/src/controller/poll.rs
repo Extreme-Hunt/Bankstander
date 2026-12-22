@@ -88,7 +88,7 @@ impl Controller {
             Job::Opened { ws: new, revision, title, edit } => self.on_opened(ws, out, *new, revision, title, edit),
             Job::Fonts(run, built) => self.on_fonts(out, run, built),
             Job::BackupsListed { account, folder, sets: Ok(sets) } => {
-                self.prompts.backups = Some(BackupsDialog::new(account, folder, sets));
+                self.prompts.backups = Some(BackupsDialog::new(account, folder, sets, &|a| self.accounts.label(a)));
                 false
             }
             Job::BackupsListed { account, sets: Err(why), .. } => {
@@ -107,7 +107,7 @@ impl Controller {
                         let force_close = toast.actions.iter().any(|(_, a)| *a == ToastAction::ForceClose);
                         let note = match sets {
                             Ok(sets) => {
-                                *d = BackupsDialog::new(account, folder, sets);
+                                *d = BackupsDialog::new(account, folder, sets, &|a| self.accounts.label(a));
                                 (toast.text, failed)
                             }
                             Err(why) => (why, true),
@@ -532,7 +532,10 @@ impl Controller {
             (set, whole)
         });
         match set {
-            Some((set, whole)) => self.ask_restore_to_game(ws, account, set, whole),
+            Some((set, whole)) => {
+                let time = set_time(&set);
+                self.ask_restore_to_game(ws, account, set, whole, &time)
+            }
             // Pruned by "Keep backups" since.
             None => out.toasts.push(Toast::new("That backup is no longer kept".into(), ToastKind::Failed, Vec::new())),
         }

@@ -50,11 +50,11 @@ fn open_backups(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// "Already backed up (same as <when>)": the time of the set the report names, as the
-/// card shows times (today's as HH:MM).
+/// "Already backed up (same as <when>)": the time of the set the report names, as every
+/// time is shown ("17 Dec 21:40").
 fn already(fs: &MemFs, l: &Layout) -> String {
     let at = sets(fs, l)[0].at;
-    format!("Already backed up (same as {})", crate::controller::short_when(at, chrono::Utc::now(), &chrono::Local))
+    format!("Already backed up (same as {})", crate::controller::when_stamp(at, chrono::Utc::now(), &chrono::Local, false))
 }
 
 /// ⋯ "Back up now" backs up every game file the account has, straight from the game, as
@@ -88,6 +88,39 @@ fn back_up_now_in_the_more_menu_makes_a_snapshot_once() {
     assert_eq!(alt_sets.len(), 1);
     assert_eq!(alt_sets[0].files.len(), 2, "no entryswapsalt.dat: left out");
     assert!(h.query_by_label("Backed up (2 files)").is_some(), "the toast");
+}
+
+/// Each row says when ("17 Dec 12:58") and what made the set, each of its files that the
+/// game has now, byte for byte, says "same as now", and its "Restore…" (named for the
+/// time) asks to restore it. A set made before the record says only its time.
+#[test]
+fn backups_rows_show_origin_and_same_as_now() {
+    let (fs, l) = accounts_fs();
+    // An older set without the record, of other bytes.
+    let dir = l.backup_dir_for(&main_id()).to_string_lossy().replace('\\', "/");
+    let older: &[u8] = b"1\nOlder,Withdraw-1\n";
+    fs.put(&format!("{dir}/2026-12-01_12-00-00Z/entryswaps.dat"), older);
+    let mut h = phone_on("bk-rows-origin", fs.clone(), l.clone());
+    more(&mut h, MAIN, "Back up now");
+    wait_idle(&mut h);
+    dismiss_failed_toasts(&mut h);
+    open_backups(&mut h);
+    let s = sets(&fs, &l);
+    let time = crate::controller::when_stamp(s[0].at, chrono::Utc::now(), &chrono::Local, false);
+    assert!(h.query_by_label(&format!("{time} · Back up now")).is_some(), "row 1 says what made it");
+    for (k, _, size) in &s[0].files {
+        let line = format!("{} ({}) · same as now", k.file_name(), crate::controller::size_text(*size));
+        assert!(h.query_by_label(&line).is_some(), "{line}");
+    }
+    let old = crate::test_support::backup_time("2026-12-01_12-00-00Z/entryswaps.dat");
+    assert!(h.query_by_label(&old).is_some(), "an older set: only its time");
+    let older_file = format!("entryswaps.dat ({})", crate::controller::size_text(older.len() as u64));
+    assert!(h.query_by_label(&older_file).is_some(), "other bytes: not the same as now");
+    assert_eq!(restore_rows(&h), [format!("Restore from {time}…"), format!("Restore from {old}…")]);
+    assert!(h.query_by_role_and_label(Role::Button, "Restore…").is_none(), "named for its time");
+    press_label(&mut h, &format!("Restore from {time}…"));
+    h.run_steps(3);
+    assert!(h.query_by_label(&format!("Restore {MAIN}'s files from {time} to the game?")).is_some(), "the restore dialog");
 }
 
 /// The Backups list has "Back up now" at its top. The list stays open: while the job runs
@@ -182,9 +215,11 @@ fn back_up_now_in_the_list_offers_force_close() {
     assert!(!force(&h), "the note and its button are done");
 }
 
-/// R3-UI-9: a list with no backups says so, without the hint to tap a time.
+/// R3-UI-9: a list with no backups says so, and has no Restore…; a set brings its row
+/// and its Restore…, and the "no backups" line goes. No hint to tap a time: each row has
+/// its own button.
 #[test]
-fn an_empty_backups_list_has_no_tap_hint() {
+fn an_empty_backups_list_has_no_restore() {
     let (fs, l) = accounts_fs();
     let mut h = phone_on("bk-empty", fs.clone(), l.clone());
     h.state_mut().as_mut().unwrap().ctl.ask_backups(main_id());
@@ -192,10 +227,12 @@ fn an_empty_backups_list_has_no_tap_hint() {
     h.run_steps(2);
     assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some());
     assert!(h.query_by_label("No backups found.").is_some());
-    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_none());
+    assert!(restore_rows(&h).is_empty());
     press_label(&mut h, &back_up_in_list());
     wait_idle(&mut h);
-    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_some(), "with a set");
+    assert_eq!(restore_rows(&h).len(), 1, "with a set");
+    assert!(h.query_by_label("No backups found.").is_none());
+    assert!(h.query_by_label_contains("Tap a time").is_none(), "no hint");
 }
 
 /// While the list's Back up now runs, the button is off and "Backing up…" shows beside it
@@ -296,10 +333,12 @@ fn the_list_and_a_restore_work_by_set_folder() {
     }
     let mut h = phone_on("bk-by-folder", fs.clone(), l.clone());
     let t = crate::test_support::backup_time("2026-12-05_10-00-00Z/entryswaps.dat");
-    assert_eq!(app(&h).ctl.accounts.last_backup.get(&main_id()).map(|at| osrs_sync::shown_time(*at)), Some(t.clone()), "the card's Last backup");
+    assert_eq!(app(&h).ctl.accounts.last_backup.get(&main_id()).map(|at| crate::controller::when_stamp(*at, chrono::Utc::now(), &chrono::Local, false)), Some(t.clone()), "the card's Last backup");
     open_backups(&mut h);
     let rows = restore_rows(&h);
-    assert_eq!(rows, [format!("Restore from {t} (2)"), format!("Restore from {t}")], "the `_2` set, then the first");
+    // One second: the seconds show, and the `_2` set says so.
+    let t = crate::controller::when_stamp(osrs_sync::parse_backup_folder("2026-12-05_10-00-00Z").unwrap().0, chrono::Utc::now(), &chrono::Local, true);
+    assert_eq!(rows, [format!("Restore from {t} (2)…"), format!("Restore from {t}…")], "the `_2` set, then the first");
     // The game changes; the first set (all three files) goes back.
     let swaps = game_file(&l, FileKind::EntrySwaps);
     fs.put(&swaps, b"1\nChanged,Withdraw-1\n");

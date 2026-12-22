@@ -4,25 +4,6 @@
 
 use super::*;
 
-/// `at` as the cards and toasts show a backup's time, in zone `tz`: the time when it was
-/// today (as of `now`), else the day ("12 Dec"), with the year when it isn't this year's
-/// ("12 Dec 2025").
-pub(crate) fn short_when<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let at = at.with_timezone(tz);
-    let today = now.with_timezone(tz).date_naive();
-    let when = if at.date_naive() == today {
-        at.format("%H:%M")
-    } else if chrono::Datelike::year(&at.date_naive()) == chrono::Datelike::year(&today) {
-        at.format("%-d %b")
-    } else {
-        at.format("%-d %b %Y")
-    };
-    when.to_string()
-}
-
 /// `at` in zone `tz` in the one short form times are shown in: "17 Dec 12:58", today too;
 /// with the year when it isn't this year's (as of `now`), "17 Dec 2025 12:58"; with
 /// `seconds`, "17 Dec 12:58:04".
@@ -38,7 +19,7 @@ where
 }
 
 /// What a finished "Back up now" says when it went through: "Backed up (3 files)", or
-/// "Already backed up (same as 21:40)" when the newest set already held the same files
+/// "Already backed up (same as 17 Dec 21:40)" when the newest set already held the same files
 /// (none made); then "; 2 older backups removed" when Keep backups deleted some.
 pub(super) fn backed_up_text(rep: &Report) -> String {
     let made = rep.lines.iter().filter(|l| matches!(l.subject, Some(Subject::Backup(_)))).count();
@@ -47,7 +28,7 @@ pub(super) fn backed_up_text(rep: &Report) -> String {
         _ => None,
     });
     let text = match there {
-        Some(at) if made == 0 => format!("Already backed up (same as {})", short_when(at, chrono::Utc::now(), &chrono::Local)),
+        Some(at) if made == 0 => format!("Already backed up (same as {})", when_stamp(at, chrono::Utc::now(), &chrono::Local, false)),
         _ => {
             let s = if made == 1 { "" } else { "s" };
             format!("Backed up ({made} file{s})")
@@ -198,14 +179,14 @@ impl Controller {
         let (text, actions) = match (backed_up, source) {
             (false, _) => (saved.to_string(), Vec::new()),
             (true, s) => {
-                let hhmm = chrono::DateTime::<chrono::Local>::from(at).format("%H:%M");
+                let when = when_stamp(at, chrono::Utc::now(), &chrono::Local, false);
                 // Restore puts back what the game had: the save's own backups of it.
                 let backups = game_backups(rep);
                 let actions = match s {
                     SaveTarget::Game(a) if !backups.is_empty() => vec![("Restore", ToastAction::RestoreSave { account: a.clone(), backups })],
                     _ => Vec::new(),
                 };
-                (format!("{saved} · backup {hhmm}"), actions)
+                (format!("{saved} · backup {when}"), actions)
             }
         };
         Toast::new(text + &removed_suffix(rep), ToastKind::Ok, actions)

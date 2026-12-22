@@ -168,7 +168,7 @@ impl Controller {
     /// What "Save first" was for, once the save went through (or there was nothing to save).
     pub(super) fn go_on(&mut self, ws: &Option<Workspace>, then: Then) {
         match then {
-            Then::Restore(a, set, only) => self.start_restore(ws, a, set, only),
+            Then::Restore(a, set, only, time) => self.start_restore(ws, a, set, only, time),
             Then::CheckCopy(d) => self.check_copy(d),
             Then::Open(target, layout) => self.run(ws, Action::Open(target, layout)),
             // Closing needs the session itself: `poll` does it (if no edit came meanwhile).

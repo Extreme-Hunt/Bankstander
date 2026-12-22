@@ -224,7 +224,8 @@ fn save_is_one_tap() {
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "nothing left to save");
     let toast = h.query_by_label_contains("Saved to the game · backup ").expect("the toast");
     let text = toast.value().unwrap_or_default();
-    let hhmm = text.strip_prefix("Saved to the game · backup ").unwrap();
+    let today = chrono::Local::now().format("Saved to the game · backup %-d %b ").to_string();
+    let hhmm = text.strip_prefix(&today).unwrap_or_else(|| panic!("today's: {text:?}"));
     assert!(hhmm.len() == 5 && hhmm.as_bytes()[2] == b':', "{text:?}");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_some(), "with Restore");
     // An Ok toast fades after about 4 s.
@@ -490,7 +491,6 @@ fn restore_puts_backup_into_the_game() {
     let rows = restore_rows(&h);
     assert_eq!(rows.len(), 2, "one row per save, the copies' sets hidden: {rows:?}");
     assert!(rows.iter().all(|r| !r.contains('(')), "round 1 only: {rows:?}");
-    assert!(h.query_by_label("Tap a time to put those files back into the game.").is_some());
     assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original);
     // The oldest is the first save's: the file as it was before.
     press_label(&mut h, rows.last().unwrap());
@@ -502,7 +502,7 @@ fn restore_puts_backup_into_the_game() {
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "the game file is the first save's backup");
-    let time = rows.last().unwrap().strip_prefix("Restore from ").unwrap();
+    let time = rows.last().unwrap().strip_prefix("Restore from ").and_then(|t| t.strip_suffix('…')).unwrap();
     assert!(h.query_by_label(&format!("Restored Test Main · Personal from {time}")).is_some(), "the toast");
     let w = app(&h).ws.as_ref().unwrap();
     assert_eq!(w.session.changes(), 0);
@@ -758,12 +758,12 @@ fn backup_times(h: &mut AppHarness) -> Vec<String> {
     more(h, "Test Main · Personal", "Backups");
     wait_idle(h);
     h.run_steps(2);
-    restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").unwrap().to_owned()).collect()
+    restore_rows(h).iter().map(|r| r.strip_prefix("Restore from ").and_then(|t| t.strip_suffix('…')).unwrap().to_owned()).collect()
 }
 
 /// Restores the row `time` of the open Backups list, and waits out the toast.
 fn restore_time(h: &mut AppHarness, time: &str) {
-    press_label(h, &format!("Restore from {time}"));
+    press_label(h, &format!("Restore from {time}…"));
     h.run_steps(3);
     press_last(h, "Restore");
     wait_idle(h);
@@ -807,7 +807,7 @@ fn backups_list_has_one_row_per_distinct_state() {
     assert_eq!(times.len(), 2, "the restore adds one row: {times:?}");
     // ...and restoring it undoes the restore.
     wait_a_second(&h);
-    press_label(&mut h, &format!("Restore from {}", times[0]));
+    press_label(&mut h, &format!("Restore from {}…", times[0]));
     h.run_steps(3);
     press_last(&mut h, "Restore");
     wait_idle(&mut h);

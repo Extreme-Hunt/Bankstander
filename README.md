@@ -299,20 +299,26 @@ A card's menu (the three dots):
 - **Back up now**: backs up the account's game files as they are, straight from the game,
   as one set; a toast says "Backed up (N files)". When the newest set already holds the
   same files with the same bytes it makes none and says "Already backed up (same as
-  21:40)", so tapping it while nothing changed never pushes older backups out under Keep
+  17 Dec 21:40)", so tapping it while nothing changed never pushes older backups out under Keep
   backups; when Keep backups deletes older ones, the toast adds "; N older backups
   removed". It refuses while the game runs. It is also at the top of the Backups list,
   which stays open: "Backing up…" beside the button while it runs, then the new set at
   the top and the outcome under the button (no toast; on the phone with **Force close**
   under it when the game runs). An account's card says when its newest backup was made
-  ("Last backup 21:40", or the day).
+  ("Last backup 17 Dec 21:40").
 - **Backups…**: the account's backup sets, newest first. Each set is a snapshot: before
   Save, Copy settings or Restore writes to the game, every game file the account has
   (`preferences2.dat`, `entryswaps.dat`, `entryswapsalt.dat`; one it lacks is left out) is
   backed up together, unless the newest set already holds exactly those files with the
   same bytes. Older sets may hold fewer files; they show just those, with their sizes.
-  The list closes with **Close**. Tapping a time shows
-  its files, all ticked: **Restore** puts back only the ticked ones (the current game
+  Each row says when the set was made and, on its first line, what made it ("17 Dec 12:58
+  · Before Save", "· Back up now", "· Before Copy from Test Alt · Work" ("from this
+  account" for the account's own copies, backed up when a copy from it starts), "·
+  Before restore of 17 Dec 12:58"; a set of an earlier build says only its time); then
+  its files, each that holds exactly what the game has now marked "· same as now" (the
+  newest 20 sets are compared, and a backup file is read only when its size is the game
+  file's, so opening the list stays a few reads on the phone). The list closes with
+  **Close**. A row's **Restore…** shows its files, all ticked: **Restore** puts back only the ticked ones (the current game
   files are snapshotted first, so a restore can itself be restored), and refuses while the
   game runs. Each set is one folder in `osrs_backups/<place>-<id>/`, named for the second
   it was made in UTC, `YYYY-MM-DD_HH-MM-SSZ` (e.g. `2026-10-25_01-30-00Z/`; a second set in
@@ -331,7 +337,10 @@ A card's menu (the three dots):
   (`entryswaps_20261025_013000Z.dat`): the app no longer reads them. To list one again,
   move it into a folder named for its time and rename it to the game's name:
   `entryswaps_20261025_013000Z.dat` becomes `2026-10-25_01-30-00Z/entryswaps.dat`
-  (files of one time go into one folder). Times are shown in local time.
+  (files of one time go into one folder). Times are shown in local time, in one short
+  form everywhere (backups, drafts, copies, Results): "17 Dec 12:58", with the year when
+  it isn't this year's ("17 Dec 2025 12:58"); the Backups list adds the seconds only to
+  sets that share a minute, and Results always shows them.
 - **Remove from list**: hides the account (listed in the backups folder's
   `settings.txt`); **Bring back** under "Removed accounts" undoes it. Nothing is
   deleted. Under "Custom" backups, bringing back an account that has more backups than that
@@ -352,7 +361,7 @@ On the desktop, the phone's accounts (their copies in `current/u0-<id>/` and
 device". Their menu has **Copy settings to accounts** too: it copies the phone's copy to the
 PC client's accounts you tick, the PC entry of the same game account included (same id,
 `pc-<id>`). The dialog says where the files come from and how fresh ("From the phone's
-copy, last synced 17 Dec 2026, 21:40": the newest time the copy's files were written, which
+copy, last synced 17 Dec 21:40": the newest time the copy's files were written, which
 a sync tool such as Syncthing keeps), and ticks only the files the copy has. Everything else
 is as any Copy settings: each PC account is backed up whole first, keeps its own account
 name, never gets a file in another version than its own, and the game must be closed. The

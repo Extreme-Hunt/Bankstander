@@ -11,7 +11,7 @@ pub const SWAPS_ALT: &[u8] = include_bytes!("../../osrs-formats/tests/fixtures/s
 /// How the app shows the time of the backup at `path`, `<set folder>/<file name>` (in the
 /// device's zone).
 pub fn backup_time(path: &str) -> String {
-    osrs_sync::shown_time(osrs_sync::parse_backup_path(std::path::Path::new(path)).expect("a backup path").1)
+    crate::controller::when_stamp(osrs_sync::parse_backup_path(std::path::Path::new(path)).expect("a backup path").1, chrono::Utc::now(), &chrono::Local, false)
 }
 
 /// The phone's u0 fixture account, opened with only `files` in its game folder.

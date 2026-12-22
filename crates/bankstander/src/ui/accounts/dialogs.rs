@@ -20,6 +20,17 @@ pub(super) fn delete_row(ui: &mut egui::Ui, idle: bool, label: &str) -> bool {
     .inner
 }
 
+/// When a draft (`at`, local time as it was written) was made, as every time is shown
+/// (`when_stamp`, in zone `tz` as of `now`): "17 Dec 12:58".
+fn draft_time<Tz: chrono::TimeZone>(at: chrono::NaiveDateTime, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    // A local time a clock change skipped is taken as UTC (it can't be told apart).
+    let utc = tz.from_local_datetime(&at).earliest().map_or_else(|| at.and_utc(), |t| t.with_timezone(&chrono::Utc));
+    crate::controller::when_stamp(utc, now, tz, false)
+}
+
 /// The Copy dialog's tick for the file `k`: what is in it.
 fn copy_tick(k: FileKind) -> &'static str {
     match k {
@@ -65,8 +76,9 @@ impl AccountsScreen {
         }
     }
 
-    /// The Backups list: each set, newest first, with its files; tapping one asks to
-    /// restore it to the game. The app draws it on every screen.
+    /// The Backups list: each set, newest first: when and what made it, its files (each
+    /// the game has now, byte for byte, says "same as now"), and its "Restore…", which
+    /// asks to restore it to the game. The app draws it on every screen.
     pub(crate) fn backups_dialog(&mut self, ctx: &egui::Context, ctl: &mut Controller, ws: &Option<Workspace>) {
         // Its own dialog is open: only a running job turns its buttons off.
         let idle = !ctl.busy();
@@ -112,9 +124,6 @@ impl AccountsScreen {
                 }
                 if read_only {
                     widgets::muted(ui, NO_GAME_FOLDER);
-                } else if !d.sets.is_empty() {
-                    // Only with a time to tap (R3-UI-9).
-                    widgets::muted(ui, "Tap a time to put those files back into the game.");
                 }
             },
             d.rows.len(),
@@ -127,12 +136,24 @@ impl AccountsScreen {
                 let rows = egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min));
                 ui.scope_builder(rows, |ui| {
                     ui.add_space(gap);
-                    let time = |ui: &mut egui::Ui| widgets::button_named(ui, &r.time, &format!("Restore from {}", r.time));
-                    if ui.add_enabled(!read_only, time).clicked() {
-                        chosen = Some(i);
-                    }
-                    for f in &r.files {
-                        ui.label(RichText::new(f).color(theme::TEXT));
+                    // When and what made it, cut to fit, with its Restore… at the right.
+                    let head = match &r.origin {
+                        Some(o) => format!("{} · {o}", r.time),
+                        None => r.time.clone(),
+                    };
+                    let line = vec2(ui.available_width(), widgets::button_height(ui));
+                    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let restore = |ui: &mut egui::Ui| widgets::button_named(ui, "Restore…", &format!("Restore from {}…", r.time));
+                        if ui.add_enabled(!read_only, restore).clicked() {
+                            chosen = Some(i);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.add(egui::Label::new(RichText::new(head).color(theme::TEXT)).truncate());
+                        });
+                    });
+                    for (f, same) in r.files.iter().zip(r.same.iter().chain(std::iter::repeat(&false))) {
+                        let text = if *same { format!("{f} · same as now") } else { f.clone() };
+                        ui.label(RichText::new(text).color(theme::TEXT));
                     }
                 });
             },
@@ -315,7 +336,7 @@ impl AccountsScreen {
         let mut out = Outcome::default();
         let Some(ask) = &ctl.prompts.draft else { return out };
         let d = &ask.stored.draft;
-        let at = d.at.format("%Y-%m-%d %H:%M");
+        let at = draft_time(d.at, chrono::Utc::now(), &chrono::Local);
         let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
         let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
         let shown = ctl.draft_name(d);

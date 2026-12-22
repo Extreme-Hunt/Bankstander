@@ -125,8 +125,105 @@ pub(crate) struct DeleteDialog {
 pub(crate) struct BackupRow {
     /// When it was made, as shown (`set_time`).
     pub(crate) time: String,
+    /// What made it, in words (`origin_text`); `None` for a set without the record.
+    pub(crate) origin: Option<String>,
     /// Its files, each as `set_file` shows it.
     pub(crate) files: Vec<String>,
+    /// Each file holds what the game has now (`same_as_now`); the same order.
+    pub(crate) same: Vec<bool>,
+}
+
+/// The Backups list's rows for `sets` (newest first), worded once: each time as
+/// [`set_time_in`] shows it, with seconds only when another set shares its minute; what
+/// made it ([`origin_text`]; `own` is the list's account, `label` names the others); its
+/// files, and which of them hold what the game has now (`same`, from [`same_as_now`]; none
+/// for a set it doesn't cover).
+pub(super) fn backup_rows<Tz: chrono::TimeZone>(sets: &[BackupSet], same: &[Vec<bool>], own: &AccountId, label: &dyn Fn(&AccountId) -> String, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> Vec<BackupRow>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    // The local minute of each set, and how many sets each minute has.
+    let minute = |s: &BackupSet| chrono::Timelike::with_second(&s.at.with_timezone(tz).naive_local(), 0);
+    let mut per_minute: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+    for s in sets {
+        *per_minute.entry(minute(s)).or_default() += 1;
+    }
+    sets.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let shared = per_minute.get(&minute(s)).is_some_and(|&n| n > 1);
+            let files: Vec<String> = s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect();
+            let same = same.get(i).cloned().unwrap_or_else(|| vec![false; files.len()]);
+            BackupRow { time: set_time_in(s, shared, now, tz), origin: origin_text(s.origin.as_ref(), own, label, now, tz), files, same }
+        })
+        .collect()
+}
+
+/// What made a backup set, as its row says it: "Before Save", "Back up now", "Before
+/// Copy from <account>" ("this account" for the list's own, `own`: the first step of a
+/// copy from it backs up its own copies), "Before restore of <time>"; `None` for a set
+/// without the record.
+pub(super) fn origin_text<Tz: chrono::TimeZone>(origin: Option<&osrs_sync::Origin>, own: &AccountId, label: &dyn Fn(&AccountId) -> String, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> Option<String>
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use osrs_sync::Origin;
+    Some(match origin? {
+        Origin::Save => "Before Save".to_string(),
+        Origin::BackUpNow => "Back up now".to_string(),
+        Origin::CopyFrom(a) if a == own => "Before Copy from this account".to_string(),
+        Origin::CopyFrom(a) => format!("Before Copy from {}", label(a)),
+        Origin::Restore(at) => format!("Before restore of {}", when_stamp(*at, now, tz, false)),
+    })
+}
+
+/// How many of the newest sets [`same_as_now`] compares with the game's files: a bound on
+/// the reads (root commands on the phone) a listing costs, however many sets are kept.
+pub(super) const SAME_CHECK_SETS: usize = 20;
+
+/// For each of `sets` (newest first), which of its files hold exactly what the game has
+/// now (`current`, from [`game_files_now`]): a backup file is read only when its size is
+/// the game file's, and only in the newest [`SAME_CHECK_SETS`] sets (the older ones' are
+/// all `false`). A file that can't be read is not the same.
+pub(super) fn same_as_now(fs: &dyn osrs_sync::Fs, current: &[(FileKind, Vec<u8>)], sets: &[BackupSet]) -> Vec<Vec<bool>> {
+    sets.iter()
+        .enumerate()
+        .map(|(i, s)| {
+            s.files
+                .iter()
+                .map(|(k, p, size)| {
+                    let now = current.iter().find(|(c, _)| c == k).map(|(_, d)| d);
+                    i < SAME_CHECK_SETS && now.is_some_and(|d| d.len() as u64 == *size && fs.read(p).is_ok_and(|b| b == *d))
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// `a`'s game files as they are now, each kind it has with its bytes (one read each): what
+/// [`same_as_now`] compares with. None when it has no game folder here, or a file that
+/// can't be read (left out: nothing is "same as now" then).
+pub(super) fn game_files_now(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Vec<(FileKind, Vec<u8>)> {
+    let Some(base) = a.base(l) else { return Vec::new() };
+    FileKind::ALL.into_iter().filter_map(|k| fs.read(&base.join(k.file_name())).ok().map(|d| (k, d))).collect()
+}
+
+/// `a`'s backup sets as the Backups list shows them (newest first, same-state sets as one:
+/// [`collapse_same_state`]), with which files of each are the same as the game's now
+/// ([`same_as_now`]; the game's files are read only when there is a set), or why they
+/// couldn't be listed.
+pub(super) fn list_for_backups(fs: &dyn osrs_sync::Fs, l: &Layout, a: &AccountId) -> Result<ListedSets, String> {
+    let sets = collapse_same_state(fs, osrs_sync::list_backups_strict(fs, l, a)?);
+    let current = if sets.is_empty() { Vec::new() } else { game_files_now(fs, l, a) };
+    let same = same_as_now(fs, &current, &sets);
+    Ok(ListedSets { sets, same })
+}
+
+/// An account's backup sets, listed for the Backups list ([`list_for_backups`]).
+pub(crate) struct ListedSets {
+    pub(crate) sets: Vec<BackupSet>,
+    /// For each set, which of its files are the same as the game's now (`same_as_now`).
+    pub(crate) same: Vec<Vec<bool>>,
 }
 
 /// The restore of one backup set into the game: a tick per file of the set (all ticked
@@ -138,6 +235,8 @@ pub(crate) struct RestoreDialog {
     /// The whole set they come from (holding each of them): the restore sends it, so the
     /// prune afterwards keeps every file of it.
     pub(crate) whole: BackupSet,
+    /// The set's time as shown (in the title, and the toast afterwards).
+    pub(crate) time: String,
     pub(crate) title: String,
     /// Each file of `set` as shown (`set_file`), and whether it is ticked.
     pub(crate) ticks: Vec<(String, bool)>,
@@ -194,11 +293,10 @@ pub(crate) struct BackupsDialog {
 }
 
 impl BackupsDialog {
-    pub(crate) fn new(account: AccountId, folder: String, sets: Vec<BackupSet>) -> Self {
-        let rows = sets
-            .iter()
-            .map(|s| BackupRow { time: set_time(s), files: s.files.iter().map(|(k, _, size)| set_file(*k, *size)).collect() })
-            .collect();
+    /// The list of `listed`, worded once (`backup_rows`; `label` names other accounts).
+    pub(crate) fn new(account: AccountId, folder: String, listed: ListedSets, label: &dyn Fn(&AccountId) -> String) -> Self {
+        let ListedSets { sets, same } = listed;
+        let rows = backup_rows(&sets, &same, &account, label, chrono::Utc::now(), &chrono::Local);
         Self { account, folder, sets, rows, running: false, note: None, force_close: false }
     }
 }
@@ -246,13 +344,16 @@ pub(super) fn collapse_same_state(fs: &dyn osrs_sync::Fs, sets: Vec<BackupSet>) 
 
 /// The folder line of the Delete dialog for an account's backups folder, from what a
 /// delete would do there (`osrs_sync::BackupsToDelete`): "<folder>: <n> backups, <oldest>
-/// … <newest>" (a backup being one of the app's set folders), or "<folder>: no backups",
+/// … <newest>" (a backup being one of the app's set folders; one time once when they show
+/// the same), or "<folder>: no backups",
 /// then ". <m> other files and folders are kept." for everything else in it (a user's
 /// folder of old flat backups, say), which the delete leaves alone.
 pub(super) fn backups_summary(folder: &str, content: &osrs_sync::BackupsToDelete) -> String {
     let n = content.sets.len();
-    let went = match content.sets.first().zip(content.sets.last()) {
-        Some((a, b)) => format!("{n} backup{}, {} … {}", if n == 1 { "" } else { "s" }, osrs_sync::shown_time(*a), osrs_sync::shown_time(*b)),
+    let when = |at: &chrono::DateTime<chrono::Utc>| when_stamp(*at, chrono::Utc::now(), &chrono::Local, false);
+    let went = match content.sets.first().zip(content.sets.last()).map(|(a, b)| (when(a), when(b))) {
+        Some((a, b)) if a == b => format!("{n} backup{}, {a}", if n == 1 { "" } else { "s" }),
+        Some((a, b)) => format!("{n} backup{}, {a} … {b}", if n == 1 { "" } else { "s" }),
         None => "no backups".to_string(),
     };
     let kept = match content.kept_words() {
@@ -294,7 +395,7 @@ pub(crate) fn retention_rows(doomed: &[retention::Backup], label: &dyn Fn(&Accou
             let n = sets.len();
             let s = if n == 1 { "" } else { "s" };
             let files = if files > n { format!(" ({files} files)") } else { String::new() };
-            Some(format!("{}: {n} backup{s}{files}, from {} and older", label(a), osrs_sync::shown_time(newest)))
+            Some(format!("{}: {n} backup{s}{files}, from {} and older", label(a), when_stamp(newest, chrono::Utc::now(), &chrono::Local, false)))
         })
         .collect()
 }
@@ -309,12 +410,21 @@ pub(super) fn backups_part(fs: &dyn osrs_sync::Fs, dir: &std::path::Path, path: 
     }
 }
 
-/// When a backup set was made, as shown: in local time, "2026-12-07 18:52:04", with
-/// " (2)" for a second set in the same second.
+/// When a backup set was made, as shown: in local time, "7 Dec 18:52" (`when_stamp`),
+/// with " (2)" for a second set in the same second.
 pub(super) fn set_time(s: &BackupSet) -> String {
+    set_time_in(s, false, chrono::Utc::now(), &chrono::Local)
+}
+
+/// [`set_time`] in zone `tz` as of `now`, with the seconds when `seconds` ("7 Dec
+/// 18:52:04", for sets that share a minute).
+pub(super) fn set_time_in<Tz: chrono::TimeZone>(s: &BackupSet, seconds: bool, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     #[cfg(test)]
     SET_TIME_CALLS.with(|c| c.set(c.get() + 1));
-    let at = osrs_sync::shown_time(s.at);
+    let at = when_stamp(s.at, now, tz, seconds);
     if s.round > 1 {
         format!("{at} ({})", s.round)
     } else {
@@ -476,19 +586,20 @@ impl Controller {
     /// the files it holds, and that the game's current files are backed up first. If `a`
     /// is open with unsaved edits, the choice is "Save first" (then restore), "Discard and
     /// restore" or Cancel.
-    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, whole: BackupSet) {
+    /// `time`: the set's time as the list showed it (`set_time` from elsewhere).
+    pub(crate) fn ask_restore_to_game(&mut self, ws: &Option<Workspace>, a: AccountId, set: BackupSet, whole: BackupSet, time: &str) {
         let name = self.accounts.label(&a);
         if let Some(why) = self.read_only_refusal(ws, std::slice::from_ref(&a)) {
             return self.refuse(format!("Restore {name}"), why);
         }
         let ticks = set.files.iter().map(|(k, _, size)| (set_file(*k, *size), true)).collect();
         let lines = vec![BACKS_UP.to_string()];
-        let title = format!("Restore {name}'s files from {} to the game?", set_time(&set));
+        let (time, title) = (time.to_string(), format!("Restore {name}'s files from {time} to the game?"));
         let (unsaved, unsaved_line) = match Self::open_for(ws, &a) {
             Some(w) => (w.session.dirty(), format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true))),
             None => (Vec::new(), String::new()),
         };
-        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, title, ticks, lines, unsaved, unsaved_line });
+        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, time, title, ticks, lines, unsaved, unsaved_line });
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see
@@ -503,8 +614,8 @@ impl Controller {
         }
         // The whole set goes along: the prune afterwards keeps every file of it.
         let dirty = d.dirty();
-        let (account, set) = (d.account, d.whole);
-        let action = if dirty && i == 0 { Action::SaveThenRestore { account, set, only } } else { Action::Restore { account, set, only } };
+        let (account, set, time) = (d.account, d.whole, d.time);
+        let action = if dirty && i == 0 { Action::SaveThenRestore { account, set, only, time } } else { Action::Restore { account, set, only, time } };
         self.run(ws, action);
     }
 }
@@ -554,7 +665,7 @@ impl Controller {
     pub(crate) fn backup_chosen(&mut self, ws: &Option<Workspace>, i: usize) {
         let Some(d) = self.prompts.backups.take() else { return };
         let set = d.sets[i].clone();
-        self.ask_restore_to_game(ws, d.account, set.clone(), set);
+        self.ask_restore_to_game(ws, d.account, set.clone(), set, &d.rows[i].time);
     }
 
     /// The Backups list's Force close (under a note that Back up now was refused while the
@@ -726,16 +837,16 @@ impl Controller {
 }
 
 /// Where a copy's files come from and how fresh, for the Copy dialog of a source with no
-/// game folder on this device: "From the phone's copy, last synced 17 Dec 2026, 21:40"
+/// game folder on this device: "From the phone's copy, last synced 17 Dec 21:40"
 /// (the PC's copy for a PC account), in `tz`. `at`: when its files were last written,
 /// the newest of them (`None`: not known).
-pub(crate) fn copy_source_line<Tz: chrono::TimeZone>(place: osrs_sync::Place, at: Option<chrono::DateTime<chrono::Utc>>, tz: &Tz) -> String
+pub(crate) fn copy_source_line<Tz: chrono::TimeZone>(place: osrs_sync::Place, at: Option<chrono::DateTime<chrono::Utc>>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
     let side = if place == osrs_sync::Place::Pc { "the PC's copy" } else { "the phone's copy" };
     match at {
-        Some(t) => format!("From {side}, last synced {}", t.with_timezone(tz).format("%-d %b %Y, %H:%M")),
+        Some(t) => format!("From {side}, last synced {}", when_stamp(t, now, tz, false)),
         None => format!("From {side} (when it was last synced is not known)"),
     }
 }
@@ -744,20 +855,23 @@ where
 mod tests {
     use super::*;
 
-    /// Task 8: the copy's source and freshness in local time, with the year (a copy may be
-    /// old), and plainly unknown without a time.
+    /// Task 8: the copy's source and freshness in local time (the year when it isn't this
+    /// year's: a copy may be old), and plainly unknown without a time.
     #[test]
     fn copy_source_line_wording() {
         use chrono::TimeZone;
         let cet = chrono::FixedOffset::east_opt(3600).unwrap();
         let at = chrono::Utc.with_ymd_and_hms(2026, 12, 17, 20, 40, 0).unwrap();
-        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(at), &cet), "From the phone's copy, last synced 17 Dec 2026, 21:40");
-        assert_eq!(copy_source_line(osrs_sync::Place::U10, Some(at), &cet), "From the phone's copy, last synced 17 Dec 2026, 21:40");
-        assert_eq!(copy_source_line(osrs_sync::Place::Pc, Some(at), &cet), "From the PC's copy, last synced 17 Dec 2026, 21:40");
+        let now = chrono::Utc.with_ymd_and_hms(2026, 12, 21, 10, 0, 0).unwrap();
+        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(at), now, &cet), "From the phone's copy, last synced 17 Dec 21:40");
+        assert_eq!(copy_source_line(osrs_sync::Place::U10, Some(at), now, &cet), "From the phone's copy, last synced 17 Dec 21:40");
+        assert_eq!(copy_source_line(osrs_sync::Place::Pc, Some(at), now, &cet), "From the PC's copy, last synced 17 Dec 21:40");
         // 23:30 UTC on 31 Dec is already the next year there.
         let late = chrono::Utc.with_ymd_and_hms(2025, 12, 31, 23, 30, 0).unwrap();
-        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(late), &cet), "From the phone's copy, last synced 1 Jan 2026, 00:30");
-        assert_eq!(copy_source_line(osrs_sync::Place::Pc, None, &cet), "From the PC's copy (when it was last synced is not known)");
+        assert_eq!(copy_source_line(osrs_sync::Place::U0, Some(late), now, &cet), "From the phone's copy, last synced 1 Jan 00:30");
+        let old = chrono::Utc.with_ymd_and_hms(2025, 12, 17, 20, 40, 0).unwrap();
+        assert_eq!(copy_source_line(osrs_sync::Place::Pc, Some(old), now, &cet), "From the PC's copy, last synced 17 Dec 2025 21:40");
+        assert_eq!(copy_source_line(osrs_sync::Place::Pc, None, now, &cet), "From the PC's copy (when it was last synced is not known)");
     }
 
     /// R3-UI-9: a backup's size reads at a glance: bytes below 1 KB, else KB or MB with
@@ -773,7 +887,8 @@ mod tests {
         assert_eq!(set_file(FileKind::EntrySwaps, 16_767), "entryswaps.dat (16.4 KB)");
     }
 
-    /// The backups that go (oldest … newest), or none, then what is kept, if anything.
+    /// The backups that go (oldest … newest, or the one time), or none, then what is kept,
+    /// if anything.
     #[test]
     fn backups_summary_wording() {
         let (l, a) = (Layout::android_default(), AccountId::fixture(osrs_sync::Place::U0));
@@ -787,7 +902,7 @@ mod tests {
             }
             backups_summary("f/", &osrs_sync::backups_to_delete(&fs, &dir).unwrap())
         };
-        let t = |n: &str| osrs_sync::shown_time(osrs_sync::parse_backup_folder(n).unwrap().0);
+        let t = |n: &str| when_stamp(osrs_sync::parse_backup_folder(n).unwrap().0, chrono::Utc::now(), &chrono::Local, false);
         let (a1, b1, c1) = ("2026-11-01_10-00-00Z", "2026-12-05_10-00-00Z", "2026-12-05_10-00-00Z_2");
         assert_eq!(summary(&[]), "f/: no backups");
         assert_eq!(summary(&[".2026-11-01_10-00-00Z.osrs-tmp/entryswaps.dat"]), "f/: no backups", "the app's leftover goes, unnamed");
@@ -796,7 +911,7 @@ mod tests {
         let sets = [&format!("{b1}/entryswaps.dat"), "notes.txt", &format!("{a1}/preferences2.dat"), &format!("{c1}/entryswaps.dat"), "x/y.txt"].map(|s| s.to_string());
         let got = summary(&sets.iter().map(String::as_str).collect::<Vec<_>>());
         assert_eq!(got, format!("f/: 3 backups, {} … {}. 2 other files and folders are kept.", t(a1), t(b1)));
-        assert_eq!(summary(&[&format!("{a1}/entryswaps.dat")]), format!("f/: 1 backup, {} … {}", t(a1), t(a1)));
+        assert_eq!(summary(&[&format!("{a1}/entryswaps.dat")]), format!("f/: 1 backup, {}", t(a1)), "one time, once");
         assert_eq!(summary(&[&format!("{a1}/notes.txt")]), "f/: no backups. 1 other folder is kept.", "a set's name holding no game file");
     }
 
@@ -819,5 +934,89 @@ mod tests {
         assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":00")).collect::<Vec<_>>().len(), 1, "{got:?}");
         assert!(got.iter().any(|(t, r)| t.ends_with(":00") && *r == 1), "{got:?}");
         assert_eq!(got.iter().filter(|(t, _)| t.ends_with(":02")).count(), 2, "different bytes stay: {got:?}");
+    }
+
+    /// A set made at `at` (UTC "YYYY-MM-DD_HH-MM-SSZ"), round `round`, with `origin` and
+    /// one entryswaps.dat of `size` bytes.
+    fn set_at(at: &str, round: u32, origin: Option<osrs_sync::Origin>) -> BackupSet {
+        let at = osrs_sync::parse_backup_folder(at).unwrap().0;
+        BackupSet { at, round, dir: std::path::PathBuf::from("b"), origin, files: vec![(FileKind::EntrySwaps, std::path::PathBuf::from("b/entryswaps.dat"), 10)] }
+    }
+
+    /// Seconds only on the rows whose minute (in the zone) another row shares; a second
+    /// round of one second keeps " (2)".
+    #[test]
+    fn rows_add_seconds_only_within_a_minute() {
+        let cet = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = osrs_sync::parse_backup_folder("2026-12-21_10-00-00Z").unwrap().0;
+        let sets = [
+            set_at("2026-12-17_11-58-30Z", 2, None),
+            set_at("2026-12-17_11-58-30Z", 1, None),
+            set_at("2026-12-17_11-58-04Z", 1, None),
+            set_at("2026-12-17_11-57-59Z", 1, None),
+            set_at("2025-12-17_11-58-04Z", 1, None),
+        ];
+        let own = AccountId::fixture(osrs_sync::Place::U0);
+        let rows = backup_rows(&sets, &[], &own, &|_| "N".into(), now, &cet);
+        let times: Vec<&str> = rows.iter().map(|r| r.time.as_str()).collect();
+        assert_eq!(times, ["17 Dec 12:58:30 (2)", "17 Dec 12:58:30", "17 Dec 12:58:04", "17 Dec 12:57", "17 Dec 2025 12:58"]);
+        assert!(rows.iter().all(|r| r.origin.is_none() && r.same == [false]), "no record, nothing compared");
+    }
+
+    /// What made a set, in words; a set without the record says nothing.
+    #[test]
+    fn origin_is_worded() {
+        use osrs_sync::{Origin, Place};
+        let cet = chrono::FixedOffset::east_opt(3600).unwrap();
+        let now = osrs_sync::parse_backup_folder("2026-12-21_10-00-00Z").unwrap().0;
+        let (own, alt) = (AccountId::fixture(Place::U0), AccountId::fixture(Place::U10));
+        let label = |a: &AccountId| if *a == alt { "Test Alt · Work".to_string() } else { "Test Main · Personal".to_string() };
+        let word = |o: Option<Origin>| origin_text(o.as_ref(), &own, &label, now, &cet);
+        assert_eq!(word(Some(Origin::Save)).as_deref(), Some("Before Save"));
+        assert_eq!(word(Some(Origin::BackUpNow)).as_deref(), Some("Back up now"));
+        assert_eq!(word(Some(Origin::CopyFrom(alt.clone()))).as_deref(), Some("Before Copy from Test Alt · Work"));
+        // Copy from this account backs up its own copies first (before they are refreshed).
+        assert_eq!(word(Some(Origin::CopyFrom(own.clone()))).as_deref(), Some("Before Copy from this account"));
+        let at = osrs_sync::parse_backup_folder("2026-12-17_11-58-04Z").unwrap().0;
+        assert_eq!(word(Some(Origin::Restore(at))).as_deref(), Some("Before restore of 17 Dec 12:58"));
+        assert_eq!(word(None), None);
+    }
+
+    /// "same as now": the game's files are read once; a backup file only when its size is
+    /// the game file's, and only in the newest `SAME_CHECK_SETS` sets.
+    #[test]
+    fn same_as_now_reads_only_equal_sizes() {
+        use osrs_sync::Place;
+        let (l, a) = (Layout::android_default(), AccountId::fixture(Place::U0));
+        let fs = osrs_sync::Counting::new(osrs_sync::MemFs::new());
+        let base = a.base(&l).unwrap().to_string_lossy().replace('\\', "/");
+        fs.inner.put(&format!("{base}/entryswaps.dat"), b"swaps");
+        fs.inner.put(&format!("{base}/preferences2.dat"), b"prefs");
+        let dir = l.backup_dir_for(&a).to_string_lossy().replace('\\', "/");
+        let put = |name: &str, bytes: &[u8]| fs.inner.put(&format!("{dir}/{name}"), bytes);
+        // Newest first: the same files; a same-size different one; other sizes.
+        put("2026-12-07_10-00-03Z/entryswaps.dat", b"swaps");
+        put("2026-12-07_10-00-03Z/preferences2.dat", b"prefs");
+        put("2026-12-07_10-00-02Z/entryswaps.dat", b"SWAPS");
+        put("2026-12-07_10-00-02Z/preferences2.dat", b"older prefs");
+        put("2026-12-07_10-00-01Z/entryswaps.dat", b"swaps, longer");
+        for i in 0..SAME_CHECK_SETS {
+            put(&format!("2026-12-06_10-00-{i:02}Z/entryswaps.dat"), b"swaps");
+        }
+        let sets = osrs_sync::list_backups_strict(&fs.inner, &l, &a).unwrap();
+        fs.reset();
+        let current = game_files_now(&fs, &l, &a);
+        assert!(fs.of("read") <= 3, "the game's files read once: {:?}", fs.calls());
+        assert_eq!(current.len(), 2);
+        fs.reset();
+        let same = same_as_now(&fs, &current, &sets);
+        assert_eq!(same[0], [true, true], "the same bytes");
+        assert_eq!(same[1], [false, false], "same size, other bytes; another size");
+        assert_eq!(same[2], [false]);
+        assert_eq!(same.len(), sets.len());
+        assert!(same[3..SAME_CHECK_SETS].iter().all(|s| s == &[true]), "{same:?}");
+        assert!(same[SAME_CHECK_SETS..].iter().all(|s| s == &[false]), "older rows: nothing compared");
+        // Read: the two equal ones, the same-size one, and the newest 20's others (17).
+        assert_eq!(fs.calls(), [("read", 2 + 1 + (SAME_CHECK_SETS - 3))].into_iter().collect(), "only equal sizes, only the newest {SAME_CHECK_SETS}");
     }
 }

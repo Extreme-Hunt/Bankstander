@@ -60,14 +60,14 @@ const NO_PC_CLIENT: &str = "No PC client found on this computer. Choose its fold
 /// At the top of Accounts when `su` is missing, refused or fails (Android).
 const NO_ROOT_NOTE: &str = "No root access. The game keeps these files in its private app storage, so this app needs root (Magisk or KernelSU), and it must be allowed in your root manager.";
 
-/// A card's "Last backup 21:40" for its newest backup set, made `at` (by a save, a copy,
-/// a restore or Back up now: R3-UI-2), in zone `tz`: the time when it was today (as of
-/// `now`), else the day ("12 Dec"), with the year when it isn't this year's ("12 Dec 2025").
+/// A card's "Last backup 17 Dec 21:40" for its newest backup set, made `at` (by a save, a
+/// copy, a restore or Back up now: R3-UI-2), in zone `tz` (`when_stamp`: the year too
+/// when it isn't this year's, as of `now`).
 fn last_backup<Tz: chrono::TimeZone>(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    format!("Last backup {}", crate::controller::short_when(at, now, tz))
+    format!("Last backup {}", crate::controller::when_stamp(at, now, tz, false))
 }
 
 /// What a tap on an account card asks for.
@@ -495,16 +495,15 @@ mod last_backup_tests {
     use super::last_backup;
     use chrono::{FixedOffset, TimeZone, Utc};
 
-    /// Today's save by its local time, another day's by the day.
+    /// The day and the time, today's too, in the zone (the one form every time takes).
     #[test]
-    fn last_backup_says_the_time_today_and_the_day_before() {
+    fn last_backup_says_the_day_and_the_time() {
         let cet = FixedOffset::east_opt(3600).unwrap();
         let now = Utc.with_ymd_and_hms(2026, 12, 16, 22, 30, 0).unwrap();
-        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 16, 20, 40, 0).unwrap(), now, &cet), "Last backup 21:40");
-        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last backup 12 Dec");
-        // Today in the zone, not in UTC: 23:30 local on the 16th is the 17th's 00:30 there.
-        let late = Utc.with_ymd_and_hms(2026, 12, 16, 23, 30, 0).unwrap();
-        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 16, 22, 50, 0).unwrap(), late, &cet), "Last backup 16 Dec");
+        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 16, 20, 40, 0).unwrap(), now, &cet), "Last backup 16 Dec 21:40");
+        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last backup 12 Dec 21:40");
+        // In the zone, not in UTC: 23:30 UTC on the 16th is the 17th's 00:30 there.
+        assert_eq!(last_backup(Utc.with_ymd_and_hms(2026, 12, 16, 23, 30, 0).unwrap(), now, &cet), "Last backup 17 Dec 00:30");
     }
 
     /// A save in another year says the year (U12).
@@ -512,9 +511,9 @@ mod last_backup_tests {
     fn last_backup_shows_the_year_when_not_this_year() {
         let cet = FixedOffset::east_opt(3600).unwrap();
         let now = Utc.with_ymd_and_hms(2026, 12, 17, 12, 0, 0).unwrap();
-        assert_eq!(last_backup(Utc.with_ymd_and_hms(2025, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last backup 12 Dec 2025");
+        assert_eq!(last_backup(Utc.with_ymd_and_hms(2025, 12, 12, 20, 40, 0).unwrap(), now, &cet), "Last backup 12 Dec 2025 21:40");
         // The year in the zone: 23:30 UTC on 31 Dec 2025 is already 2026 there.
         let new_year = Utc.with_ymd_and_hms(2025, 12, 31, 23, 30, 0).unwrap();
-        assert_eq!(last_backup(new_year, now, &cet), "Last backup 1 Jan");
+        assert_eq!(last_backup(new_year, now, &cet), "Last backup 1 Jan 00:30");
     }
 }

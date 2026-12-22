@@ -181,6 +181,40 @@ fn restore_cost() {
     assert_eq!(got.cmds, RESTORE_CMDS, "{got}");
 }
 
+/// Opening the Backups list: one job, its listing and the game's files (read once, for
+/// "same as now"). A backup file is read only when its size is the game file's, and only
+/// in the newest 20 sets: when every set's files have the game files' sizes (the worst
+/// case), 3 reads more per set compared, however many sets are kept.
+#[test]
+fn backups_list_cost() {
+    let main = AccountId::fixture(Place::U0);
+    let open = |sets: u32, same_size: bool| {
+        let (fs, l) = perf_fs_with(sets);
+        if same_size {
+            // The sets' files are "old <n>" (the newest 20 of 250: "old 230" … "old 249"):
+            // game files of that size, other bytes.
+            for k in FileKind::ALL {
+                fs.inner.put(&game_file(&l, &main, k), b"old xxx");
+            }
+        }
+        let mut h = phone_counted(&format!("perf-list-{sets}-{same_size}"), fs.clone(), l);
+        let got = cost(&mut h, &fs, |h| {
+            more(h, MAIN, "Backups");
+        });
+        assert!(h.query_by_label(&format!("Backups of {MAIN}")).is_some(), "the list");
+        got
+    };
+    let few = open(12, false);
+    eprintln!("PERF backups list, 12 sets: {few}");
+    assert_eq!((few.jobs, few.cmds), (1, LIST_CMDS), "{few}");
+    let many = open(250, false);
+    eprintln!("PERF backups list, 250 sets: {many}");
+    assert_eq!((many.jobs, many.cmds, &many.by), (few.jobs, few.cmds, &few.by), "the same with 250 sets");
+    let worst = open(250, true);
+    eprintln!("PERF backups list, 250 sets, all the game files' sizes: {worst}");
+    assert_eq!(worst.cmds, LIST_CMDS + 3 * 20, "{worst}");
+}
+
 /// What Refresh, Back up now and Save cost does not grow with the backups kept: with 250
 /// sets of every account (Keep backups "Forever"), the same commands as with 12, and as
 /// many writes.
@@ -239,3 +273,7 @@ const BACKUP_JOBS: usize = 1;
 const BACKUP_CMDS: usize = 20;
 const RESTORE_JOBS: usize = 1;
 const RESTORE_CMDS: usize = 40;
+// The Backups list (2026-12-22): its listing (one command for the folder and its sets),
+// then the game's three files, read once for "same as now" (a backup file is read only
+// when its size is the game file's).
+const LIST_CMDS: usize = 4;
