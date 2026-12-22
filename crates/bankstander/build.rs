@@ -78,7 +78,13 @@ fn windows_icon() {
     let (rc, obj) = (out.join("icon.rc"), out.join("icon.o"));
     let ico = std::env::current_dir().unwrap().join(ICON).to_string_lossy().replace('\\', "/");
     std::fs::write(&rc, format!("1 ICON \"{ico}\"\n")).unwrap();
-    run(Command::new("windres").args(["-O", "coff", "-i"]).arg(&rc).arg("-o").arg(&obj));
+    // windres runs GCC's preprocessor, which must load the DLLs beside windres. In a git hook
+    // Git's own folder is first on the PATH, and its libwinpthread stops the preprocessor.
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let own = dirs.iter().find(|d| d.join("windres.exe").is_file()).cloned();
+    let path = std::env::join_paths(own.into_iter().chain(dirs)).unwrap();
+    run(Command::new("windres").env("PATH", path).args(["-O", "coff", "-i"]).arg(&rc).arg("-o").arg(&obj));
     println!("cargo:rustc-link-arg-bins={}", obj.display());
 }
 

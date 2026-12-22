@@ -137,3 +137,10 @@ Patterns learned on this project, to avoid repeating its mistakes.
 - **Shell loops that grow `"$@"` are quadratic.** `set -- "$@" "$f"` per file took 21 s
   for 5,000 files. Pass a glob's matches as arguments to a single `printf` and a single
   `stat`, then pair the outputs in Rust.
+
+## Git hooks (2026-12-22)
+
+- **A git hook has its own PATH.** Git for Windows puts its `git-core` folder first, and
+  its DLLs win over MSYS2's: GCC's preprocessor (`cc1`, also run by `windres`) then fails
+  without a message. A build step that runs a GCC tool puts that tool's folder first, and
+  is tried through a real commit, not only through `check.sh`.
