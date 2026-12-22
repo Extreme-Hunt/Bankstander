@@ -142,15 +142,17 @@ mod data_root_tests {
     }
 }
 
-/// The desktop window: opens at 1000x720; never narrower than the smallest phone (360)
-/// nor shorter than `short` starts (480), so it is never Compact and short at once.
+/// The desktop window: opens at 1280×800 (Expanded; the first frame shrinks it on a
+/// smaller monitor, see `ui::layout::first_window_size`); never narrower than the
+/// smallest phone (360) nor shorter than `short` starts (480), so it is never Compact and
+/// short at once.
 #[cfg(not(target_os = "android"))]
 fn native_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(TITLE)
             .with_icon(window_icon())
-            .with_inner_size([1000.0, 720.0])
+            .with_inner_size(ui::layout::first_window_size(None))
             .with_min_inner_size([360.0, 480.0]),
         ..Default::default()
     }

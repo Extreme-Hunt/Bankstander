@@ -283,6 +283,9 @@ pub struct App {
     /// Desktop: the window was asked to close while a job ran; it closes when that ends.
     #[cfg(not(target_os = "android"))]
     close_when_idle: bool,
+    /// Desktop: the window has been held against its monitor (see [`App::fit_window`]).
+    #[cfg(not(target_os = "android"))]
+    window_fitted: bool,
     swaps_view: SwapsView,
     bank: BankView,
     /// The account menu asked to open an account: the screen to stay on once it is open.
@@ -388,6 +391,8 @@ impl App {
             focused: None,
             #[cfg(not(target_os = "android"))]
             close_when_idle: false,
+            #[cfg(not(target_os = "android"))]
+            window_fitted: false,
             offer_due: false,
             display: Display {
                 fonts,
@@ -1025,6 +1030,8 @@ impl App {
         self.keep_draft(ui.ctx());
         #[cfg(not(target_os = "android"))]
         self.hold_close(ui.ctx());
+        #[cfg(not(target_os = "android"))]
+        self.fit_window(ui.ctx());
         if matches!(back, Back::Unclaimed | Back::Escape) {
             self.back_fallback(ui.ctx(), back == Back::Unclaimed);
         }
@@ -1038,6 +1045,30 @@ impl App {
         let now = ctx.input(|i| i.focused);
         if self.focused.replace(now) == Some(false) && now {
             self.ctl.check_disk(&mut self.ws, false);
+        }
+    }
+
+    /// Desktop, once, on the first frame that knows the monitor: a window too large for
+    /// it (the size it opens at, or a saved one) takes
+    /// [`layout::first_window_size`]. One that fits, or is maximized or full screen, is
+    /// left alone, as is every later resize. Call at the frame's end: the size asked for
+    /// is read at the zoom of the frame's last pass.
+    #[cfg(not(target_os = "android"))]
+    fn fit_window(&mut self, ctx: &egui::Context) {
+        if self.window_fitted || ctx.will_discard() {
+            return;
+        }
+        let Some(monitor) = layout::monitor_size(ctx) else { return };
+        self.window_fitted = true;
+        if ctx.input(|i| i.viewport().maximized == Some(true) || i.viewport().fullscreen == Some(true)) {
+            return;
+        }
+        // Points at 100 %, as the monitor's size is; half a point of rounding slack.
+        let zoom = ctx.zoom_factor();
+        let window = ctx.viewport_rect().size() * zoom;
+        let most = monitor - egui::Vec2::splat(layout::WINDOW_MARGIN - 0.5);
+        if window.x > most.x || window.y > most.y {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(layout::first_window_size(Some(monitor)) / zoom));
         }
     }
 

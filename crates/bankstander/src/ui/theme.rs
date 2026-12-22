@@ -185,7 +185,8 @@ fn rs_cap_px(noto: f32, cap: f32, lo: f32, hi: f32) -> f32 {
 ///
 /// Interface size is not in `native_ppp`: it scales these sizes by exactly its factor
 /// (egui's zoom), so the crisp ones stay crisp at 100 % and 200 % and are a little soft
-/// at 125 % and 150 %. The sizes change with `native_ppp`, so they are recomputed when
+/// at 125 % and 150 %; where no size is crisp (1.25, 1.5 px per point) they are soft at
+/// every step (see [`rs_crisp_at`]). The sizes change with `native_ppp`, so they are recomputed when
 /// it changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RsSizes {
@@ -238,12 +239,24 @@ pub fn slot_label_sizes(rs_on: bool, native_ppp: f32) -> Vec<f32> {
     }
 }
 
-/// Whether the RuneScape faces draw crisp at the scale in use: one font pixel of the body
-/// text is a whole number of screen pixels at the effective ppp (`native × zoom`). Sized
-/// crisp for `native_ppp` ([`rs_sizes`]), they stay crisp at 100 % and 200 % only.
+/// Whether the RuneScape faces draw crisp at the scale in use (see [`rs_crisp_at`]).
 pub fn rs_crisp(ctx: &egui::Context) -> bool {
-    let px = rs_sizes(native_ppp(ctx)).body * ctx.pixels_per_point() / RS_EM_UNITS;
-    (px - px.round()).abs() < 0.01
+    rs_crisp_at(native_ppp(ctx), ctx.zoom_factor())
+}
+
+/// Whether the RuneScape faces draw crisp on a screen of `native_ppp` pixels per point at
+/// Interface size `zoom`: one font pixel of the body text is a whole number of screen
+/// pixels. Where the screen's scale has no crisp size within reach ([`rs_sizes`]; 1.25 or
+/// 1.5 px per point) they are crisp at no offered step.
+pub fn rs_crisp_at(native_ppp: f32, zoom: f32) -> bool {
+    let px = rs_sizes(native_ppp).body * native_ppp * zoom / RS_EM_UNITS;
+    // Float error only: 1.25 px per point at 150 % is 2.008 px per font pixel, not crisp.
+    (px - px.round()).abs() < 1e-3
+}
+
+/// The Interface size steps of `offered` (percent) at which [`rs_crisp_at`] holds.
+pub(crate) fn crisp_steps(native_ppp: f32, offered: &[u16]) -> Vec<u16> {
+    offered.iter().copied().filter(|&p| rs_crisp_at(native_ppp, f32::from(p) / 100.0)).collect()
 }
 
 /// The physical pixels per point of the screen, before Interface size (egui's zoom).
@@ -835,6 +848,20 @@ mod tests {
         assert_eq!(em(2.625), [64.0, 48.0, 48.0, 38.98, 48.0, 48.0]);
         assert_eq!(em(1.0), [25.13, 16.0, 16.0, 16.0, 16.0, 16.0]);
         assert_eq!(em(2.0), [48.0, 32.0, 32.0, 32.0, 32.0, 32.0]);
+    }
+
+    /// The "Interface size" steps at which RuneScape body text sits on whole pixels: at
+    /// Windows 125 % and 150 % scaling none does (1.34 px per font pixel at 125 %, so
+    /// 2.008 at 150 % Interface size is near a whole number but not on it).
+    #[test]
+    fn crisp_steps_at_common_scales() {
+        use crate::settings::UI_SCALES;
+        let at = |ppp| crisp_steps(ppp, &UI_SCALES);
+        assert!(at(1.0).contains(&100) && at(1.0).contains(&200), "{:?}", at(1.0));
+        assert_eq!(at(1.25), [0u16; 0]);
+        assert_eq!(at(1.5), [0u16; 0]);
+        assert!(at(2.625).contains(&100), "{:?}", at(2.625));
+        assert_eq!(crisp_steps(1.0, &[100, 125]), [100], "of those offered only");
     }
 
     #[test]

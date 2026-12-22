@@ -283,7 +283,9 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   (a message says so once): Save keeps them.
 - **Layout.** One app, three sizes: **Compact** (a phone upright: the screens are in a
   bottom navigation), **Medium** (tabs along the top) and **Expanded** (a desktop window or
-  a tablet: the lists and their editors sit side by side). Settings is the gear.
+  a tablet: the lists and their editors sit side by side). Settings is the gear. The
+  desktop window opens at 1280×800 (Expanded), smaller where the monitor hasn't room,
+  and after that keeps the size you give it.
 - **Desktop keys.** Ctrl+S saves, Ctrl+1 to Ctrl+4 pick a screen, Ctrl+F searches,
   Ctrl+Z undoes and Ctrl+Shift+Z redoes, Ctrl+= / Ctrl+- / Ctrl+0 make the interface
   bigger, smaller or 100 %, Escape closes the innermost open thing, and Shift+F10 opens
@@ -402,7 +404,9 @@ way the other way round: a PC account's copy goes to the phone's accounts.
   list is fetched); **Refresh** or **Update** works any time. A newer cache is never
   downloaded unasked. The newest complete cache is used.
 - **Display**: **Font** (RuneScape, the default, or Noto Sans for every text; until the
-  RuneScape fonts are built Noto Sans is used either way), **Interface size** (the steps
+  RuneScape fonts are built Noto Sans is used either way; where the pixel font can't be
+  crisp at the size in use, a note names the sizes at which it is, or says that at your
+  display scaling, such as Windows' 125 % or 150 %, it is crisp at none), **Interface size** (the steps
   of 100/110/125/150/200 % that leave the screen at least 320 pt wide and 270 pt tall: on
   the phone of its shorter side, the same steps either way up (a 360 or 384 dp phone
   100/110 %, a 412 dp phone up to 125 %, a tablet more); on the desktop of the monitor's

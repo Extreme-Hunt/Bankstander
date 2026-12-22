@@ -167,6 +167,19 @@ pub const MIN_SCALED_HEIGHT: f32 = 270.0;
 /// at start and stale for a moment after a turn, and the steps must not change then.
 pub const PHONE_BARS: f32 = 56.0;
 
+/// The size the desktop window opens at, in points: 1280×800 (Expanded), less where the
+/// monitor (points at 100 %; `None` while unknown) is not that much larger, by
+/// [`WINDOW_MARGIN`] each way.
+#[cfg(not(target_os = "android"))]
+pub fn first_window_size(monitor: Option<Vec2>) -> Vec2 {
+    let first = vec2(1280.0, 800.0);
+    monitor.map_or(first, |m| first.min(m - Vec2::splat(WINDOW_MARGIN)))
+}
+
+/// How much smaller than its monitor a desktop window is kept, each way, in points.
+#[cfg(not(target_os = "android"))]
+pub const WINDOW_MARGIN: f32 = 48.0;
+
 /// The "Interface size" steps for a screen `size` points at 100 %: those that leave it at
 /// least [`MIN_SCALED_WIDTH`] wide and [`MIN_SCALED_HEIGHT`] tall, and 100 % always.
 pub fn ui_scales_for(size: Vec2) -> Vec<u16> {
@@ -398,6 +411,15 @@ mod tests {
         assert_eq!(step_scale(115, false, &all), 110);
         assert_eq!(step_scale(125, true, &[100, 125]), 125, "stays at the top offered");
         assert_eq!(step_scale(150, false, &[100, 125]), 125);
+    }
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn first_window_size_fits_the_monitor() {
+        assert_eq!(first_window_size(None), vec2(1280.0, 800.0));
+        assert_eq!(first_window_size(Some(vec2(1920.0, 1080.0))), vec2(1280.0, 800.0));
+        assert_eq!(first_window_size(Some(vec2(1366.0, 768.0))), vec2(1280.0, 720.0));
+        assert_eq!(first_window_size(Some(vec2(1024.0, 768.0))), vec2(976.0, 720.0));
     }
 
     /// `w` points wide and tall enough for every step.

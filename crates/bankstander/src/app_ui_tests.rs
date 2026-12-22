@@ -631,37 +631,45 @@ fn font_choice_switches_every_text_and_is_saved() {
     assert_eq!(lead(&h, "label"), "rs_bold12", "back without a restart");
 }
 
-/// With the RuneScape faces in use at a scale where they can't be crisp (1.25 px per
-/// point), Font says Noto Sans is sharper there (U6); at 1 px per point it says nothing.
-#[test]
-fn font_hint_shows_when_runescape_is_soft() {
-    let hint = "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.";
-    for (ppp, shown) in [(1.25, true), (1.0, false), (2.0, false)] {
-        let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(ppp), &format!("font-hint-{ppp}"));
-        h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(100);
-        to_settings(&mut h);
-        let f = || Some(osrs_fonts::testutil::sample_ttf());
-        let ctx = h.ctx.clone();
-        h.state_mut().as_mut().unwrap().install_fonts(&ctx, crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() });
-        h.run_steps(2);
-        assert_eq!(h.query_by_label(hint).is_some(), shown, "at {ppp} px per point");
-        if shown {
-            let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
-            click(&h, at, PointerButton::Primary);
-            h.run_steps(3);
-            assert!(h.query_by_label(hint).is_none(), "{ppp}: not when Noto Sans is chosen");
-        }
-    }
-    // Android has no 200 %.
-    let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(1.25), "font-hint-phone");
-    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(100);
+/// Settings, on a screen of `ppp` pixels per point at Interface size `pct`, with the
+/// RuneScape faces in use.
+fn font_settings(tag: &str, ppp: f32, pct: u16) -> AppHarness {
+    let mut h = with_app(Harness::builder().with_size(vec2(1000.0, 1600.0)).with_pixels_per_point(ppp), tag);
+    h.state_mut().as_mut().unwrap().display.settings.ui_scale = Some(pct);
     to_settings(&mut h);
     let f = || Some(osrs_fonts::testutil::sample_ttf());
     let ctx = h.ctx.clone();
     h.state_mut().as_mut().unwrap().install_fonts(&ctx, crate::fonts::RsFonts { plain11: f(), plain12: f(), bold12: f() });
-    h.run_steps(2);
-    assert!(h.query_by_label("RuneScape text is crisp at 100 %; Noto Sans is sharper at this size.").is_some(), "the phone's sizes only");
+    h.run_steps(3);
+    h
+}
+
+/// At 1.25 px per point (Windows 125 %) no Interface size puts the RuneScape font on
+/// whole pixels: the note says so, naming the display scaling, and offers no step. It is
+/// gone when Noto Sans is chosen.
+#[test]
+fn font_note_is_honest_at_125() {
+    let note = "At your display scaling (125 %) the RuneScape font can't sit on whole pixels; Noto Sans is sharper.";
+    let mut h = font_settings("font-note-125", 1.25, 100);
+    assert!(h.query_by_label(note).is_some(), "the note");
+    assert!(h.query_by_label_contains("crisp at").is_none(), "no step offered");
+    let at = points(&h, h.get_by_label("Font Noto Sans").rect()).center();
+    click(&h, at, PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label(note).is_none(), "not when Noto Sans is chosen");
+}
+
+/// Where some offered Interface size is crisp but the one in use isn't, the note names
+/// those steps; at a crisp size there is no note (U6).
+#[test]
+fn font_note_names_the_crisp_steps() {
+    let both = "RuneScape text is crisp at 100 % and 200 %; Noto Sans is sharper at this size.";
+    let h = font_settings("font-note-soft", 1.0, 125);
+    assert!(h.query_by_label(both).is_some());
+    for (ppp, pct) in [(1.0, 100), (2.0, 100)] {
+        let h = font_settings(&format!("font-note-{ppp}"), ppp, pct);
+        assert!(h.query_by_label_contains("sharper").is_none(), "{ppp} at {pct} %");
+    }
 }
 
 /// At start, with no RuneScape font built, one toast offers to build the fonts and menus
@@ -1549,6 +1557,39 @@ fn close_when_idle_is_not_cancelled() {
     wait_idle(&mut h);
     request_close(&mut h);
     assert!(!viewport_commands(&h).contains(&egui::ViewportCommand::CancelClose));
+}
+
+/// Runs a frame of a window `window` points large on a monitor `monitor` points large,
+/// and gets the sizes the app asked the window to take.
+#[cfg(not(target_os = "android"))]
+fn window_resizes(h: &mut AppHarness, window: egui::Vec2, monitor: egui::Vec2, maximized: bool) -> Vec<egui::Vec2> {
+    h.set_size(window);
+    let v = h.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    v.monitor_size = Some(monitor);
+    v.maximized = Some(maximized);
+    h.step();
+    viewport_commands(h).into_iter().filter_map(|c| match c {
+        egui::ViewportCommand::InnerSize(s) => Some(s),
+        _ => None,
+    }).collect()
+}
+
+/// A window too large for its monitor is brought inside it, once: a later resize is the
+/// user's. One that fits, or a maximized one, is left as it is.
+#[test]
+#[cfg(not(target_os = "android"))]
+fn window_is_clamped_to_the_monitor_once() {
+    let small = vec2(1366.0, 768.0);
+    let mut h = harness("window-clamp", vec2(1280.0, 800.0));
+    assert_eq!(window_resizes(&mut h, vec2(1280.0, 800.0), small, false), [vec2(1280.0, 720.0)]);
+    assert_eq!(window_resizes(&mut h, vec2(1360.0, 760.0), small, false), [egui::Vec2::ZERO; 0], "once");
+    for (tag, window, monitor, maximized) in [
+        ("window-fits", vec2(1800.0, 1000.0), vec2(1920.0, 1080.0), false),
+        ("window-maximized", vec2(1920.0, 1001.0), vec2(1920.0, 1080.0), true),
+    ] {
+        let mut h = harness(tag, window);
+        assert_eq!(window_resizes(&mut h, window, monitor, maximized), [egui::Vec2::ZERO; 0], "{tag}");
+    }
 }
 
 /// One edit on the open session, so there is something to save.
