@@ -901,7 +901,7 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     let i = swaps(h).lines.iter().position(|l| l.name == "Battlestaff" && l.options.len() == 7).unwrap();
     super::swaps_tests::search(h, "Battlestaff");
     // A filled search: its "×" fits too.
-    assert!(h.query_by_label("Clear Search swaps").is_some());
+    assert!(h.query_by_label("Clear Search names").is_some());
     out.extend(overflows(h, "swaps filled search"));
     super::swaps_tests::edit_line(h, i);
     tap_on(h, "+ custom", PointerButton::Primary);

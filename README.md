@@ -198,6 +198,10 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   in (under the finger, outlined) stays in sight. The tag strip's slots are the grid's
   cells (at least 40 pt on the phone, each still a 48 pt tap target there), so the strip
   takes no more width than it needs and the grid gets the rest.
+- **Swaps: nothing found.** A search with no results says so (`No lines match "zzzz".`,
+  naming the filter in use too) and offers **Clear search** (**Show all** when only a
+  filter is on) and **+ New swap for "zzzz"**, which opens New swap with that name. A
+  file with no lines reads "No swaps yet." with **+ New swap**.
 - **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
   `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,

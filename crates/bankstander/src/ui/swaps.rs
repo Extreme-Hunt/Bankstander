@@ -29,13 +29,13 @@ use crate::ui::widgets::{self, ChipKind, DragGesture, MenuEntry};
 
 pub(crate) const CATEGORIES: [(Option<LineFilter>, &str); 8] = [
     (None, "All"),
-    (Some(LineFilter::Item), "Item"),
-    (Some(LineFilter::Worn), "Worn"),
-    (Some(LineFilter::Withdraw), "Withdraw"),
-    (Some(LineFilter::Deposit), "Deposit"),
-    (Some(LineFilter::Buy), "Buy"),
-    (Some(LineFilter::Sell), "Sell"),
-    (Some(LineFilter::NpcObject), "NPC/object"),
+    (Some(LineFilter::Item), LineFilter::Item.word()),
+    (Some(LineFilter::Worn), LineFilter::Worn.word()),
+    (Some(LineFilter::Withdraw), LineFilter::Withdraw.word()),
+    (Some(LineFilter::Deposit), LineFilter::Deposit.word()),
+    (Some(LineFilter::Buy), LineFilter::Buy.word()),
+    (Some(LineFilter::Sell), LineFilter::Sell.word()),
+    (Some(LineFilter::NpcObject), LineFilter::NpcObject.word()),
 ];
 
 const TABS: [(bool, &str); 2] = [(false, "Swaps"), (true, "Shift-click swaps")];
@@ -579,6 +579,9 @@ impl SwapsView {
                 if let Some(e) = self.lines.show(ui, f, visible, menus, Some(&mut *sprites)) {
                     edit = Some(e);
                 }
+                if visible.is_empty() {
+                    self.nothing_shown(ui, f);
+                }
                 // Room to scroll an option field up above the phone's keyboard while typing.
                 ui.add_space(text_input::keyboard_room(ui.ctx()));
             }));
@@ -651,6 +654,9 @@ impl SwapsView {
                         }
                         if let Some(e) = self.dense_rows(ui, f, visible, menus, sprites) {
                             edit = Some(e);
+                        }
+                        if visible.is_empty() {
+                            self.nothing_shown(ui, f);
                         }
                     });
                     #[cfg(test)]
@@ -786,7 +792,7 @@ impl SwapsView {
             // at most 320.
             let room = ui.available_width() - button_w - ui.spacing().item_spacing.x;
             let width = if stacked { room } else { room.min(320.0) };
-            let r = text_input::field(ui, "swaps-search", &mut self.state.filter, "Search swaps", width.max(0.0));
+            let r = text_input::field(ui, "swaps-search", &mut self.state.filter, "Search names", width.max(0.0));
             if std::mem::take(&mut self.focus_search) {
                 r.request_focus();
             }
@@ -813,6 +819,52 @@ impl SwapsView {
             widgets::muted(ui, format!("{} of {} lines", visible.len(), f.lines.len()));
         }
         ui.separator();
+    }
+
+    /// In place of the lines when none is shown: why, and the ways on. Clearing the
+    /// search (or else the filter), and a new swap for the name searched for; in a file
+    /// with no lines, just a new swap. The New swap buttons go while its form is open.
+    fn nothing_shown(&mut self, ui: &mut egui::Ui, f: &SwapFile) {
+        let empty = f.lines.is_empty();
+        let query = self.state.filter.trim().to_owned();
+        let text = if empty { "No swaps yet.".to_owned() } else { st::no_match_text(&query, self.state.category) };
+        ui.add_space(theme::SPACE_S);
+        ui.label(RichText::new(text).text_style(egui::TextStyle::Body).color(theme::LABEL));
+        ui.add_space(theme::SPACE_S);
+        let can_add = !self.read_only;
+        let offer = !self.new_swap.open && (empty || !query.is_empty());
+        ui.horizontal_wrapped(|ui| {
+            if !empty {
+                if !query.is_empty() {
+                    if widgets::button(ui, "Clear search").clicked() {
+                        self.state.filter.clear();
+                    }
+                } else if widgets::button(ui, "Show all").clicked() {
+                    self.state.category = None;
+                }
+            }
+            if !offer {
+                return;
+            }
+            if empty {
+                if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::button(ui, "+ New swap")).clicked() {
+                    self.new_swap.begin(self.state.category);
+                }
+                return;
+            }
+            // A long name is cut on the button, so it stays on the screen; its
+            // accessible name says it whole.
+            let label = |name: &str| format!("+ New swap for \"{name}\"");
+            let whole = label(&query);
+            let mut shown = whole.clone();
+            let mut cut = query.chars();
+            while widgets::button_width(ui, &shown) > ui.max_rect().width() && cut.next_back().is_some() {
+                shown = label(&format!("{}\u{2026}", cut.as_str().trim_end()));
+            }
+            if ui.add_enabled(can_add, |ui: &mut egui::Ui| widgets::button_named(ui, &shown, &whole)).clicked() {
+                self.new_swap.open_for(query.clone(), self.state.category);
+            }
+        });
     }
 
     /// Each swap card's kept height, by line.
@@ -925,6 +977,12 @@ impl NewSwap {
         if !self.open {
             self.kind = category.map_or(NewKind::Item, NewKind::of);
         }
+    }
+
+    /// Opens the form for `name`, already picked. As [`Self::begin`], the menu the list
+    /// is filtered to is the one preselected.
+    fn open_for(&mut self, name: String, category: Option<LineFilter>) {
+        *self = NewSwap { open: true, reveal: true, name, kind: category.map_or(NewKind::Item, NewKind::of), ..NewSwap::default() };
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Option<Edit> {

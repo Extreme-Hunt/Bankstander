@@ -607,7 +607,7 @@ fn clear_button_empties_field() {
     let matching = swaps(&h).lines.iter().filter(|l| l.name.to_lowercase().contains("battlestaff")).count();
     assert_eq!(shown_count(&h), Some(format!("{matching} of {n}")));
     let field = points(&h, h.get_by_role(Role::TextInput).rect());
-    let x = points(&h, h.get_by_label("Clear Search swaps").rect());
+    let x = points(&h, h.get_by_label("Clear Search names").rect());
     assert!(x.width() >= 32.0, "a 32-point wide target: {x:?}");
     // Within the field, at its right end (as tall as the field: not over other rows).
     assert!(field.expand(0.5).contains_rect(x) && (field.right() - x.right()).abs() < 0.5, "{x:?} in {field:?}");
@@ -618,7 +618,7 @@ fn clear_button_empties_field() {
     assert_eq!(h.get_by_role(Role::TextInput).accesskit_node().value().unwrap_or_default(), "");
     assert_eq!(shown_count(&h), None, "the list shows every line again");
     assert!(listed(&h, &first), "the list shows everything again");
-    assert!(h.query_by_label("Clear Search swaps").is_none(), "gone once empty");
+    assert!(h.query_by_label("Clear Search names").is_none(), "gone once empty");
     assert!(dirty(&h).is_empty(), "searching edits nothing");
 }
 
@@ -626,7 +626,7 @@ fn clear_button_empties_field() {
 fn clear_button_absent_when_empty() {
     let h = swaps_harness("swaps-clear-absent", vec2(412.0, 915.0), None);
     assert!(h.get_all_by_role(Role::TextInput).next().is_some());
-    assert!(h.query_by_label("Clear Search swaps").is_none());
+    assert!(h.query_by_label("Clear Search names").is_none());
 }
 
 /// The New swap panel opens in view however far the list was scrolled, and while it is open the
@@ -1620,4 +1620,78 @@ fn mixed_bank_line_reads_as_both() {
     let (deposit, withdraw) = (top("Deposit"), top("Withdraw"));
     assert!(deposit < top("Deposit-All") && top("Deposit-1") < withdraw && withdraw < top("Withdraw-14"), "two labelled groups");
     assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+}
+
+#[test]
+fn zero_results_offers_clear_and_new_swap() {
+    const NONE: &str = "No lines match \"zzzz\".";
+    const NEW: &str = "+ New swap for \"zzzz\"";
+    for (tag, size) in [("swaps-none-phone", vec2(412.0, 915.0)), ("swaps-none-wide", vec2(1280.0, 800.0))] {
+        let mut h = swaps_harness(tag, size, None);
+        search(&mut h, "zzzz");
+        assert!(h.query_by_label(NONE).is_some(), "{tag}: says nothing matches");
+        assert!(has_button(&h, "Clear search"), "{tag}");
+        assert!(has_button(&h, NEW), "{tag}");
+        tap_on(&mut h, NEW, PointerButton::Primary);
+        h.run_steps(3);
+        // The form, holding the name: no add dialog in between.
+        assert!(has_button(&h, "Add swap"), "{tag}: New swap is open");
+        assert!(h.query_by_label("zzzz").is_some(), "{tag}: its name is the query");
+        assert!(!has_button(&h, NEW), "{tag}: no second way in while the form is open");
+        tap_on(&mut h, "Clear search", PointerButton::Primary);
+        h.run_steps(3);
+        assert_eq!(app(&h).swaps_view.filter_for_test(), "");
+        assert!(h.query_by_label(NONE).is_none(), "{tag}: the lines are back");
+        assert!(dirty(&h).is_empty(), "{tag}: nothing edited");
+    }
+}
+
+#[test]
+fn an_empty_category_offers_show_all() {
+    let mut h = swaps_harness("swaps-none-category", vec2(412.0, 915.0), None);
+    let n = swaps(&h).lines.len();
+    let kept: Vec<_> = swaps(&h).lines.iter().enumerate().filter(|(_, l)| crate::swaps_state::LineFilter::Sell.matches(l, None)).map(|(i, _)| i).collect();
+    for &i in kept.iter().rev() {
+        crate::swaps_state::apply_edit(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, &crate::swaps_state::Edit::Delete(i));
+    }
+    assert!(swaps(&h).lines.len() > n / 2);
+    h.run_steps(2);
+    tap_on(&mut h, "Filter: All", PointerButton::Primary);
+    h.run_steps(2);
+    tap_on(&mut h, "Show Sell", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label("No lines in Sell.").is_some());
+    assert!(!has_button(&h, "Clear search"), "nothing typed");
+    tap_on(&mut h, "Show all", PointerButton::Primary);
+    h.run_steps(3);
+    assert!(h.query_by_label("No lines in Sell.").is_none());
+    assert!(filter_button(&h, "Filter: All").is_some());
+}
+
+#[test]
+fn empty_file_says_no_swaps_yet() {
+    let mut h = swaps_harness("swaps-none-empty", vec2(412.0, 915.0), None);
+    for _ in 0..swaps(&h).lines.len() {
+        crate::swaps_state::apply_edit(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, &crate::swaps_state::Edit::Delete(0));
+    }
+    h.run_steps(3);
+    assert!(h.query_by_label("No swaps yet.").is_some());
+    assert!(!has_button(&h, "Clear search") && !has_button(&h, "Show all"));
+    // The action bar's button, and the one under the text.
+    assert_eq!(h.query_all_by_role_and_label(Role::Button, "+ New swap").count(), 2);
+    let top = top_button(&h, "+ New swap");
+    tap(&mut h, top, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(ADD_TITLE).is_some(), "asks for the name");
+}
+
+#[test]
+fn long_query_new_swap_button_stays_on_screen() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let mut h = swaps_harness("swaps-none-long", vec2(360.0, 780.0), None);
+    let q = "Extended super antifire potion (4) of nowhere";
+    search(&mut h, q);
+    let r = button(&h, &format!("+ New swap for \"{q}\""));
+    assert!(r.left() >= 0.0 && r.right() <= 360.0, "{r:?}");
+    assert!(r.height() >= 47.5, "{r:?}");
 }

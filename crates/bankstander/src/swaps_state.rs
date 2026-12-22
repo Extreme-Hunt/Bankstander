@@ -380,6 +380,19 @@ pub enum LineFilter {
 }
 
 impl LineFilter {
+    /// The filter's name, on its pill and in the list's "No lines in …".
+    pub const fn word(self) -> &'static str {
+        match self {
+            LineFilter::Item => "Item",
+            LineFilter::Worn => "Worn",
+            LineFilter::Withdraw => "Withdraw",
+            LineFilter::Deposit => "Deposit",
+            LineFilter::Buy => "Buy",
+            LineFilter::Sell => "Sell",
+            LineFilter::NpcObject => "NPC/object",
+        }
+    }
+
     /// Whether line `l` is one of these (by its category and menu, as [`context_label`] says).
     pub fn matches(self, l: &SwapLine, index: Option<&MenuIndex>) -> bool {
         // The menu decides, also for a line with moved-to-bottom ("-") options, which make
@@ -397,6 +410,14 @@ impl LineFilter {
             LineFilter::NpcObject => own && c == Category::NpcObject,
         }
     }
+}
+
+/// What the Swaps list says when it shows no line: the search's text and the filter's.
+pub(crate) fn no_match_text(query: &str, filter: Option<LineFilter>) -> String {
+    let query = query.trim();
+    let named = if query.is_empty() { String::new() } else { format!(" match \"{query}\"") };
+    let within = filter.map_or(String::new(), |f| format!(" in {}", f.word()));
+    format!("No lines{named}{within}.")
 }
 
 /// Where a line applies, shown after its name.
@@ -689,6 +710,14 @@ mod tests {
         }
         let all = SwapsState { filter: "grimy".into(), category: None }.visible(&f, None);
         assert!(all.len() > v.len(), "Deposit-All lines only show without the category");
+    }
+
+    #[test]
+    fn no_match_text_names_query_and_filter() {
+        assert_eq!(no_match_text("zzzz", None), "No lines match \"zzzz\".");
+        assert_eq!(no_match_text("  zzzz ", Some(LineFilter::Withdraw)), "No lines match \"zzzz\" in Withdraw.");
+        assert_eq!(no_match_text("", Some(LineFilter::Withdraw)), "No lines in Withdraw.");
+        assert_eq!(no_match_text("  ", Some(LineFilter::NpcObject)), "No lines in NPC/object.");
     }
 
     #[test]
