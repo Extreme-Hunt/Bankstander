@@ -1,6 +1,6 @@
 //! The add dialog (Task 12y) on desktop: an egui modal over the app, driven through the
 //! Ground items screen's "+ Hide items" (Task 12z), whose rows have every kind: one that isn't
-//! an item ("Hide “<text>”"), items, and ✓ ones.
+//! an item (`Hide exactly "<text>"`), items, and ✓ ones.
 
 use super::bank_tests::{bank_db, tap_on};
 use super::*;
@@ -39,7 +39,7 @@ fn rows_shown(h: &AppHarness, labels: &[&str]) -> Vec<String> {
     labels.iter().filter(|l| h.query_by_label(l).is_some()).map(|l| l.to_string()).collect()
 }
 
-const RAN: [&str; 3] = ["Hide “ran”", "Ranarr seed", "Ranarr weed"];
+const RAN: [&str; 4] = ["Ranarr seed", "Ranarr weed", "Hide exactly \"ran\"", "Hide all containing \"ran\" (*ran*)"];
 
 #[test]
 fn add_dialog_shows_its_rows_and_a_tap_adds() {
@@ -52,7 +52,7 @@ fn add_dialog_shows_its_rows_and_a_tap_adds() {
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Ranarr weed");
     assert!(is_open(&h), "stays open after a tap");
-    tap_on(&mut h, "Hide “ran”", PointerButton::Primary);
+    tap_on(&mut h, "Hide exactly \"ran\"", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h)[n..], ["Ranarr weed", "ran"]);
 }
@@ -131,7 +131,7 @@ fn empty_add_dialog_shows_the_hint() {
     assert!(h.query_by_label(ADD_HINT).is_some(), "the hint");
     type_text(&mut h, "  ");
     assert!(h.query_by_label(ADD_HINT).is_some(), "blank counts as empty");
-    assert!(h.query_by_label_contains("Hide “").is_none(), "no rows for a blank box");
+    assert!(h.query_by_label_contains("Hide exactly").is_none() && h.query_by_label_contains("Hide all").is_none(), "no rows for a blank box");
     type_text(&mut h, "r");
     assert!(h.query_by_label(ADD_HINT).is_none(), "results instead");
 }
@@ -175,7 +175,7 @@ fn add_dialog_clear_search_and_limit_note() {
 }
 
 /// The note says matches were cut, not that the list is full: 49 matches under the
-/// "Hide “zed”" row and exactly 50 matches have no note, 51 matches have one.
+/// `Hide exactly "zed"` row and exactly 50 matches have no note, 51 matches have one.
 #[test]
 fn limit_note_only_when_cut() {
     use crate::ui::picker::{LIMIT, LIMIT_NOTE};
@@ -186,7 +186,7 @@ fn limit_note_only_when_cut() {
         dialog_type(&mut h, ADD_TITLE, "zed");
         assert_eq!(h.query_by_label(LIMIT_NOTE).is_some(), note, "{n} matches");
         assert_eq!(h.query_all_by_label_contains("Zed item ").count(), n.min(LIMIT), "{n} matches: rows listed");
-        assert!(h.query_by_label("Hide “zed”").is_some(), "and the row that isn't a match");
+        assert!(h.query_by_label("Hide exactly \"zed\"").is_some(), "and the rows that aren't matches");
     }
 }
 

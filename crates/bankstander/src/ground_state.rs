@@ -5,15 +5,15 @@ use osrs_formats::Prefs;
 
 use crate::session::{Area, Session};
 
-/// Hides `name`. Refused if it is empty, already hidden (case-sensitive) or has a
+/// Hides `name`. Refused if it is empty, already hidden (in any case: see [`hidden_as`]) or has a
 /// character the game can't store (see `swaps_state::unencodable_note`); `p` is left as
 /// it was then.
 pub fn add_ground_item(p: &mut Prefs, name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("Type a name first.".into());
     }
-    if p.hidden_ground_items().iter().any(|n| n == name) {
-        return Err(format!("{name} is already hidden."));
+    if let Some(n) = hidden_as(p.hidden_ground_items(), name) {
+        return Err(format!("{n} is already hidden."));
     }
     if let Some(note) = crate::swaps_state::unencodable_note(name) {
         return Err(note);
@@ -27,6 +27,12 @@ pub fn add_ground_item(p: &mut Prefs, name: &str) -> Result<(), String> {
         return Err(format!("Not added: {e}"));
     }
     Ok(())
+}
+
+/// How `name` is spelled among the `hidden` names, if one of them is it in any case.
+pub fn hidden_as<'a>(hidden: &'a [String], name: &str) -> Option<&'a str> {
+    let key = name.to_lowercase();
+    hidden.iter().find(|n| n.to_lowercase() == key).map(String::as_str)
 }
 
 /// Stops hiding the name at `idx` (a position past the end does nothing).
@@ -70,9 +76,21 @@ mod tests {
         let e = add_ground_item(&mut p, "Gold ring").unwrap_err();
         assert!(e.contains("already"), "{e}");
         assert_eq!(p, before, "refused: unchanged");
-        assert!(add_ground_item(&mut p, "gold ring").is_ok(), "case-sensitive");
-        assert_ne!(p, before);
         assert!(add_ground_item(&mut p, "").is_err());
+    }
+
+    /// A name hidden in another case is a duplicate; the refusal names the spelling
+    /// already hidden.
+    #[test]
+    fn duplicates_ignore_case() {
+        let mut p = prefs();
+        let before = p.clone();
+        assert_eq!(p.hidden_ground_items()[0], "Gold ring");
+        assert_eq!(add_ground_item(&mut p, "gold ring"), Err("Gold ring is already hidden.".to_owned()));
+        assert_eq!(add_ground_item(&mut p, "GOLD RING"), Err("Gold ring is already hidden.".to_owned()));
+        assert_eq!(p, before, "refused: unchanged");
+        add_ground_item(&mut p, "*Ranarr*").unwrap();
+        assert_eq!(add_ground_item(&mut p, "*ranarr*"), Err("*Ranarr* is already hidden.".to_owned()));
     }
 
     #[test]

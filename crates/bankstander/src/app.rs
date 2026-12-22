@@ -1324,7 +1324,7 @@ impl App {
             Screen::Ground => {
                 // No margin: the view's action bar spans the full width.
                 egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| {
-                    self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), &self.items.db, &mut self.icons);
+                    self.ground.ui(ui, &self.room, self.ws.as_mut().map(|w| &mut w.session), self.menus.index.as_deref(), &self.items.db, &mut self.icons);
                 });
             }
         }

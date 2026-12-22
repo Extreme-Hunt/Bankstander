@@ -1,14 +1,17 @@
 //! The hidden ground items view: the names the game hides on the ground, as a
 //! searchable list with a remove button per row, and "+ Hide items", which opens the add dialog
-//! (the typed name, then the matching items). Only the tail of `preferences2.dat` changes.
+//! (the matching items, then the typed name exactly and every name containing it). Only
+//! the tail of `preferences2.dat` changes.
 //!
-//! The game matches these by name (wildcards such as `*` included), so a typed name is
-//! never checked against the item list; the list only offers suggestions. Edits are
+//! The game matches these by name (wildcards such as `*` included), in any case, so a
+//! typed name is never refused for not being an item; with the game menus loaded, one
+//! that is no item, NPC or object is flagged. Edits are
 //! tried on a copy of the prefs and only applied through `Session::commit` (which
 //! is the one edit path) when the file really changes.
 
 use eframe::egui::{self, vec2, Align, Frame, Layout, Margin, RichText, Sense, Ui, UiBuilder, WidgetInfo, WidgetType};
 use osrs_items::ItemDb;
+use osrs_menus::MenuIndex;
 use osrs_sync::FileKind;
 
 use crate::add_dialog::{AddDialog, AddEvent, AddRow};
@@ -53,7 +56,7 @@ impl GroundView {
         false
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, db: &ItemDb, icons: &mut Icons) {
+    pub fn ui(&mut self, ui: &mut Ui, room: &Room, session: Option<&mut Session>, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) {
         let mut sprites = widgets::RowIcons { db, icons };
         // No action bar: the job strip on its own.
         let problem = |ui: &mut Ui, text: RichText| {
@@ -138,7 +141,7 @@ impl GroundView {
                 }
             }));
         });
-        if let Some(o) = self.add_dialog(ui.ctx(), hidden, db, icons) {
+        if let Some(o) = self.add_dialog(ui.ctx(), hidden, menus, db, icons) {
             op = Some(o);
         }
         if let Some(op) = op {
@@ -161,26 +164,41 @@ impl GroundView {
         }
     }
 
-    /// The add dialog, while it is open: "Hide “<typed text>”", then the matching items,
-    /// a ✓ on each name already hidden. A tapped row hides its name (a ✓ row does
-    /// nothing); the dialog stays open.
-    fn add_dialog(&mut self, ctx: &egui::Context, hidden: &[String], db: &ItemDb, icons: &mut Icons) -> Option<Op> {
+    /// The add dialog, while it is open: the matching items, then `Hide exactly "<typed>"`
+    /// (while no item has that name, any case; flagged when the game menus are loaded and
+    /// don't know it) and `Hide all containing "<typed>" (*<typed>*)`; typed text with a
+    /// `*` is already a pattern, one row `Hide "<typed>"`. A ✓ on each name already
+    /// hidden (any case). A tapped row hides its name (a ✓ row does nothing); the dialog
+    /// stays open.
+    fn add_dialog(&mut self, ctx: &egui::Context, hidden: &[String], menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Op> {
         if !self.add.is_open() {
             return None;
         }
-        let is_hidden = |n: &str| hidden.iter().any(|h| h == n);
+        let is_hidden = |n: &str| crate::ground_state::hidden_as(hidden, n).is_some();
         let typed = self.add.query().trim().to_owned();
         let mut names = Vec::new();
         let mut rows = Vec::new();
-        if !typed.is_empty() {
-            rows.push(AddRow { label: format!("Hide “{typed}”"), id: None, icon: None, ticked: is_hidden(&typed) });
-            names.push(typed.clone());
-        }
         let (found, cut) = first_matches(self.add_search.ids(db, &typed));
         for &id in found {
             let Some(item) = db.get(id) else { continue };
-            rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name) });
+            rows.push(AddRow { label: item.name.clone(), id: Some(id), icon: icons.file(ctx, db, id), ticked: is_hidden(&item.name), note: None });
             names.push(item.name.clone());
+        }
+        // An item listed by that very name (any case) is the exact row already.
+        let item_named = names.iter().any(|n: &String| n.to_lowercase() == typed.to_lowercase());
+        let mut typed_row = |label: String, name: String, note: Option<String>| {
+            rows.push(AddRow { label, id: None, icon: None, ticked: is_hidden(&name), note });
+            names.push(name);
+        };
+        if typed.contains('*') {
+            typed_row(format!("Hide \"{typed}\""), typed.clone(), None);
+        } else if !typed.is_empty() {
+            if !item_named {
+                // Only with the menus: without them every NPC or object name would be flagged.
+                let unknown = menus.is_some() && !crate::swaps_state::known_name(menus, db, &typed);
+                typed_row(format!("Hide exactly \"{typed}\""), typed.clone(), unknown.then(|| crate::swaps_state::UNKNOWN_NAME.to_owned()));
+            }
+            typed_row(format!("Hide all containing \"{typed}\" (*{typed}*)"), format!("*{typed}*"), None);
         }
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| icons.texture(ctx, db, id)) {

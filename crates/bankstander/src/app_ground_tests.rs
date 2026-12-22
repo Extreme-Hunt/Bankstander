@@ -48,11 +48,11 @@ fn ground_hand_check() {
     // 2. A duplicate changes nothing; a free-typed name not in the item list (a
     // wildcard) is fine.
     super::add_tests::dialog_type(&mut h, ADD_TITLE, "Gold ring");
-    tap_on(&mut h, "Hide “Gold ring”", PointerButton::Primary);
+    tap_on(&mut h, "Hide exactly \"Gold ring\"", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).len(), 97);
     super::add_tests::dialog_type(&mut h, ADD_TITLE, "Rune *");
-    tap_on(&mut h, "Hide “Rune *”", PointerButton::Primary);
+    tap_on(&mut h, "Hide \"Rune *\"", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Rune *");
     tap_on(&mut h, "Done", PointerButton::Primary);
@@ -117,15 +117,15 @@ fn dialog_rows(h: &AppHarness, labels: &[&str]) -> Vec<String> {
     rows.into_iter().map(|r| r.1).collect()
 }
 
-/// "Hide “<text>”" first, then the matching items; a tap hides that name with a ✓ and
-/// the dialog stays open; a wildcard goes through the first row.
+/// The matching items, then the typed name's rows; a tap hides that name with a ✓ and
+/// the dialog stays open; typed text with a `*` is one row, `Hide "<text>"`.
 #[test]
 fn ground_add_dialog_hides_item_and_wildcard() {
     use super::add_tests::{dialog_type, ticked};
     let mut h = ground_add_harness("ground-add-dialog");
     let n = hidden(&h).len();
     dialog_type(&mut h, ADD_TITLE, "ranarr");
-    assert_eq!(dialog_rows(&h, &["Hide “ranarr”", "Ranarr seed", "Ranarr weed"]), ["Hide “ranarr”", "Ranarr seed", "Ranarr weed"]);
+    assert_eq!(dialog_rows(&h, &["Hide exactly \"ranarr\"", "Ranarr seed", "Ranarr weed"]), ["Ranarr seed", "Ranarr weed", "Hide exactly \"ranarr\""]);
     tap_on(&mut h, "Ranarr seed", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Ranarr seed");
@@ -133,11 +133,12 @@ fn ground_add_dialog_hides_item_and_wildcard() {
     assert!(ticked(&h, "Ranarr seed") && !ticked(&h, "Ranarr weed"));
     assert!(h.query_by_label(ADD_TITLE).is_some(), "still open");
     dialog_type(&mut h, ADD_TITLE, "Rune *");
-    assert!(!ticked(&h, "Hide “Rune *”"));
-    tap_on(&mut h, "Hide “Rune *”", PointerButton::Primary);
+    assert!(!ticked(&h, "Hide \"Rune *\""));
+    assert!(h.query_by_label_contains("Hide exactly").is_none() && h.query_by_label_contains("Hide all").is_none(), "a pattern: one row");
+    tap_on(&mut h, "Hide \"Rune *\"", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h).last().unwrap(), "Rune *");
-    assert!(ticked(&h, "Hide “Rune *”"));
+    assert!(ticked(&h, "Hide \"Rune *\""));
     assert_eq!(dirty(&h), [FileKind::Preferences2]);
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
@@ -145,6 +146,39 @@ fn ground_add_dialog_hides_item_and_wildcard() {
     assert_eq!(hidden(&h).len(), n + 2, "what was hidden stays");
     assert_eq!(h.get_all_by_role(Role::TextInput).count(), 1, "only the search field: no \"Name to hide\"");
     assert!(h.query_by_label("Hide").is_none(), "no Hide button");
+}
+
+/// The item matches come first, then `Hide exactly "…"` (the typed name, while no item
+/// has it) and `Hide all containing "…" (*…*)`; the last hides the wildcard. With the
+/// menus loaded, a name the game doesn't know says so under its exact row.
+#[test]
+fn add_dialog_puts_items_before_the_typed_name() {
+    use super::add_tests::{dialog_type, ticked};
+    let mut h = ground_add_harness("ground-add-order");
+    const EXACT: &str = "Hide exactly \"ranarr\"";
+    const ALL: &str = "Hide all containing \"ranarr\" (*ranarr*)";
+    dialog_type(&mut h, ADD_TITLE, "ranarr");
+    assert_eq!(dialog_rows(&h, &["Ranarr seed", "Ranarr weed", EXACT, ALL]), ["Ranarr seed", "Ranarr weed", EXACT, ALL]);
+    assert!(h.query_by_label_contains(crate::swaps_state::UNKNOWN_NAME).is_none(), "no menus: no warning");
+    tap_on(&mut h, ALL, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(hidden(&h).last().unwrap(), "*ranarr*");
+    assert!(ticked(&h, ALL), "hidden now");
+    // A name an item has exactly (any case) is that item's row, not an exact row.
+    dialog_type(&mut h, ADD_TITLE, "ranarr WEED");
+    assert!(h.query_by_label("Hide exactly \"ranarr WEED\"").is_none());
+    assert!(h.query_by_label("Ranarr weed").is_some() && h.query_by_label("Hide all containing \"ranarr WEED\" (*ranarr WEED*)").is_some());
+    // The ✓ ignores case.
+    dialog_type(&mut h, ADD_TITLE, "GOLD RING");
+    assert!(ticked(&h, "Hide exactly \"GOLD RING\""), "Gold ring is hidden");
+    // With the menus: an unknown name is flagged on its exact row, a known one isn't.
+    h.state_mut().as_mut().unwrap().menus.index = Some(std::sync::Arc::new(sample_menus(2778)));
+    dialog_type(&mut h, ADD_TITLE, "ranarr");
+    let exact = h.query_all_by_label_contains(EXACT).last().expect("the exact row").accesskit_node().label().unwrap();
+    assert_eq!(exact, format!("{EXACT}. {}", crate::swaps_state::UNKNOWN_NAME));
+    dialog_type(&mut h, ADD_TITLE, "banker");
+    assert!(h.query_by_label("Hide exactly \"banker\"").is_some(), "an NPC's name: no warning");
+    assert!(h.query_by_label_contains(crate::swaps_state::UNKNOWN_NAME).is_none());
 }
 
 /// A name already hidden shows a ✓ at once; tapping it changes nothing and says nothing.
@@ -155,8 +189,8 @@ fn ground_add_existing_name_ticks_without_change() {
     let before = hidden(&h);
     assert_eq!(before[0], "Gold ring");
     dialog_type(&mut h, ADD_TITLE, "Gold ring");
-    assert!(ticked(&h, "Hide “Gold ring”"), "already hidden");
-    tap_on(&mut h, "Hide “Gold ring”", PointerButton::Primary);
+    assert!(ticked(&h, "Hide exactly \"Gold ring\""), "already hidden");
+    tap_on(&mut h, "Hide exactly \"Gold ring\"", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(hidden(&h), before, "unchanged");
     assert!(dirty(&h).is_empty());

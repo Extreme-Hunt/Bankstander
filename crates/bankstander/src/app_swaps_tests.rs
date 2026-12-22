@@ -229,6 +229,25 @@ pub(super) fn guided_add(h: &mut AppHarness, name: &str) {
     assert!(h.query_by_label(ADD_TITLE).is_none(), "the pick closes the dialog");
 }
 
+/// With the menus loaded, a name the game doesn't know warns under the name (Add is
+/// not held back for it); a known one, or any name without the menus, doesn't.
+#[test]
+fn unknown_name_warns_in_new_swap() {
+    use crate::swaps_state::UNKNOWN_NAME;
+    let mut h = swaps_harness("swaps-unknown-name", vec2(412.0, 915.0), Some(sample_menus(2778)));
+    guided_add(&mut h, "Bankerz");
+    let warning = h.query_by_label(UNKNOWN_NAME).expect("the warning");
+    let name = points(&h, h.get_all_by_label("Bankerz").last().unwrap().rect());
+    assert!(points(&h, warning.rect()).top() >= name.bottom(), "under the name");
+    guided_add(&mut h, "Banker");
+    assert!(h.query_by_label(UNKNOWN_NAME).is_none(), "an NPC the menus know");
+    guided_add(&mut h, "ranarr SEED");
+    assert!(h.query_by_label(UNKNOWN_NAME).is_none(), "an item the item list knows");
+    let mut h = swaps_harness("swaps-unknown-name-no-menus", vec2(412.0, 915.0), None);
+    guided_add(&mut h, "Bankerz");
+    assert!(h.query_by_label(UNKNOWN_NAME).is_none(), "no menus: nothing to check NPCs and objects against");
+}
+
 /// "+ New swap" opens the add dialog in one tap: "Use “<text>”" first, then the name suggestions; a
 /// pick closes the dialog and the panel shows the name with its menu.
 #[test]

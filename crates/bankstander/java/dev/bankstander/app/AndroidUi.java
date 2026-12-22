@@ -87,6 +87,7 @@ public final class AndroidUi {
     private static final int LABEL = 0xffc3a777;
     private static final int HOVER_FILL = 0xff3e3828;
     private static final int SUCCESS = 0xff86b46e;
+    private static final int WARNING = 0xffe0b04a;
     /** The border of buttons and fields (the app's EDGE_CONTROL); Rust sends it with the look. */
     private static final int EDGE_CONTROL = 0xff7a6a52;
     /** The primary button's fill (the app's PRIMARY_FILL); Rust sends it with the look. */
@@ -801,8 +802,8 @@ public final class AndroidUi {
 
     /**
      * Replaces the rows of add dialog {@code id} (ignored once it closed): each row's
-     * label, item id ({@link #NO_ID} for none), sprite file (null for none) and whether it
-     * shows a ✓. Runs on the UI thread, after the dialog's own opening (both are posted
+     * label, item id ({@link #NO_ID} for none), sprite file (null for none), whether it
+     * shows a ✓ and its warning line under the label (null for none). Runs on the UI thread, after the dialog's own opening (both are posted
      * to the main looper in call order).
      *
      * The rows are updated in place, position by position, and views are only added or
@@ -812,7 +813,7 @@ public final class AndroidUi {
      * query) the list goes back to the top.
      */
     public static void setAddRows(final long id, final String[] labels, final int[] ids, final String[] icons,
-            final String[] letters, final boolean[] ticked, final String noteText) {
+            final String[] letters, final boolean[] ticked, final String[] notes, final String noteText) {
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override
             public void run() {
@@ -832,7 +833,7 @@ public final class AndroidUi {
                     st.list.addView(newRow(st));
                 }
                 for (int i = 0; i < labels.length; i++) {
-                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i]);
+                    bindRow(st, st.list.getChildAt(i), labels[i], ids[i], icons[i], letters[i], ticked[i], notes[i]);
                 }
                 if (newLabels) {
                     st.scroll.scrollTo(0, 0);
@@ -893,6 +894,8 @@ public final class AndroidUi {
         /** The name's first letters, over the sprite's box while there is no sprite. */
         TextView letters;
         TextView name;
+        /** A warning under the name (gone while the row has none). */
+        TextView note;
         TextView tick;
         TextView id;
         String label;
@@ -902,7 +905,7 @@ public final class AndroidUi {
 
     /**
      * An empty result row: the sprite (36x32 points, scaled without smoothing), the
-     * name, a ✓ and the id in muted text; at least 40 points (and a touch target) tall.
+     * name with its warning line under it, a ✓ and the id in muted text; at least 40 points (and a touch target) tall.
      * A tap queues "id:3itemId:label" for what the row shows at that moment, so a tap on
      * rows Rust has since replaced still finds its row there (or none).
      */
@@ -948,7 +951,23 @@ public final class AndroidUi {
         rv.name.setIncludeFontPadding(false);
         rv.name.setSingleLine(true);
         rv.name.setEllipsize(TextUtils.TruncateAt.END);
-        row.addView(rv.name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        rv.note = new TextView(act);
+        rv.note.setTextColor(WARNING);
+        rv.note.setTypeface(look.sans);
+        rv.note.setTextSize(TypedValue.COMPLEX_UNIT_PX, look.sansSmall);
+        rv.note.setIncludeFontPadding(false);
+        rv.note.setSingleLine(true);
+        rv.note.setEllipsize(TextUtils.TruncateAt.END);
+        rv.note.setVisibility(View.GONE);
+        LinearLayout text = new LinearLayout(act);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(0, Math.round(4 * look.pt), 0, Math.round(4 * look.pt));
+        text.addView(rv.name);
+        LinearLayout.LayoutParams noteLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        noteLp.topMargin = Math.round(4 * look.pt);
+        text.addView(rv.note, noteLp);
+        row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         rv.tick = new TextView(act);
         // The default face: the RuneScape fonts have no ✓.
@@ -987,13 +1006,18 @@ public final class AndroidUi {
     }
 
     /**
-     * Shows one row's label, id, ✓ and sprite in {@code row}'s views (only what changed);
+     * Shows one row's label, id, ✓, note and sprite in {@code row}'s views (only what changed);
      * an item row without a sprite shows {@code letters} (Rust's, null for a row that
      * isn't an item) in its place.
      */
     private static void bindRow(AddDialog st, View row, String label, int itemId, String icon, String letters,
-            boolean tick) {
+            boolean tick, String note) {
         RowViews rv = (RowViews) row.getTag();
+        String noteShown = note == null ? "" : note;
+        if (!noteShown.contentEquals(rv.note.getText())) {
+            rv.note.setText(noteShown);
+        }
+        rv.note.setVisibility(note == null ? View.GONE : View.VISIBLE);
         if (!label.equals(rv.label)) {
             rv.name.setText(label);
         }

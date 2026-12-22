@@ -714,7 +714,8 @@ mod tests {
         // The bank's full-tag refusal, over the grid and in the inspector.
         assert!(contrast(WARNING, BG) >= 4.5 && contrast(WARNING, PANEL) >= 4.5);
         assert!(contrast(WARNING, UNSAVED_FILL) >= 4.5, "unsaved pill");
-        // A copy's or a folder's chip: line 2 on the bar, and on the chip's hover fill.
+        // A copy's or a folder's chip: line 2 on the bar, and on the chip's hover fill;
+        // an add dialog row's unknown-name line on PANEL (above) and on HOVER_FILL.
         for fill in [BAR, HOVER_FILL] {
             assert!(contrast(WARNING, fill) >= 4.5, "not the live game on {fill:?}");
         }

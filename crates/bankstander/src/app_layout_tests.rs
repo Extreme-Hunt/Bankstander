@@ -1037,10 +1037,14 @@ pub(super) fn ground_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     tap_on(h, "+ Hide items", PointerButton::Primary);
     h.run_steps(3);
     let title = crate::ui::ground::ADD_TITLE;
-    super::add_tests::dialog_type(h, title, "ranarr");
-    tap_on(h, "Ranarr seed", PointerButton::Primary); // a ✓
+    // Few enough rows to show whole in landscape.
+    super::add_tests::dialog_type(h, title, "ranarr p");
+    let all = "Hide all containing \"ranarr p\" (*ranarr p*)";
+    tap_on(h, all, PointerButton::Primary); // a ✓
     h.run_steps(2);
-    add_dialog_checks(h, out, "ground add dialog", title, &["Hide “ranarr”", LONG_ITEM, "Ranarr seed", "Ranarr weed"]);
+    // The menus are loaded (see `menus_scenes`): the exact row's second line flags the name.
+    let exact = format!("Hide exactly \"ranarr p\". {}", crate::swaps_state::UNKNOWN_NAME);
+    add_dialog_checks(h, out, "ground add dialog", title, &[LONG_ITEM, &exact, all]);
     tap_on(h, "Done", PointerButton::Primary);
     h.run_steps(2);
 }

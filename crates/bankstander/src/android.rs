@@ -312,10 +312,12 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
         let ticked = env.new_boolean_array(n)?;
         let tick_vals: Vec<u8> = rows.iter().map(|r| r.ticked as u8).collect();
         env.set_boolean_array_region(&ticked, 0, &tick_vals)?;
+        // A row's warning line (null: none).
+        let notes = string_array(env, rows, |r| r.note.clone())?;
         env.call_static_method(
             class,
             "setAddRows",
-            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[ZLjava/lang/String;)V",
+            "(J[Ljava/lang/String;[I[Ljava/lang/String;[Ljava/lang/String;[Z[Ljava/lang/String;Ljava/lang/String;)V",
             &[
                 JValue::Long(id as i64),
                 JValue::Object(&labels),
@@ -323,6 +325,7 @@ pub fn set_add_rows(id: u64, rows: &[crate::add_dialog::AddRow], cut: bool) {
                 JValue::Object(&icons),
                 JValue::Object(&letters),
                 JValue::Object(&ticked),
+                JValue::Object(&notes),
                 JValue::Object(&note),
             ],
         )?;

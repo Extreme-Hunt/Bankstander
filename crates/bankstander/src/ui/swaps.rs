@@ -554,7 +554,7 @@ impl SwapsView {
         if pane {
             let w = (ui.available_width() * 0.5).min(PANE_W);
             let _r = egui::Panel::right("swaps-editor").exact_size(w).resizable(false).frame(pane_frame()).show(ui, |ui| {
-                if let Some(e) = self.pane(ui, f, menus, "swaps-pane") {
+                if let Some(e) = self.pane(ui, f, menus, sprites.db, "swaps-pane") {
                     edit = Some(e);
                 }
             });
@@ -576,7 +576,7 @@ impl SwapsView {
                     self.header(ui, stacked, true, f, menus, visible);
                 }
                 if self.new_swap.open && !size.swaps_pane() {
-                    if let Some(e) = self.new_swap.ui(ui, f, menus) {
+                    if let Some(e) = self.new_swap.ui(ui, f, menus, sprites.db) {
                         edit = Some(e);
                     }
                 }
@@ -600,7 +600,7 @@ impl SwapsView {
     }
 
     /// The open line's editor, else the New swap form, scrolling in a pane.
-    fn pane(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, salt: &str) -> Option<Edit> {
+    fn pane(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, salt: &str) -> Option<Edit> {
         egui::ScrollArea::vertical()
             .id_salt(salt)
             .auto_shrink([false, false])
@@ -608,7 +608,7 @@ impl SwapsView {
                 let edit = if let Some(i) = self.lines.editing() {
                     self.lines.editor(ui, f, i, menus)
                 } else if self.new_swap.open {
-                    self.new_swap.ui(ui, f, menus)
+                    self.new_swap.ui(ui, f, menus, db)
                 } else {
                     None
                 };
@@ -688,7 +688,7 @@ impl SwapsView {
                     widgets::muted(ui, "Pick a line, or + New swap");
                     return;
                 }
-                if let Some(e) = self.pane(ui, f, menus, "swaps-pane") {
+                if let Some(e) = self.pane(ui, f, menus, sprites.db, "swaps-pane") {
                     edit = Some(e);
                 }
             });
@@ -1014,7 +1014,7 @@ impl NewSwap {
         *self = NewSwap { open: true, reveal: true, name, kind: category.map_or(NewKind::Item, NewKind::of), ..NewSwap::default() };
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>) -> Option<Edit> {
+    fn ui(&mut self, ui: &mut egui::Ui, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb) -> Option<Edit> {
         let mut edit = None;
         let mut close = false;
         ui.add_space(theme::SPACE_S);
@@ -1028,8 +1028,12 @@ impl NewSwap {
                     ui.add(egui::Label::new(name).truncate());
                 }
             });
-            ui.add_space(theme::SPACE_XS);
             let name = self.name.trim().to_owned();
+            // Only with the menus: without them every NPC or object name would be flagged.
+            if !name.is_empty() && menus.is_some() && !st::known_name(menus, db, &name) {
+                ui.label(RichText::new(st::UNKNOWN_NAME).small().color(theme::WARNING));
+            }
+            ui.add_space(theme::SPACE_XS);
             let worn = st::default_menu(menus, &name, OptionsKind::Worn).is_some();
             if self.kind == NewKind::Worn && !worn {
                 self.kind = NewKind::Item;
@@ -1122,13 +1126,13 @@ impl NewSwap {
         let mut names = Vec::new();
         let mut rows = Vec::new();
         if !typed.is_empty() {
-            rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false });
+            rows.push(AddRow { label: format!("Use “{typed}”"), id: None, icon: None, ticked: false, note: None });
             names.push(typed.clone());
         }
         let (found, cut) = first_matches(&self.suggested);
         for (n, id) in found {
             let icon = id.and_then(|id| icons.file(ctx, db, id));
-            rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false });
+            rows.push(AddRow { label: n.clone(), id: *id, icon, ticked: false, note: None });
             names.push(n.clone());
         }
         let mut picked = None;

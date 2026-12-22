@@ -235,6 +235,19 @@ pub fn names_item(l: &SwapLine, index: Option<&MenuIndex>) -> bool {
     }
 }
 
+/// What New swap and Ground's add dialog say under a name [`known_name`] doesn't know.
+pub const UNKNOWN_NAME: &str = "Not a known item, NPC or object: check the spelling.";
+
+/// Does the game know `name` (any case): an item (the item list's or the menus'), an
+/// NPC or an object? Without the menus only the item list is asked, so an NPC or
+/// object name is unknown then: callers warn only when the menus are loaded.
+pub fn known_name(index: Option<&MenuIndex>, db: &osrs_items::ItemDb, name: &str) -> bool {
+    if db.id_for_name_folded(name).is_some() {
+        return true;
+    }
+    index.is_some_and(|ix| ix.item(name).is_some() || ix.npc(name).is_some() || ix.object(name).is_some())
+}
+
 /// The deposit side's options of an item: options 1..4 (the drop slot and the
 /// client's "Use" are not shown in the bank).
 fn bank_side(m: &ItemMenus) -> Vec<String> {
@@ -922,6 +935,23 @@ X,a,b
         let banker = vec!["Talk-to".to_string(), "Bank".into(), "Collect".into()];
         let items = [("Ardougne cloak 3".into(), cloak), ("Amulet of glory(4)".into(), glory), ("Lobster".into(), lobster)];
         MenuIndex::from_parts(2778, Some(243), items, [("Banker".into(), banker)])
+    }
+
+    /// A name is known as an item (the item list's or the menus'), an NPC or an object,
+    /// in any case; without the menus only the item list counts.
+    #[test]
+    fn known_name_checks_items_npcs_and_objects() {
+        let ix = menus().with_objects([("Bank booth".into(), vec!["Bank".to_string()])]);
+        let db = osrs_items::ItemDb::from_items(vec![osrs_items::Item { id: 5295, name: "Ranarr seed".into(), variant: false }]);
+        for name in ["Banker", "banker", "Lobster", "bank booth", "RANARR SEED", " Ranarr seed "] {
+            assert!(known_name(Some(&ix), &db, name), "{name:?} is known");
+        }
+        for name in ["Bankerz", "Ranarr", "", "*ranarr*"] {
+            assert!(!known_name(Some(&ix), &db, name), "{name:?} is not");
+        }
+        assert!(known_name(None, &db, "ranarr seed"), "the item list alone");
+        assert!(!known_name(None, &db, "Banker"), "an NPC needs the menus");
+        assert!(!known_name(None, &osrs_items::ItemDb::default(), "Ranarr seed"));
     }
 
     fn strs(v: &[String]) -> Vec<&str> {

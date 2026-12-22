@@ -1,5 +1,6 @@
 //! The add dialog: a title, a text box with live typing, the results for what is typed
-//! (a sprite, the name, the id in muted text, a ✓ when already there), then Clear search and Done.
+//! (a sprite, the name, the id in muted text, a ✓ when already there, a warning line
+//! under the name when the row has one), then Clear search and Done.
 //! Tapping a result adds it and the dialog stays open; Done, Back and a tap outside
 //! close it (what was added stays added). With an empty box it shows a short hint.
 //!
@@ -40,6 +41,9 @@ pub struct AddRow {
     pub icon: Option<PathBuf>,
     /// Marked with a ✓: already there (the bank: in the open tag; Ground: already hidden).
     pub ticked: bool,
+    /// A warning on a second line under the label (Ground: a name the game doesn't
+    /// know), in WARNING; read out after the label.
+    pub note: Option<String>,
 }
 
 impl AddRow {
@@ -321,12 +325,20 @@ fn rows_hash(rows: &[AddRow], cut: bool) -> u64 {
 }
 
 /// One result row in the picker's look: the sprite's slot, the name, a ✓ when ticked
-/// and the id, sensing `sense` (the bank's inspector drags its rows too). Its accessible
-/// name is the label (selected when ticked).
+/// and the id, and the row's note on a line under them, sensing `sense` (the bank's
+/// inspector drags its rows too). Its accessible name is the label, then the note
+/// (selected when ticked).
 pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense) -> egui::Response {
-    let h = widgets::row_min();
+    let note_h = r.note.as_ref().map_or(0.0, |_| ui.text_style_height(&egui::TextStyle::Small) + theme::SPACE_XS);
+    let h = widgets::row_min().max(ui.text_style_height(&egui::TextStyle::Body) + note_h + 2.0 * theme::SPACE_S);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, r.ticked, &r.label));
+    resp.widget_info(|| {
+        let name = match &r.note {
+            Some(n) => format!("{}. {n}", r.label),
+            None => r.label.clone(),
+        };
+        WidgetInfo::selected(WidgetType::Button, true, r.ticked, name)
+    });
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -336,7 +348,7 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
     }
     // Tab reaches the row (in the add dialog, and in the inspector beside the bank).
     widgets::focus_ring(ui, &resp, rect);
-    let slot = Rect::from_min_size(rect.min, vec2(h, h)).shrink(picker::ICON_INSET);
+    let slot = Rect::from_min_size(rect.min, vec2(widgets::row_min(), widgets::row_min())).shrink(picker::ICON_INSET);
     if r.id.is_some() {
         let tex = r.id.and_then(&mut *icon);
         widgets::paint_item_slot(ui, slot, hovered, false, |p, s| {
@@ -350,7 +362,17 @@ pub(crate) fn result_row(ui: &mut Ui, icon: &mut Icon, r: &AddRow, sense: Sense)
         });
     }
     let right = r.id.map(|i| i.to_string()).unwrap_or_default();
-    picker::paint_row_text(ui, rect, slot.right() + theme::SPACE_M, &r.label, &right, r.ticked, hovered);
+    let text_x = slot.right() + theme::SPACE_M;
+    // With a note, the name's line is the row less the note's line, which goes under it.
+    let line = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - note_h));
+    picker::paint_row_text(ui, line, text_x, &r.label, &right, r.ticked, hovered);
+    if let Some(note) = &r.note {
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let mut job = egui::text::LayoutJob::single_section(note.clone(), egui::TextFormat::simple(small, theme::WARNING));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - theme::SPACE_S - text_x).max(1.0));
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(text_x, line.bottom() - theme::SPACE_XS), g, theme::WARNING);
+    }
     resp
 }
 
@@ -383,7 +405,7 @@ mod tests {
     }
 
     fn rows(labels: &[(&str, Option<i32>)]) -> Vec<AddRow> {
-        labels.iter().map(|&(l, id)| AddRow { label: l.into(), id, icon: None, ticked: false }).collect()
+        labels.iter().map(|&(l, id)| AddRow { label: l.into(), id, icon: None, ticked: false, note: None }).collect()
     }
 
     #[test]

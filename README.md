@@ -208,6 +208,16 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   naming the filter in use too) and offers **Clear search** (**Show all** when only a
   filter is on) and **+ New swap for "zzzz"**, which opens New swap with that name. A
   file with no lines reads "No swaps yet." with **+ New swap**.
+- **Names the game doesn't know.** With the game menus built (Settings), New swap warns
+  under a name that is no item, NPC or object ("Not a known item, NPC or object: check
+  the spelling."); Add swap stays available. Without the menus nothing is flagged, as
+  NPC and object names can't be checked then.
+- **Ground items: exact or containing.** The game hides a ground item by its name, in any
+  case, with `*` for any text. **+ Hide items** lists the matching items first, then
+  `Hide exactly "ranarr"` (the typed name itself, unless an item has it; flagged as above
+  when the game doesn't know it) and `Hide all containing "ranarr" (*ranarr*)`, which hides
+  every name with "ranarr" in it. Typed text with a `*` is one row, `Hide "Rune *"`. A name
+  already hidden in another case is marked ✓ and isn't added again.
 - **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
   `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,

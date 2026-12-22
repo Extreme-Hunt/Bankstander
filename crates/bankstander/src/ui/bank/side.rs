@@ -169,7 +169,7 @@ impl BankView {
             }
             for id in ids {
                 let icon = items.icons.file(ui.ctx(), items.db, id);
-                let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: in_tag(tag, id) };
+                let row = AddRow { label: items.label(id), id: Some(id), icon, ticked: in_tag(tag, id), note: None };
                 let ctx = ui.ctx().clone();
                 let sense = widgets::drag_sense(ui, Sense::click_and_drag());
                 let resp = add_dialog::result_row(ui, &mut |id| items.icons.texture(&ctx, items.db, id), &row, sense);
@@ -295,7 +295,7 @@ impl BankView {
         let (ids, cut) = first_matches(self.add_search.ids(items.db, self.add.query()));
         let rows: Vec<AddRow> = ids
             .iter()
-            .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: tag.is_some_and(|t| in_tag(t, id)) })
+            .map(|&id| AddRow { label: items.label(id), id: Some(id), icon: items.icons.file(ctx, items.db, id), ticked: tag.is_some_and(|t| in_tag(t, id)), note: None })
             .collect();
         let mut op = None;
         for e in self.add.show(ctx, &rows, cut, &mut |id| items.icons.texture(ctx, items.db, id)) {
