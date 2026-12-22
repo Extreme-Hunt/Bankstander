@@ -61,7 +61,7 @@ pub const DANGER_HOVER: Color32 = Color32::from_rgb(0x4d, 0x25, 0x1c);
 /// unavailable; disabled controls are exempt from WCAG's contrast rules). On BAR it
 /// would read lower, so a disabled button always paints DISABLED_FILL under it (Save on
 /// the top bar included): `widgets::button`.
-pub const DISABLED_INK: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4e);
+pub const DISABLED_INK: Color32 = Color32::from_rgb(0x6a, 0x5e, 0x4f);
 /// A disabled button's fill: the screen's own, wherever the button sits.
 pub const DISABLED_FILL: Color32 = BG;
 pub const SUCCESS: Color32 = Color32::from_rgb(0x86, 0xb4, 0x6e);
@@ -743,12 +743,10 @@ mod tests {
     /// T23 (L10): a disabled button paints its own fill, so on the bar (Save) its ink
     /// reads as on the screen, not darker. Disabled controls are exempt from WCAG's
     /// contrast rules (1.4.3, 1.4.11) and their ink is dimmed on purpose (see
-    /// DISABLED_INK): 2.9:1 is the floor kept here, not AA. The approved ink reads
-    /// 2.8995:1 on BG, 2.9 to one decimal, which is how the floor is compared.
+    /// DISABLED_INK): 2.9:1 is the floor kept here, not AA.
     #[test]
     fn disabled_save_reads_on_its_fill() {
-        let to_tenths = |r: f32| (r * 10.0).round() / 10.0;
-        assert!(to_tenths(contrast(DISABLED_INK, DISABLED_FILL)) >= 2.9, "{}", contrast(DISABLED_INK, DISABLED_FILL));
+        assert!(contrast(DISABLED_INK, DISABLED_FILL) >= 2.9, "{}", contrast(DISABLED_INK, DISABLED_FILL));
         assert!(contrast(DISABLED_INK, BAR) < 2.9, "on the bar it would not: hence the fill");
     }
 
@@ -758,7 +756,7 @@ mod tests {
         assert_eq!(PRIMARY_FILL, Color32::from_rgb(0x5a, 0x3d, 0x1c));
         assert_eq!(PRIMARY_EDGE, GOLD);
         assert_eq!(EDGE_CONTROL, Color32::from_rgb(0x7a, 0x6a, 0x52));
-        assert_eq!(DISABLED_INK, Color32::from_rgb(0x6a, 0x5e, 0x4e));
+        assert_eq!(DISABLED_INK, Color32::from_rgb(0x6a, 0x5e, 0x4f));
         assert_eq!(UNSAVED_FILL, Color32::from_rgb(0x3a, 0x2e, 0x12));
         assert_eq!(SMALL_SIZE, 13.0, "meta text at least 13 pt");
         assert!(contrast(HEADING, PRIMARY_FILL) >= 4.5, "primary label");
