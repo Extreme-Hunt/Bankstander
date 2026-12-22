@@ -35,6 +35,22 @@ pub(super) fn is_row_of(label: &str, name: &str) -> bool {
     label.strip_prefix(name).and_then(|l| l.strip_prefix(", ")).is_some_and(|l| l.contains(": "))
 }
 
+/// A window of Medium width, as on a phone in landscape: each line is a card of option
+/// chips (on Compact a read row, at Expanded a dense row).
+pub(super) const CARDS: egui::Vec2 = egui::Vec2::new(640.0, 915.0);
+
+/// Is a line named `name` in the list: its name (a card's), or its row (a read or dense
+/// row, read out as [`is_row_of`] says)?
+pub(super) fn line_shown(h: &AppHarness, name: &str) -> bool {
+    h.query_all_by(|n| n.label().is_some_and(|l| (l == name && n.role() == Role::Label) || is_row_of(&l, name))).next().is_some()
+}
+
+/// What line `name`'s read or dense row is read out as.
+pub(super) fn row_label(h: &AppHarness, name: &str) -> String {
+    let n = h.query_all_by(|n| n.label().is_some_and(|l| is_row_of(&l, name))).next().unwrap_or_else(|| panic!("no row of {name:?}"));
+    n.accesskit_node().label().unwrap()
+}
+
 /// Is `label` a line's: a chip row's ✎ ("Edit …") or a dense row?
 pub(super) fn is_line(label: &str) -> bool {
     label.starts_with("Edit ") || label.split_once(", ").is_some_and(|(_, rest)| rest.contains(": "))
@@ -344,7 +360,7 @@ fn swaps_add_suggestions_follow_the_entry_alt_switch() {
     };
     pick(&mut h);
     // Each name is listed behind the dialog too.
-    let count = |h: &AppHarness, l: &str| h.query_all_by_label(l).count();
+    let count = |h: &AppHarness, l: &str| h.query_all_by(|n| n.label().is_some_and(|x| x == l || is_row_of(&x, l))).count();
     assert_eq!(count(&h, "Zulrah scales"), 2, "the entry file's name is suggested");
     tap_on(&mut h, "Done", PointerButton::Primary);
     h.run_steps(2);
@@ -399,7 +415,7 @@ fn sub_ops_are_offered_in_both_item_menus() {
 /// Each line's Edit and its editor's ⋯ buttons carry the line's name.
 #[test]
 fn repeated_buttons_are_named_swaps() {
-    let mut h = swaps_harness("swaps-named-buttons", vec2(412.0, 915.0), None);
+    let mut h = swaps_harness("swaps-named-buttons", CARDS, None);
     let name = swaps(&h).lines[0].name.clone();
     assert!(has_button(&h, &format!("Edit {name}")), "Edit {name}");
     assert!(!has_button(&h, "Edit"), "no bare Edit");
@@ -502,7 +518,7 @@ fn shop_filter_tab_lists_shop_lines() {
     h.run_steps(2);
     let count = format!("{} of {} lines", shop.len(), f.lines.len());
     assert!(h.query_by_label(&count).is_some(), "{count}");
-    assert!(h.query_by_label("Buy 50, left-click").is_some(), "the shop line's chips");
+    assert!(row_label(&h, "Battlestaff").contains("Shop \u{b7} Buy: Buy 50 first"), "the shop line's row");
 }
 
 /// "+ New swap" with "Buy": the shop's stock menu in the game's order, Examine offered.
@@ -552,7 +568,7 @@ fn swap_line_shows_item_sprite_not_for_npc() {
     let rake = osrs_menus::ItemMenus::from_ops(["", "Rake", "", "", "Drop"], &[]);
     let menus = osrs_menus::MenuIndex::from_parts(1, None, [("Rake".into(), rake)], [("Rake".into(), vec!["Talk-to".into()])]);
     for (tag, menus) in [("with-menus", Some(menus)), ("no-menus", None)] {
-        let mut h = swaps_harness(&format!("swaps-sprite-{tag}"), vec2(360.0, 800.0), menus);
+        let mut h = swaps_harness(&format!("swaps-sprite-{tag}"), CARDS, menus);
         let ctx = h.ctx.clone();
         let a = h.state_mut().as_mut().unwrap();
         // "Rake" is an item and an NPC; Spade an item; Zzz unknown.
@@ -590,9 +606,9 @@ fn shown_count(h: &AppHarness) -> Option<String> {
     Some(text.strip_suffix(" lines").expect("only the count").to_owned())
 }
 
-/// Whether a label `name` is in the swaps list.
+/// Whether a line `name` is in the swaps list.
 fn listed(h: &AppHarness, name: &str) -> bool {
-    h.query_all_by_label(name).any(|n| n.accesskit_node().role() == Role::Label)
+    line_shown(h, name)
 }
 
 #[test]
@@ -655,7 +671,7 @@ fn new_swap_panel_scrolls_into_view_and_hides_its_button() {
 /// A line says where it applies, after its name.
 #[test]
 fn lines_show_context() {
-    let mut h = swaps_harness("swaps-context", vec2(412.0, 915.0), None);
+    let mut h = swaps_harness("swaps-context", CARDS, None);
     let f = swaps(&h);
     let dep = f.lines.iter().find(|l| l.category() == osrs_formats::Category::BankDeposit).unwrap().clone();
     search(&mut h, &dep.name);
@@ -701,14 +717,13 @@ fn hiding_keeps_the_context() {
     let mut h = swaps_harness("swaps-move-context", vec2(412.0, 915.0), None);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv("Coal,Withdraw-1,Withdraw-All")]);
     h.run_steps(2);
-    let at = points(&h, h.get_all_by_label("Coal").next().unwrap().rect()).center();
+    let at = line_anchor(&h, "Coal").center();
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
     tap_on(&mut h, "Hide Withdraw-1", PointerButton::Primary);
     h.run_steps(2);
     assert_eq!(swaps(&h).lines[0].options, ["-Withdraw-1", "Withdraw-All"]);
-    assert!(h.query_by_label("Bank \u{b7} Withdraw").is_some(), "still a withdraw line");
-    assert!(h.query_by_label("NPC/object").is_none());
+    assert!(row_label(&h, "Coal").starts_with("Coal, Bank \u{b7} Withdraw: "), "still a withdraw line");
     pick_filter(&mut h, "Withdraw");
     h.run_steps(2);
     assert!(h.query_by_label_contains("1 of 1 lines").is_some(), "still under the Withdraw filter");
@@ -763,7 +778,7 @@ fn hide_wording() {
     assert!(h.query_by_label_contains("to move it to the bottom").is_none());
     assert!(h.query_by_label_contains("deprioritise").is_none());
     let name = swaps(&h).lines[0].name.clone();
-    let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    let at = line_anchor(&h, &name).center();
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
     let first = swaps(&h).lines[0].options[0].clone();
@@ -812,7 +827,7 @@ fn hide_is_in_the_menu() {
     let mut h = swaps_harness("swaps-menu-bottom", vec2(412.0, 915.0), None);
     let name = swaps(&h).lines[0].name.clone();
     let before = swaps(&h).lines[0].options.clone();
-    let at = points(&h, h.get_all_by_label(&name).next().unwrap().rect()).center();
+    let at = line_anchor(&h, &name).center();
     tap(&mut h, at, PointerButton::Secondary);
     h.run_steps(2);
     tap_on(&mut h, &format!("Hide {}", before[0]), PointerButton::Primary);
@@ -821,9 +836,9 @@ fn hide_is_in_the_menu() {
     assert_eq!(dirty(&h), [FileKind::EntrySwaps]);
 }
 
-/// The swaps list on a phone, too long for its view (so it scrolls).
+/// The swaps list of chip cards (Medium), too long for its view (so it scrolls).
 fn scrolling_swaps(tag: &str) -> AppHarness {
-    swaps_harness(tag, vec2(412.0, 800.0), None)
+    swaps_harness(tag, vec2(CARDS.x, 800.0), None)
 }
 
 /// Line 3 of the fixture: `Banker,Bank,Talk-to,Collect`.
@@ -942,11 +957,11 @@ fn escape_during_a_chip_drag_moves_nothing() {
 }
 
 /// A long name ends in "…" so where the line applies and its ✎ stay on the name's row
-/// (the full name in its tooltip), at the narrowest phone width.
+/// (the full name in its tooltip), at the narrowest width with cards (Medium's least).
 #[test]
 fn long_name_keeps_pencil_on_row() {
     let long = "Zamorakian hasta of the very long name that never fits on a phone";
-    let mut h = swaps_harness("swaps-long-name", vec2(360.0, 800.0), None);
+    let mut h = swaps_harness("swaps-long-name", vec2(600.0, 800.0), None);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines = vec![SwapLine::from_csv(&format!("{long},Use"))]);
     h.run_steps(2);
     let name = points(&h, h.get_all_by_label(long).next().expect("the name, read out whole").rect());
@@ -961,7 +976,7 @@ fn long_name_keeps_pencil_on_row() {
     let mid = name.center().y;
     assert!(pencil.top() < mid && pencil.bottom() > mid && pencil.bottom() - mid <= widgets_row_half() + 0.5, "the ✎ {pencil:?} is on the name row {name:?}");
     assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
-    assert!(pencil.right() <= 360.0, "on screen: {pencil:?}");
+    assert!(pencil.right() <= 600.0, "on screen: {pencil:?}");
     let at = name.center();
     h.hover_at(at);
     h.run_steps(30);
@@ -1020,7 +1035,7 @@ pub(super) fn card_of(h: &AppHarness, parts: &[Rect]) -> Rect {
 #[test]
 fn each_line_is_a_card() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let h = card_harness("swaps-cards", vec2(412.0, 915.0));
+    let h = card_harness("swaps-cards", CARDS);
     let f = swaps(&h);
     let cards: Vec<Rect> = f.lines[..3].iter().map(|l| card_of(&h, &line_parts(&h, l))).collect();
     for (k, l) in f.lines[..3].iter().enumerate() {
@@ -1048,7 +1063,7 @@ fn each_line_is_a_card() {
 #[test]
 fn pencil_is_unboxed_at_the_row_end() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let h = card_harness("swaps-pencil-unboxed", vec2(412.0, 915.0));
+    let h = card_harness("swaps-pencil-unboxed", CARDS);
     let l = swaps(&h).lines[1].clone();
     let pencil = button(&h, &format!("Edit {}", l.name));
     assert!((pencil.width() - 48.0).abs() <= 0.5 && (pencil.height() - 48.0).abs() <= 0.5, "a 48 x 48 slot: {pencil:?}");
@@ -1089,7 +1104,7 @@ fn row_centres(rects: &[Rect]) -> Vec<f32> {
 #[test]
 fn wrapped_rows_are_40_apart() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = swaps_harness("swaps-rows-40", vec2(412.0, 915.0), None);
+    let mut h = swaps_harness("swaps-rows-40", CARDS, None);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
         f.lines = ["Battlestaff,Deposit-All,Deposit-5,Deposit-10,Deposit-14,Deposit-X,Deposit-1,Wield", "Coal,Withdraw-1"].map(SwapLine::from_csv).into();
     });
@@ -1132,10 +1147,10 @@ fn phone_search_spans_the_width() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let h = card_harness("swaps-search-width", vec2(412.0, 915.0));
     let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
-    let card = card_of(&h, &line_parts(&h, &swaps(&h).lines[0]));
+    let card = line_anchor(&h, &swaps(&h).lines[0].name);
     let (button, _) = filter_button(&h, "Filter: All").expect("the filter button");
     let gap = h.ctx.global_style().spacing.item_spacing.x;
-    assert!((field.left() - card.left()).abs() <= 0.5 && (button.right() - card.right()).abs() <= 0.5, "the search {field:?} and the button {button:?} span the cards' width {card:?}");
+    assert!((field.left() - card.left()).abs() <= 0.5 && (button.right() - card.right()).abs() <= 0.5, "the search {field:?} and the button {button:?} span the rows' width {card:?}");
     assert!((button.left() - field.right() - gap).abs() <= 0.5, "the search runs up to the button: {field:?} {button:?}");
 }
 
@@ -1177,7 +1192,7 @@ pub(super) fn pick_filter(h: &mut AppHarness, label: &str) {
 /// the first option shown in the game's menu. Its row's eye shows it again.
 #[test]
 fn hidden_options_stay_in_place_struck_through() {
-    let mut h = card_harness("swaps-hidden", vec2(412.0, 915.0));
+    let mut h = card_harness("swaps-hidden", CARDS);
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
         f.lines[0] = SwapLine::from_csv("Coal,-Withdraw-1,Withdraw-All,Withdraw-5");
     });
@@ -1233,7 +1248,7 @@ fn phone_filters_fold_behind_one_button() {
     assert!(b.height() >= 48.0 - 0.5 && b.width() >= 48.0 - 0.5, "a touch target: {b:?}");
     assert!(!super::visual_tests::texts(&h, |t| t == "All \u{23f7}").is_empty(), "it reads the filter in use");
     let field = h.get_all_by_role(Role::TextInput).map(|n| points(&h, n.rect())).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap();
-    let card = card_of(&h, &line_parts(&h, &swaps(&h).lines[0]));
+    let card = line_anchor(&h, &swaps(&h).lines[0].name);
     assert!((field.center().y - b.center().y).abs() <= 1.0, "on the search's row: {field:?} {b:?}");
     assert!(field.right() <= b.left() + 0.5 && (b.right() - card.right()).abs() <= 0.5, "at its right end: {field:?} {b:?} {card:?}");
     tap_on(&mut h, "Filter: All", PointerButton::Primary);
@@ -1321,7 +1336,7 @@ fn hint_shows_only_the_count_while_narrowed() {
 fn long_name_card_keeps_context_and_pencil_on_screen() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let long = "W".repeat(60);
-    let mut h = card_harness("swaps-long-card", vec2(360.0, 800.0));
+    let mut h = card_harness("swaps-long-card", vec2(600.0, 800.0));
     crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| f.lines[0].name = long.clone());
     h.run_steps(2);
     let name = points(&h, h.get_all_by_label(&long).next().expect("the name, read out whole").rect());
@@ -1334,7 +1349,7 @@ fn long_name_card_keeps_context_and_pencil_on_screen() {
     assert!((context.center().y - name.center().y).abs() < 1.0, "so is the context {context:?}");
     let parts = line_parts(&h, &swaps(&h).lines[0]);
     let card = card_of(&h, &[parts.as_slice(), &[context]].concat());
-    assert!(card.right() <= 360.0, "the card is on screen: {card:?}");
+    assert!(card.right() <= 600.0, "the card is on screen: {card:?}");
     let out = super::layout_tests::overflows(&h, "long name card");
     assert!(out.is_empty(), "{out:#?}");
 }
@@ -1530,7 +1545,7 @@ fn swap_card_heights_follow_fonts_installed_mid_frame() {
     // Fonts built by a job are installed from `App::poll`, in the middle of a frame,
     // while egui switches faces only at the next frame (as after the first start's Build).
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = swaps_harness("swaps-heights-poll", vec2(412.0, 915.0), None);
+    let mut h = swaps_harness("swaps-heights-poll", CARDS, None);
     h.run_steps(3);
     let before = app(&h).swaps_view.heights_for_test();
     let built = osrs_fonts::Face::ALL.iter().map(|&f| (f, osrs_fonts::testutil::sample_ttf())).collect();
@@ -1551,7 +1566,7 @@ fn swap_card_heights_follow_fonts_installed_mid_frame() {
 #[test]
 fn swap_card_heights_are_measured_again_after_a_font_switch() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = swaps_harness("swaps-heights-font", vec2(412.0, 915.0), None);
+    let mut h = swaps_harness("swaps-heights-font", CARDS, None);
     h.run_steps(3);
     let cached = |h: &AppHarness| app(h).swaps_view.cached_rows_for_test();
     assert!(cached(&h) > 0, "rows out of view keep their measured heights");
@@ -1585,9 +1600,9 @@ fn bird_nest_harness(tag: &str, size: egui::Vec2) -> AppHarness {
 #[test]
 fn mixed_bank_line_reads_as_both() {
     let dirty = |h: &AppHarness| app(h).ws.as_ref().unwrap().session.dirty();
-    // The phone: one chip row per line, a left-click chip per menu.
+    // Medium: one chip row per line, a left-click chip per menu.
     let _phone = crate::ui::widgets::phone_touch_for_test();
-    let mut h = bird_nest_harness("swaps-mixed-phone", vec2(412.0, 915.0));
+    let mut h = bird_nest_harness("swaps-mixed-cards", CARDS);
     for chip in ["Deposit-All, left-click", "Withdraw-14, left-click", "Deposit-1", "Withdraw-All"] {
         assert!(h.query_by_label(chip).is_some(), "chip {chip:?}");
     }
@@ -1596,6 +1611,16 @@ fn mixed_bank_line_reads_as_both() {
         pick_filter(&mut h, filter);
         h.run_steps(2);
         assert!(has_button(&h, "Edit Bird nest"), "under {filter}");
+    }
+    assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+    drop(h);
+    // The phone: its read row names both left-clicks and where it applies.
+    let mut h = bird_nest_harness("swaps-mixed-phone", vec2(412.0, 915.0));
+    assert_eq!(row_label(&h, "Bird nest"), "Bird nest, Bank \u{b7} Deposit + Withdraw: Deposit-All and Withdraw-14 first, then 2 more");
+    for filter in ["Deposit", "Withdraw"] {
+        pick_filter(&mut h, filter);
+        h.run_steps(2);
+        assert!(line_shown(&h, "Bird nest"), "under {filter}");
     }
     assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
     drop(h);
@@ -1694,4 +1719,136 @@ fn long_query_new_swap_button_stays_on_screen() {
     let r = button(&h, &format!("+ New swap for \"{q}\""));
     assert!(r.left() >= 0.0 && r.right() <= 360.0, "{r:?}");
     assert!(r.height() >= 47.5, "{r:?}");
+}
+
+// ---- The phone's read rows (SG-8) -----------------------------------------------------
+
+/// The swaps screen on the phone at 412 x 915, its file `lines` (synthetic).
+fn phone_rows_harness(tag: &str, lines: &[String]) -> AppHarness {
+    let mut h = swaps_harness(tag, vec2(412.0, 915.0), None);
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
+        f.lines = lines.iter().map(|l| SwapLine::from_csv(l)).collect();
+    });
+    h.remove_cursor();
+    h.run_steps(2);
+    h
+}
+
+/// The rects (points) of the read rows shown, each with what it is read out as.
+fn read_rows(h: &AppHarness) -> Vec<(String, Rect)> {
+    let f = swaps(h);
+    h.query_all_by_role(Role::Button)
+        .filter_map(|n| n.accesskit_node().label().filter(|l| f.lines.iter().any(|x| is_row_of(l, &x.name))).map(|l| (l, points(h, n.rect()))))
+        .collect()
+}
+
+/// On the phone each line is one 48-high row (name, then its options), so a long file
+/// shows many lines on the first screen; no option chip is drawn in the list.
+#[test]
+fn phone_list_is_one_row_per_line() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let lines: Vec<String> = (0..150).map(|k| format!("Test item {k:03},Use,Drop,Examine")).collect();
+    let h = phone_rows_harness("swaps-phone-rows", &lines);
+    let list = app(&h).swaps_view.list_rect_for_test();
+    let rows = read_rows(&h);
+    assert!(!rows.is_empty(), "read rows are drawn");
+    for (name, r) in &rows {
+        assert!((r.height() - 48.0).abs() <= 0.5, "{name}: {r:?}");
+    }
+    // The list fills with rows: as many whole ones as fit its height (11 under the two-row
+    // top bar, the tabs, the search, the action bar and the navigation; 5 cards before).
+    let on_screen = rows.iter().filter(|(_, r)| list.expand(0.5).contains_rect(*r)).count();
+    let fit = (list.height() / 48.0).floor() as usize;
+    assert!(on_screen >= fit.max(11), "{on_screen} rows on the first screen of {list:?}");
+    for w in rows.windows(2) {
+        assert!((w[1].1.top() - w[0].1.bottom()).abs() <= 0.5, "rows abut: {:?} then {:?}", w[0], w[1]);
+    }
+    assert!(h.query_by_label("Use, left-click").is_none(), "no chips in the list");
+    assert!(!has_button(&h, "Edit Test item 000"), "no ✎ in the list");
+}
+
+/// A tap on a read row opens that line's editor page, with its option rows to reorder;
+/// nothing changes. A hold still opens the line's menu.
+#[test]
+fn phone_row_tap_opens_the_editor_with_chips() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let lines: Vec<String> = CARD_LINES.iter().map(|l| l.to_string()).collect();
+    let mut h = phone_rows_harness("swaps-phone-row-tap", &lines);
+    let (before, was) = (swaps(&h), dirty(&h));
+    let (_, row) = read_rows(&h).into_iter().find(|(l, _)| is_row_of(l, "Banker")).expect("Banker's row");
+    tap(&mut h, row.center(), PointerButton::Secondary);
+    h.run_steps(2);
+    for entry in ["Edit Banker", "Hide Bank", "Delete line Banker"] {
+        assert!(h.query_by_label(entry).is_some(), "the line's menu has {entry:?}");
+    }
+    tap_on(&mut h, "Cancel", PointerButton::Primary);
+    h.run_steps(2);
+    assert!(app(&h).swaps_view.editing_for_test().is_none());
+    tap(&mut h, row.center(), PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(app(&h).swaps_view.editing_for_test(), Some(2));
+    assert!(has_button(&h, "Done") && has_button(&h, "Back to swaps"), "the editor's page");
+    for o in &before.lines[2].options {
+        assert!(has_button(&h, &format!("Move {o}")), "the option row of {o}");
+    }
+    assert!(swaps(&h) == before, "nothing moved");
+    assert_eq!(dirty(&h), was);
+}
+
+/// A read row's options: the left-click in gold ink (one per menu on a mixed bank line),
+/// the others muted, a hidden one struck through, in the game's face.
+#[test]
+fn phone_row_shows_left_click_in_gold() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let lines = ["Coal,-Withdraw-1,Withdraw-5,Withdraw-All".to_owned(), "Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All".to_owned()];
+    let h = phone_rows_harness("swaps-phone-row-gold", &lines);
+    let game = theme::game_style().resolve(&h.ctx.global_style()).family;
+    let galleys: Vec<_> = super::bank_tests::flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley),
+            _ => None,
+        })
+        .collect();
+    // Each section's text and how it is drawn.
+    let sections = |start: &str| {
+        let g = galleys.iter().find(|g| g.text().starts_with(start)).unwrap_or_else(|| panic!("no {start:?} painted"));
+        g.job.sections.iter().map(|s| (g.job.text[s.byte_range.start.0..s.byte_range.end.0].trim_matches([' ', '\u{b7}']).to_owned(), s.format.clone())).filter(|(t, _)| !t.is_empty()).collect::<Vec<_>>()
+    };
+    let coal = sections("Withdraw-1");
+    assert!(coal.iter().all(|(_, f)| f.font_id.family == game), "the game's face: {coal:?}");
+    let ink: Vec<_> = coal.iter().map(|(t, f)| (t.as_str(), f.color, f.strikethrough.width > 0.0)).collect();
+    assert_eq!(ink, [("Withdraw-1", theme::MUTED, true), ("Withdraw-5", theme::GOLD_INK, false), ("Withdraw-All", theme::MUTED, false)]);
+    let nest = sections("Deposit-All");
+    let gold: Vec<_> = nest.iter().filter(|(_, f)| f.color == theme::GOLD_INK).map(|(t, _)| t.as_str()).collect();
+    assert_eq!(gold, ["Deposit-All", "Withdraw-14"], "one left-click per menu");
+    // The name above them, where the line applies after it.
+    let at = |text: &str| super::visual_tests::texts(&h, |t| t.starts_with(text)).first().map(|t| t.visual_bounding_rect()).unwrap_or_else(|| panic!("no {text:?} painted"));
+    let (name, context, options) = (at("Bird nest"), at("Bank \u{b7} Deposit + Withdraw"), at("Deposit-All"));
+    assert!(context.left() > name.right() && (context.center().y - name.center().y).abs() < 2.0, "{context:?} after {name:?}");
+    assert!(options.top() >= name.bottom() - 1.0 && (options.left() - name.left()).abs() < 1.0, "{options:?} under {name:?}");
+}
+
+/// A name too long for the phone's row keeps the row's room: it is cut with "…" (whole
+/// in what the row is read out as), the context is dropped, and nothing runs off the
+/// screen at 360.
+#[test]
+fn phone_row_keeps_a_long_name_first() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let long = "W".repeat(60);
+    let mut h = swaps_harness("swaps-phone-row-long", vec2(360.0, 800.0), None);
+    crate::test_support::edit_swaps(&mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session, false, |f| {
+        f.lines = vec![SwapLine::from_csv(&format!("{long},Withdraw-1,Withdraw-All")), SwapLine::from_csv("Coal,Withdraw-5")];
+    });
+    h.remove_cursor();
+    h.run_steps(2);
+    assert!(row_label(&h, &long).starts_with(&format!("{long}, Bank \u{b7} Withdraw: ")));
+    let row = line_anchor(&h, &long);
+    assert!(row.right() <= 360.0, "{row:?}");
+    let cut = super::visual_tests::texts(&h, |t| t.starts_with("WWW"));
+    assert!(cut.len() == 1 && cut[0].galley.text().ends_with('\u{2026}'), "the name is cut");
+    assert!(cut[0].visual_bounding_rect().right() <= row.right() + 0.5);
+    assert_eq!(super::visual_tests::texts(&h, |t| t.starts_with("Bank \u{b7}")).len(), 1, "only Coal's context is drawn");
+    let out = super::layout_tests::overflows(&h, "long name row");
+    assert!(out.is_empty(), "{out:#?}");
 }

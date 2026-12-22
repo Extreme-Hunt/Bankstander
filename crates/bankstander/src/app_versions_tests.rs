@@ -123,7 +123,7 @@ fn not_now_is_read_only_and_the_controller_refuses_writes() {
     assert!(!asked(&h), "not asked again in this run");
     show(&mut h, Screen::Swaps);
     assert!(h.query_by_label(STRIP).is_some(), "the strip says why");
-    assert!(h.query_by_label("Banker").is_some(), "its lines show");
+    assert!(super::swaps_tests::line_shown(&h, "Banker"), "its lines show");
     let new_swap = h.query_all_by_role_and_label(Role::Button, "+ New swap").next().expect("+ New swap");
     assert!(new_swap.accesskit_node().is_disabled(), "+ New swap is off");
     assert!(!try_edit(&mut h), "the edit is refused");
@@ -173,9 +173,10 @@ fn toast_edit_anyway(h: &AppHarness) -> egui::Pos2 {
     all.max_by(|a, b| a.center().y.total_cmp(&b.center().y)).expect("Edit anyway…").center()
 }
 
-/// Read only, the ✎ and the chips look inactive (see the review shots): a drag of a chip
-/// or a tap on the ✎ changes nothing, opens nothing, and says why in one toast, whose
-/// "Edit anyway…" asks again. On the Bank screen the same, for a new tag.
+/// Read only, a tap on a line's row (the phone) changes nothing, opens nothing, and says
+/// why in one toast, whose "Edit anyway…" asks again. On Medium, the ✎ and the chips look
+/// inactive (see the review shots): a drag of a chip or a tap on the ✎ does the same. On
+/// the Bank screen the same, for a new tag.
 #[test]
 fn a_read_only_edit_says_why_and_changes_nothing() {
     let (mut h, _fs, _l) = opened_v2("versions-tried");
@@ -185,11 +186,21 @@ fn a_read_only_edit_says_why_and_changes_nothing() {
     let before = session(&h).swaps().ok().cloned();
     let toast = "Read only: entryswaps.dat is version 2.";
     assert!(h.query_by_label(toast).is_none());
+    let row = super::swaps_tests::line_anchor(&h, "Banker").center();
+    tap(&mut h, row, PointerButton::Primary);
+    h.run_steps(2);
+    assert!(h.query_by_label(toast).is_some(), "the tap says why");
+    tap(&mut h, row, PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label(toast).count(), 1, "one toast, however many taps");
+    assert!(h.query_by_role_and_label(Role::Button, "Done").is_none(), "no editor opened");
+    // Medium: the chips and the ✎.
+    h.set_size(super::swaps_tests::CARDS);
+    h.run_steps(3);
     let chips = line_rects(&h, 1).1;
     finger_drag(&mut h, chips[1].center(), chips[0].center(), 3);
     h.run_steps(2);
     assert_eq!(session(&h).swaps().ok().cloned(), before, "nothing moved");
-    assert!(h.query_by_label(toast).is_some(), "the drag says why");
     let pencil = centre_of(&h, "Edit Banker");
     tap(&mut h, pencil, PointerButton::Primary);
     h.run_steps(2);

@@ -891,8 +891,10 @@ pub(super) fn swaps_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "swaps menu"));
     press_at(h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
     h.run_steps(3);
-    // A chip's tooltip; at Expanded a dense row's (its whole line, when cut).
-    let tip = if app(h).room_for_test().size.expanded() { line.center() } else { line_rects(h, 0).1[0].center() };
+    // A chip's tooltip; on Compact a read row's and at Expanded a dense row's (its whole
+    // line, when cut).
+    let size = app(h).room_for_test().size;
+    let tip = if size.expanded() || size.compact() { line.center() } else { line_rects(h, 0).1[0].center() };
     h.hover_at(tip);
     h.run_steps(8);
     out.extend(overflows(h, "swaps tooltip"));

@@ -198,6 +198,12 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   in (under the finger, outlined) stays in sight. The tag strip's slots are the grid's
   cells (at least 40 pt on the phone, each still a 48 pt tap target there), so the strip
   takes no more width than it needs and the grid gets the rest.
+- **Swaps on the phone.** Upright (Compact), each line is one row, a tap high: its name
+  (and where it applies), and under it its options in the game's order, the left-click
+  in gold (one per menu on a mixed bank line), the rest muted, hidden ones struck through.
+  Tap a row to open the line's editor, where the options are reordered, hidden and
+  removed; hold it for the line's menu. Wider (Medium) each line stays a card of option
+  chips, and at Expanded one dense row.
 - **Swaps: nothing found.** A search with no results says so (`No lines match "zzzz".`,
   naming the filter in use too) and offers **Clear search** (**Show all** when only a
   filter is on) and **+ New swap for "zzzz"**, which opens New swap with that name. A

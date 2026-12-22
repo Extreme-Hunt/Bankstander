@@ -1311,7 +1311,7 @@ fn screenshots() {
     h.remove_cursor();
     h.run_steps(2);
     save(&mut h, "task-10b-swaps-narrow.png");
-    let (name, _) = line_rects(&h, 0);
+    let name = swaps_tests::line_anchor(&h, &swaps(&h).lines[0].name);
     click(&h, name.center(), PointerButton::Secondary);
     h.run_steps(3);
     save(&mut h, "task-10b-swaps-menu-narrow.png");
@@ -1470,7 +1470,7 @@ mod backups_tests;
 /// A line's edit button is a pencil on the name's row, with no separate Edit row.
 #[test]
 fn edit_is_inline_pencil() {
-    let mut h = harness("edit-inline-pencil", vec2(412.0, 915.0));
+    let mut h = harness("edit-inline-pencil", swaps_tests::CARDS);
     to_swaps(&mut h);
     let i = first_line_with_options(&h, 3);
     let (name, chips) = line_rects(&h, i);

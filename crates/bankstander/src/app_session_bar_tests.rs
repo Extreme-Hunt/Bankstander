@@ -2003,7 +2003,7 @@ fn ctrl_z_ignored_while_a_menu_is_open() {
     let edited = swaps(&h);
     // A line's Choose Option menu.
     let line = edited.lines[0].name.clone();
-    let at = points(&h, h.get_all_by_label(&line).next().unwrap().rect()).center();
+    let at = super::swaps_tests::line_anchor(&h, &line).center();
     click(&h, at, PointerButton::Secondary);
     h.run_steps(2);
     assert!(egui::Popup::is_any_open(&h.ctx), "the menu is open");

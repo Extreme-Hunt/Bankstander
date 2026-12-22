@@ -726,6 +726,13 @@ mod tests {
         for fill in [SLOT_FILL, HOVER_FILL, PANEL] {
             assert!(contrast(GOLD_INK, fill) >= 4.5, "gold + on {fill:?}");
         }
+        // A Swaps read row on the phone, at rest (on BG) and held or hovered: its name, its
+        // context and other options, its left-click.
+        for (fill, hot) in [(BG, false), (HOVER_FILL, true)] {
+            for ink in [HEADING, muted_on(hot), GOLD_INK] {
+                assert!(contrast(ink, fill) >= 4.5, "{ink:?} on {fill:?}");
+            }
+        }
     }
 
     /// The cap heights the sizes are picked by are the fonts' own: Noto Sans's always

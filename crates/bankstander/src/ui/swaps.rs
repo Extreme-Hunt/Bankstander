@@ -2,8 +2,10 @@
 //! out while drawing, tried on a copy, and only applied through the session's `_mut`
 //! accessor (which marks the file changed) when it really changes something.
 //!
-//! A line shows its options as chips (tap opens the line's editor, drag reorders, hold for the
-//! line's menu); at Expanded as one dense row each. The line's editor has one framed row
+//! On the phone (Compact) a line is one read row: its name, then its options in one line
+//! (tap opens the line's editor, hold for the line's menu). On Medium it shows its options
+//! as chips (tap opens the editor, drag reorders, hold for the menu); at Expanded as one
+//! dense row each. The line's editor has one framed row
 //! per option (drag handle, name, hide-in-the-game's-menu eye, remove) and the menu's unused
 //! options below it ([`OptionList`], also used by "+ New swap" and the bank swaps panel).
 //! On the phone (and Medium below 840) the editor is a full-screen page; from 840 a pane
@@ -281,7 +283,8 @@ const PANE_W: f32 = 420.0;
 enum Mode {
     /// Compact and Medium below 840 while a line is open: the editor replaces the list.
     Page,
-    /// The chip list; on Medium from 840 the editor or New swap is a pane at its right.
+    /// The list: read rows on Compact, chip cards on Medium (from 840 the editor or New
+    /// swap is a pane at its right).
     Chips,
     /// Expanded: the dense list in a resizable left pane, the editor beside it.
     Dense,
@@ -445,9 +448,9 @@ impl SwapsView {
             self.list_pane = None;
             self.pane_rect = None;
         }
-        // Only the chip list draws chips: a drag of one ends when it goes (else the dragged
-        // option would follow the pointer, its release unseen).
-        if mode != Mode::Chips {
+        // Only the chip list on Medium draws chips: a drag of one ends when they go (else
+        // the dragged option would follow the pointer, its release unseen).
+        if mode != Mode::Chips || size.compact() {
             self.lines.drop_drag();
         }
         let mut sprites = widgets::RowIcons { db, icons: &mut *icons };
@@ -539,8 +542,9 @@ impl SwapsView {
         edit
     }
 
-    /// The chip list (Compact and Medium); from 840 the open line's editor or the New
-    /// swap form is a pane at its right, else New swap is inline at the list's top.
+    /// The list: read rows on Compact, chip cards on Medium; from 840 the open line's
+    /// editor or the New swap form is a pane at its right, else New swap is inline at the
+    /// list's top.
     fn chips(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons, visible: &mut Vec<usize>) -> Option<Edit> {
         let size = room.size;
         let mut edit = None;
@@ -576,7 +580,9 @@ impl SwapsView {
                         edit = Some(e);
                     }
                 }
-                if let Some(e) = self.lines.show(ui, f, visible, menus, Some(&mut *sprites)) {
+                // The phone: one read row per line, its chips in the editor; Medium: cards.
+                let e = if size.compact() { self.read_rows(ui, f, visible, menus, sprites) } else { self.lines.show(ui, f, visible, menus, Some(&mut *sprites)) };
+                if let Some(e) = e {
                     edit = Some(e);
                 }
                 if visible.is_empty() {
@@ -716,6 +722,29 @@ impl SwapsView {
                 self.lines.edit(Some(i));
             }
         }
+        edit
+    }
+
+    /// Compact: one read row per line shown ([`LineEditor::read_row`]; only those in view
+    /// are built). A tap opens the line's editor page.
+    fn read_rows(&mut self, ui: &mut egui::Ui, f: &SwapFile, visible: &[usize], menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons) -> Option<Edit> {
+        let mut edit = None;
+        let size = vec2(ui.available_width().min(layout::READABLE_W), read_row_h(ui));
+        let spacing = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+        for &i in visible {
+            if !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, size)) {
+                ui.allocate_space(size);
+                continue;
+            }
+            let (resp, e) = self.lines.read_row(ui, &f.lines[i], i, menus, sprites);
+            if e.is_some() {
+                edit = e;
+            }
+            if widgets::tapped(&resp) {
+                self.lines.edit(Some(i));
+            }
+        }
+        ui.spacing_mut().item_spacing.y = spacing;
         edit
     }
 
@@ -1306,6 +1335,34 @@ enum Head {
     Page,
 }
 
+/// The height of a phone read row ([`LineEditor::read_row`]): a touch high, or its two
+/// lines (the name, then the options) with SPACE_XS between them and the row's edges if
+/// they need more (a larger Interface size).
+fn read_row_h(ui: &egui::Ui) -> f32 {
+    let line = |s: egui::TextStyle| ui.fonts_mut(|f| f.row_height(&s.resolve(ui.style())));
+    widgets::min_touch().max(line(egui::TextStyle::Body) + line(theme::game_style()) + theme::SPACE_XS)
+}
+
+/// A line's `options` as text in the game's face, " · " between them: the left-click(s)
+/// in gold ink, the others in `muted`, hidden ones struck through (a dense row, a read row).
+fn options_job(ui: &egui::Ui, options: &[String], muted: egui::Color32) -> egui::text::LayoutJob {
+    let game = theme::game_style().resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    for (o, text) in options.iter().enumerate() {
+        if o > 0 {
+            job.append(" \u{b7} ", 0.0, egui::TextFormat::simple(game.clone(), muted));
+        }
+        let kind = chip_kind(options, o);
+        let ink = if kind == ChipKind::LeftClick { theme::GOLD_INK } else { muted };
+        let mut format = egui::TextFormat::simple(game.clone(), ink);
+        if kind == ChipKind::Hidden {
+            format.strikethrough = Stroke::new(1.0, ink);
+        }
+        job.append(text.strip_prefix('-').unwrap_or(text), 0.0, format);
+    }
+    job
+}
+
 /// The frame of the Swaps editor's pane on Medium from 840.
 fn pane_frame() -> egui::Frame {
     egui::Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::BORDER)).inner_margin(Margin::same(theme::SPACE_M as i8))
@@ -1778,21 +1835,7 @@ impl LineEditor {
         let context_x = rect.right() - pad - context.size().x;
         let left = slot.right() + widgets::ROW_ICON_GAP;
         let room = (context_x - theme::SPACE_M - left).max(0.0);
-        // The options in the game's face, " · " between them.
-        let game = theme::game_style().resolve(ui.style());
-        let mut job = egui::text::LayoutJob::default();
-        for (o, text) in l.options.iter().enumerate() {
-            if o > 0 {
-                job.append(" \u{b7} ", 0.0, egui::TextFormat::simple(game.clone(), theme::MUTED));
-            }
-            let kind = chip_kind(&l.options, o);
-            let ink = if kind == ChipKind::LeftClick { theme::GOLD_INK } else { theme::MUTED };
-            let mut format = egui::TextFormat::simple(game.clone(), ink);
-            if kind == ChipKind::Hidden {
-                format.strikethrough = Stroke::new(1.0, ink);
-            }
-            job.append(text.strip_prefix('-').unwrap_or(text), 0.0, format);
-        }
+        let job = options_job(ui, &l.options, theme::MUTED);
         let body = egui::TextStyle::Body.resolve(ui.style());
         let name_whole = ui.painter().layout_no_wrap(l.name.clone(), body.clone(), theme::HEADING).size().x;
         let options_whole = ui.painter().layout_job(job.clone()).size().x;
@@ -1806,6 +1849,64 @@ impl LineEditor {
         p.galley(egui::pos2(left, mid(&name)), name.clone(), theme::HEADING);
         p.galley(egui::pos2(left + name.size().x + theme::SPACE_M, mid(&options)), options.clone(), theme::MUTED);
         p.galley(egui::pos2(context_x, mid(&context)), context, theme::MUTED);
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
+        // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
+        let resp = if cut {
+            let shown: Vec<&str> = l.options.iter().map(|o| o.strip_prefix('-').unwrap_or(o)).collect();
+            widgets::item_tooltip(resp, &l.name, &shown.join(" \u{b7} "))
+        } else {
+            resp
+        };
+        (resp, edit)
+    }
+
+    /// Line `i` (`l`) as one read row on the phone, [`read_row_h`] high: the sprite, the
+    /// name and its context (the name kept first, the context cut, then dropped), and under
+    /// them the options in the game's face (the left-click(s) in gold ink, the rest muted,
+    /// hidden ones struck through, cut with "…"). The row is one button read out as
+    /// [`row_name`]; a hold or right-click opens the line's menu, the caller takes the tap.
+    /// No chip is dragged here: the options are reordered in the line's editor.
+    pub fn read_row(&mut self, ui: &mut egui::Ui, l: &SwapLine, i: usize, menus: Option<&MenuIndex>, sprites: &mut widgets::RowIcons) -> (egui::Response, Option<Edit>) {
+        let w = ui.available_width().min(layout::READABLE_W);
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, read_row_h(ui)), Sense::click());
+        let context = st::line_context(l, menus);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, row_name(l, context)));
+        let edit = self.menu(&resp, l, i, false);
+        if !ui.is_rect_visible(rect) {
+            return (resp, edit);
+        }
+        let hot = resp.hovered() || resp.is_pointer_button_down_on();
+        if hot {
+            ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER_FILL);
+        }
+        widgets::focus_ring(ui, &resp, rect);
+        let muted = theme::muted_on(hot);
+        let pad = theme::SPACE_S;
+        let slot = Rect::from_min_size(egui::pos2(rect.left() + pad, rect.center().y - widgets::ROW_ICON / 2.0), vec2(widgets::ROW_ICON, widgets::ROW_ICON));
+        sprites.paint(ui, slot, &l.name, st::names_item(l, menus));
+        let left = slot.right() + widgets::ROW_ICON_GAP;
+        let room = (rect.right() - pad - left).max(0.0);
+        // Line 1: the name first; the context gets what is left, cut, or none when too
+        // little is left to read.
+        let body = egui::TextStyle::Body.resolve(ui.style());
+        let (name, name_cut) = widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(l.name.clone(), body, theme::HEADING), room);
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let context_room = room - name.size().x - theme::SPACE_S;
+        let context_least = ui.painter().layout_no_wrap("Item\u{2026}".into(), small.clone(), muted).size().x;
+        let context = (context_room >= context_least).then(|| widgets::one_row(ui, egui::text::LayoutJob::simple_singleline(context.to_owned(), small, muted), context_room));
+        // Line 2: the options.
+        let (options, options_cut) = widgets::one_row(ui, options_job(ui, &l.options, muted), room);
+        // The two lines as one block, centred in the row.
+        let top = rect.center().y - (name.size().y + options.size().y) / 2.0;
+        let p = ui.painter();
+        p.galley(egui::pos2(left, top), name.clone(), theme::HEADING);
+        let mut cut = name_cut || options_cut || context.is_none();
+        if let Some((context, context_cut)) = context {
+            cut |= context_cut;
+            let y = top + name.size().y / 2.0 - context.size().y / 2.0;
+            p.galley(egui::pos2(left + name.size().x + theme::SPACE_S, y), context, muted);
+        }
+        p.galley(egui::pos2(left, top + name.size().y), options, muted);
         p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::BORDER));
         // After the menu: egui's own tooltip would close it (see `widgets::tooltip`).
         let resp = if cut {
@@ -2019,31 +2120,35 @@ Zaff,Trade,Talk-to
         assert!(view.lines.chips.contains_key(&(499, 1)), "its chips are there to drag");
     }
 
-    /// Frame time of the swaps view with 2000 lines (run with
+    /// Frame time of the swaps view with 2000 lines: as cards (800 x 600, Medium) and as
+    /// the phone's read rows (412 x 915, Compact) (run with
     /// `cargo test --release -p bankstander bench_ -- --ignored --nocapture`).
     #[test]
     #[ignore = "needs a release build to mean anything; run with --ignored --nocapture"]
     fn bench_swaps_frame_2000_lines() {
         let lines = (0..2000).map(|n| SwapLine { name: format!("Item {n:04}"), options: vec!["Use".into(), "-Drop".into(), "Eat".into()] }).collect();
         let bytes = SwapFile { header: "1".into(), lines }.to_bytes().unwrap();
-        let mut s = session(&bytes);
-        let mut view = SwapsView::default();
-        let ctx = themed();
-        let db = ItemDb::default();
-        let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-bench"), crate::icons::offline);
-        let mut t = 0.0;
-        let mut run = |view: &mut SwapsView, s: &mut Session| {
-            t += 1.0;
-            let _ = ctx.run_ui(raw(vec![], t), |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
-        };
-        for _ in 0..3 {
-            run(&mut view, &mut s);
+        for (what, size) in [("cards", vec2(800.0, 600.0)), ("phone rows", vec2(412.0, 915.0))] {
+            let mut s = session(&bytes);
+            let mut view = SwapsView::default();
+            let ctx = themed();
+            let db = ItemDb::default();
+            let mut icons = Icons::new(&std::env::temp_dir().join("bankstander-swaps-bench"), crate::icons::offline);
+            let mut t = 0.0;
+            let mut run = |view: &mut SwapsView, s: &mut Session| {
+                t += 1.0;
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..raw(vec![], t) };
+                let _ = ctx.run_ui(raw, |ui| view.ui(ui, &Room::of(ui.max_rect().size()), s, None, &db, &mut icons));
+            };
+            for _ in 0..3 {
+                run(&mut view, &mut s);
+            }
+            let n = 20;
+            let start = std::time::Instant::now();
+            for _ in 0..n {
+                run(&mut view, &mut s);
+            }
+            eprintln!("swaps view, 2000 lines, {what}: {:.2} ms/frame", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
         }
-        let n = 20;
-        let start = std::time::Instant::now();
-        for _ in 0..n {
-            run(&mut view, &mut s);
-        }
-        eprintln!("swaps view, 2000 lines: {:.2} ms/frame", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

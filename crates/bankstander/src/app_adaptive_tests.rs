@@ -857,29 +857,32 @@ fn expanded_back_clears_the_selection_before_leaving() {
 }
 
 /// A chip drag that the list stops drawing (the window grew into Expanded, which has dense
-/// rows and no chips) ends: nothing is left following the pointer once it is let go.
+/// rows and no chips, or shrank into Compact, which has read rows) ends: nothing is left
+/// following the pointer once it is let go.
 #[test]
 fn a_chip_drag_ends_when_the_chips_go() {
-    let mut h = swaps_at("adaptive-swaps-drag-class", (1000.0, 720.0));
-    let i = super::first_line_with_options(&h, 2);
-    let (_, chips) = super::line_rects(&h, i);
-    let (from, to) = (chips[0].center(), chips[1].center());
-    h.hover_at(from);
-    h.drag_at(from);
-    h.hover_at(from + vec2(12.0, 0.0));
-    h.hover_at(to);
-    h.run_steps(1);
-    assert!(app(&h).swaps_view.dragging_for_test(), "dragging a chip");
-    h.set_size(vec2(DESKTOP.0, DESKTOP.1));
-    h.run_steps(2);
-    h.drop_at(to);
-    h.remove_cursor();
-    h.run_steps(2);
-    assert!(!app(&h).swaps_view.dragging_for_test(), "the drag ended");
-    // The dragged option was drawn centred on the pointer, where it was let go.
-    let text = swaps(&h).lines[i].options[0].clone();
-    let left: Vec<Rect> = painted_rects(&h, &text).into_iter().filter(|r| r.center().distance(to) < 2.0).collect();
-    assert!(left.is_empty(), "the dragged {text:?} is still painted at {left:?}");
+    for (tag, to_size) in [("adaptive-swaps-drag-class", DESKTOP), ("adaptive-swaps-drag-compact", (412.0, 915.0))] {
+        let mut h = swaps_at(tag, (1000.0, 720.0));
+        let i = super::first_line_with_options(&h, 2);
+        let (_, chips) = super::line_rects(&h, i);
+        let (from, to) = (chips[0].center(), chips[1].center());
+        h.hover_at(from);
+        h.drag_at(from);
+        h.hover_at(from + vec2(12.0, 0.0));
+        h.hover_at(to);
+        h.run_steps(1);
+        assert!(app(&h).swaps_view.dragging_for_test(), "{tag}: dragging a chip");
+        h.set_size(vec2(to_size.0, to_size.1));
+        h.run_steps(2);
+        h.drop_at(to);
+        h.remove_cursor();
+        h.run_steps(2);
+        assert!(!app(&h).swaps_view.dragging_for_test(), "{tag}: the drag ended");
+        // The dragged option was drawn centred on the pointer, where it was let go.
+        let text = swaps(&h).lines[i].options[0].clone();
+        let left: Vec<Rect> = painted_rects(&h, &text).into_iter().filter(|r| r.center().distance(to) < 2.0).collect();
+        assert!(left.is_empty(), "{tag}: the dragged {text:?} is still painted at {left:?}");
+    }
 }
 
 // ---- Accounts and Ground at Expanded; width caps --------------------------------------
