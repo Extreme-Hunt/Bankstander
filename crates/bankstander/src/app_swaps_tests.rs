@@ -2,6 +2,7 @@
 //! (egui_kittest; synthetic input into the app's own queue only) on scratch copies of
 //! the test fixtures.
 
+use super::accounts_tests::{accounts_fs, phone_on};
 use super::bank_tests::{assert_plain, bank_db, retype, tap, tap_on};
 use super::*;
 use crate::ui::swaps::ADD_TITLE;
@@ -1890,4 +1891,66 @@ fn phone_row_keeps_a_long_name_first() {
     assert_eq!(super::visual_tests::texts(&h, |t| t.starts_with("Bank \u{b7}")).len(), 1, "only Coal's context is drawn");
     let out = super::layout_tests::overflows(&h, "long name row");
     assert!(out.is_empty(), "{out:#?}");
+}
+
+// ---- Starting Shift-click swaps (SG-5) ----------------------------------------------
+
+const START: &str = "Start Shift-click swaps";
+const NONE_YET: &str = "This account has no Shift-click swaps yet.";
+
+/// The phone's Shift-click swaps tab of Test Alt · Work, which has no entryswapsalt.dat
+/// (its entryswaps.dat is `swaps`), and that file's path.
+fn no_alt_tab(tag: &str, swaps: Option<&[u8]>) -> (AppHarness, std::sync::Arc<MemFs>, String) {
+    let (fs, l) = accounts_fs();
+    let base = AccountId::fixture(Place::U10).base(&l).unwrap().to_string_lossy().replace('\\', "/");
+    if let Some(b) = swaps {
+        fs.put(&format!("{base}/entryswaps.dat"), b);
+    }
+    let mut h = phone_on(tag, fs.clone(), l);
+    let a = h.state_mut().as_mut().unwrap();
+    a.items.db = bank_db();
+    a.menus.index = Some(std::sync::Arc::new(sample_menus(2778)));
+    press_label(&mut h, "Open Test Alt · Work");
+    wait_idle(&mut h);
+    // An entryswaps.dat in another version asks first.
+    if has_button(&h, "Not now") {
+        tap_on(&mut h, "Not now", PointerButton::Primary);
+        h.run_steps(2);
+    }
+    tap_on(&mut h, "Shift-click swaps file", PointerButton::Primary);
+    h.run_steps(2);
+    (h, fs, format!("{base}/entryswapsalt.dat"))
+}
+
+#[test]
+fn start_shift_click_swaps_then_save_creates_the_file() {
+    let _phone = crate::ui::widgets::phone_touch_for_test();
+    let (mut h, fs, path) = no_alt_tab("swaps-start-alt", None);
+    assert!(h.query_by_label(NONE_YET).is_some());
+    assert!(button(&h, START).height() >= 47.5);
+    tap_on(&mut h, START, PointerButton::Primary);
+    h.run_steps(3);
+    // New swap is open, and nothing is unsaved yet.
+    assert!(dirty(&h).is_empty(), "{:?}", dirty(&h));
+    super::add_tests::dialog_type(&mut h, ADD_TITLE, "Ardougne cloak 3");
+    tap_on(&mut h, "Use “Ardougne cloak 3”", PointerButton::Primary);
+    h.remove_cursor();
+    h.run_steps(3);
+    tap_on(&mut h, "Add swap", PointerButton::Primary);
+    h.run_steps(2);
+    assert_eq!(dirty(&h), [FileKind::EntrySwapsAlt]);
+    assert!(fs.get(&path).is_none(), "not before Save");
+    tap_on(&mut h, "Save", PointerButton::Primary);
+    h.run_steps(1);
+    wait_idle(&mut h);
+    let saved = osrs_formats::SwapFile::parse(&fs.get(&path).expect("the new file")).unwrap();
+    assert_eq!(saved.lines, [SwapLine::from_csv("Ardougne cloak 3,Wear,Monastery Teleport,Use,Farm Teleport,Drop")]);
+    assert!(dirty(&h).is_empty());
+}
+
+#[test]
+fn missing_alt_with_unknown_version_explains() {
+    let (h, _, _) = no_alt_tab("swaps-start-alt-v2", Some(b"2\nAltar,Pray-at\n"));
+    assert!(h.query_by_label("This account has no Shift-click swaps yet. Set one in the game first, then come back.").is_some());
+    assert!(!has_button(&h, START));
 }

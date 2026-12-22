@@ -701,6 +701,15 @@ impl Session {
     /// must reset it as after a reload.
     pub fn discard(&mut self) {
         for kind in FileKind::ALL {
+            // A swaps file that wasn't there (started, or put in from a draft) goes again.
+            if kind != FileKind::Preferences2 && !self.original.contains_key(&kind) && self.locked_reason(kind).is_none() {
+                match kind {
+                    FileKind::EntrySwaps => self.swaps = Parsed::Missing,
+                    _ => self.swaps_alt = Parsed::Missing,
+                }
+                self.baseline.remove(&kind);
+                continue;
+            }
             let Some(b) = self.baseline.get(&kind) else { continue };
             // The baseline is what the parsed model encoded to, so it parses again.
             match kind {
@@ -943,6 +952,28 @@ impl Session {
     fn prefs_mut(&mut self) -> Option<&mut Prefs> {
         self.bump();
         self.prefs.ok_mut()
+    }
+
+    /// Whether [`Self::start_swaps_alt`] would: entryswapsalt is missing, and entryswaps
+    /// reads in the version this app knows, whose header the new file takes.
+    pub fn can_start_swaps_alt(&self) -> bool {
+        self.swaps_alt == Parsed::Missing && self.swaps.ok().is_some_and(|f| f.header == SwapFile::VERSION)
+    }
+
+    /// Starts Shift-click swaps for an account with no entryswapsalt: an empty file to
+    /// edit. Not an edit by itself: its baseline is the empty file, so nothing is unsaved
+    /// (or written by Save) until it has a line. Discard and reload take it back to
+    /// missing. Returns whether it did (see [`Self::can_start_swaps_alt`]).
+    pub fn start_swaps_alt(&mut self) -> bool {
+        if !self.can_start_swaps_alt() {
+            return false;
+        }
+        let file = SwapFile { header: SwapFile::VERSION.into(), lines: Vec::new() };
+        let Ok(empty) = encode_sorted(&file) else { return false };
+        self.baseline.insert(FileKind::EntrySwapsAlt, empty);
+        self.swaps_alt = Parsed::Ok(file);
+        self.bump();
+        true
     }
 
     /// The current encoding of `kind`, or `None` if it is locked or missing.
@@ -1303,6 +1334,75 @@ mod tests {
         assert_eq!(s.swaps_alt, Parsed::Missing);
         assert_eq!(s.prefs, Parsed::Missing);
         assert_eq!(s.original.keys().collect::<Vec<_>>(), vec![&FileKind::EntrySwaps]);
+    }
+
+    /// Shift-click swaps started for an account without entryswapsalt.dat: nothing to
+    /// save until it has a line; then Save creates the file, and Discard or a reload
+    /// takes it back to missing.
+    #[test]
+    fn started_alt_file_is_clean_until_it_has_a_line() {
+        let fs = MemFs::new();
+        let l = Layout::android_default();
+        fs.put(&game_file(&l, FileKind::EntrySwaps), SWAPS);
+        let target = SaveTarget::Game(AccountId::fixture(Place::U0));
+        let mut s = Session::load(&fs, &l, target.clone());
+        let add = |s: &mut Session| {
+            s.commit::<SwapFile, ()>(Area::ShiftSwaps, |_, f| {
+                f.upsert(new_line());
+                Ok(None)
+            })
+            .unwrap()
+        };
+        let revision = s.revision();
+        assert!(s.start_swaps_alt());
+        assert_ne!(s.revision(), revision);
+        assert_eq!(s.swaps_alt.ok().unwrap(), &SwapFile { header: SwapFile::VERSION.into(), lines: vec![] });
+        assert!(!s.start_swaps_alt(), "only a missing file is started");
+        assert!(s.dirty().is_empty(), "{:?}", s.dirty());
+        assert!(s.encode().unwrap().is_empty());
+        let before = fs.paths();
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert_eq!(fs.paths(), before);
+        assert!(rep.lines.iter().any(|x| x.text == "Missing, not written: entryswapsalt.dat"), "{:?}", rep.lines);
+
+        assert!(add(&mut s));
+        assert_eq!((s.dirty(), s.changes()), (vec![FileKind::EntrySwapsAlt], 1));
+        assert!(s.undo().is_some());
+        assert!(s.dirty().is_empty(), "no line again");
+        assert!(add(&mut s));
+        let mut discarded = s.clone();
+        discarded.discard();
+        assert_eq!(discarded.swaps_alt, Parsed::Missing);
+        assert!(discarded.dirty().is_empty());
+        let mut reloaded = s.clone();
+        reloaded.reload_kinds(&fs, &l, &[FileKind::EntrySwapsAlt]);
+        assert_eq!(reloaded.swaps_alt, Parsed::Missing);
+
+        // The game makes the file before the save: its lines and the new one merge.
+        let mut merged = s.clone();
+        assert!(merged.merge_with_disk(FileKind::EntrySwapsAlt, SWAPS_ALT).is_some());
+        let lines = parse_sorted(SWAPS_ALT).unwrap().lines.len();
+        assert_eq!(merged.swaps_alt.ok().unwrap().lines.len(), lines + 1);
+
+        let expected = s.swaps_alt.ok().unwrap().to_bytes().unwrap();
+        let rep = s.save(&fs, &l, now()).unwrap();
+        assert_eq!(rep.failures, 0, "{:?}", rep.lines);
+        assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwapsAlt)).unwrap(), expected);
+    }
+
+    /// Not without an entryswaps.dat in the version the app knows to take the header from.
+    #[test]
+    fn alt_file_is_not_started_without_a_known_swaps_file() {
+        let l = Layout::android_default();
+        for swaps in [None, Some(&b"2\nAltar,Pray-at\n"[..])] {
+            let fs = MemFs::new();
+            if let Some(b) = swaps {
+                fs.put(&game_file(&l, FileKind::EntrySwaps), b);
+            }
+            let mut s = Session::load(&fs, &l, SaveTarget::Game(AccountId::fixture(Place::U0)));
+            assert!(!s.start_swaps_alt());
+            assert_eq!(s.swaps_alt, Parsed::Missing);
+        }
     }
 
     #[test]

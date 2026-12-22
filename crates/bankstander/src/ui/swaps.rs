@@ -338,6 +338,13 @@ impl SwapsView {
                 self.problem(ui, room, RichText::new(text).color(theme::DANGER));
                 return;
             }
+            Parsed::Missing if self.alt => {
+                let start = session.can_start_swaps_alt();
+                if self.no_alt(ui, room, start) && session.start_swaps_alt() {
+                    self.new_swap.begin(self.state.category);
+                }
+                return;
+            }
             Parsed::Missing => {
                 self.problem(ui, room, RichText::new(format!("{} is missing.", kind.file_name())).color(theme::MUTED));
                 return;
@@ -416,8 +423,17 @@ impl SwapsView {
     /// The tabs and a message in place of the editor.
     fn problem(&mut self, ui: &mut egui::Ui, room: &Room, text: RichText) {
         crate::ui::session_bar::job_strip(ui, room);
-        egui::Frame::new().inner_margin(Margin { left: theme::SPACE_M as i8, right: theme::SPACE_M as i8, top: theme::SPACE_XS as i8, bottom: 0 }).show(ui, |ui| self.tabs(ui));
+        egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| self.tabs(ui));
         widgets::note(ui, text);
+    }
+
+    /// The Shift-click swaps tab of an account without that file; `start` offers to start
+    /// one. True when that was tapped.
+    fn no_alt(&mut self, ui: &mut egui::Ui, room: &Room, start: bool) -> bool {
+        const NONE_YET: &str = "This account has no Shift-click swaps yet.";
+        let text = if start { NONE_YET.to_owned() } else { format!("{NONE_YET} Set one in the game first, then come back.") };
+        self.problem(ui, room, RichText::new(text).color(theme::MUTED));
+        start && egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| widgets::primary_button(ui, "Start Shift-click swaps").clicked()).inner
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {

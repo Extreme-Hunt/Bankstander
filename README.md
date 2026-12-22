@@ -221,6 +221,12 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   The list reads A–Z, down each column on a wide window (the file keeps its own order). A
   name just added is scrolled into view and highlighted for a moment; a search that would
   hide it is cleared.
+- **Shift-click swaps: none yet.** The game makes `entryswapsalt.dat` with the first
+  Shift-click swap, so an account may have none. Its **Shift-click swaps** tab then offers
+  **Start Shift-click swaps**, which opens New swap; Save creates the file once it has a
+  line (until then there is nothing to save). This needs the account's `entryswaps.dat`
+  in the version the app knows, whose format the new file takes; without it the tab says
+  to set a Shift-click swap in the game first.
 - **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
   `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,
