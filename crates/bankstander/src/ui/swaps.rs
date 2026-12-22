@@ -436,15 +436,29 @@ impl SwapsView {
         start && egui::Frame::new().inner_margin(Self::margin()).show(ui, |ui| widgets::primary_button(ui, "Start Shift-click swaps").clicked()).inner
     }
 
+    #[cfg(test)]
+    pub(crate) fn alt_for_test(&self) -> bool {
+        self.alt
+    }
+
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let mut alt = self.alt;
         if widgets::underline_tabs_named(ui, &mut alt, &TABS, |l| format!("{l} file")) {
-            self.alt = alt;
-            self.lines.reset();
-            self.selected = None;
-            // The other file's names.
-            self.new_swap.suggested_for = None;
+            self.show_file(alt);
         }
+    }
+
+    /// Shows the Shift-click swaps file (`alt`) or the Swaps file, as its tab does; the
+    /// one shown already stays as it is.
+    pub(crate) fn show_file(&mut self, alt: bool) {
+        if alt == self.alt {
+            return;
+        }
+        self.alt = alt;
+        self.lines.reset();
+        self.selected = None;
+        // The other file's names.
+        self.new_swap.suggested_for = None;
     }
 
     fn view(&mut self, ui: &mut egui::Ui, room: &Room, f: &SwapFile, menus: Option<&MenuIndex>, db: &ItemDb, icons: &mut Icons) -> Option<Edit> {

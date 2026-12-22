@@ -7,26 +7,13 @@ impl Controller {
     /// Opens `target`. If `ws` has unsaved changes, asks first: "Save first" (then open),
     /// "Discard and open" (red) or Cancel.
     pub(crate) fn request_open(&mut self, ws: &Option<Workspace>, target: SaveTarget, layout: Layout) {
-        let dirty = ws.as_ref().map(|w| w.session.dirty()).unwrap_or_default();
-        if dirty.is_empty() {
-            self.run(ws, Action::Open(target, layout));
-        } else {
-            // As the chip names it: a copy or a folder is not taken for the live game.
-            let shown = self.open_label(ws);
-            let mut lines = vec![format!("Unsaved changes in {shown}:")];
-            lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
-            lines.push(format!("Opening {} discards them unless you save first.", self.describe(&target, &layout, true)));
-            self.prompts.confirm = Some(Confirm {
-                title: format!("{shown} has unsaved edits"),
-                lines,
-                folded: Vec::new(),
-                button: "Save first",
-                action: Action::SaveThenOpen(target.clone(), layout.clone()),
-                alt: Some(("Discard and open", Action::Open(target, layout))),
-                can_confirm: true,
-                danger: false,
-                red_alt: true,
-            });
+        match ws.as_ref().filter(|w| !w.session.dirty().is_empty()) {
+            None => self.run(ws, Action::Open(target, layout)),
+            Some(w) => {
+                let doing = format!("Opening {}", self.describe(&target, &layout, true));
+                let save = Action::SaveThenOpen(target.clone(), layout.clone());
+                self.unsaved_question(ws, w, &doing, save, ("Discard and open", Action::Open(target, layout)));
+            }
         }
     }
 
@@ -34,23 +21,27 @@ impl Controller {
     /// first: "Save first" (then close), "Discard and close" (red) or Cancel.
     pub(crate) fn request_close(&mut self, ws: &Option<Workspace>) {
         let Some(w) = ws.as_ref() else { return };
-        let dirty = w.session.dirty();
-        if dirty.is_empty() {
+        if w.session.dirty().is_empty() {
             // Closing needs the session itself: `poll` does it.
             self.due.close = true;
             return;
         }
+        self.unsaved_question(ws, w, "Closing it", Action::SaveThenClose, ("Discard and close", Action::Close));
+    }
+
+    /// The question before `doing` ("Opening Test Alt · Work") drops the unsaved changes
+    /// of `w`, the open session: "Save first" (`save`), `discard` (red) or Cancel. It names
+    /// the session as the chip does (a copy or a folder is not taken for the live game)
+    /// and the changes by area; the files are folded.
+    fn unsaved_question(&mut self, ws: &Option<Workspace>, w: &Workspace, doing: &str, save: Action, discard: (&'static str, Action)) {
         let shown = self.open_label(ws);
-        let mut lines = vec![format!("Unsaved changes in {shown}:")];
-        lines.extend(dirty.iter().map(|k| format!("  {}", k.file_name())));
-        lines.push("Closing it discards them unless you save first.".into());
         self.prompts.confirm = Some(Confirm {
-            title: format!("{shown} has unsaved edits"),
-            lines,
-            folded: Vec::new(),
+            title: format!("{shown} has unsaved changes"),
+            lines: vec![format!("Unsaved changes in {}.", unsaved_areas(&w.session)), format!("{doing} discards them unless you save first.")],
+            folded: w.session.dirty().iter().map(|k| k.file_name().to_string()).collect(),
             button: "Save first",
-            action: Action::SaveThenClose,
-            alt: Some(("Discard and close", Action::Close)),
+            action: save,
+            alt: Some(discard),
             can_confirm: true,
             danger: false,
             red_alt: true,
@@ -74,7 +65,7 @@ impl Controller {
                 self.start_open(ws, target, layout, &format!("Opening {shown}…"), format!("Open {shown}"), true);
             }
             // Need the workspace itself: `confirm_answered` does them.
-            Action::Discard | Action::Close => {}
+            Action::Close => {}
             Action::Restore { account, set, only, time } => self.start_restore(ws, account, set, only, time),
             // "Save first": the save checks the game's files first, as Save does.
             Action::SaveThenRestore { account, set, only, time } => self.check_disk_for(ws, Check::Save(Some(Then::Restore(account, set, only, time)))),
@@ -204,7 +195,7 @@ impl Controller {
         }
     }
 
-    /// The game is closed: if a target is open with unsaved edits, asks to save or discard
+    /// The game is closed: if a target is open with unsaved changes, asks to save or discard
     /// them first; else goes on to the change check.
     pub(super) fn ask_copy_target(&mut self, ws: &Option<Workspace>, d: CopyDialog) {
         let Some(w) = Self::unsaved_target(ws, &d) else {
@@ -213,9 +204,12 @@ impl Controller {
         };
         let shown = self.describe(&w.session.source, &w.layout, true);
         self.prompts.confirm = Some(Confirm {
-            title: format!("{shown} has unsaved edits"),
-            lines: vec!["Copying replaces its files. Save first writes your edits to the game (its backup keeps them); Discard drops them.".into()],
-            folded: Vec::new(),
+            title: format!("{shown} has unsaved changes"),
+            lines: vec![
+                format!("Unsaved changes in {}.", unsaved_areas(&w.session)),
+                "Copying replaces its files. Save first writes your changes to the game (its backup keeps them); Discard drops them.".into(),
+            ],
+            folded: w.session.dirty().iter().map(|k| k.file_name().to_string()).collect(),
             button: "Save first",
             action: Action::SaveThenCheckCopy(d.clone()),
             alt: Some(("Discard", Action::DiscardThenCheckCopy(d))),

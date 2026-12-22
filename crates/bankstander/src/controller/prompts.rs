@@ -242,23 +242,32 @@ pub(crate) struct RestoreDialog {
     pub(crate) ticks: Vec<(String, bool)>,
     /// The lines under the ticks: what a restore does.
     pub(crate) lines: Vec<String>,
-    /// The files of the open account with unsaved edits, and the line that says so.
-    pub(crate) unsaved: Vec<FileKind>,
-    pub(crate) unsaved_line: String,
+    /// The areas of the open account with unsaved changes (none when it isn't open), and
+    /// that account as named.
+    pub(crate) unsaved: Vec<Area>,
+    pub(crate) shown: String,
 }
 
 impl RestoreDialog {
-    /// Whether a ticked file has unsaved edits in the open account (R3-UI-6): then
-    /// "Save first" and "Discard and restore" instead of "Restore", and it is said.
-    pub(crate) fn dirty(&self) -> bool {
-        self.ticked().iter().any(|k| self.unsaved.contains(k))
+    /// The areas with unsaved changes in the open account whose files are ticked.
+    fn unsaved_ticked(&self) -> Vec<Area> {
+        let ticked = self.ticked();
+        self.unsaved.iter().copied().filter(|a| ticked.contains(&a.file())).collect()
     }
 
-    /// The lines under the ticks as they read now: the unsaved edits only while a ticked
-    /// file has them.
-    pub(crate) fn shown_lines(&self) -> Vec<&str> {
-        let unsaved = self.dirty().then_some(self.unsaved_line.as_str());
-        self.lines.iter().map(String::as_str).chain(unsaved).collect()
+    /// Whether a ticked file has unsaved changes in the open account (R3-UI-6): then
+    /// "Save first" and "Discard and restore" instead of "Restore", and it is said.
+    pub(crate) fn dirty(&self) -> bool {
+        !self.unsaved_ticked().is_empty()
+    }
+
+    /// The lines under the ticks as they read now: the unsaved changes (by area) only
+    /// while a ticked file has them, those of the ticked files.
+    pub(crate) fn shown_lines(&self) -> Vec<String> {
+        let unsaved = self.unsaved_ticked();
+        let line = (!unsaved.is_empty())
+            .then(|| format!("{} has unsaved changes in {}: restoring discards them unless you save first.", self.shown, area_list(&unsaved)));
+        self.lines.iter().cloned().chain(line).collect()
     }
 
     /// The buttons, the main one first.
@@ -448,6 +457,23 @@ pub(crate) fn set_time_calls_reset() {
     SET_TIME_CALLS.with(|c| c.set(0));
 }
 
+/// Areas as a question about unsaved changes names them: "Swaps", "Swaps and Bank
+/// tags", "Swaps, Bank tags and Ground items".
+pub(crate) fn area_list(areas: &[Area]) -> String {
+    let names: Vec<&str> = areas.iter().map(|a| a.label()).collect();
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The areas of `s` with unsaved changes, as every question about them names them
+/// ("Swaps and Bank tags"; see [`area_list`]). File names go in the folded detail only.
+pub(crate) fn unsaved_areas(s: &Session) -> String {
+    area_list(&s.areas_unsaved())
+}
+
 /// A backup's file as listed: "entryswaps.dat (16.4 KB)" (see [`size_text`]).
 pub(super) fn set_file(kind: FileKind, size: u64) -> String {
     format!("{} ({})", kind.file_name(), size_text(size))
@@ -478,7 +504,7 @@ impl Controller {
         if let Some((mine, theirs)) = versions {
             let mut lines = vec![format!("The game's file is version {theirs} now; yours is version {mine}.")];
             lines.push("They can't be merged, and yours is not saved over it.".into());
-            lines.push("Use the game's: your edits to this file are dropped.".into());
+            lines.push("Use the game's: your changes to this file are dropped.".into());
             self.prompts.confirm = Some(Confirm {
                 title: format!("The game changed {} since you opened it", kind.file_name()),
                 lines,
@@ -492,29 +518,29 @@ impl Controller {
             });
             return;
         }
-        let mut lines = vec!["Your unsaved edits in it:".to_string()];
+        let mut lines = vec!["Your unsaved changes in it:".to_string()];
         lines.extend(w.session.changes_by_area().into_iter().filter(|(a, _)| a.file() == kind).map(|(a, n)| format!("  {}: {n}", a.label())));
         match clashes {
             Some(clashes) => {
                 lines.push("You both changed:".into());
                 lines.extend(clashes.iter().map(|c| format!("  {c}")));
-                lines.push("Keep my edits: yours of these are saved, with the game's other changes.".into());
+                lines.push("Keep my changes: yours of these are saved, with the game's other changes.".into());
             }
             None if *gone => {
                 lines.push("The game's file is gone: it was deleted since you opened it.".into());
-                lines.push("Keep my edits: your whole file is saved again.".into());
+                lines.push("Keep my changes: your whole file is saved again.".into());
             }
             None => {
                 lines.push("The game's version can't be read to merge with yours.".into());
-                lines.push("Keep my edits: your whole file is saved; the game's version goes into a backup.".into());
+                lines.push("Keep my changes: your whole file is saved; the game's version goes into a backup.".into());
             }
         }
-        lines.push("Use the game's: your edits to this file are dropped.".into());
+        lines.push("Use the game's: your changes to this file are dropped.".into());
         self.prompts.confirm = Some(Confirm {
             title: format!("The game changed {} since you opened it", kind.file_name()),
             lines,
             folded: Vec::new(),
-            button: "Keep my edits",
+            button: "Keep my changes",
             action: Action::Conflict { keep: true, resolve: resolve.clone() },
             alt: Some(("Use the game's", Action::Conflict { keep: false, resolve })),
             can_confirm: true,
@@ -552,9 +578,10 @@ impl Controller {
             Self::is_game_of(w, &d.from) || (d.from_copy.is_some() && matches!(&w.session.source, SaveTarget::Folder { dir, .. } if *dir == w.layout.current_copies(&d.from)))
         };
         let unsaved = ws.as_ref().filter(|w| w.session.dirty().iter().any(|k| kinds.contains(k)) && of_source(w));
-        let unsaved = unsaved.map(|w| self.describe(&w.session.source, &w.layout, true));
-        if let Some(open) = &unsaved {
-            lines.push(format!("Unsaved changes in {open} are not included."));
+        // Named by area: those of the files copied.
+        let unsaved = unsaved.map(|w| area_list(&w.session.areas_unsaved().into_iter().filter(|a| kinds.contains(&a.file())).collect::<Vec<_>>()));
+        if let Some(areas) = &unsaved {
+            lines.push(format!("Unsaved changes in {areas} are not included."));
         }
         lines.push(BACKS_UP.into());
         let folded = names.iter().flat_map(|t| kinds.iter().map(|k| format!("{from} -> {t}: {}", k.file_name())).collect::<Vec<_>>()).collect();
@@ -564,22 +591,6 @@ impl Controller {
             None => ("Copy", Action::Sync(op), None),
         };
         self.prompts.confirm = Some(Confirm { title, lines, folded, button, action, alt, can_confirm: true, danger: false, red_alt: false });
-    }
-
-    pub(super) fn discard_confirm(&mut self, w: &Workspace) {
-        let s = &w.session;
-        let lines = s.dirty().iter().map(|k| k.file_name().to_string()).collect();
-        self.prompts.confirm = Some(Confirm {
-            title: format!("Discard unsaved changes to {}?", self.describe(&s.source, &w.layout, true)),
-            lines,
-            folded: Vec::new(),
-            button: "Discard",
-            action: Action::Discard,
-            alt: None,
-            can_confirm: true,
-            danger: true,
-            red_alt: false,
-        });
     }
 
     /// The confirm before `set` (a backup of `a`'s game files) is put back into the game:
@@ -595,11 +606,11 @@ impl Controller {
         let ticks = set.files.iter().map(|(k, _, size)| (set_file(*k, *size), true)).collect();
         let lines = vec![BACKS_UP.to_string()];
         let (time, title) = (time.to_string(), format!("Restore {name}'s files from {time} to the game?"));
-        let (unsaved, unsaved_line) = match Self::open_for(ws, &a) {
-            Some(w) => (w.session.dirty(), format!("{} has unsaved edits: restoring discards them unless you save first.", self.describe(&w.session.source, &w.layout, true))),
+        let (unsaved, shown) = match Self::open_for(ws, &a) {
+            Some(w) => (w.session.areas_unsaved(), self.describe(&w.session.source, &w.layout, true)),
             None => (Vec::new(), String::new()),
         };
-        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, time, title, ticks, lines, unsaved, unsaved_line });
+        self.prompts.restore = Some(RestoreDialog { account: a, set, whole, time, title, ticks, lines, unsaved, shown });
     }
 
     /// The restore dialog's answer: `choice`, the button pressed (see
@@ -632,7 +643,7 @@ pub(crate) enum DraftBlock {
 /// The answer to the start-up question about a draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DraftAnswer {
-    /// "Restore", or "Keep my edits" when the game changed what the draft changed too.
+    /// "Restore", or "Keep my changes" when the game changed what the draft changed too.
     Restore,
     /// "Use the game's": restores all but the files with clashes (`Found::Ready`'s
     /// `merged`), whose edits leave the draft. Files skipped for now stay drafted, so
@@ -730,18 +741,6 @@ impl Controller {
             None => return,
         };
         match action {
-            Action::Discard => {
-                if let Some(w) = ws {
-                    self.drafts.discarded(&w.session.source, w.session.revision());
-                    w.session.discard();
-                    out.opened = true;
-                    // A run may have written its files since they were loaded.
-                    let (target, layout) = (w.session.source.clone(), w.layout.clone());
-                    let shown = self.describe(&target, &layout, true);
-                    let label = format!("Reading {shown} again…");
-                    self.start_open(ws, target, layout, &label, format!("Discard changes to {shown}"), false);
-                }
-            }
             Action::Close => self.close(ws, out),
             Action::DiscardThenCheckCopy(d) => {
                 // The edits go now; the copy reads the target again once it has run.

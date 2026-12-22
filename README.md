@@ -252,8 +252,8 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   puts your saved edits into the game.
 - **When the game changed the files meanwhile.** On return to the app, files you haven't
   edited are read again quietly. If you edited a file the game also changed, Save asks:
-  **Keep my edits** keeps yours and the game's other changes (it asks about a tag, list or
-  line only when both sides changed that very one), **Use the game's** drops your edits to
+  **Keep my changes** keeps yours and the game's other changes (it asks about a tag, list or
+  line only when both sides changed that very one), **Use the game's** drops your changes to
   that file. A backup is made first.
 - **Files in a newer version.** A game update can write a file in a version this build
   doesn't know. Such a file opens read only, and the app asks ("Unknown file version",
@@ -264,11 +264,18 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   an edit shows), which asks again.
   While the open account has a read-only file, Save never writes it, and Copy settings
   and Restore on that account are refused.
-- **Discard** (in the changes sheet, tap "N changes") drops every unsaved edit.
-- **Drafts.** Unsaved edits are kept as a draft in the app's private storage (every 30 s
+- **Unsaved changes.** Tap "• N changes" on the bar for the changes sheet ("3 unsaved
+  changes"): one line per area naming what changed ("Bank tags: 2 changes (farming,
+  pvm)", "Swaps: 1 change (Bird nest)"; the tags, swap lines or ground items that differ
+  from the files as read, at most five, then "…"). A line takes you to its screen
+  (Shift-click swaps to that file on Swaps). **Save** saves, as the bar's Save does;
+  **Discard** drops every unsaved change at once (the sheet is the confirmation).
+  Every question about unsaved changes (opening another account, closing, a copy, a
+  restore, a draft) names them by these areas; the file names are folded under "Files".
+- **Drafts.** Unsaved changes are kept as a draft in the app's private storage (every 30 s
   while there are some, and when the app closes or goes to the background). At the next
   start the app offers them back on the same account. If the game changed a file since,
-  Restore merges the draft's edits with the game's newer version as Keep my edits does,
+  Restore merges the draft's changes with the game's newer version as Keep my changes does,
   and asks only where both changed the same tag or menu (drafts from before this
   version go back whole, and the question says so). Save and Discard remove the draft.
   A drafted file that can't go back yet (read only, or in a version not accepted) stays
@@ -293,8 +300,8 @@ A card's menu (the three dots):
   game files first, backs up the game files it replaces, refuses while the game runs, and warns before
   replacing a game file that changed since the last copy (each Save, Restore and Copy records, per
   account, a hash of every file in `current/<place>-<id>/synced.txt`). If the account it
-  copies from is open with unsaved edits, it offers "Save and copy" or "Copy without them"
-  (the edits stay open, unsaved); if a ticked account is open with unsaved edits, it asks "Save
+  copies from is open with unsaved changes, it offers "Save and copy" or "Copy without them"
+  (the changes stay open, unsaved); if a ticked account is open with unsaved changes, it asks "Save
   first" or "Discard" before copying over them.
 - **Back up now**: backs up the account's game files as they are, straight from the game,
   as one set; a toast says "Backed up (N files)". When the newest set already holds the

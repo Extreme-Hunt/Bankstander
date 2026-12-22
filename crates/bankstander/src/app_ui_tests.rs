@@ -951,12 +951,10 @@ fn open_changes(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// Discards the open session's changes: the change sheet's Discard, then its confirm's.
+/// Discards the open session's changes: the change sheet's Discard (the sheet is the
+/// confirmation).
 fn discard_changes(h: &mut AppHarness) {
     open_changes(h);
-    press_button(h, "Discard");
-    h.run_steps(2);
-    assert!(h.query_by_label_contains("Discard unsaved changes to ").is_some(), "asks first");
     press_button(h, "Discard");
     h.run_steps(2);
 }

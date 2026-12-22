@@ -155,6 +155,26 @@ pub fn button(ui: &mut Ui, text: &str) -> Response {
     any_button(ui, text, text, Look::Plain, 0.0)
 }
 
+/// A line of text that goes somewhere when tapped (a link, such as the change sheet's
+/// areas): wrapped to the width it is given, in gold, underlined while hovered or
+/// focused, its hit slot that whole width and at least [`min_touch`] tall; read out as a
+/// button named by its text.
+pub fn link_row(ui: &mut Ui, text: &str) -> Response {
+    let width = ui.available_width();
+    let g = wrapped_galley(ui, text, font(ui, label_style()), width);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, g.size().y.max(min_touch())), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
+    let at = pos2(rect.left(), rect.center().y - g.size().y / 2.0);
+    if resp.hovered() || resp.has_focus() {
+        for row in &g.rows {
+            let r = row.rect().translate(at.to_vec2());
+            ui.painter().hline(r.x_range(), r.bottom() - 1.0, edge(theme::GOLD_INK));
+        }
+    }
+    ui.painter().galley(at, g, theme::GOLD_INK);
+    resp
+}
+
 /// The one main action of a view.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     any_button(ui, text, text, Look::Primary, 0.0)

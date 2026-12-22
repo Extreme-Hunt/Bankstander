@@ -376,9 +376,9 @@ fn change_sheet_scene(h: &mut AppHarness, out: &mut Vec<String>) {
     super::open_changes(h);
     h.run_steps(2);
     // (At Expanded the open account's details also say "Ground items: 1".)
-    assert!(h.query_by_label("Unsaved changes").is_some(), "the sheet is open");
+    assert!(h.query_by_label_contains(" unsaved change").is_some(), "the sheet is open");
     out.extend(overflows(h, "change sheet"));
-    out.extend(buttons_on_screen(h, "change sheet", &["Discard", "Cancel"]));
+    out.extend(buttons_on_screen(h, "change sheet", &["Save", "Discard", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
 }
@@ -393,7 +393,7 @@ pub(super) fn accounts_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     copy_dialog_scenes(h, fs, l, true, out);
     out.extend(overflows(h, "copy confirm"));
     // The open session has unsaved changes in the source.
-    assert!(h.query_by_label("Unsaved changes in Test Main · Personal are not included.").is_some());
+    assert!(h.query_by_label("Unsaved changes in Ground items are not included.").is_some());
     out.extend(buttons_on_screen(h, "copy confirm", &["Save and copy", "Copy without them", "Cancel"]));
     press_at(h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
@@ -439,7 +439,7 @@ fn card_lines_scene(h: &mut AppHarness, out: &mut Vec<String>) {
         out.extend(overflows(h, &format!("card line {line:?}")));
     }
     assert!(h.query_all_by_label_contains(LONG).next().is_some(), "long names");
-    // Remove, refused: the open card has unsaved edits.
+    // Remove, refused: the open card has unsaved changes.
     let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
     crate::test_support::edit_prefs(s, crate::session::Area::GroundItems, |p| {
         p.hidden_ground_items_mut().push("Unsaved".into());
@@ -1517,21 +1517,22 @@ fn change_count_shown(h: &AppHarness) -> bool {
     h.query_by_label_contains("• ").is_some()
 }
 
+/// The change sheet is Discard's one confirmation: it names the changes by area
+/// (no file names), Cancel keeps them, and its Discard reverts them at once, then reads
+/// the files again (from where they were opened).
 #[test]
-fn discard_needs_confirm() {
+fn discard_is_confirmed_by_the_sheet() {
     let mut h = phone_harness("discard-confirm", SIZES[1]);
     assert!(dirty_now(&h));
     super::open_changes(&mut h);
-    super::press_button(&mut h, "Discard");
-    h.run_steps(3);
-    assert!(h.query_by_label("Discard unsaved changes to Test Main · Personal?").is_some(), "asks first");
-    assert!(h.query_by_label("preferences2.dat").is_some(), "lists the changed file");
+    assert!(h.query_by_label("1 unsaved change").is_some(), "the sheet");
+    assert!(h.query_by_role_and_label(Role::Button, "Ground items: 1 change (Layout test)").is_some(), "names the change by area");
+    assert!(h.query_by_label_contains(".dat").is_none(), "no file names");
     assert!(dirty_now(&h), "nothing is reverted yet");
     // Cancel keeps the edits.
-    press_at(&h, h.get_by_label("Cancel").rect(), PointerButton::Primary);
+    press_at(&h, h.query_all_by_role_and_label(Role::Button, "Cancel").last().unwrap().rect(), PointerButton::Primary);
     h.run_steps(3);
     assert!(dirty_now(&h));
-    // Discard reverts them, then reads the files again (from where they were opened).
     h.state_mut().as_mut().unwrap().ctl.use_fs_only_for_test(std::sync::Arc::new(phone_fs()));
     super::discard_changes(&mut h);
     assert!(!dirty_now(&h));

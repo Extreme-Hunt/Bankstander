@@ -21,9 +21,9 @@ use crate::ui::ground::GroundView;
 use crate::ui::insets;
 use crate::ui::layout::{self, Room, TOP_SLOT_W};
 use crate::ui::picker::Items;
-use crate::ui::session_bar::{self, BarTap, Toasts};
+use crate::ui::session_bar::{self, BarTap, SheetTap, Toasts};
 use crate::ui::swaps::SwapsView;
-use crate::session::Workspace;
+use crate::session::{Area, Workspace};
 use crate::settings::{self, DisplaySettings};
 use crate::controller::{Controller, FsMaker, Outcome, Toast, ToastAction, ToastKind};
 use crate::ui::accounts::AccountsScreen;
@@ -593,7 +593,7 @@ impl App {
         // (W-7). Text that can't be encoded stays silent: Save says why.
         match self.drafts.take_failure() {
             Some(Some(why)) => {
-                let t = Toast::new(format!("Unsaved edits can't be kept as a draft: {why}"), ToastKind::Failed, Vec::new());
+                let t = Toast::new(format!("Unsaved changes can't be kept as a draft: {why}"), ToastKind::Failed, Vec::new());
                 if let Some(old) = self.draft_toast.replace(self.toasts.push(t)) {
                     self.toasts.remove(old);
                 }
@@ -778,7 +778,8 @@ impl App {
         self.ctl.toast_action(&mut self.ws, action);
     }
 
-    /// The change sheet, while open: Discard closes it and asks first.
+    /// The change sheet, while open: Save saves, Discard discards at once (the sheet was
+    /// the confirmation), an area's line shows its screen; each closes it.
     fn change_sheet(&mut self, ctx: &egui::Context) {
         if !self.sheet {
             return;
@@ -787,16 +788,29 @@ impl App {
             self.sheet = false;
             return;
         };
-        let lines: Vec<String> = w.session.changes_by_area().iter().map(|(a, n)| format!("{}: {n}", a.label())).collect();
+        let areas = w.session.changes_named_by_area();
         let blocker = self.ctl.save_blocker(&self.ws);
         let can_discard = !self.ctl.busy() && !w.session.dirty().is_empty();
-        match session_bar::change_sheet(ctx, &lines, blocker.as_deref(), can_discard) {
-            Some(true) => {
-                self.sheet = false;
-                self.ctl.ask_discard(&self.ws);
+        let Some(tap) = session_bar::change_sheet(ctx, &areas, blocker.as_deref(), blocker.is_none(), can_discard) else { return };
+        self.sheet = false;
+        match tap {
+            SheetTap::Save => self.ctl.save_now(&mut self.ws),
+            SheetTap::Discard => {
+                let mut out = Outcome::default();
+                self.ctl.discard(&mut self.ws, &mut out);
+                self.apply(ctx, out);
             }
-            Some(false) => self.sheet = false,
-            None => {}
+            SheetTap::Go(area) => {
+                self.screen = match area {
+                    Area::Swaps | Area::ShiftSwaps => {
+                        self.swaps_view.show_file(area == Area::ShiftSwaps);
+                        Screen::Swaps
+                    }
+                    Area::BankTags => Screen::Bank,
+                    Area::GroundItems => Screen::Ground,
+                }
+            }
+            SheetTap::Close => {}
         }
     }
 

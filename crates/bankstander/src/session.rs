@@ -373,6 +373,22 @@ fn prefs_areas(mine: &Prefs, theirs: &Prefs) -> Vec<Area> {
     }
 }
 
+/// The most names the change sheet gives an area (see `Session::changes_named_by_area`).
+const NAMED: usize = 5;
+
+/// The areas in which `mine`, a changed `kind` file (a draft's), differs from `opened`,
+/// the file it was changed from (`None`: there was none). Of preferences2, both areas
+/// when either can't be read.
+pub fn areas_changed(kind: FileKind, mine: &[u8], opened: Option<&[u8]>) -> Vec<Area> {
+    match kind {
+        FileKind::Preferences2 => match (Prefs::parse_any_version(mine), opened.map(Prefs::parse_any_version)) {
+            (Ok(mine), Some(Ok(theirs))) => prefs_areas(&mine, &theirs),
+            _ => vec![Area::BankTags, Area::GroundItems],
+        },
+        k => vec![Area::of_file(k)],
+    }
+}
+
 impl Session {
     pub fn load(fs: &dyn Fs, l: &Layout, source: SaveTarget) -> Session {
         let reads: HashMap<FileKind, Result<Option<Vec<u8>>, String>> =
@@ -530,6 +546,61 @@ impl Session {
             .collect()
     }
 
+    /// [`Self::changes_by_area`], each area with the names that differ from the file as
+    /// read: bank tags (added, removed or changed; a renamed tag by both names), swap
+    /// lines (Swaps, Shift-click swaps), hidden ground items (added or removed). A-Z, at
+    /// most [`NAMED`], then "…". Worked out anew each call: for the change sheet, not
+    /// for every frame of a screen.
+    pub fn changes_named_by_area(&self) -> Vec<(Area, usize, Vec<String>)> {
+        self.changes_by_area().into_iter().map(|(a, n)| (a, n, self.names_changed(a))).collect()
+    }
+
+    /// The names `area` differs in from the file as read (see `changes_named_by_area`).
+    fn names_changed(&self, area: Area) -> Vec<String> {
+        let as_read = self.baseline.get(&area.file());
+        let mut names: Vec<String> = match area {
+            Area::Swaps | Area::ShiftSwaps => {
+                let mine = if area == Area::Swaps { &self.swaps } else { &self.swaps_alt };
+                let theirs = as_read.and_then(|b| SwapFile::parse_any_version(b).ok()).map(|f| f.lines).unwrap_or_default();
+                let mine = mine.ok().map(|f| f.lines.as_slice()).unwrap_or_default();
+                let (a, b): (HashSet<_>, HashSet<_>) = (mine.iter().collect(), theirs.iter().collect());
+                a.symmetric_difference(&b).map(|l| l.name.clone()).collect()
+            }
+            Area::BankTags | Area::GroundItems => {
+                let theirs = as_read.and_then(|b| Prefs::parse_any_version(b).ok());
+                let (Some(mine), Some(theirs)) = (self.prefs.ok(), theirs) else { return Vec::new() };
+                if area == Area::GroundItems {
+                    let (a, b): (HashSet<&String>, HashSet<&String>) = (mine.hidden_ground_items().iter().collect(), theirs.hidden_ground_items().iter().collect());
+                    a.symmetric_difference(&b).map(|n| n.to_string()).collect()
+                } else {
+                    let tags = |p: &Prefs| osrs_formats::read_tags(p).unwrap_or_default();
+                    let (mine, theirs) = (tags(mine), tags(&theirs));
+                    // A tag by its name; its slot is where it is stored, not a change.
+                    let same = |t: &osrs_formats::BankTag, others: &[osrs_formats::BankTag]| {
+                        others.iter().any(|o| o.name == t.name && o.icon == t.icon && o.items == t.items)
+                    };
+                    let added = mine.iter().filter(|t| !same(t, &theirs));
+                    let removed = theirs.iter().filter(|t| !same(t, &mine));
+                    added.chain(removed).map(|t| t.name.clone()).collect()
+                }
+            }
+        };
+        names.sort_by_key(|n| n.to_lowercase());
+        names.dedup();
+        if names.len() > NAMED {
+            names.truncate(NAMED);
+            names.push("…".into());
+        }
+        names
+    }
+
+    /// The areas with unsaved changes: those whose file is unsaved (see [`Self::dirty`]);
+    /// of preferences2, the areas that differ from the file as read. In `Area::ALL` order.
+    pub fn areas_unsaved(&self) -> Vec<Area> {
+        let dirty = self.unsaved();
+        Area::ALL.into_iter().filter(|a| dirty.files.contains(&a.file()) && (a.file() != FileKind::Preferences2 || dirty.prefs_areas.contains(a))).collect()
+    }
+
     /// The files whose bytes on disk now differ from what this session read (or that
     /// appeared or went away). A read that fails counts as unchanged, so a flaky read
     /// never makes a reload. A file without edits that looks mid-write (cut short, say:
@@ -604,7 +675,7 @@ impl Session {
 
     /// A draft's edits of `kind` put back over the file as read now, which the game
     /// changed since: `edited` (the draft's bytes, made over `opened`, the bytes the draft's
-    /// session was opened from) merged with it as Keep my edits merges
+    /// session was opened from) merged with it as Keep my changes merges
     /// ([`Self::merge_with_disk`]: `opened` is the base, `edited` mine, the file now
     /// theirs). Afterwards the file now is what was read, and the merge is the unsaved
     /// model, counted as `apply_edits` counts. `None`, and nothing changes, when `kind`
@@ -794,7 +865,7 @@ impl Session {
     /// never edited (`edit` doesn't run).
     ///
     /// The models change otherwise only by a new reading of the files, never an edit of
-    /// the user's: load, `reload_kinds`, `merge_with_disk` (Keep my edits), `discard`,
+    /// the user's: load, `reload_kinds`, `merge_with_disk` (Keep my changes), `discard`,
     /// `apply_edits` and `merge_draft` (a draft put back), `undo` and `redo`. Each is in this module and
     /// gets a new revision too.
     pub fn commit<M: Editable, E>(&mut self, area: Area, edit: impl FnOnce(&M, &mut M) -> Result<Option<String>, E>) -> Result<bool, E> {
@@ -2068,6 +2139,38 @@ mod tests {
         let _ = bank_op(s, crate::bank_state::Op::Rename(0, name.into()));
     }
 
+    /// Each area with changes names what differs from the file as read: tag names (a
+    /// renamed tag by both names), swap line names, ground item names; at most five, A-Z,
+    /// then "…". An area edited back to how it was read is not listed.
+    #[test]
+    fn changes_are_named_by_area() {
+        let (fs, l) = seeded(PREFS);
+        let mut s = Session::load(&fs, &l, game());
+        let first = osrs_formats::read_tags(s.prefs().ok().unwrap()).unwrap()[0].name.clone();
+        edit_bank(&mut s, "Zz farming");
+        for i in (0..7).rev() {
+            edit_swaps(&mut s, &format!("Zz {i}"));
+        }
+        edit_ground(&mut s, "Zz ground");
+        let mut tags = vec![first, "Zz farming".to_string()];
+        tags.sort_by_key(|n| n.to_lowercase());
+        let five: Vec<String> = (0..5).map(|i| format!("Zz {i}")).chain(["…".to_string()]).collect();
+        assert_eq!(
+            s.changes_named_by_area(),
+            vec![(Area::Swaps, 7, five), (Area::BankTags, 1, tags), (Area::GroundItems, 1, vec!["Zz ground".to_string()])]
+        );
+        // A swap line's options changed: its name, once.
+        let mut s = Session::load(&fs, &l, game());
+        let line = s.swaps().ok().unwrap().lines[0].clone();
+        crate::test_support::edit_swaps(&mut s, false, |f| f.lines[0].options.push("Zz".into()));
+        assert_eq!(s.changes_named_by_area(), vec![(Area::Swaps, 1, vec![line.name])]);
+        // Edited back: nothing to name.
+        crate::test_support::edit_swaps(&mut s, false, |f| {
+            f.lines[0].options.pop();
+        });
+        assert!(s.changes_named_by_area().is_empty());
+    }
+
     #[test]
     fn adopt_saved_counts_prefs_by_bank_tags_when_only_they_differ() {
         let (fs, l) = seeded(PREFS);
@@ -2094,7 +2197,7 @@ mod tests {
         assert_eq!(s.dirty(), vec![FileKind::Preferences2], "the swaps are saved");
     }
 
-    // ---- Keep my edits: a three-way merge with the file on disk -------------------------
+    // ---- Keep my changes: a three-way merge with the file on disk -------------------------
 
     /// The game's preferences2.dat now: `f` applied to what is on disk.
     fn game_changes_prefs(fs: &MemFs, l: &Layout, f: impl FnOnce(&mut Prefs)) -> Vec<u8> {
@@ -2443,7 +2546,7 @@ mod tests {
         assert_eq!(s.locked_reason(FileKind::Preferences2), Some("unknown file version \"6\""));
     }
 
-    /// Keep my edits merges only when what was read, the edits and the game's file now are
+    /// Keep my changes merges only when what was read, the edits and the game's file now are
     /// one version; another version on disk is no merge.
     #[test]
     fn a_merge_needs_one_version() {

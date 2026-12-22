@@ -23,7 +23,7 @@ pub(super) fn refused_text(r: &Refusal, label: &dyn Fn(&AccountId) -> String) ->
         Refusal::NothingToDelete(name) => format!("{name}: nothing to delete"),
         Refusal::UnsavedRemove(name) => format!("Save or discard {name}'s changes first."),
         Refusal::EditedMeanwhile(name) => {
-            format!("{name} was edited meanwhile; its edits are kept. Save or Discard them, then try again")
+            format!("{name} was edited meanwhile; its changes are kept. Save or Discard them, then try again")
         }
         Refusal::ReadOnly { name, file, version } => {
             // Where its "Edit anyway…" is: the screens that show the file.
@@ -64,7 +64,7 @@ fn refusal_reason(r: &Refusal) -> String {
         Refusal::Sync(Refused::UnknownAccount(key)) => format!("unknown account {key}"),
         Refusal::Sync(Refused::BadPath(_)) => "not an account's folder".into(),
         Refusal::Sync(Refused::CheckFailed(why)) => format!("check failed: {why}"),
-        Refusal::Unsaved(_) | Refusal::UnsavedRemove(_) => "unsaved edits".into(),
+        Refusal::Unsaved(_) | Refusal::UnsavedRemove(_) => "unsaved changes".into(),
         Refusal::NothingToDelete(_) => "nothing to delete".into(),
         Refusal::EditedMeanwhile(_) => "edited meanwhile".into(),
         Refusal::ReadOnly { file, version, .. } => format!("read only: {file} version {version}"),
@@ -275,8 +275,8 @@ mod tests {
         assert_eq!(line(Refused::UnknownAccount("u0-123456789".into()).into()), "Copy: refused (unknown account u0-…6789)");
         assert_eq!(line(Refused::BadPath("/data/users/123456789".into()).into()), "Copy: refused (not an account's folder)");
         assert_eq!(line(Refused::CheckFailed("reading users/123456789/entryswaps.dat failed".into()).into()), "Copy: refused (check failed: reading users/…6789/entryswaps.dat failed)");
-        assert_eq!(line(Refusal::Unsaved("Test Main · Personal".into())), "Copy: refused (unsaved edits)");
-        assert_eq!(line(Refusal::UnsavedRemove("Test Main · Personal".into())), "Copy: refused (unsaved edits)");
+        assert_eq!(line(Refusal::Unsaved("Test Main · Personal".into())), "Copy: refused (unsaved changes)");
+        assert_eq!(line(Refusal::UnsavedRemove("Test Main · Personal".into())), "Copy: refused (unsaved changes)");
         assert_eq!(line(Refusal::NothingToDelete("Test Main · Personal".into())), "Copy: refused (nothing to delete)");
         assert_eq!(line(Refusal::EditedMeanwhile("Test Main · Personal".into())), "Copy: refused (edited meanwhile)");
         let ro = Refusal::ReadOnly { name: "Test Main · Personal".into(), file: "entryswaps.dat", version: "2".into() };

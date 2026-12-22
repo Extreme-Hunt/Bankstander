@@ -319,7 +319,7 @@ fn another_version_on_disk_is_never_merged_or_written_over() {
     a.ctl.save_now(&mut a.ws);
     wait_idle(&mut h);
     assert!(h.query_by_label("The game's file is version 3 now; yours is version 2.").is_some());
-    assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_none(), "only the game's");
+    assert!(h.query_by_role_and_label(Role::Button, "Keep my changes").is_none(), "only the game's");
     press_button(&mut h, "Use the game's");
     wait_idle(&mut h);
     assert_eq!(fs.get(&path).unwrap(), b"3\nAltar,Pray-at\n".to_vec());
@@ -327,7 +327,7 @@ fn another_version_on_disk_is_never_merged_or_written_over() {
 }
 
 /// The conflict dialog is open for a file that couldn't be read to merge; meanwhile the
-/// game rewrote it, cleanly, in another version. "Keep my edits" then never writes the
+/// game rewrote it, cleanly, in another version. "Keep my changes" then never writes the
 /// edits (version 1) over it: the save says why, and the file stays as the game wrote it.
 #[test]
 fn keep_my_edits_after_a_version_change_is_refused() {
@@ -343,7 +343,7 @@ fn keep_my_edits_after_a_version_change_is_refused() {
     wait_idle(&mut h);
     assert!(h.query_by_label("The game's version can't be read to merge with yours.").is_some(), "the conflict is open");
     fs.put(&path, SWAPS_V2);
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     let lines = app(&h).ctl.run_lines_for_test(0);
     assert!(lines.iter().any(|t| t.contains("version 2")), "{lines:#?}");
@@ -404,7 +404,7 @@ fn an_unclean_new_version_on_disk_is_never_written_over() {
         a.ctl.save_now(&mut a.ws);
         wait_idle(&mut h);
         assert!(h.query_by_label(line).is_some(), "{k:?}: the clash");
-        assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_none(), "{k:?}: only the game's");
+        assert!(h.query_by_role_and_label(Role::Button, "Keep my changes").is_none(), "{k:?}: only the game's");
         press_button(&mut h, "Use the game's");
         wait_idle(&mut h);
         assert_eq!(fs.get(&path).unwrap(), disk, "{k:?}: never written over");

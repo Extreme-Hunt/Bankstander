@@ -379,7 +379,7 @@ fn names_load_in_background_and_refresh() {
     assert!(h.query_by_label("Open Test Main · Personal").is_some());
 }
 
-const UNSAVED: &str = "Unsaved changes in Test Main · Personal are not included.";
+const UNSAVED: &str = "Unsaved changes in Ground items are not included.";
 
 /// With the copies made, opens the main account's old copy in `current/` (as a draft can)
 /// and hides one more ground item in it without saving.
@@ -453,7 +453,7 @@ fn other_accounts() -> Vec<(AccountId, &'static str)> {
 fn copy_confirm_warns_of_unsaved_edits_in_the_source() {
     let (mut h, _fs, _l) = dirty_main_game("acct-unsaved-warn");
     main_to_others(&mut h);
-    assert!(shown(&h, UNSAVED), "the source has unsaved edits");
+    assert!(shown(&h, UNSAVED), "the source has unsaved changes");
     assert!(h.query_by_label("Save and copy").is_some() && h.query_by_label("Copy without them").is_some());
     press_last(&mut h, "Cancel");
     h.run_steps(3);
@@ -2097,7 +2097,7 @@ fn session_clean(h: &AppHarness) -> bool {
 }
 
 const EDITED_WHILE_SAVING: &str =
-    "Test Main · Personal: edits made while saving are kept and not saved yet; Save again to write them.";
+    "Test Main · Personal: changes made while saving are kept and not saved yet; Save again to write them.";
 
 /// A save finishing while the user edits on another screen keeps those edits (and is
 /// taken in there, so Back works again at once); Results says to save again.
@@ -2156,7 +2156,7 @@ fn open_keeps_edits_made_meanwhile() {
     assert!(source(&h).is_current_of(&l, &main), "still the copy");
     assert!(hides(&h, "Meanwhile"), "its edit is kept");
     assert_eq!(results(&mut h)[0], "Open Test Main · Personal");
-    let refused = "Refused: Test Main · Personal was edited meanwhile; its edits are kept. Save or Discard them, then try again";
+    let refused = "Refused: Test Main · Personal was edited meanwhile; its changes are kept. Save or Discard them, then try again";
     assert!(shown(&h, refused));
 }
 
@@ -2189,7 +2189,7 @@ fn copy_keeps_the_sources_dirty_open_copy_and_discard_shows_the_new_files() {
     changed_in_game(&fs, &l);
     copy_to(&mut h, "Test Main · Personal", &["Test Alt · Work"]);
     assert!(hides(&h, "Unsaved test") && !hides(&h, "From game"), "{:?}", hidden(&h));
-    let note = "Test Main · Personal: open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+    let note = "Test Main · Personal: open with unsaved changes, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
     assert!(newest_run(&h).iter().any(|t| t == note), "{:?}", newest_run(&h));
     discard_changes(&mut h);
     wait_idle(&mut h);
@@ -2302,7 +2302,7 @@ fn open_another_offers_save_first() {
     let before = fs.get(&main_prefs).unwrap();
     press_label(&mut h, "Open Test Alt · Work");
     h.run_steps(3);
-    assert!(shown(&h, "Test Main · Personal has unsaved edits"));
+    assert!(shown(&h, "Test Main · Personal has unsaved changes"));
     assert!(shown(&h, "Opening Test Alt · Work discards them unless you save first."));
     assert!(h.query_by_role_and_label(Role::Button, "Save first").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_some());
@@ -2324,6 +2324,30 @@ fn open_another_offers_save_first() {
     assert_eq!(snapshot(&fs), files, "nothing written");
     assert_eq!(source(&h), SaveTarget::Game(main));
     assert!(session_clean(&h));
+}
+
+/// ACC-M6: the switch question names the unsaved changes by area, as the change sheet
+/// does; the file names are only in the folded detail (closed at first).
+#[test]
+fn switch_question_names_areas_not_files() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("switch-areas", fs, l);
+    open_game(&mut h, "Test Main · Personal");
+    edit_open(&mut h);
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_swaps(s, false, |f| {
+        f.lines.remove(0);
+    });
+    h.run_steps(2);
+    press_label(&mut h, "Open Test Alt · Work");
+    h.run_steps(3);
+    assert!(shown(&h, "Test Main · Personal has unsaved changes"));
+    assert!(shown(&h, "Unsaved changes in Swaps and Ground items."));
+    // (The cards behind it say "Missing entryswapsalt.dat": not the question's.)
+    for file in ["entryswaps.dat", "preferences2.dat"] {
+        assert!(h.query_by_label_contains(file).is_none(), "no {file} in the visible lines");
+    }
+    assert!(h.query_by_label_contains("Files").is_some(), "they are folded");
 }
 
 // ---- Copy settings to accounts (UX step 2: replaces Pull and Push) --------------------

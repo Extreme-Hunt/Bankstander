@@ -118,7 +118,7 @@ fn a_draft_that_cannot_be_written_shows_one_toast() {
         told(&h) > 0
     });
     assert_eq!(told(&h), 1);
-    assert!(app(&h).toasts.texts_for_test().iter().any(|t| t.starts_with("Unsaved edits can't be kept as a draft: ")), "{:?}", app(&h).toasts.texts_for_test());
+    assert!(app(&h).toasts.texts_for_test().iter().any(|t| t.starts_with("Unsaved changes can't be kept as a draft: ")), "{:?}", app(&h).toasts.texts_for_test());
     h.run_steps(600);
     assert_eq!(told(&h), 1, "still one after 60 s more");
     std::fs::remove_file(&dir).unwrap();
@@ -230,7 +230,7 @@ fn restart_with(
 }
 
 fn question(d: &Draft) -> String {
-    format!("Restore unsaved edits to Test Main · Personal from {}?", draft_shown(d.at))
+    format!("Restore unsaved changes to Test Main · Personal from {}?", draft_shown(d.at))
 }
 
 #[test]
@@ -251,6 +251,16 @@ fn start_up_restores_the_edits_as_unsaved_on_the_same_source() {
     discard_changes(&mut h);
     wait_idle(&mut h);
     assert!(draft(&h).is_none());
+}
+
+/// ACC-M6: the draft question names the unsaved changes by area, as the change sheet
+/// does; the file names are only in the folded detail.
+#[test]
+fn draft_prompt_names_areas() {
+    let (h, _fs, _l, d) = restart_from("draft-areas", dirty_main_game, rename_first_tag, |_, _| {}, None, None);
+    assert!(h.query_by_label(&question(&d)).is_some(), "asked at start");
+    assert!(h.query_by_label("Unsaved: Bank tags and Ground items").is_some(), "by area");
+    assert!(h.query_by_label_contains(".dat").is_none(), "no file names shown");
 }
 
 /// A restored draft of an account's game files makes that account the one the next start
@@ -289,7 +299,7 @@ fn rename_first_tag(w: &mut Workspace) {
     });
 }
 
-/// The game changed the file since the draft: Restore merges, as Keep my edits does. The
+/// The game changed the file since the draft: Restore merges, as Keep my changes does. The
 /// draft's edit goes over the game's newer file, whose own change stays; nothing to ask,
 /// and the session reads the game's file as it is now (so Save doesn't ask again).
 #[test]
@@ -376,8 +386,8 @@ fn use_the_games_keeps_the_skipped_files_drafted() {
     assert!(osrs_formats::SwapFile::parse(&d.files[0].bytes).unwrap().lines.iter().any(|l| l.name == "Zz drafted"));
 }
 
-/// The draft and the game changed the same tag: the question names it, as Keep my edits
-/// does. "Keep my edits" restores the draft's tag with the game's other changes; "Use
+/// The draft and the game changed the same tag: the question names it, as Keep my changes
+/// does. "Keep my changes" restores the draft's tag with the game's other changes; "Use
 /// the game's" drops the draft's edits to the file.
 #[test]
 fn draft_restore_asks_on_a_clash() {
@@ -393,10 +403,10 @@ fn draft_restore_asks_on_a_clash() {
     assert!(h.query_by_label(&question(&d)).is_some());
     assert!(h.query_by_label("You both changed:").is_some());
     assert!(h.query_by_label("  bank tag \"Zz mine\" (the game's: \"Zz theirs\")").is_some(), "the clash named");
-    assert!(h.query_by_label("Keep my edits: yours of these are restored, with the game's other changes.").is_some());
-    assert!(h.query_by_label("Use the game's: your draft's edits to preferences2.dat are dropped.").is_some());
+    assert!(h.query_by_label("Keep my changes: yours of these are restored, with the game's other changes.").is_some());
+    assert!(h.query_by_label("Use the game's: your draft's changes to preferences2.dat are dropped.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "the two answers instead");
-    press_label(&mut h, "Keep my edits");
+    press_label(&mut h, "Keep my changes");
     wait_idle(&mut h);
     let s = &app(&h).ws.as_ref().expect("opened").session;
     assert_eq!(first_tag(s), "Zz mine", "the draft's");
@@ -457,7 +467,7 @@ fn cancel_keeps_the_draft() {
 #[test]
 fn a_gone_source_offers_only_discard_draft() {
     let (mut h, _fs, _l, d) = restart_with_draft("draft-gone", remove_main_game);
-    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
+    let title = format!("Unsaved changes to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some(), "said so");
     assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");
@@ -479,7 +489,7 @@ fn a_damaged_draft_is_ignored_at_start() {
     a.ctl.use_fs_for_test(fs, l);
     a.begin(None);
     wait_idle(&mut h);
-    assert!(h.query_by_label_contains("Restore unsaved edits").is_none());
+    assert!(h.query_by_label_contains("Restore unsaved changes").is_none());
     assert!(h.query_all_by_label("Open Test Main · Personal").next().is_some(), "started as usual");
 }
 
@@ -523,7 +533,7 @@ fn restore_leaves_out_a_file_not_understood_now_and_save_leaves_it() {
 #[test]
 fn a_file_gone_since_is_not_restored() {
     let (h, _fs, _l, d) = restart_with_draft("draft-file-gone", |fs, l| fs.remove(&game_file(l, FileKind::Preferences2)));
-    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
+    let title = format!("Unsaved changes to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some());
     assert!(h.query_by_label("preferences2.dat is not restored: the file is no longer there.").is_some());
     assert!(h.query_by_label(crate::ui::accounts::DRAFT_NOTHING).is_some());
@@ -657,7 +667,7 @@ fn draft_question_names_the_account() {
     put_game_draft(&h);
     restart(&mut h);
     let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 9).unwrap().and_hms_opt(18, 52, 4).unwrap();
-    assert!(h.query_by_label(&format!("Restore unsaved edits to Test Main · Personal from {}?", draft_shown(at))).is_some(), "named by its account");
+    assert!(h.query_by_label(&format!("Restore unsaved changes to Test Main · Personal from {}?", draft_shown(at))).is_some(), "named by its account");
     assert!(h.query_by_label_contains("game folder").is_none());
     press_label(&mut h, "Cancel");
     wait_idle(&mut h);
@@ -693,7 +703,7 @@ fn old_copy_draft_restores_into_the_game() {
 #[test]
 fn old_copy_draft_of_a_gone_account_offers_only_discard() {
     let (mut h, _fs, _l, d) = restart_from("draft-old-copy-gone", dirty_main_copy, |_| {}, remove_main_game, None, Some("Test Main · Personal's copy"));
-    let title = format!("Unsaved edits to Test Main · Personal from {}", draft_shown(d.at));
+    let title = format!("Unsaved changes to Test Main · Personal from {}", draft_shown(d.at));
     assert!(h.query_by_label(&title).is_some(), "said so");
     assert!(h.query_by_label("Test Main · Personal is no longer there, so they can't be restored.").is_some());
     assert!(h.query_by_label("Restore").is_none(), "nothing to restore into");

@@ -73,7 +73,7 @@ impl Controller {
                     continue;
                 }
                 // A merge with clashes is only tried here: the session takes it once
-                // "Keep my edits" is the answer, so Cancel leaves the edits as they were.
+                // "Keep my changes" is the answer, so Cancel leaves the edits as they were.
                 match Conflict::merge(&w.session, fs, &w.layout, kind, None) {
                     Ok(s) => {
                         w.session = s;
@@ -101,7 +101,7 @@ impl Controller {
 
     /// The conflict dialog was answered for the first file of `resolve`: the next one is
     /// asked about; after the last, in a job, the files answered "Use the game's" are read
-    /// again and those answered "Keep my edits" are merged with the game's version (the
+    /// again and those answered "Keep my changes" are merged with the game's version (the
     /// user's taken where both changed; one that can't be merged is saved whole), and the
     /// save runs if edits remain.
     pub(super) fn resolve_conflict(&mut self, ws: &Option<Workspace>, keep: bool, mut resolve: Resolve) {
@@ -218,13 +218,22 @@ impl Controller {
         self.start("Saving…", move |fs| save_job(fs, &w, title, &drafts, clock.now(), then));
     }
 
-    /// The change sheet's Discard: asks first (a danger confirm), if there are changes
-    /// and nothing runs.
-    pub(crate) fn ask_discard(&mut self, ws: &Option<Workspace>) {
-        if let (None, Some(w)) = (&self.jobs.job, ws) {
-            let w = w.clone();
-            self.discard_confirm(&w);
+    /// The change sheet's Discard (the sheet was its confirmation): drops the open
+    /// session's unsaved changes (writing nothing) and their draft, then reads its files
+    /// again: a run may have written them since they were loaded. Nothing while a job
+    /// runs.
+    pub(crate) fn discard(&mut self, ws: &mut Option<Workspace>, out: &mut Outcome) {
+        if self.jobs.job.is_some() {
+            return;
         }
+        let Some(w) = ws else { return };
+        self.drafts.discarded(&w.session.source, w.session.revision());
+        w.session.discard();
+        out.opened = true;
+        let (target, layout) = (w.session.source.clone(), w.layout.clone());
+        let shown = self.describe(&target, &layout, true);
+        let label = format!("Reading {shown} again…");
+        self.start_open(ws, target, layout, &label, format!("Discard changes to {shown}"), false);
     }
 }
 

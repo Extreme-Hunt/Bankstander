@@ -404,7 +404,7 @@ impl Controller {
         let edited = ws.as_ref().is_some_and(|w| !w.session.dirty().is_empty());
         let next = match then {
             Some(t) if edited => {
-                let text = format!("{}: edits were made while saving", t.not_done());
+                let text = format!("{}: changes were made while saving", t.not_done());
                 if let Ok(rep) = &mut run.result {
                     rep.ok(text.clone());
                 }

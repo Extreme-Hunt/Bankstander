@@ -31,6 +31,7 @@ pub const DIALOG_PAD: f32 = DIALOG_MARGIN as f32;
 ///
 /// It fits the screen: the title and lines wrap, and when the lines are taller than
 /// the room left they scroll while the title and buttons stay in view.
+#[cfg(test)]
 pub fn confirm_choice(ctx: &egui::Context, title: &str, lines: &[String], actions: &[&str]) -> Option<Option<usize>> {
     confirm_choice_with(ctx, title, lines, None, actions, true, false, None)
 }
@@ -219,18 +220,52 @@ fn scrolled(body: impl FnOnce(&mut Ui)) -> impl FnOnce(&mut Ui, f32, f32) {
     }
 }
 
-/// [`dialog`] whose action is red but asks again before anything goes, so Cancel stays
-/// a plain button and nothing is the default.
-pub fn red_dialog(
-    ctx: &egui::Context,
-    id: &str,
-    title: &str,
-    red_label: &str,
-    can_confirm: bool,
-    backdrop: Backdrop,
-    body: impl FnOnce(&mut Ui),
-) -> Option<bool> {
-    dialog_choice(ctx, id, title, &[red_label], can_confirm, false, Some(0), backdrop, scrolled(body)).map(|c| c == Some(0))
+/// What was pressed in a [`review_dialog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reviewed {
+    /// Its main (primary) action.
+    Main,
+    /// Its red action.
+    Red,
+    /// Cancel, or dismissed (Escape, Back, a tap beside it).
+    Cancel,
+}
+
+/// A dialog that reviews something before acting on it, `body` over a row at its right
+/// edge: Cancel, the red `red` and the primary `main`, last (each enabled by its flag;
+/// the row wraps on a narrow screen). Nothing is the default: the red action is
+/// deliberate here, so it acts at once (the review was its confirmation). `None` while
+/// open.
+pub fn review_dialog(ctx: &egui::Context, id: &str, title: &str, red: (&str, bool), main: (&str, bool), body: impl FnOnce(&mut Ui)) -> Option<Reviewed> {
+    let mut choice = None;
+    let modal = modal(ctx, Id::new(id), false, |ui, screen| {
+        let width = dialog_width(screen.width());
+        ui.set_max_width(width);
+        let title_h = dialog_title(ui, title, width);
+        ui.add_space(theme::SPACE_S);
+        let buttons = button_row_height(ui, &[main.0, red.0, "Cancel"], width);
+        let chrome = 2.0 * (DIALOG_GAP + DIALOG_MARGIN as f32) + title_h + theme::SPACE_S + theme::SPACE_M + buttons;
+        let max_h = (screen.height() - chrome).max(48.0);
+        let room = Rect::from_min_size(ui.cursor().min, vec2(width, max_h));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| scrolled(body)(ui, width, max_h));
+        ui.add_space(theme::SPACE_M);
+        // Right to left: the main action at the edge, Cancel furthest from it.
+        ui.allocate_ui_with_layout(vec2(width, 0.0), egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+            if ui.add_enabled(main.1, |ui: &mut Ui| primary_button(ui, main.0)).clicked() {
+                choice = Some(Reviewed::Main);
+            }
+            if ui.add_enabled(red.1, |ui: &mut Ui| danger_button(ui, red.0)).clicked() {
+                choice = Some(Reviewed::Red);
+            }
+            if button(ui, "Cancel").clicked() {
+                choice = Some(Reviewed::Cancel);
+            }
+        });
+    });
+    if closes(&modal, Backdrop::Cancels) && choice.is_none() {
+        choice = Some(Reviewed::Cancel);
+    }
+    choice
 }
 
 /// [`dialog`] for an action that destroys something for good: `danger_label` is a red

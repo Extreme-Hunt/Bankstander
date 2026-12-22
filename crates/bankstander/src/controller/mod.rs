@@ -25,7 +25,7 @@ use osrs_sync::Found as Checked;
 use crate::background::{spawn, Repaint};
 use crate::drafts::{self, Found, Keeper, Stored};
 use crate::fonts;
-use crate::session::{self, Session, Workspace};
+use crate::session::{self, Area, Session, Workspace};
 use crate::fonts::RsFonts;
 
 mod accounts;
@@ -52,7 +52,7 @@ pub(crate) use toasts::when_stamp;
 #[cfg(test)]
 pub(crate) use prompts::size_text;
 pub(crate) use jobs::{FsMaker, Refusal, Run};
-pub(crate) use prompts::{copy_source_line, retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, DraftBlock, Prompts, RetentionAsk};
+pub(crate) use prompts::{area_list, copy_source_line, retention_rows, BackupsDialog, Confirm, CopyDialog, DeleteDialog, DraftAnswer, DraftAsk, DraftBlock, Prompts, RetentionAsk};
 pub(crate) use toasts::{Toast, ToastAction, ToastKind};
 pub(crate) use versions::VersionAsk;
 #[cfg(test)]
@@ -115,10 +115,10 @@ const NOT_RELOADED: &str = "your open session was edited while it restored and w
 
 /// After a copy wrote files of the open session, which has unsaved edits.
 const NOT_RELOADED_RUN: &str =
-    "open with unsaved edits, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
+    "open with unsaved changes, so it was not reloaded; Discard to see the new files. Saving writes your open version over them.";
 
 /// After a save, when the session was edited while it ran (on another screen).
-const EDITED_WHILE_SAVING: &str = "edits made while saving are kept and not saved yet; Save again to write them.";
+const EDITED_WHILE_SAVING: &str = "changes made while saving are kept and not saved yet; Save again to write them.";
 
 /// In the confirms of a restore and of a copy.
 const BACKS_UP: &str = "The game's current files are backed up first.";
@@ -183,9 +183,6 @@ impl SyncOp {
 #[derive(Debug, Clone)]
 enum Action {
     Sync(SyncOp),
-    /// Drop the open session's unsaved changes (writes nothing), then read its files
-    /// again: a run may have written them since they were loaded.
-    Discard,
     /// Save the open session, then (only if every write succeeded) run the copy
     /// ("Save and copy").
     SaveThen(SyncOp),
@@ -220,7 +217,7 @@ struct Resolve {
     left: Vec<Conflict>,
     /// Answered "Use the game's": read again (their edits dropped) before the save.
     use_game: Vec<FileKind>,
-    /// Answered "Keep my edits" where the game's version can be merged with, and the
+    /// Answered "Keep my changes" where the game's version can be merged with, and the
     /// clashes asked about: merged (the user's version of what clashed) before the save,
     /// or asked about again if the game's version has changed what clashes.
     keep: Vec<(FileKind, Vec<String>)>,
@@ -243,7 +240,7 @@ struct Conflict {
 
 impl Conflict {
     /// `kind` merged with the game's version on a copy of `s`: the merged copy when it is
-    /// clean, or when its clashes are `asked` (already answered "Keep my edits"); else
+    /// clean, or when its clashes are `asked` (already answered "Keep my changes"); else
     /// what to ask about.
     fn merge(s: &Session, fs: &dyn Fs, l: &Layout, kind: FileKind, asked: Option<&[String]>) -> Result<Session, Conflict> {
         let mut trial = s.clone();
@@ -817,7 +814,7 @@ impl Controller {
                     crate::settings::Target::Sync { dir, .. } if !self.prefs.read_before(&target) => Some(dir.clone()),
                     _ => None,
                 };
-                self.start("Checking the unsaved edits…", move |fs| {
+                self.start("Checking the unsaved changes…", move |fs| {
                     let settings = settings_dir.and_then(|dir| osrs_sync::settings::read_in(fs, &dir).map_err(|e| log::warn!("reading the settings failed: {e}")).ok());
                     let d = &stored.draft;
                     let ws = Box::new(Workspace::load(fs, d.layout.clone(), d.restore_target()));

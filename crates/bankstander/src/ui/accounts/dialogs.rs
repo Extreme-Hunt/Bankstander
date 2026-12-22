@@ -4,7 +4,8 @@
 use super::*;
 use osrs_sync::retention::Keep;
 
-use crate::controller::{retention_rows, DraftAnswer, DraftBlock, VersionAsk};
+use crate::controller::{area_list, retention_rows, DraftAnswer, DraftBlock, VersionAsk};
+use crate::session::Area;
 use crate::drafts::Found;
 
 /// The red "Delete…" of the account `label` (accessible name "Delete <label>"), on a row of
@@ -327,7 +328,7 @@ impl AccountsScreen {
         out
     }
 
-    /// The start-up question about a draft of unsaved edits (on any screen): "Restore",
+    /// The start-up question about a draft of unsaved changes (on any screen): "Restore",
     /// "Discard draft", or Cancel, which keeps this draft and the ones still to ask
     /// about. A source that is gone or can't be read is said so, and offers only
     /// "Discard draft"; so does a draft whose restore would replace other unsaved edits.
@@ -337,20 +338,23 @@ impl AccountsScreen {
         let Some(ask) = &ctl.prompts.draft else { return out };
         let d = &ask.stored.draft;
         let at = draft_time(d.at, chrono::Utc::now(), &chrono::Local);
-        let names: Vec<&str> = d.files.iter().map(|f| f.kind.file_name()).collect();
-        let mut lines = vec![format!("Unsaved: {}", names.join(", "))];
+        // By area, as the change sheet names them; the files folded.
+        let areas: Vec<Area> = d.files.iter().flat_map(|f| crate::session::areas_changed(f.kind, &f.bytes, f.opened.as_deref())).collect();
+        let areas: Vec<Area> = Area::ALL.into_iter().filter(|a| areas.contains(a)).collect();
+        let files: Vec<String> = d.files.iter().map(|f| f.kind.file_name().to_string()).collect();
+        let mut lines = vec![format!("Unsaved: {}", area_list(&areas))];
         let shown = ctl.draft_name(d);
         let block = ctl.draft_block(ws);
         let (title, actions): (String, &[&str]) = match &ask.found {
             Found::Ready { .. } if block.is_some() => {
                 lines.push(if block == Some(DraftBlock::Busy) { DRAFT_BUSY } else { DRAFT_OLDER }.into());
-                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
+                (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
             Found::Ready { changed, skip, merged, .. } => {
                 if *changed {
                     lines.push(DRAFT_CHANGED.into());
                 }
-                // As Keep my edits asks: what both changed, and what each answer does.
+                // As Keep my changes asks: what both changed, and what each answer does.
                 let clashing: Vec<&str> = merged.iter().filter(|(_, c)| !c.is_empty()).map(|(k, _)| k.file_name()).collect();
                 for (kind, clashes) in merged {
                     if clashes.is_empty() {
@@ -362,32 +366,32 @@ impl AccountsScreen {
                     }
                 }
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
-                let title = format!("Restore unsaved edits to {shown} from {at}?");
+                let title = format!("Restore unsaved changes to {shown} from {at}?");
                 if clashing.is_empty() {
                     (title, &["Restore", "Discard draft"])
                 } else {
-                    lines.push("Keep my edits: yours of these are restored, with the game's other changes.".into());
-                    lines.push(format!("Use the game's: your draft's edits to {} are dropped.", clashing.join(", ")));
-                    (title, &["Keep my edits", "Use the game's", "Discard draft"])
+                    lines.push("Keep my changes: yours of these are restored, with the game's other changes.".into());
+                    lines.push(format!("Use the game's: your draft's changes to {} are dropped.", clashing.join(", ")));
+                    (title, &["Keep my changes", "Use the game's", "Discard draft"])
                 }
             }
             Found::Nothing(skip) => {
                 lines.extend(skip.iter().map(|(k, why)| why.line(*k)));
                 lines.push(DRAFT_NOTHING.into());
-                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
+                (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
             Found::Gone => {
                 lines.push(format!("{shown} is no longer there, so they can't be restored."));
-                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
+                (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
             Found::Unreadable(why) => {
                 lines.push(format!("{shown} could not be read ({why}), so they can't be restored now. Cancel keeps them for later."));
-                (format!("Unsaved edits to {shown} from {at}"), &["Discard draft"])
+                (format!("Unsaved changes to {shown} from {at}"), &["Discard draft"])
             }
         };
-        let Some(choice) = widgets::confirm_choice(ctx, &title, &lines, actions) else { return out };
+        let Some(choice) = widgets::confirm_choice_with(ctx, &title, &lines, Some(("Files", &files)), actions, true, false, None) else { return out };
         let answer = match choice.map(|i| actions[i]) {
-            Some("Restore" | "Keep my edits") => DraftAnswer::Restore,
+            Some("Restore" | "Keep my changes") => DraftAnswer::Restore,
             Some("Use the game's") => DraftAnswer::UseTheirs,
             Some(_) => DraftAnswer::Discard,
             None => DraftAnswer::Cancel,

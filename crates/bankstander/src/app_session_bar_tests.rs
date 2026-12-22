@@ -248,8 +248,10 @@ fn save_disabled_reason() {
     assert!(!button_enabled(&h, "Save"), "can't be written");
     press_button(&mut h, "• 1 change");
     h.run_steps(2);
-    assert!(h.query_by_label("Swaps: 1").is_some(), "the changes per area");
+    assert!(sheet_line(&h, "Swaps: 1 change (").is_some(), "the changes per area");
     assert!(h.query_by_label_contains("Can't save: ").is_some(), "the sheet says why");
+    let sheet_save = h.query_all_by_role_and_label(Role::Button, "Save").last().unwrap();
+    assert!(sheet_save.accesskit_node().is_disabled(), "the sheet's Save is off too");
     let why = app(&h).ctl.save_blocker(&app(&h).ws).unwrap();
     assert_eq!(
         why,
@@ -395,46 +397,121 @@ fn toasts_sit_above_the_bottom_chrome() {
     assert!(toast.bottom() >= add.top() - 4.0 * gap, "and just above it: {toast:?} {add:?}");
 }
 
+/// A tag rename as the Bank screen makes it: the first tag is called `name`.
+fn edit_bank(h: &mut AppHarness, name: &str) {
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_prefs(s, Area::BankTags, |p| {
+        let mut tags = osrs_formats::read_tags(p).unwrap();
+        tags[0].name = name.into();
+        osrs_formats::write_tags(p, &tags).unwrap();
+    });
+    h.run_steps(2);
+}
+
+/// The change sheet's line (a link) whose text starts with `start`.
+fn sheet_line(h: &AppHarness, start: &str) -> Option<String> {
+    h.query_all_by(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(start))).next().and_then(|n| n.accesskit_node().label())
+}
+
+/// ACC-M4: one line per area naming what changed, each a link to its screen; a tap
+/// there closes the sheet. Shift-click swaps go to the Swaps screen's Shift-click file.
 #[test]
-fn change_sheet_discard_is_danger() {
+fn sheet_lists_areas_and_links_to_them() {
+    let mut h = harness("bar-sheet-areas", vec2(412.0, 915.0));
+    wait_idle(&mut h);
+    show(&mut h, Screen::Accounts);
+    let removed = app(&h).ws.as_ref().unwrap().session.swaps().ok().unwrap().lines[0].name.clone();
+    edit(&mut h);
+    edit_bank(&mut h, "farming");
+    press_button(&mut h, "• 2 changes");
+    h.run_steps(2);
+    assert!(h.query_by_label("2 unsaved changes").is_some(), "the sheet's title");
+    let bank = sheet_line(&h, "Bank tags: 1 change (").expect("the bank tags line");
+    assert!(bank.contains("farming"), "names the tag: {bank}");
+    assert_eq!(sheet_line(&h, "Swaps: ").as_deref(), Some(format!("Swaps: 1 change ({removed})").as_str()));
+    press_button(&mut h, &format!("Swaps: 1 change ({removed})"));
+    h.run_steps(2);
+    assert!(h.query_by_label("2 unsaved changes").is_none(), "the sheet closed");
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    assert!(!app(&h).swaps_view.alt_for_test(), "the Swaps file");
+    press_button(&mut h, "• 2 changes");
+    h.run_steps(2);
+    press_button(&mut h, &bank);
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Bank);
+    // Shift-click swaps: the Swaps screen, on its Shift-click file.
+    let s = &mut h.state_mut().as_mut().unwrap().ws.as_mut().unwrap().session;
+    crate::test_support::edit_swaps(s, true, |f| {
+        f.lines.remove(0);
+    });
+    h.run_steps(2);
+    press_button(&mut h, "• 3 changes");
+    h.run_steps(2);
+    let alt = sheet_line(&h, "Shift-click swaps: 1 change (").expect("the shift-click line");
+    press_button(&mut h, &alt);
+    h.run_steps(2);
+    assert_eq!(app(&h).screen, Screen::Swaps);
+    assert!(app(&h).swaps_view.alt_for_test(), "the Shift-click file");
+    assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 3, "nothing dropped");
+}
+
+/// The sheet's Save saves, as the bar's does, and closes the sheet.
+#[test]
+fn sheet_save_saves() {
+    let (fs, l) = accounts_fs();
+    let mut h = phone_on("bar-sheet-save", fs.clone(), l.clone());
+    open_main_game(&mut h);
+    edit(&mut h);
+    let before = fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap();
+    press_button(&mut h, "• 1 change");
+    h.run_steps(2);
+    press_last(&mut h, "Save");
+    wait_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "saved");
+    assert_ne!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), before, "written to the game");
+    assert!(h.query_by_label("1 unsaved change").is_none(), "the sheet closed");
+}
+
+/// ACC-M6: the sheet is the confirmation: its Discard drops the changes at once, with no
+/// second dialog naming files.
+#[test]
+fn sheet_discard_needs_no_second_confirm() {
     let mut h = harness("bar-sheet-discard", vec2(412.0, 915.0));
     wait_idle(&mut h);
     edit(&mut h);
     press_button(&mut h, "• 1 change");
     h.run_steps(2);
-    assert!(h.query_by_label("Swaps: 1").is_some());
-    press_button(&mut h, "Discard");
-    h.run_steps(3);
-    let cancel = h.query_all_by_role_and_label(Role::Button, "Cancel").last().expect("the confirm");
-    assert!(cancel.accesskit_node().is_focused(), "Cancel has focus");
-    assert!(h.query_by_label_contains("Discard unsaved changes to ").is_some());
-    h.key_press(egui::Key::Enter);
-    h.run_steps(3);
-    assert!(h.query_by_label("Cancel").is_none(), "closed");
-    assert!(!dirty(&h).is_empty(), "Enter cancelled");
+    press_last(&mut h, "Discard");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Discard unsaved changes").is_none(), "no second confirm");
+    wait_idle(&mut h);
+    assert!(dirty(&h).is_empty(), "discarded");
+    assert!(!modal_open(&h), "nothing left open");
 }
 
-/// The change sheet's Discard sits in its button row beside Cancel (one row, not a
-/// button in the body over another below it), and Cancel stays a plain button: Discard
-/// asks again before anything goes.
+/// The sheet's Save sits beside Discard at the right of its button row, Save last (at
+/// the edge), Cancel before them; nothing is the default.
 #[test]
-fn change_sheet_discard_beside_cancel() {
+fn change_sheet_save_beside_discard() {
     let mut h = harness("bar-sheet-row", vec2(412.0, 915.0));
     wait_idle(&mut h);
     edit(&mut h);
     press_button(&mut h, "• 1 change");
     h.run_steps(2);
-    let rect = |h: &AppHarness, l: &str| h.query_by_role_and_label(Role::Button, l).expect(l).rect();
-    let (discard, cancel) = (rect(&h, "Discard"), rect(&h, "Cancel"));
-    assert!((discard.center().y - cancel.center().y).abs() < 1.0, "one row: {discard:?} {cancel:?}");
-    assert!(discard.right() < cancel.left(), "Discard first");
-    let cancel = h.query_by_role_and_label(Role::Button, "Cancel").unwrap();
-    assert!(!cancel.accesskit_node().is_focused(), "Cancel is not the sheet's default");
+    let rect = |h: &AppHarness, l: &str| h.query_all_by_role_and_label(Role::Button, l).last().expect(l).rect();
+    let (cancel, discard, save) = (rect(&h, "Cancel"), rect(&h, "Discard"), rect(&h, "Save"));
+    assert!((discard.center().y - save.center().y).abs() < 1.0 && (cancel.center().y - save.center().y).abs() < 1.0, "one row: {cancel:?} {discard:?} {save:?}");
+    assert!(cancel.right() < discard.left() && discard.right() < save.left(), "Cancel, Discard, Save");
+    let line = rect(&h, &sheet_line(&h, "Swaps: 1 change").expect("the line"));
+    assert!((save.right() - line.right()).abs() < 2.0, "at the right edge: {save:?} {line:?}");
+    for l in ["Cancel", "Discard", "Save"] {
+        assert!(!h.query_all_by_role_and_label(Role::Button, l).last().unwrap().accesskit_node().is_focused(), "{l} is not the default");
+    }
 }
 
-/// On a 360 pt phone with the phone's touch size, the change sheet's Discard and Cancel
-/// both show whole (they may wrap onto two rows): inside the screen, apart, and at
-/// least touch height.
+/// On a 360 pt phone with the phone's touch size, the change sheet's buttons all show
+/// whole (they may wrap onto two rows): inside the screen, apart, and at least touch
+/// height; so does its line.
 #[test]
 fn change_sheet_buttons_fit_360() {
     let _phone = crate::ui::widgets::phone_touch_for_test();
@@ -443,14 +520,19 @@ fn change_sheet_buttons_fit_360() {
     edit(&mut h);
     press_button(&mut h, "• 1 change");
     h.run_steps(2);
-    let rect = |h: &AppHarness, l: &str| points(h, h.query_by_role_and_label(Role::Button, l).expect(l).rect());
-    let (discard, cancel) = (rect(&h, "Discard"), rect(&h, "Cancel"));
-    for (l, r) in [("Discard", discard), ("Cancel", cancel)] {
+    let line = sheet_line(&h, "Swaps: 1 change").expect("the line");
+    let rect = |h: &AppHarness, l: &str| points(h, h.query_all_by_role_and_label(Role::Button, l).last().expect(l).rect());
+    let rects: Vec<(&str, Rect)> = ["Cancel", "Discard", "Save", line.as_str()].into_iter().map(|l| (l, rect(&h, l))).collect();
+    for (l, r) in &rects {
         assert!(r.left() >= 0.0 && r.right() <= 360.0, "{l} inside the screen: {r:?}");
         assert!(r.top() >= 0.0 && r.bottom() <= 800.0, "{l} inside the screen: {r:?}");
         assert!(r.height() >= crate::ui::theme::TOUCH - 0.5, "{l} touch height: {r:?}");
     }
-    assert!(!discard.shrink(0.5).intersects(cancel.shrink(0.5)), "apart: {discard:?} {cancel:?}");
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            assert!(!ra.shrink(0.5).intersects(rb.shrink(0.5)), "{a} and {b} apart: {ra:?} {rb:?}");
+        }
+    }
 }
 
 // ---- Restore straight to the game (UX step 2, task 4) ---------------------------------
@@ -580,7 +662,7 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     untick_prefs(&mut h);
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Discard and restore").is_none(), "unticked: nothing to ask");
-    assert!(h.query_by_label_contains("has unsaved edits").is_none(), "nor said");
+    assert!(h.query_by_label_contains("has unsaved changes").is_none(), "nor said");
     press_last(&mut h, "Restore");
     wait_idle(&mut h);
     assert_eq!(fs.get(&game_file(&l, FileKind::EntrySwaps)).unwrap(), original, "restored");
@@ -594,7 +676,7 @@ fn restore_asks_and_discards_by_the_ticked_files_only() {
     open_oldest(&mut h);
     untick_prefs(&mut h);
     h.run_steps(2);
-    assert!(h.query_by_label_contains("has unsaved edits").is_some(), "the swaps have edits");
+    assert!(h.query_by_label_contains("has unsaved changes").is_some(), "the swaps have edits");
     press_last(&mut h, "Discard and restore");
     wait_idle(&mut h);
     assert!(hides_unsaved_test(&h), "the bank edit stays");
@@ -738,7 +820,7 @@ fn toasts_hidden_under_a_dialog() {
         a.ctl.request_open(&ws, source, layout);
     }
     wait_idle(&mut h);
-    assert!(modal_open(&h) && h.query_by_label_contains("has unsaved edits").is_some(), "the dialog is open");
+    assert!(modal_open(&h) && h.query_by_label_contains("has unsaved changes").is_some(), "the dialog is open");
     assert!(h.query_by_label_contains("Saved to the game").is_none(), "the save's toast is hidden");
     assert!(h.query_by_role_and_label(Role::Button, "Restore").is_none(), "with its button");
     h.key_press(egui::Key::Escape);
@@ -1186,7 +1268,7 @@ fn save_conflict_offers_keep_or_use_game() {
     wait_idle(&mut h);
     assert!(h.query_by_label(CONFLICT).is_some(), "the dialog");
     assert!(h.query_by_label_contains("Bank tags: 1").is_some(), "the affected area");
-    assert!(h.query_by_role_and_label(Role::Button, "Keep my edits").is_some());
+    assert!(h.query_by_role_and_label(Role::Button, "Keep my changes").is_some());
     assert!(h.query_by_role_and_label(Role::Button, "Cancel").is_some());
     press_button(&mut h, "Use the game's");
     wait_idle(&mut h);
@@ -1207,10 +1289,10 @@ fn save_conflict_offers_keep_or_use_game() {
     assert!(!modal_open(&h));
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "not saved");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.dirty(), vec![FileKind::Preferences2], "the edit stays");
-    // "Keep my edits": my tag over the game's, the game's version backed up first.
+    // "Keep my changes": my tag over the game's, the game's version backed up first.
     press_button(&mut h, "Save");
     wait_idle(&mut h);
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
     assert_ne!(written, theirs, "saved over it");
@@ -1223,7 +1305,7 @@ fn save_conflict_offers_keep_or_use_game() {
 }
 
 /// The game renamed the tag I renamed, and hid an item: asked, naming the tag both
-/// ways; "Keep my edits" saves my name and keeps the game's hidden item.
+/// ways; "Keep my changes" saves my name and keeps the game's hidden item.
 #[test]
 fn keep_mine_asks_when_both_changed_a_tag() {
     let (fs, l) = accounts_fs();
@@ -1236,8 +1318,8 @@ fn keep_mine_asks_when_both_changed_a_tag() {
     assert!(h.query_by_label(CONFLICT).is_some(), "asked");
     assert!(h.query_by_label_contains("You both changed:").is_some());
     assert!(h.query_by_label_contains("bank tag \"mine\" (the game's: \"From the game\")").is_some(), "the tag named, both ways");
-    assert!(h.query_by_label_contains("Keep my edits: yours of these are saved, with the game's other changes.").is_some());
-    press_button(&mut h, "Keep my edits");
+    assert!(h.query_by_label_contains("Keep my changes: yours of these are saved, with the game's other changes.").is_some());
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
     let names = tag_names(&written);
@@ -1248,7 +1330,7 @@ fn keep_mine_asks_when_both_changed_a_tag() {
 }
 
 /// The game writes again while the dialog is open, so the clash is no longer the one
-/// asked about: "Keep my edits" asks again with the new one; then it saves.
+/// asked about: "Keep my changes" asks again with the new one; then it saves.
 #[test]
 fn keep_mine_asks_again_when_the_clash_changed() {
     let (fs, l) = accounts_fs();
@@ -1260,11 +1342,11 @@ fn keep_mine_asks_again_when_the_clash_changed() {
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("(the game's: \"From the game\")").is_some());
     let theirs = game_writes_tag(&fs, &l, "Changed again");
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     assert!(h.query_by_label_contains("(the game's: \"Changed again\")").is_some(), "asked again, about the new clash");
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "nothing saved yet");
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     assert_eq!(tag_names(&fs.get(&game_file(&l, FileKind::Preferences2)).unwrap())[0], "mine");
     assert_eq!(app(&h).ws.as_ref().unwrap().session.changes(), 0, "saved");
@@ -1307,7 +1389,7 @@ fn keep_mine_is_refused_when_the_game_started_meanwhile() {
     fs.set_running(true);
     let theirs = game_writes_tag(&fs, &l, "Changed again");
     let open = open_prefs(&h);
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     assert!(h.query_by_label(CONFLICT).is_none(), "not asked again: nothing was read");
     assert!(h.query_by_label("Not saved: the game is running").is_some(), "refused");
@@ -1329,7 +1411,7 @@ fn conflict_with_a_deleted_game_file_says_it_is_gone() {
     wait_idle(&mut h);
     assert!(h.query_by_label(CONFLICT).is_some());
     assert!(h.query_by_label("The game's file is gone: it was deleted since you opened it.").is_some());
-    assert!(h.query_by_label("Keep my edits: your whole file is saved again.").is_some());
+    assert!(h.query_by_label("Keep my changes: your whole file is saved again.").is_some());
     assert!(h.query_by_label_contains("goes into a backup").is_none());
 }
 
@@ -1346,7 +1428,7 @@ fn keep_mine_merges_quietly_when_the_game_changed_other_things() {
     wait_idle(&mut h);
     assert!(!modal_open(&h), "nothing asked");
     assert!(
-        h.query_by_label("The game changed preferences2.dat too. Your edits are kept; the game's other changes are kept as well.").is_some(),
+        h.query_by_label("The game changed preferences2.dat too. Your changes are kept; the game's other changes are kept as well.").is_some(),
         "the toast"
     );
     let written = fs.get(&game_file(&l, FileKind::Preferences2)).unwrap();
@@ -1441,9 +1523,9 @@ fn save_first_then_open_asks_when_the_game_changed_the_file() {
     assert_eq!(open_source(&h), alt, "opened");
     assert_eq!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "nothing written");
     assert_eq!(prefs_backups(&fs, &l).len(), backups, "nothing backed up");
-    // Keep my edits: saved over it (the game's version backed up), then opened.
+    // Keep my changes: saved over it (the game's version backed up), then opened.
     let (mut h, fs, l, theirs) = save_first_then_open_alt("bar-open-conflict-keep");
-    press_button(&mut h, "Keep my edits");
+    press_button(&mut h, "Keep my changes");
     wait_idle(&mut h);
     assert_eq!(open_source(&h), alt, "opened after the save");
     assert_ne!(fs.get(&game_file(&l, FileKind::Preferences2)).unwrap(), theirs, "saved over it");
@@ -1525,7 +1607,7 @@ fn return_check_waits_for_an_open_confirm() {
     fs.put(&prefs, &played.to_bytes().unwrap());
     let a = h.state_mut().as_mut().unwrap();
     let ws = a.ws.clone();
-    a.ctl.ask_discard(&ws);
+    a.ctl.request_close(&ws);
     a.ctl.check_disk(&mut a.ws, false);
     assert!(!app(&h).ctl.busy_for_test(), "not under the confirm");
     h.run_steps(2);
@@ -1595,7 +1677,7 @@ fn save_first_says_when_it_does_not_go_on() {
     edit(&mut h);
     wait_idle(&mut h);
     assert_eq!(app(&h).ws.as_ref().unwrap().session.source, SaveTarget::Game(main_id()), "not opened");
-    assert!(h.query_by_label("Not opened: edits were made while saving").is_some(), "the toast says so");
+    assert!(h.query_by_label("Not opened: changes were made while saving").is_some(), "the toast says so");
 }
 
 /// Settings has no session bar.
@@ -2306,7 +2388,7 @@ fn back_to_the_live_game_opens_the_account() {
     press_button(&mut h, "Back to the live game");
     h.run_steps(2);
     assert!(modal_open(&h), "the unsaved-changes question");
-    assert!(h.query_by_label(&format!("{COPY_CHIP} has unsaved edits")).is_some(), "naming the copy as the chip does");
+    assert!(h.query_by_label(&format!("{COPY_CHIP} has unsaved changes")).is_some(), "naming the copy as the chip does");
     assert!(h.query_by_role_and_label(Role::Button, "Discard and open").is_some());
     assert_eq!(app(&h).ctl.open_label(&app(&h).ws), COPY_CHIP, "not switched yet");
     press_button(&mut h, "Discard and open");
@@ -2350,7 +2432,7 @@ fn folder_session_names_its_folder() {
     press_button(&mut h, "Back to the live game");
     h.run_steps(2);
     assert!(modal_open(&h), "the unsaved-changes question");
-    assert!(h.query_by_label(&format!("{label} has unsaved edits")).is_some());
+    assert!(h.query_by_label(&format!("{label} has unsaved changes")).is_some());
     press_button(&mut h, "Cancel");
     h.run_steps(2);
     assert!(app(&h).ws.is_some(), "Cancel keeps it open");

@@ -18,16 +18,16 @@ use dialogs::delete_row;
 
 /// The start-up question's note when the draft's source changed since it was written.
 pub(crate) const DRAFT_CHANGED: &str =
-    "Its files changed since then: Restore puts these edits over the newer files, and Save backs those up as usual.";
+    "Its files changed since then: Restore puts these changes over the newer files, and Save backs those up as usual.";
 
 /// The start-up question's note for a file the game changed since the draft, merged
 /// without a clash.
 pub(crate) fn draft_merged(kind: osrs_sync::FileKind) -> String {
-    format!("The game changed {} since then: Restore puts your edits over its newer version, keeping its other changes.", kind.file_name())
+    format!("The game changed {} since then: Restore puts your changes over its newer version, keeping its other changes.", kind.file_name())
 }
 
 /// Said of a draft that can't be restored over other unsaved edits.
-pub(crate) const DRAFT_BUSY: &str = "Other unsaved edits are open. Save or discard them first; Cancel keeps this draft for the next start.";
+pub(crate) const DRAFT_BUSY: &str = "Other unsaved changes are open. Save or discard them first; Cancel keeps this draft for the next start.";
 
 /// Said of the old single draft file when its source has a newer draft of its own.
 pub(crate) const DRAFT_OLDER: &str = "A newer draft of this source is also kept. Discard this older one, or Cancel to keep both for the next start.";

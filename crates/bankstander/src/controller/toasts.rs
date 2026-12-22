@@ -136,7 +136,7 @@ impl Controller {
             Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
             None => String::new(),
         };
-        Toast::new(format!("The game changed {shown} too. Your edits are kept; the game's other changes are kept as well."), ToastKind::Ok, Vec::new())
+        Toast::new(format!("The game changed {shown} too. Your changes are kept; the game's other changes are kept as well."), ToastKind::Ok, Vec::new())
     }
 
     /// "Reloaded bank tags and ground items: the game changed them": the areas of `kinds`.

@@ -391,7 +391,7 @@ fn merge_base<'a>(f: &'a DraftFile, now: &Session) -> Option<&'a [u8]> {
 
 /// Puts `draft`'s files `apply` back into `s`, its restore target read afresh, as
 /// unsaved edits: a file the game changed since is merged with it where the draft holds
-/// its opened-from bytes (what both changed takes the draft's, as Keep my edits does);
+/// its opened-from bytes (what both changed takes the draft's, as Keep my changes does);
 /// any other goes back whole. Returns the files whose bytes couldn't be read back.
 pub(crate) fn restore(draft: &Draft, s: &mut Session, apply: &[FileKind]) -> Vec<FileKind> {
     let files: Vec<&DraftFile> = draft.files.iter().filter(|f| apply.contains(&f.kind)).collect();
@@ -629,7 +629,7 @@ impl Keeper {
                         if !st.held_told.contains(&told) {
                             st.held_told.push(told);
                             st.notice = Some(format!(
-                                "Your edits to {} aren't kept as a draft: it keeps the edits drafted before, which couldn't be put back then. Save to keep yours.",
+                                "Your changes to {} aren't kept as a draft: it keeps the changes drafted before, which couldn't be put back then. Save to keep yours.",
                                 h.kind.file_name()
                             ));
                         }

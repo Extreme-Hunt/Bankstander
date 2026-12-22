@@ -7,6 +7,7 @@ use eframe::egui::{self, pos2, vec2, Align, Align2, Frame, Galley, Id, Margin, R
 
 pub(crate) use crate::controller::ChipLabel;
 use crate::controller::{Toast, ToastAction, ToastKind};
+use crate::session::Area;
 use crate::ui::layout::Room;
 use crate::ui::{theme, widgets};
 
@@ -324,18 +325,53 @@ pub(crate) fn no_account(ui: &mut egui::Ui) -> bool {
     widgets::primary_button(ui, "Choose account").clicked()
 }
 
-/// The change sheet: the changes per area, why Save is disabled (if it is), and a red
-/// Discard beside Cancel (enabled with `can_discard`). `Some(true)` when Discard is pressed,
-/// `Some(false)` once closed, `None` while open.
-pub(crate) fn change_sheet(ctx: &egui::Context, lines: &[String], blocker: Option<&str>, can_discard: bool) -> Option<bool> {
-    widgets::red_dialog(ctx, "session-changes", "Unsaved changes", "Discard", can_discard, widgets::Backdrop::Cancels, |ui| {
-        for l in lines {
-            ui.label(RichText::new(l).color(theme::TEXT));
+/// What was tapped in the change sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SheetTap {
+    Save,
+    /// Discard the changes: the sheet was the confirmation.
+    Discard,
+    /// An area's line: show its screen.
+    Go(Area),
+    Close,
+}
+
+/// An area's line in the change sheet: "Bank tags: 2 changes (farming, pvm)".
+pub(crate) fn sheet_line(area: Area, n: usize, names: &[String]) -> String {
+    let head = format!("{}: {}", area.label(), change_words(n));
+    if names.is_empty() {
+        head
+    } else {
+        format!("{head} ({})", names.join(", "))
+    }
+}
+
+/// The change sheet, "3 unsaved changes": a line per area naming what changed (see
+/// `Session::changes_named_by_area`), each a link to its screen; why Save is off (if it
+/// is), in red; then Cancel, a red Discard (with `can_discard`) and Save (with
+/// `can_save`) at the right. `None` while open.
+pub(crate) fn change_sheet(ctx: &egui::Context, areas: &[(Area, usize, Vec<String>)], blocker: Option<&str>, can_save: bool, can_discard: bool) -> Option<SheetTap> {
+    let n: usize = areas.iter().map(|(_, n, _)| n).sum();
+    let title = format!("{n} unsaved change{}", if n == 1 { "" } else { "s" });
+    let mut go = None;
+    let tap = widgets::review_dialog(ctx, "session-changes", &title, ("Discard", can_discard), ("Save", can_save), |ui| {
+        for (area, n, names) in areas {
+            if widgets::link_row(ui, &sheet_line(*area, *n, names)).clicked() {
+                go = Some(*area);
+            }
         }
         if let Some(why) = blocker {
             ui.add_space(theme::SPACE_XS);
             ui.label(RichText::new(why).color(theme::DANGER));
         }
+    });
+    if let Some(a) = go {
+        return Some(SheetTap::Go(a));
+    }
+    tap.map(|t| match t {
+        widgets::Reviewed::Main => SheetTap::Save,
+        widgets::Reviewed::Red => SheetTap::Discard,
+        widgets::Reviewed::Cancel => SheetTap::Close,
     })
 }
 
