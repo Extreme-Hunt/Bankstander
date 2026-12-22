@@ -194,6 +194,10 @@ cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root
   item is now below row 10. Copy and Save never move items by themselves. Held near the
   top or bottom edge of the grid (or of the tag strip), a dragged item (or tag) scrolls
   it, faster nearer the edge, so any item reaches any of the 10 rows in one move.
+  On a touch screen the dragged item is drawn just above the finger, so the cell it drops
+  in (under the finger, outlined) stays in sight. The tag strip's slots are the grid's
+  cells (at least 40 pt on the phone, each still a 48 pt tap target there), so the strip
+  takes no more width than it needs and the grid gets the rest.
 - **Swaps: mixed bank lines.** A line holding both deposit and withdraw options (e.g.
   `Bird nest,Deposit-All,Deposit-1,Withdraw-14,Withdraw-All`) orders both bank menus: it
   reads "Bank · Deposit + Withdraw", shows under both the Deposit and the Withdraw filter,

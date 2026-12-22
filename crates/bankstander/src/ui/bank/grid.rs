@@ -23,12 +23,17 @@ use crate::ui::widgets::{self, DragGesture};
 impl BankView {
     // ---- Tag strip ----------------------------------------------------------------
 
-    /// The tag strip; returns the tag to open, if one was tapped, and the edit asked for
-    /// (Delete in a tag's menu deletes at once: its snack's Undo brings it back).
-    pub(super) fn strip(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState) -> (Option<usize>, Option<Op>) {
+    /// The tag strip, its slots `side` square (see [`rail_side`]); returns the tag to open,
+    /// if one was tapped, and the edit asked for (Delete in a tag's menu deletes at once:
+    /// its snack's Undo brings it back).
+    pub(super) fn strip(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, side: f32) -> (Option<usize>, Option<Op>) {
         let mut open = None;
         let mut op = None;
-        let side = theme::TOUCH;
+        // Each slot is centred in a row as wide as the rail; the rows meet, so their hit
+        // areas do (as the grid's cells'), and on the phone each is at least 48 square
+        // (ruling C3: slots are smaller, their gaps take the rest).
+        let row = vec2(rail_width(side), (side + theme::SPACE_XS).max(widgets::min_touch()));
+        let slot = |hit: Rect| Rect::from_center_size(hit.center(), vec2(side, side));
         let dragged = match self.drag {
             Some(Drag { src: Source::Tag(i), .. }) => Some(i),
             _ => None,
@@ -39,22 +44,28 @@ impl BankView {
             {
                 self.strip_clip = ui.clip_rect();
             }
-            ui.spacing_mut().item_spacing.y = theme::SPACE_XS;
+            ui.spacing_mut().item_spacing.y = 0.0;
             // A tag held near the top or bottom edge scrolls the strip (the band: one slot).
             if let (Some(_), Some(p)) = (target, self.drag.and_then(|d| d.pos)) {
-                self.edge_scroll_drag(ui, p.y, side, self.strip_reach);
+                self.edge_scroll_drag(ui, p.y, row.y, self.strip_reach);
             }
-            let mut rects = Vec::with_capacity(st.tags.len());
+            let mut rows = Vec::with_capacity(st.tags.len());
+            #[cfg(test)]
+            self.strip_slots.clear();
             let n = st.tags.len();
             for (i, t) in st.tags.iter().enumerate() {
-                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), widgets::drag_sense(ui, Sense::click_and_drag()));
+                let (hit, resp) = ui.allocate_exact_size(row, widgets::drag_sense(ui, Sense::click_and_drag()));
+                let rect = slot(hit);
                 let name = t.name.trim_end();
                 resp.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, i == st.open, name));
-                rects.push(rect);
+                rows.push(hit);
+                #[cfg(test)]
+                self.strip_slots.push(rect);
                 let hovered = resp.hovered() || (target == Some(i) && dragged != Some(i));
                 widgets::paint_bank_cell(ui, rect, hovered, i == st.open, |p, r| {
+                    // Into the whole slot, as the grid's cells: a sprite at 2x from 72 px.
                     if dragged != Some(i) {
-                        items.paint(ui.ctx(), p, r.shrink(widgets::SLOT_INSET), t.icon);
+                        items.paint(ui.ctx(), p, r, t.icon);
                     }
                 });
                 widgets::focus_ring(ui, &resp, rect);
@@ -82,9 +93,10 @@ impl BankView {
                     open = Some(i);
                 }
             }
-            self.strip = rects;
+            self.strip = rows;
             if st.tags.len() < MAX_TAGS {
-                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+                let (hit, resp) = ui.allocate_exact_size(row, Sense::click());
+                let rect = slot(hit);
                 resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "New tag"));
                 // Not a tag: a dashed control edge (a hovered fill, the edge brighter).
                 // Read only it looks inactive; a tap on it says why.
@@ -118,15 +130,16 @@ impl BankView {
         if p.x < first.left() - 24.0 || p.x > first.right() + 24.0 {
             return None;
         }
-        let i = self.strip.iter().position(|r| p.y < r.bottom() + 2.0).unwrap_or(self.strip.len() - 1);
+        let i = self.strip.iter().position(|r| p.y < r.bottom()).unwrap_or(self.strip.len() - 1);
         Some(i)
     }
 
     // ---- Grid ---------------------------------------------------------------------
 
-    /// The open tag's header, notes and grid; `expanded`: the inspector is shown (a tapped
-    /// empty cell aims its search, not the add dialog).
-    pub(super) fn grid(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, expanded: bool) -> Option<Op> {
+    /// The open tag's header, notes and grid, its cells `step` apart (see [`cell_step`]);
+    /// `expanded`: the inspector is shown (a tapped empty cell aims its search, not the add
+    /// dialog).
+    pub(super) fn grid(&mut self, ui: &mut Ui, items: &mut Items, st: &BankState, step: f32, expanded: bool) -> Option<Op> {
         let mut op = None;
         let Some(tag) = st.open_tag() else {
             self.grid = None;
@@ -186,10 +199,7 @@ impl BankView {
         ui.add_space(theme::SPACE_XS);
 
         let cells = placements(&tag.items);
-        // Fills the width on a phone; on a wide window cells stop at 77 pt, room for a
-        // sprite at 2x.
         let hold = crate::herb_labels::current(ui.ctx()).bank_drag_hold;
-        let step = ((ui.available_width() - 2.0 * FRAME + GAP) / GRID_COLS as f32).floor().clamp(20.0, 80.0);
         let cell = step - GAP;
         let drop_cell = match self.drag {
             Some(Drag { src: Source::Item(_) | Source::New(_), pos: Some(p) }) => self.grid.and_then(|g| g.cell_at(p)),
@@ -426,7 +436,8 @@ impl BankView {
         }
     }
 
-    /// The dragged icon follows the finger/pointer on top of everything.
+    /// The dragged icon follows the finger/pointer on top of everything: above the finger
+    /// on touch (the cell under the finger keeps its gold edge, where it drops).
     pub(super) fn drag_overlay(&self, ctx: &egui::Context, items: &mut Items, st: &BankState) {
         let Some(Drag { src, pos: Some(p) }) = self.drag else { return };
         let id = match src {
@@ -436,11 +447,56 @@ impl BankView {
         };
         let Some(id) = id else { return };
         let size = self.grid.map_or(theme::TOUCH, |g| g.cell).max(36.0);
-        let rect = Rect::from_center_size(p, vec2(size, size));
+        let rect = drag_sprite_rect(p, size, widgets::finger_sized());
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("bank-drag")));
         widgets::paint_slot(&painter, rect, false, true);
         items.paint(ctx, &painter, rect, id);
     }
+}
+
+/// Where the dragged item is drawn for a drag at `p`, `size` square: centred on the
+/// pointer with a mouse; on `touch` wholly above the finger (its bottom edge SPACE_S over
+/// it), so the finger never hides what it carries. The drop still goes where the finger is.
+pub(super) fn drag_sprite_rect(p: egui::Pos2, size: f32, touch: bool) -> Rect {
+    if touch {
+        Rect::from_min_size(egui::pos2(p.x - size / 2.0, p.y - theme::SPACE_S - size), vec2(size, size))
+    } else {
+        Rect::from_center_size(p, vec2(size, size))
+    }
+}
+
+/// The smallest tag slot: 40 on the phone (cells there can be smaller), 28 with a mouse.
+fn rail_min(touch: bool) -> f32 {
+    if touch {
+        40.0
+    } else {
+        28.0
+    }
+}
+
+/// The grid's step (a cell and the GAP after it) for the tag rail and the grid sharing
+/// `width` (the bank's panels at their margins): the rail's slot is a cell, so the width
+/// is cut in nine columns (ruling C2); where that slot would be under the rail's floor
+/// (`touch`: the phone's 40), the floored rail is taken first and the rest cut in eight.
+/// 20 to 80 (a cell of 77 holds a sprite at 2x).
+pub(super) fn cell_step(width: f32, touch: bool) -> f32 {
+    // The central panel's margins and the bank frame around the cells.
+    let central = 2.0 * theme::SPACE_S + 2.0 * FRAME;
+    let cols = GRID_COLS as f32;
+    let step = ((width - 2.0 * theme::SPACE_XS - central + 2.0 * GAP) / (cols + 1.0)).floor();
+    let step = if step - GAP < rail_min(touch) { ((width - rail_width(rail_min(touch)) - central + GAP) / cols).floor() } else { step };
+    step.clamp(20.0, 80.0)
+}
+
+/// The side of a tag slot in the rail for the grid's `step`: a cell, never under the
+/// rail's floor.
+pub(super) fn rail_side(step: f32, touch: bool) -> f32 {
+    (step - GAP).max(rail_min(touch))
+}
+
+/// The tag rail's width for slots `side` square: SPACE_XS either side.
+pub(super) fn rail_width(side: f32) -> f32 {
+    side + 2.0 * theme::SPACE_XS
 }
 
 /// The header's count: `used` cells of the game's rows ("49 / 80").
@@ -506,6 +562,41 @@ mod tests {
         assert!((at(420.0) + 90.0).abs() < 1e-3, "{}", at(420.0));
         assert!((at(20.0) - 45.0).abs() < 1e-3, "{}", at(20.0));
         assert!((at(-20.0) - 90.0).abs() < 1e-3, "{}", at(-20.0));
+    }
+
+    /// On touch the lifted item is drawn wholly above the finger (its bottom edge SPACE_S
+    /// over it), centred across, so the finger never hides it.
+    #[test]
+    fn drag_sprite_is_above_the_finger_on_touch() {
+        let p = egui::pos2(200.0, 300.0);
+        let r = drag_sprite_rect(p, 40.0, true);
+        assert!(r.bottom() < p.y, "{r:?}");
+        assert_eq!(r.bottom(), p.y - theme::SPACE_S);
+        assert_eq!(r.center().x, p.x);
+        assert_eq!(r.size(), vec2(40.0, 40.0));
+    }
+
+    /// With a mouse the pointer sits on the item it carries.
+    #[test]
+    fn drag_sprite_is_centred_on_desktop() {
+        let p = egui::pos2(200.0, 300.0);
+        assert_eq!(drag_sprite_rect(p, 40.0, false), Rect::from_center_size(p, vec2(40.0, 40.0)));
+    }
+
+    /// The tag rail and the grid share the width: the rail's slot is a cell (never under
+    /// its floor), and rail, the central panel's margins and the eight columns fit the
+    /// phone's widths whole (ruling C2: no overflow at 360 and 412).
+    #[test]
+    fn cell_step_shares_the_width_with_the_rail() {
+        for (w, touch, cell) in [(360.0, true, 33.0), (412.0, true, 39.0), (412.0, false, 39.0), (420.0, false, 40.0), (1000.0, false, 77.0)] {
+            let step = cell_step(w, touch);
+            let side = rail_side(step, touch);
+            assert_eq!(step - GAP, cell, "{w} {touch}: the cell");
+            assert!(side >= if touch { 40.0 } else { 28.0 }, "{w} {touch}: rail slot {side}");
+            assert!(side >= step - GAP, "{w} {touch}: the slot is at least a cell");
+            let used = rail_width(side) + 2.0 * theme::SPACE_S + 2.0 * FRAME + GRID_COLS as f32 * step - GAP;
+            assert!(used <= w, "{w} {touch}: {used} wide");
+        }
     }
 
     /// A view shorter than two bands (a phone in landscape): each band is half of it, so

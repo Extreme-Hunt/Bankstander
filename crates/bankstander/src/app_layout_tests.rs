@@ -935,7 +935,10 @@ pub(super) fn bank_scenes(h: &mut AppHarness, out: &mut Vec<String>) {
     out.extend(overflows(h, "bank"));
     let tag = bank_tag(h, 5);
     let n = app(h).bank.state().unwrap().tags.len();
-    let at = points(h, h.get_all_by_label(&tag).next().unwrap().rect()).center();
+    // Its slot is a cell: in a low window (915x412) the sixth tag is below the strip's fold.
+    h.get_by_role_and_label(Role::Button, &tag).scroll_to_me();
+    h.run_steps(3);
+    let at = points(h, h.get_by_role_and_label(Role::Button, &tag).rect()).center();
     tap(h, at, PointerButton::Secondary);
     h.run_steps(3);
     out.extend(overflows(h, "bank tag menu"));

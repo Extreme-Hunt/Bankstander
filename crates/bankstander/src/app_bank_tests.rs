@@ -477,7 +477,9 @@ fn new_tag_slot_has_a_dashed_edge() {
     to_bank(&mut h);
     h.remove_cursor();
     h.run_steps(2);
-    let slot = points(&h, h.get_by_label("New tag").rect());
+    // Painted a tag's size in the middle of its row (the row is its hit area).
+    let row = points(&h, h.get_by_label("New tag").rect());
+    let slot = Rect::from_center_size(row.center(), bank(&h).tag_slot_for_test(0).size());
     let shapes = flat_shapes(&h);
     let dashes = shapes
         .iter()
@@ -485,7 +487,7 @@ fn new_tag_slot_has_a_dashed_edge() {
         .count();
     assert!(dashes >= 8, "a dashed edge: {dashes} dashes");
     assert!(!shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == slot && r.stroke.width > 0.0)), "no solid box");
-    let open = points(&h, h.get_all_by_label(tags(&h)[0].name.trim_end()).next().unwrap().rect());
+    let open = bank(&h).tag_slot_for_test(0);
     assert!(shapes.iter().any(|s| matches!(s, egui::Shape::Rect(r) if r.rect == open && r.stroke.color == theme::GOLD)), "the open tag's gold box");
 }
 
@@ -500,7 +502,7 @@ fn tag_tabs_are_sunken_cells() {
     h.run_steps(2);
     let t = tags(&h);
     assert!(t.len() >= 2, "a closed tag to look at");
-    let tab = |h: &AppHarness, i: usize| points(h, h.get_all_by_label(t[i].name.trim_end()).next().unwrap().rect());
+    let tab = |h: &AppHarness, i: usize| bank(h).tag_slot_for_test(i);
     assert!(is_sunken(&h, tab(&h, 1)), "a closed tag");
     assert!(is_sunken(&h, tab(&h, 0)), "the open tag, under its box");
     let open = tab(&h, 0);
@@ -527,6 +529,31 @@ fn wide_window_cells_fit_double_sprites() {
             _ => None,
         })
         .filter(|r| cell.contains_rect(*r))
+        .collect();
+    assert_eq!(images.len(), 1, "{images:?}");
+    assert_eq!(images[0].size(), vec2(72.0, 64.0));
+}
+
+/// The tag rail's slots are cells too: on a wide window a tag's icon is drawn at 2x, as
+/// the grid's items are (B14).
+#[test]
+fn wide_window_tag_slots_fit_double_sprites() {
+    let mut h = bank_harness("bank-wide-tag-slots", vec2(1600.0, 720.0));
+    wait_sync_idle(&mut h);
+    to_bank(&mut h);
+    let icon = tags(&h)[0].icon;
+    let ctx = h.ctx.clone();
+    h.state_mut().as_mut().unwrap().icons.insert_sized_for_test(&ctx, icon, [36, 32]);
+    h.run_steps(2);
+    let slot = bank(&h).tag_slot_for_test(0);
+    assert_eq!(slot.width(), 77.0, "the grid's cell");
+    let images: Vec<egui::Rect> = flat_shapes(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+            _ => None,
+        })
+        .filter(|r| slot.contains_rect(*r))
         .collect();
     assert_eq!(images.len(), 1, "{images:?}");
     assert_eq!(images[0].size(), vec2(72.0, 64.0));
@@ -2439,4 +2466,35 @@ fn empty_cell_hint_is_absent_on_a_full_tag() {
     let h = bank_with_farming("bank-empty-hint-full", PHONE, |items| *items = eighty());
     assert!(h.query_by_label("Tap an item for its swaps; hold for more.").is_some(), "the hint stays");
     assert!(h.query_by_label(EMPTY_HINT_PHONE).is_none());
+}
+
+/// The tag rail's slots are the grid's cells (the width the strip gave up goes to the
+/// grid), never under 40 on the phone; each tag's hit slot there is still 48 square
+/// (ruling C3), and on the desktop the slot is the cell.
+#[test]
+fn rail_slot_matches_the_cell() {
+    let check = |h: &AppHarness, size: egui::Vec2, touch: bool| {
+        let cell = bank(h).cell_rect_for_test(0, 0);
+        let slot = bank(h).tag_slot_for_test(0);
+        let want = if touch { cell.width().max(40.0) } else { cell.width() };
+        assert!((slot.width() - want).abs() <= 1.0 && (slot.height() - want).abs() <= 1.0, "{size:?}: slot {slot:?}, cell {cell:?}");
+        let tag = tags(h)[0].name.trim_end().to_owned();
+        let hit = points(h, h.get_all_by_label(&tag).find(|n| n.accesskit_node().role() == Role::Button).expect("the tag's button").rect());
+        assert!(hit.contains_rect(slot), "{size:?}: the hit slot {hit:?} holds the slot {slot:?}");
+        if touch {
+            assert!(hit.width() >= 47.5 && hit.height() >= 47.5, "{size:?}: a 48 hit slot: {hit:?}");
+        }
+        assert!(slot.right() <= cell.left(), "{size:?}: rail then grid");
+    };
+    {
+        let _phone = crate::ui::widgets::phone_touch_for_test();
+        for size in [vec2(412.0, 915.0), vec2(360.0, 800.0)] {
+            let mut h = bank_harness(&format!("bank-rail-slot-{}", size.x), size);
+            to_bank(&mut h);
+            check(&h, size, true);
+        }
+    }
+    let mut h = bank_harness("bank-rail-slot-desktop", vec2(420.0, 560.0));
+    to_bank(&mut h);
+    check(&h, vec2(420.0, 560.0), false);
 }

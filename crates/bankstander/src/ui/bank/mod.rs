@@ -213,8 +213,11 @@ pub struct BankView {
     /// Where the list of the items below the game's rows was drawn last frame (its
     /// cells hold the items in list order), if it was.
     below: Option<Grid>,
-    /// Where each tag of the strip was drawn last frame.
+    /// Each tag's row in the strip (its hit area) last frame.
     strip: Vec<Rect>,
+    /// Each tag's painted slot in the strip, last frame.
+    #[cfg(test)]
+    strip_slots: Vec<Rect>,
     /// The grid's and the strip's scroll, last frame (a drag held at an edge scrolls
     /// them only while they can still move).
     grid_reach: Reach,
@@ -274,6 +277,8 @@ impl Default for BankView {
             grid: None,
             below: None,
             strip: Vec::new(),
+            #[cfg(test)]
+            strip_slots: Vec::new(),
             grid_reach: Reach::default(),
             strip_reach: Reach::default(),
             selected: None,
@@ -549,12 +554,18 @@ impl BankView {
                 }
             }
         }
+        // The tag rail and the grid share what is left: the rail's slots are the grid's
+        // cells (the phone's at least 40), the rest goes to the grid.
+        let touch = widgets::finger_sized();
+        let step = grid::cell_step(ui.available_width(), touch);
+        let side = grid::rail_side(step, touch);
         egui::Panel::left("bank-tags")
-            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::same(theme::SPACE_S as i8)))
+            // Its rows span the rail (their hit areas too); SPACE_XS above and below.
+            .frame(Frame::new().fill(theme::BAR).inner_margin(Margin::symmetric(0, theme::SPACE_XS as i8)))
             .resizable(false)
-            .exact_size(theme::TOUCH + theme::SPACE_M)
+            .exact_size(grid::rail_width(side))
             .show(ui, |ui| {
-                let (tapped, edit) = self.strip(ui, items, st);
+                let (tapped, edit) = self.strip(ui, items, st, side);
                 open = tapped;
                 if edit.is_some() {
                     op = edit;
@@ -565,7 +576,7 @@ impl BankView {
             if room.top_slot.is_some() && self.items_note && items_missing(ui, items) {
                 ui.add_space(theme::SPACE_XS);
             }
-            if let Some(o) = self.grid(ui, items, st, room.size.expanded()) {
+            if let Some(o) = self.grid(ui, items, st, step, room.size.expanded()) {
                 op = Some(o);
             }
         });
@@ -757,6 +768,12 @@ impl BankView {
     #[cfg(test)]
     pub(crate) fn strip_clip_for_test(&self) -> Rect {
         self.strip_clip
+    }
+
+    /// The painted slot of tag `i` in the strip, last frame.
+    #[cfg(test)]
+    pub(crate) fn tag_slot_for_test(&self, i: usize) -> Rect {
+        self.strip_slots[i]
     }
 
     /// The rect of grid cell (`c`, `r`) as drawn last frame.
