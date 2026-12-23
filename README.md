@@ -146,7 +146,7 @@ dump of the root scripts for the device checklist (`dump_root_scripts`, into
 
 ```sh
 scripts/check.sh --strict
-cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash) and /tmp
+cargo test -p osrs-sync -- --ignored sh_            # needs a POSIX sh (Git Bash) and /tmp, and a GNU-style stat (not macOS's)
 cargo test --release -p bankstander bench_ -- --ignored --nocapture
 OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignored local_file
 cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from archive.openrs2.org
