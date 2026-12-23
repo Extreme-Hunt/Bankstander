@@ -1,0 +1,154 @@
+# The desktop packages, built by the scripts in packaging/ on each OS:
+#   Windows x64      bankstander-<v>-windows-x64.msi, -windows-x64-portable.zip  (GNU host)
+#   Linux x86_64     bankstander-<v>-linux-x86_64.tar.gz, .AppImage          (Ubuntu 22.04)
+#   macOS universal  bankstander-<v>-macos-universal.dmg                      (ad hoc signed)
+#
+# A push to the `release` branch makes a draft GitHub release v<version> (the version in
+# Cargo.toml) with them and SHA256SUMS.txt; publish it by hand. A pull request that changes the
+# packaging, or a run by hand on another branch, is a dry run: the packages are only kept as the
+# run's artifacts.
+#
+# The APK is not built here: it is signed with the keystore that stays on the build PC
+# (scripts/build-apk.sh); attach it to the draft with `gh release upload v<version> <apk>`.
+# Actions are pinned to commit SHAs (the tag they had is in the comment).
+name: Release
+
+on:
+  push:
+    branches: [release]
+  # A dry run of any change to the packaging.
+  pull_request:
+    paths: [packaging/**, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain (GNU host) and WiX 5
+        shell: pwsh
+        run: |
+          rustup set default-host x86_64-pc-windows-gnu
+          rustup toolchain install
+          dotnet tool install --global wix --version 5.0.2
+          (Get-Command gcc, windres, wix).Source
+
+      - name: Package
+        shell: pwsh
+        run: pwsh -NoProfile -File packaging/windows/package.ps1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/release/*
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64
+    # The oldest supported image: the binary needs a glibc at least the build's.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Package
+        run: bash packaging/linux/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: dist/release/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS universal
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Package
+        run: bash packaging/macos/package.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: dist/release/*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Write SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          sha256sum bankstander-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.ref == 'refs/heads/release'
+        with:
+          subject-path: dist/bankstander-*
+
+      # A draft for v<version> at this commit; a later push of the same version replaces the
+      # draft's files. A published release of that version is never touched: bump the version.
+      - name: Draft release
+        if: github.ref == 'refs/heads/release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(awk '/^\[/{p = ($0 == "[workspace.package]")} p && /^version *=/{gsub(/.*= *"|".*/, ""); print; exit}' Cargo.toml)"
+          tag="v$version"
+          if draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::$tag is already published: bump the version in Cargo.toml"
+              exit 1
+            fi
+            gh release upload "$tag" dist/bankstander-* dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" dist/bankstander-* dist/SHA256SUMS.txt --draft \
+              --target "$GITHUB_SHA" --title "Bankstander $version" \
+              --notes "Desktop packages for $version. Windows: the MSI installs for you only (no admin rights) into %LOCALAPPDATA%\\Programs\\Bankstander; the zip runs from anywhere. Linux: the AppImage runs as it is (chmod +x); the tar.gz unpacks under ~/.local or /usr/local. macOS: ad hoc signed, so allow it once (System Settings > Privacy & Security > Open Anyway). The APK is attached separately."
+          fi

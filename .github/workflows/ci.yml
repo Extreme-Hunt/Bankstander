@@ -38,9 +38,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # The toolchain pinned in rust-toolchain.toml (with the Android target), plus clippy.
+      # The toolchain pinned in rust-toolchain.toml (with the Android target), and clippy
+      # (the file names no components).
       - name: Install the toolchain
-        run: rustup toolchain install
+        run: |
+          rustup toolchain install
+          rustup component add clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -90,6 +93,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then rustup set default-host x86_64-pc-windows-gnu; fi
           rustup toolchain install
+          rustup component add clippy
           rustc -vV | grep '^host'
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

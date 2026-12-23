@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- After ReasonCraft's packaging/windows/reasoncraft.wxs, cut down: per user only (no admin
+     rights, %LOCALAPPDATA%\Programs\Bankstander), no installer pages (Windows' own progress
+     bar), no file type.
+
+     The UpgradeCode never changes: a newer MSI, or a rebuild of the same version, replaces the
+     installed one. Version is numeric X.Y.Z; Windows Installer compares the first three parts.
+
+     Variables: Version, ExePath, IconPath, NoticesPath. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Bankstander" Manufacturer="Extreme-Hunt" Version="$(var.Version)" UpgradeCode="B551BB3F-BDF9-498C-B9AF-9C3C27C2C730" Scope="perUser" Compressed="yes" Language="1033">
+    <SummaryInformation Description="Bankstander: the game's own settings files, edited" Manufacturer="Extreme-Hunt" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of Bankstander is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="BankstanderIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="BankstanderIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Extreme-Hunt/Bankstander" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Extreme-Hunt/Bankstander/issues" />
+
+    <!-- %LOCALAPPDATA%\Programs\Bankstander, where per-user apps go (a per-user package is not
+         redirected out of Program Files: only a dual-scope one is). -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Bankstander" />
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Bankstander" Level="1">
+      <ComponentGroupRef Id="BankstanderFiles" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <!-- In the user's profile, so each component's key path is an HKCU value (ICE38) and the
+         folder is removed on uninstall (ICE64). -->
+    <ComponentGroup Id="BankstanderFiles" Directory="INSTALLFOLDER">
+      <Component Id="BankstanderApp" Guid="E64CD01B-CAB7-4DC4-97B2-8C0D20EF2D9B">
+        <File Id="BankstanderExe" Source="$(var.ExePath)" />
+        <File Id="Notices" Source="$(var.NoticesPath)" />
+        <RegistryValue Root="HKCU" Key="Software\Bankstander" Name="InstallDir" Value="[INSTALLFOLDER]" Type="string" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+        <!-- Removed only when empty: other apps share it. -->
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="70F43C89-3EC3-40D9-B76F-27F7760AC29C">
+        <Shortcut Id="StartMenuShortcut" Name="Bankstander" Description="Edit the game's menu entry swaps, bank tags and ground items" Target="[#BankstanderExe]" WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\Bankstander" Name="StartMenuShortcut" Value="1" Type="integer" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

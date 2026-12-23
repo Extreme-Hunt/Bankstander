@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Bankstander
+GenericName=Game settings editor
+Comment=Edit the game's menu entry swaps, bank tags and hidden ground items
+Exec=bankstander
+TryExec=bankstander
+Icon=bankstander
+Terminal=false
+StartupNotify=true
+StartupWMClass=Bankstander
+Categories=Game;Utility;
+Keywords=osrs;runescape;entry swaps;bank tags;ground items;
