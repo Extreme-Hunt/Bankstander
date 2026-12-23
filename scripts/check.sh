@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The local checks (the repo has no remote, so no hosted CI): run them before committing,
-# or let the pre-commit hook do it (scripts/install-hooks.sh).
+# The checks: run them before committing, or let the pre-commit hook do it
+# (scripts/install-hooks.sh). CI (.github/workflows/ci.yml) runs --strict on Linux.
 #
 #   the scripts' own tests (test-check.sh, test-android-env.sh) -> clippy (warnings are errors) -> tests
 #   -> the root-script tests (with --strict or --full, or when the staged change touches

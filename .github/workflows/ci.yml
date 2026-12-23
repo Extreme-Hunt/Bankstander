@@ -1,0 +1,106 @@
+# The checks on every push to main, every pull request, and by hand.
+#
+# Linux runs the whole local gate, scripts/check.sh --strict: the scripts' own tests,
+# clippy, the tests, the root-script tests (in sh and dash), cargo deny and cargo apk check,
+# with the Android NDK, platform and build tools the README names (the runner image has
+# the SDK and a JDK 17; the pinned packages are installed on top). Windows (the GNU host,
+# as the app is built there; the runner image's MinGW-w64 links and runs windres for the
+# exe's icon) and macOS run clippy and the tests.
+#
+# The build and tests need no system packages: winit, wgpu and rfd load or talk to the
+# system libraries at run time, and the tests are headless (egui_kittest).
+# Actions are pinned to commit SHAs (the tag they had is in the comment).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  strict:
+    name: check.sh --strict (Linux, with Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The toolchain pinned in rust-toolchain.toml (with the Android target), plus clippy.
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # README, Android > Build: the same versions as the build PC.
+      - name: Android NDK, platform and build tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-34" "build-tools;34.0.0" "ndk;26.3.11579264" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+
+      - name: cargo-apk and cargo-deny
+        run: |
+          cargo install cargo-apk --version 0.10.0 --locked
+          cargo install cargo-deny --locked
+
+      - name: scripts/check.sh --strict
+        run: bash scripts/check.sh --strict
+
+  test:
+    name: clippy and tests (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-gnu
+            os: windows-latest
+          - name: macos
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Which MinGW-w64 links and makes the icon; fails when the image has none.
+      - name: MinGW-w64
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          (Get-Command gcc, windres).Source
+          gcc --version
+
+      - name: Install the toolchain (GNU host on Windows)
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then rustup set default-host x86_64-pc-windows-gnu; fi
+          rustup toolchain install
+          rustc -vV | grep '^host'
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      # The root shell scripts, in a POSIX sh (macOS has sh; Windows has none).
+      - name: Root-script tests
+        if: runner.os == 'macOS'
+        run: cargo test -p osrs-sync -- --ignored sh_
