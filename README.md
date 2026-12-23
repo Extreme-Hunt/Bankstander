@@ -1,10 +1,54 @@
 # Bankstander
 
-An editor for the game's own settings files: menu entry swaps, shift-click swaps, bank
-tags and hidden ground items, for every Jagex account on the phone (Android, with root) and
-on the PC client (the desktop app runs on Windows, Linux and macOS; see "Where the app
-finds the game"). It edits the game's files and backs them up before every save. The
-sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
+Edit Old School RuneScape's own settings files from your phone: menu entry swaps,
+shift-click swaps, bank tags and hidden ground items, for every Jagex account on the phone.
+The phone app is the main one (Android, with root: the game keeps these files in its
+private folder). A desktop app does the same for the PC client on Windows, Linux and macOS.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/accounts.png" width="260" alt="Accounts: the accounts on the phone, one open for editing with one unsaved change"></td>
+    <td><img src="docs/screenshots/swaps.png" width="260" alt="Swaps: every menu entry swap of the open account, searchable, with its left-click option first"></td>
+    <td><img src="docs/screenshots/swap-editor.png" width="260" alt="A swap open: the Banker's options in the order the game shows them, to drag, hide or remove"></td>
+  </tr>
+  <tr>
+    <td align="center">Accounts</td>
+    <td align="center">Swaps</td>
+    <td align="center">Reordering a swap</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/bank.png" width="260" alt="Bank: a bank tag's tabs down the side and its layout as a grid"></td>
+    <td><img src="docs/screenshots/ground.png" width="260" alt="Ground: the hidden ground items, searchable"></td>
+    <td><img src="docs/screenshots/settings.png" width="260" alt="Settings: font, interface size and item labels"></td>
+  </tr>
+  <tr>
+    <td align="center">Bank tags and layouts</td>
+    <td align="center">Hidden ground items</td>
+    <td align="center">Settings</td>
+  </tr>
+</table>
+
+What it does:
+
+- **Swaps**: reorder, hide or add the options of any item, NPC or object menu (the first
+  is the left-click), and the shift-click option of items.
+- **Bank**: bank tags with their tab icons, and each tag's layout as the bank shows it;
+  drag items around, add or remove them, and set an item's bank swaps.
+- **Ground**: the list of hidden ground items.
+- **Accounts**: every account on the phone (or the PC), with an unsaved change shown as
+  such; copy one account's settings to others.
+- **Safe saves**: nothing is written until Save, and every save backs up the files it
+  overwrites first (keep them all, or the last N, at least 5). An edit not saved yet
+  survives closing the app as a draft.
+
+The pictures are drawn by the app itself, headless, on the test fixtures (see "Settings" below);
+the item icons are left out of them, so each item shows its first letters, as while its
+icon loads.
+
+Bankstander is a fan-made tool. It is not affiliated with or endorsed by Jagex; Old School
+RuneScape is a trademark of Jagex Ltd.
+
+The sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
 and a hidden snapshot `current/<place>-<id>/` (see `sync-folder.md`).
 
 Crates:
@@ -537,6 +581,10 @@ fonts too):
 ```sh
 BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --ignored
 ```
+
+The README's pictures (`docs/screenshots/`) come from their own ignored test, drawn as on
+the phone without item icons or the RuneScape fonts (game art stays out of the repo):
+`cargo test -p bankstander readme_shots -- --ignored`, with `BANKSTANDER_FONTS` unset.
 
 The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never
 committed.

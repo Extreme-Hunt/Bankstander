@@ -1980,6 +1980,9 @@ mod versions_tests;
 #[path = "app_visual_tests.rs"]
 mod visual_tests;
 
+#[path = "app_readme_shots_tests.rs"]
+mod readme_shots_tests;
+
 /// Settings: setup first (the folders), then the appearance sections, Results last and
 /// closed; on the phone, without the folders, Display first.
 #[test]
