@@ -27,6 +27,10 @@ icon, with a one-colour layer for themed icons). `docs/icon/` shows where it cam
 
 ## Desktop
 
+To install without building: the [releases](https://github.com/Extreme-Hunt/Bankstander/releases)
+have a Windows installer (`.msi`, for you only, no admin rights) and a portable `.zip`, a
+Linux AppImage and `.tar.gz`, and a macOS `.dmg` (see "Packages and releases" below).
+
 Build with rustup's `cargo`: `rust-toolchain.toml` pins Rust 1.100.1 (bump it on
 purpose; rustup installs it on first use, with the Android target the file names).
 The same commands build, test and run on every desktop OS:
@@ -37,10 +41,9 @@ cargo run -p bankstander   # starts on the Accounts screen
 cargo run -p bankstander -- <folder>   # or open a folder of game files
 ```
 
-Windows is the OS the app is used and tested on. The Linux and macOS builds are checked
-on Windows only (`cargo clippy --target x86_64-unknown-linux-gnu` and
-`--target aarch64-apple-darwin`, every target, warnings as errors, with stand-in C
-headers for `ring`); they have not been run on a real Linux or Mac yet.
+Windows is the OS the app is used and tested on. CI builds, lints and tests it on Linux
+and macOS too (GitHub's runners, headless); it has not been run on a real Linux desktop or
+Mac yet.
 
 ### Windows
 
@@ -111,7 +114,10 @@ game folder, choose it under Settings › Game folder.
 
 ### The gate
 
-There is no CI (the repo has no remote): `scripts/check.sh` is the gate. It runs its own
+`scripts/check.sh` is the gate, locally and in CI (`.github/workflows/ci.yml` runs
+`--strict` on Linux, with the Android NDK, cargo-apk and cargo-deny, and clippy and the
+tests on Windows, with the GNU host, and on macOS, for every push to `main` and every pull
+request). It runs its own
 test first (`scripts/test-check.sh`: which steps run and what the summary says, with a
 stand-in cargo), then clippy (warnings are errors), the tests, the root-script tests (with
 `--strict` or `--full`, or when the staged change touches `rootfs.rs` or `rootshell.rs`;
@@ -146,6 +152,26 @@ OSRS_PREFS_CHECK=<a real preferences2.dat> cargo test -p osrs-formats -- --ignor
 cargo test -p osrs-fonts -p osrs-menus -- --ignored live_   # downloads from archive.openrs2.org
 cargo test -p osrs-sync -- --ignored dump_root_scripts      # writes target/root-scripts/*.sh
 ```
+
+### Packages and releases
+
+The scripts in `packaging/` build the release and package it, each on its own OS, into
+`dist/release/`:
+
+| OS | Script | Packages |
+|---|---|---|
+| Windows x64 | `pwsh packaging/windows/package.ps1` (needs WiX 5: `dotnet tool install --global wix --version 5.0.2`) | `bankstander-<version>-windows-x64.msi`: installs for the current user only (no admin rights) into `%LOCALAPPDATA%\Programs\Bankstander`, with a Start menu shortcut and an entry in Apps; a newer one, or a rebuild of the same version, replaces it. `…-windows-x64-portable.zip`: the exe, to run from anywhere |
+| Linux | `packaging/linux/package.sh` (downloads appimagetool once, pinned by SHA-256) | `bankstander-<version>-linux-<arch>.AppImage` (one file: `chmod +x` and run) and `.tar.gz` (`bin/` and `share/`, to unpack under `~/.local` or `/usr/local`) |
+| macOS | `packaging/macos/package.sh` | `bankstander-<version>-macos-universal.dmg`: Apple silicon and Intel, ad hoc signed only, so macOS asks once (System Settings → Privacy & Security → Open Anyway) |
+
+`.github/workflows/release.yml` runs all three on GitHub's runners (Linux on Ubuntu 22.04,
+so the binary runs on any distro with glibc 2.35 or newer). To release: bump `version` in
+`Cargo.toml`, then push that commit to the `release` branch
+(`git push origin main:release`); the workflow makes a draft release `v<version>` with the
+packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign
+(`gh release upload v<version> dist/bankstander-<version>-<commit>.apk`), and publish the
+draft. A pull request that changes `packaging/` or the workflow runs it as a dry run (the
+packages are kept as the run's artifacts).
 
 ## Using the app
 

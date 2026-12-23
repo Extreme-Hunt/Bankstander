@@ -1,5 +1,8 @@
 # Keep LF
 *.md text eol=lf
+# The app builds THIRD-PARTY-NOTICES.txt in (include_str!) and splits it on blank lines;
+# a CRLF checkout (core.autocrlf=true, as on GitHub's Windows runners) would break that
+*.txt text eol=lf
 # Scripts run by bash: a CRLF checkout (core.autocrlf=true) breaks them ("set: pipefail\r")
 *.sh text eol=lf
 scripts/hooks/* text eol=lf

@@ -1734,7 +1734,10 @@ mod tests {
         assert_eq!(s.swaps_alt, Parsed::Missing);
     }
 
+    /// Windows spellings (a verbatim `\\?\` prefix, other capitals): elsewhere a `\` is no
+    /// separator, so these strings name no folder at all.
     #[test]
+    #[cfg(windows)]
     fn pc_folder_opened_with_another_spelling_is_guarded() {
         let fs = MemFs::new();
         let mut l = Layout::android_default();
