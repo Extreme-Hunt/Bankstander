@@ -3,8 +3,8 @@
 # After ReasonCraft's packaging/linux/package.sh, cut down (no deb, rpm or Flatpak):
 #
 #   $DIST/bankstander-<version>-linux-<arch>.tar.gz    bin/bankstander and share/ (the desktop
-#                                                      entry and icons), to unpack under ~/.local
-#                                                      or /usr/local
+#                                                      entry and icons) in one folder: unpack with
+#                                                      tar -xzf <file> -C ~/.local --strip-components=1
 #   $DIST/bankstander-<version>-linux-<arch>.AppImage  one file, runs on any distro with a glibc
 #                                                      at least the build host's
 #

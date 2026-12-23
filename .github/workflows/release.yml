@@ -131,28 +131,53 @@ jobs:
           sha256sum bankstander-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+      # v<version> from Cargo.toml; a published release of it is never touched (bump the version).
+      - name: Release tag
         if: github.ref == 'refs/heads/release'
-        with:
-          subject-path: dist/bankstander-*
-
-      # A draft for v<version> at this commit; a later push of the same version replaces the
-      # draft's files. A published release of that version is never touched: bump the version.
-      - name: Draft release
-        if: github.ref == 'refs/heads/release'
+        id: tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(awk '/^\[/{p = ($0 == "[workspace.package]")} p && /^version *=/{gsub(/.*= *"|".*/, ""); print; exit}' Cargo.toml)"
           tag="v$version"
-          if draft="$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)"; then
-            if [ "$draft" != true ]; then
+          if out="$(gh release view "$tag" --json isDraft -q .isDraft 2>&1)"; then
+            if [ "$out" != true ]; then
               echo "::error::$tag is already published: bump the version in Cargo.toml"
               exit 1
             fi
-            gh release upload "$tag" dist/bankstander-* dist/SHA256SUMS.txt --clobber
+            state=draft
+          elif printf '%s' "$out" | grep -q 'release not found'; then
+            state=none
           else
-            gh release create "$tag" dist/bankstander-* dist/SHA256SUMS.txt --draft \
-              --target "$GITHUB_SHA" --title "Bankstander $version" \
-              --notes "Desktop packages for $version. Windows: the MSI installs for you only (no admin rights) into %LOCALAPPDATA%\\Programs\\Bankstander; the zip runs from anywhere. Linux: the AppImage runs as it is (chmod +x); the tar.gz unpacks under ~/.local or /usr/local. macOS: ad hoc signed, so allow it once (System Settings > Privacy & Security > Open Anyway). The APK is attached separately."
+            echo "::error::could not look up $tag: $out"
+            exit 1
+          fi
+          { echo "version=$version"; echo "tag=$tag"; echo "state=$state"; } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: github.ref == 'refs/heads/release'
+        with:
+          subject-path: dist/bankstander-*
+
+      # A draft for v<version> at this commit. A later push of the same version moves the draft
+      # to its commit and replaces its files; an APK attached to the older draft is removed, as
+      # it was built from the older commit (attach the new one).
+      - name: Draft release
+        if: github.ref == 'refs/heads/release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          STATE: ${{ steps.tag.outputs.state }}
+        run: |
+          if [ "$STATE" = draft ]; then
+            gh release edit "$TAG" --target "$GITHUB_SHA"
+            for apk in $(gh release view "$TAG" --json assets -q '.assets[].name | select(endswith(".apk"))'); do
+              gh release delete-asset "$TAG" "$apk" --yes
+            done
+            gh release upload "$TAG" dist/bankstander-* dist/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" dist/bankstander-* dist/SHA256SUMS.txt --draft \
+              --target "$GITHUB_SHA" --title "Bankstander $VERSION" \
+              --notes "Desktop packages for $VERSION. Windows: the MSI installs for you only (no admin rights) into %LOCALAPPDATA%\\Programs\\Bankstander; the zip runs from anywhere. Linux: the AppImage runs as it is (chmod +x); or unpack the tar.gz with \`tar -xzf <file> -C ~/.local --strip-components=1\`. macOS: ad hoc signed, so allow it once (System Settings > Privacy & Security > Open Anyway). The APK is attached separately."
           fi

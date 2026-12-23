@@ -42,7 +42,15 @@ command -v unzip >/dev/null 2>&1 || { echo "unzip is needed to check the APK; in
 
 # cargo-apk builds its own CARGO_ENCODED_RUSTFLAGS from RUSTFLAGS and ignores the
 # rustflags of .cargo/config.toml, so the 16 KB page size is passed here too.
-export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384"
+# The source paths compiled in (panic locations) say `~` for the home folder, which holds the
+# cargo registry, the toolchains and usually the repo: the APK may go on a public release, and
+# the home folder's path names the build PC's user. RUSTFLAGS is split on spaces, so a home
+# folder with a space in its path is refused.
+home_native="$(cygpath -w "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+case "$home_native" in
+    *" "*) echo "The home folder's path has a space ($home_native): the APK would name it; build from another account." >&2; exit 1 ;;
+esac
+export RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix=$home_native=~"
 cargo apk build -p bankstander-android --release
 
 # Every native library packed in the APK, as packed (not the copy in target/).

@@ -161,7 +161,7 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 | OS | Script | Packages |
 |---|---|---|
 | Windows x64 | `pwsh packaging/windows/package.ps1` (needs WiX 5: `dotnet tool install --global wix --version 5.0.2`) | `bankstander-<version>-windows-x64.msi`: installs for the current user only (no admin rights) into `%LOCALAPPDATA%\Programs\Bankstander`, with a Start menu shortcut and an entry in Apps; a newer one, or a rebuild of the same version, replaces it. `…-windows-x64-portable.zip`: the exe, to run from anywhere |
-| Linux | `packaging/linux/package.sh` (downloads appimagetool once, pinned by SHA-256) | `bankstander-<version>-linux-<arch>.AppImage` (one file: `chmod +x` and run) and `.tar.gz` (`bin/` and `share/`, to unpack under `~/.local` or `/usr/local`) |
+| Linux | `packaging/linux/package.sh` (downloads appimagetool once, pinned by SHA-256) | `bankstander-<version>-linux-<arch>.AppImage` (one file: `chmod +x` and run) and `.tar.gz` (`bin/` and `share/`: `tar -xzf <file> -C ~/.local --strip-components=1`) |
 | macOS | `packaging/macos/package.sh` | `bankstander-<version>-macos-universal.dmg`: Apple silicon and Intel, ad hoc signed only, so macOS asks once (System Settings → Privacy & Security → Open Anyway) |
 
 `.github/workflows/release.yml` runs all three on GitHub's runners (Linux on Ubuntu 22.04,
@@ -169,10 +169,12 @@ so the binary runs on any distro with glibc 2.35 or newer). To release: bump `ve
 `Cargo.toml`, then push that commit to the `release` branch
 (`git push origin main:release`); the workflow makes a draft release `v<version>` with the
 packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign
-(`gh release upload v<version> dist/bankstander-<version>-<commit>.apk`), and publish the
+(`gh release upload v<version> dist/bankstander-<version>-<commit>.apk`; `scripts/build-apk.sh`
+compiles the home folder's path in as `~`, so the APK doesn't name the PC's user), and publish the
 draft. A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
 Linux (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
-busy for every pull request).
+busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
+branch: `gh workflow run release.yml --ref <branch>`).
 
 ## Using the app
 

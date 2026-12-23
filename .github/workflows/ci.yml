@@ -59,7 +59,7 @@ jobs:
       - name: cargo-apk and cargo-deny
         run: |
           cargo install cargo-apk --version 0.10.0 --locked
-          cargo install cargo-deny --locked
+          cargo install cargo-deny --version 0.20.2 --locked
 
       - name: scripts/check.sh --strict
         run: bash scripts/check.sh --strict
