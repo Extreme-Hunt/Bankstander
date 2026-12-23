@@ -328,7 +328,10 @@ mod tests {
         assert!(same_dir(Path::new(r"C:\Nope\Missing\"), Path::new(r"\\?\c:\nope\missing")));
     }
 
+    /// Windows spellings (a verbatim `\\?\` prefix, `\` separators, other capitals):
+    /// elsewhere a `\` is no separator, so these strings name no folder at all.
     #[test]
+    #[cfg(windows)]
     fn pc_account_dir_however_spelled() {
         let mut l = Layout::android_default();
         assert!(!l.is_pc_account_dir(Path::new(r"C:\Nope\Pc\Users\123")), "no PC client");
