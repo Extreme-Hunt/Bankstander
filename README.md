@@ -170,8 +170,9 @@ so the binary runs on any distro with glibc 2.35 or newer). To release: bump `ve
 (`git push origin main:release`); the workflow makes a draft release `v<version>` with the
 packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign
 (`gh release upload v<version> dist/bankstander-<version>-<commit>.apk`), and publish the
-draft. A pull request that changes `packaging/` or the workflow runs it as a dry run (the
-packages are kept as the run's artifacts).
+draft. A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
+Linux (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
+busy for every pull request).
 
 ## Using the app
 

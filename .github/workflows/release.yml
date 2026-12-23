@@ -5,8 +5,8 @@
 #
 # A push to the `release` branch makes a draft GitHub release v<version> (the version in
 # Cargo.toml) with them and SHA256SUMS.txt; publish it by hand. A pull request that changes the
-# packaging, or a run by hand on another branch, is a dry run: the packages are only kept as the
-# run's artifacts.
+# packaging (Windows and Linux only), or a run by hand on another branch, is a dry run: the
+# packages are only kept as the run's artifacts.
 #
 # The APK is not built here: it is signed with the keystore that stays on the build PC
 # (scripts/build-apk.sh); attach it to the draft with `gh release upload v<version> <apk>`.
@@ -83,6 +83,10 @@ jobs:
 
   macos:
     name: macOS universal
+    # Not in a pull request's dry run: GitHub's macOS arm64 runners are short ("not acquired by
+    # Runner of type hosted even after multiple attempts" after 15 minutes, three runs in a
+    # row), so a release or a run by hand builds it (rerun the job if it was not picked up).
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
