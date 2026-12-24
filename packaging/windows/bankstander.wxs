@@ -15,8 +15,8 @@
 
     <Icon Id="BankstanderIcon.ico" SourceFile="$(var.IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="BankstanderIcon.ico" />
-    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Extreme-Hunt/Bankstander" />
-    <Property Id="ARPHELPLINK" Value="https://github.com/Extreme-Hunt/Bankstander/issues" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Extreme-Hunt/bankstander" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/Extreme-Hunt/bankstander/issues" />
 
     <!-- %LOCALAPPDATA%\Programs\Bankstander, where per-user apps go (a per-user package is not
          redirected out of Program Files: only a dual-scope one is). -->

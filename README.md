@@ -41,9 +41,7 @@ What it does:
   overwrites first (keep them all, or the last N, at least 5). An edit not saved yet
   survives closing the app as a draft.
 
-The pictures are drawn by the app itself, headless, on the test fixtures (see "Settings" below);
-the item icons are left out of them, so each item shows its first letters, as while its
-icon loads.
+The pictures are drawn by the app itself, headless, on the test fixtures (see "Settings" below).
 
 Bankstander is a fan-made tool. It is not affiliated with or endorsed by Jagex; Old School
 RuneScape is a trademark of Jagex Ltd.
@@ -71,7 +69,7 @@ icon, with a one-colour layer for themed icons). `docs/icon/` shows where it cam
 
 ## Desktop
 
-To install without building: the [releases](https://github.com/Extreme-Hunt/Bankstander/releases)
+To install without building: the [releases](https://github.com/Extreme-Hunt/bankstander/releases)
 have a Windows installer (`.msi`, for you only, no admin rights) and a portable `.zip`, a
 Linux AppImage and `.tar.gz`, and a macOS `.dmg` (see "Packages and releases" below).
 
@@ -583,7 +581,8 @@ BANKSTANDER_FONTS=<folder> cargo test -p bankstander font_shots_needs_env -- --i
 ```
 
 The README's pictures (`docs/screenshots/`) come from their own ignored test, drawn as on
-the phone without item icons or the RuneScape fonts (game art stays out of the repo):
+the phone with the item icons the app has cached (open it once first) and in Noto: only
+the PNGs are committed, never the icons or the RuneScape fonts:
 `cargo test -p bankstander readme_shots -- --ignored`, with `BANKSTANDER_FONTS` unset.
 
 The root `.gitignore` ignores `.superpowers/`: the PNGs show game art, so they are never

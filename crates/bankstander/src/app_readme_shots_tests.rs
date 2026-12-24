@@ -1,7 +1,8 @@
 //! The README's screenshots (`docs/screenshots/`): the phone (412 x 915 points at x2),
-//! rendered headless with wgpu on the test fixtures. No game art goes in them: the item
-//! icons are left out (each item shows its letters, as while its icon loads) and the text
-//! is in Noto (never the RuneScape fonts).
+//! rendered headless with wgpu on the test fixtures, with the item icons the app has
+//! cached (`%LOCALAPPDATA%\bankstander\cache\item-icons`: open the app once to fill it).
+//! Only the PNGs go in the repo, never the icons; the text is in Noto (never the
+//! RuneScape fonts).
 
 use super::bank_tests::{self, tap};
 use super::layout_tests::{screen_tab, shot_at};
@@ -26,12 +27,12 @@ fn readme_shots() {
     // Drawn as on Android: touch sizes, "Tap" wording, the phone's Settings.
     let _phone = crate::ui::widgets::phone_touch_for_test();
     let mut h = shot_at("readme-shot", (412.0, 915.0), 2.0);
+    let cached = std::env::var_os("LOCALAPPDATA")
+        .map(|l| Path::new(&l).join("bankstander").join("cache").join("item-icons"))
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .is_some_and(|mut d| d.next().is_some());
+    assert!(cached, "no cached item icons: open the app once (Bank) so it fetches them");
     let a = h.state_mut().as_mut().unwrap();
-    // No icons: an empty cache that never downloads.
-    let cache = std::env::temp_dir().join("bankstander-ui-tests").join(format!("readme-icons-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache);
-    std::fs::create_dir_all(cache.join("item-icons")).unwrap();
-    a.icons = crate::icons::Icons::new(&cache, crate::icons::offline);
     // Everyday account names (the layout tests use long ones).
     let names = ["Skiller", "Test Main", "Iron Alt", "Test Alt"];
     let four = super::accounts_tests::four();
@@ -40,6 +41,7 @@ fn readme_shots() {
     readme_png(&mut h, "accounts");
 
     screen_tab(&mut h, "Swaps", Screen::Swaps);
+    bank_tests::settle_icons(&mut h);
     readme_png(&mut h, "swaps");
     // A line with several options, reordered.
     let banker = h.query_all_by(|n| n.label().is_some_and(|l| is_line(&l) && l.starts_with("Banker"))).next().map(|n| points(&h, n.rect()));
@@ -60,5 +62,4 @@ fn readme_shots() {
     readme_png(&mut h, "ground");
     press_button(&mut h, "Settings");
     readme_png(&mut h, "settings");
-    let _ = std::fs::remove_dir_all(&cache);
 }
