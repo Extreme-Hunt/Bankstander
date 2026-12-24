@@ -215,10 +215,13 @@ The scripts in `packaging/` build the release and package it, each on its own OS
 so the binary runs on any distro with glibc 2.35 or newer). To release: bump `version` in
 `Cargo.toml`, then push that commit to the `release` branch
 (`git push origin main:release`); the workflow makes a draft release `v<version>` with the
-packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign
-(`gh release upload v<version> dist/bankstander-<version>-<commit>.apk`; `scripts/build-apk.sh`
-compiles the home folder's path in as `~`, so the APK doesn't name the PC's user), and publish the
-draft. A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
+packages and `SHA256SUMS.txt`. Attach the APK, which only the build PC can sign:
+copy `dist/bankstander-<version>-<commit>.apk` to `bankstander-<version>-android-arm64.apk`,
+add its line to `SHA256SUMS.txt` (`gh release download v<version> -p SHA256SUMS.txt`, then
+`sha256sum <apk> >> SHA256SUMS.txt`) and upload both
+(`gh release upload v<version> <apk> SHA256SUMS.txt --clobber`; `scripts/build-apk.sh`
+compiles the home folder's path in as `~`, so the APK doesn't name the PC's user). Then
+publish the draft (`gh release edit v<version> --draft=false --latest`). A pull request that changes `packaging/` or the workflow runs it as a dry run for Windows and
 Linux (the packages are kept as the run's artifacts; GitHub's macOS runners are often too
 busy for every pull request; after changing `packaging/macos/`, start the workflow by hand on the
 branch: `gh workflow run release.yml --ref <branch>`).
