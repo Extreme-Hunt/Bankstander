@@ -57,6 +57,7 @@ install -Dm644 "$ICONS/window.png" "$STAGE/usr/share/icons/hicolor/256x256/apps/
 install -Dm644 "$ICONS/bankstander.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/bankstander.svg"
 install -Dm644 "$ROOT/README.md" "$STAGE/usr/share/doc/bankstander/README.md"
 install -Dm644 "$ROOT/THIRD-PARTY-NOTICES.txt" "$STAGE/usr/share/doc/bankstander/THIRD-PARTY-NOTICES.txt"
+install -Dm644 "$ROOT/LICENSE" "$STAGE/usr/share/doc/bankstander/LICENSE"
 chmod -R u+rwX,go+rX,go-w "$STAGE"
 if command -v desktop-file-validate >/dev/null; then
   desktop-file-validate "$STAGE/usr/share/applications/Bankstander.desktop"

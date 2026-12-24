@@ -6,6 +6,8 @@ members = ["crates/*"]
 # versionName and versionCode, which cargo-apk takes from bankstander-android).
 [workspace.package]
 version = "0.1.3"
+# The app is free software under the GNU GPL v3 only (LICENSE).
+license = "GPL-3.0-only"
 
 # Smaller, faster release builds (the APK). `panic` stays "unwind": the app catches
 # panics on its worker threads.

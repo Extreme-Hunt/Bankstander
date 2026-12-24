@@ -2,6 +2,7 @@
 name = "bankstander-android"
 # The APK's versionName and versionCode come from here (the workspace's version).
 version.workspace = true
+license.workspace = true
 edition = "2021"
 # Part of the app, never published (cargo-about leaves it out of THIRD-PARTY-NOTICES.txt).
 publish = false

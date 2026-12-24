@@ -46,6 +46,11 @@ The pictures are drawn by the app itself, headless, on the test fixtures (see "S
 Bankstander is a fan-made tool. It is not affiliated with or endorsed by Jagex; Old School
 RuneScape is a trademark of Jagex Ltd.
 
+Licence: GPL-3.0-only (see `LICENSE`), copyright © 2026 Extreme-Hunt. You may use, change
+and share it; what you share that is built on it must stay GPL-3.0 with its source. The
+fonts, the code derived from RuneLite and the crates keep their own licences (see
+"Third-party notes").
+
 The sync folder (`bankstander`) holds one folder per account, `osrs_backups/<place>-<id>/`
 and a hidden snapshot `current/<place>-<id>/` (see `sync-folder.md`).
 

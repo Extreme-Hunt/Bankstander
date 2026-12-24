@@ -1,6 +1,7 @@
 [package]
 name = "osrs-mutate"
 version.workspace = true
+license.workspace = true
 edition = "2021"
 # Test-only (a dev-dependency of the parser crates), never published or shipped.
 publish = false

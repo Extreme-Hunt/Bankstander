@@ -68,6 +68,7 @@ try {
       -d "Version=$MsiVersion" -d "ExePath=$Exe" `
       -d "IconPath=$(Join-Path $Root 'crates\bankstander\assets\icon\bankstander.ico')" `
       -d "NoticesPath=$(Join-Path $Root 'THIRD-PARTY-NOTICES.txt')" `
+      -d "LicensePath=$(Join-Path $Root 'LICENSE')" `
       -o $Msi
   }
   # wix writes its debug symbols (.wixpdb) beside the MSI; they are not part of a release.
@@ -79,6 +80,7 @@ try {
   Remove-Item -Recurse -Force $Portable -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path $Portable | Out-Null
   Copy-Item $Exe, (Join-Path $Root 'README.md'), (Join-Path $Root 'THIRD-PARTY-NOTICES.txt') $Portable
+  Copy-Item (Join-Path $Root 'LICENSE') (Join-Path $Portable 'LICENSE.txt')
   $Zip = Join-Path $Dist "$Name.zip"
   Remove-Item -Force $Zip -ErrorAction SilentlyContinue
   Compress-Archive -Path $Portable -DestinationPath $Zip
